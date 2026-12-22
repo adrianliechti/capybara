@@ -135,7 +135,7 @@ func (p *process) call(t *thread) uint64 {
 	x := &t.x
 	n, a, b, c, d := t.syscallNumber(), x[0], x[1], x[2], x[3]
 	switch n {
-	case 0x4342: // Capybara guest execution
+	case sysShadow: // Capybara guest execution
 		return p.shadowCall(t)
 	case 19, 20, 21, 22:
 		return p.poll(t, n, a, b, c, d)

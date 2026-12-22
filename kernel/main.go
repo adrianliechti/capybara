@@ -37,8 +37,8 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network = &volume, put, networkCommand
-	if mode := load32(bootInfo + 4); mode == 1 || mode == 2 {
-		runRoomette(mode == 2)
+	if mode := load32(bootMode); mode == bootBusyBox || mode == bootDebian {
+		runRoomette(mode == bootDebian)
 	}
 	console.Prompt()
 	for {

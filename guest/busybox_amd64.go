@@ -10,4 +10,4 @@ import _ "embed"
 //go:embed busybox
 var busyboxAMD64 []byte
 
-func init() { busyboxImage = busyboxAMD64 }
+func init() { busyboxOverride = busyboxAMD64 }

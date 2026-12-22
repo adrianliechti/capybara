@@ -2,17 +2,21 @@
 
 ## Architecture
 
+This diagram covers the QEMU targets. The [Raspberry Pi kernels](raspberry-pi.md) share the shell, block interface, WFS1, IPv4 stack and Go runtime. They use board-specific startup code, a framebuffer, a RAM disk, USB keyboard input and wired Ethernet.
+
 Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The kernel can hand the console to one user program, then resume the shell when that program exits. Arrows point from a caller to the component it uses.
 
 ```mermaid
 flowchart TD
     subgraph guest["Optional Linux guest"]
         apps["BusyBox or Debian Bash · optional wingman CLI"]
-        linux["Linux kernel · temporary filesystem"]
+        linux["WebAssembly Linux kernel · temporary filesystem"]
         apps --> linux
     end
     subgraph user["Capybara user mode · EL0 or ring 3"]
         roomette["Roomette VMM"]
+        translator["ARM64 and AMD64 translators"]
+        backend["accel/capybara"]
         tool["Network utility · Go DNS, HTTP and TLS"]
     end
     subgraph kernel["Capybara kernel · EL1 or ring 0"]
@@ -27,7 +31,9 @@ flowchart TD
         abi --> drivers
     end
     linux --> roomette --> abi
-    apps -.->|optional same-CPU execution| shadow
+    roomette -->|default or other architecture| translator
+    roomette -.->|matching architecture, MMU=shadow| backend
+    backend -->|private syscall| shadow
     shadow --> abi
     tool --> abi
     drivers --> machine["QEMU virt · ARM64 or microvm · AMD64"]
@@ -81,25 +87,29 @@ Roomette runs a WebAssembly Linux kernel in the user process. Linux owns its own
 
 ### Opt-in shadow page tables
 
-`MMU=shadow` builds a [Go overlay](../cmd/roomoverlay/main.go) against the sibling Roomette source. The integration was tested with Roomette commit `9af0843`. It checks each source hook, writes generated files under the build directory and leaves the checkout untouched. The [bridge](../guest/_roomette/capybara_mmu.go) checks for the private Capybara syscall before enabling the backend. Ordinary builds omit the overlay and disable the syscall.
+The [shadow launcher](../guest/run_shadow.go) selects `cfg.Accelerator = capybara.Open` from `github.com/adrianliechti/roomette/accel/capybara`. The [software launcher](../guest/run_software.go) leaves that field unset. Both use the sibling Go module directly. The ARM64 and AMD64 integration tests passed with Roomette revision `921ba1e`. The QEMU loader enables the private Capybara syscall only for `MMU=shadow`. If the backend cannot start, Roomette reports the error.
 
-1. Roomette passes its RAM range and offsets to the Linux CPU and register frames. [The kernel](../kernel/shadow.go) validates those ranges and copies the user registers into a kernel-owned frame. It supplies its own privileged stack, selectors and interrupt state. See the [ARM64](../kernel/shadow_arm64.go) and [AMD64](../kernel/shadow_amd64.go) conversions.
+Roomette opens a VM for the guest and creates a vCPU on a locked OS thread. The VM describes the supported CPU features and the shared linear memory. Each call to `VCPU.Run` names the current Linux address space, register frame and instruction budget. The backend returns an exit reason, and Roomette updates Linux's CPU state. VirtIO carries device traffic independently of CPU execution.
+
+1. Roomette passes the address and size of its RAM and the byte offsets of Linux's CPU and register frames. The private syscall is `0x4342`. Its three operations probe the ABI version, run user code and invalidate mappings. [The kernel](../kernel/shadow.go) validates those ranges and copies the user registers into a kernel-owned frame. It supplies its own privileged stack, selectors and interrupt state. See the [ARM64](../kernel/shadow_arm64.go) and [AMD64](../kernel/shadow_amd64.go) conversions.
 2. Capybara switches to a separate page table for Linux application code. An application fault invokes a [checked walk](../internal/vm/shadow.go) of Linux's tables. A page number selects an offset in the VMM's RAM. Capybara resolves the backing page through the VMM's own mappings and installs only permitted accesses. The shadow root shares privileged kernel RAM and omits the VMM's user pages and device mappings.
-3. A system call exits to Roomette and Linux. A missing page, a clean write or a copy-on-write fault is rechecked by Roomette and returned to Linux. The interpreter handles unsupported instructions, virtual clock reads and collisions with the kernel's address range. A program for the other CPU continues through Roomette's translator. Switching back to direct execution invalidates translated code that direct stores could change.
-4. Linux mapping changes remove the affected shadow entries. Changing page directory, replacing VMM backing, flushing a large range or exhausting the table pool discards the cached root. ARM64 uses address space identifiers 0 and 1 for the VMM and guest. AMD64 reloads CR3 with PCID disabled. Only one Linux address space is cached at a time.
+3. A system call returns to Linux through Roomette. Roomette rechecks faults against Linux's page tables. Linux handles missing pages, writes to clean pages and copy-on-write. The interpreter handles unsupported instructions, virtual clock reads and collisions with the kernel's address range. A program for the other CPU continues through Roomette's translator. Switching back to direct execution invalidates translated code that direct stores could change.
+4. Linux mapping changes reach the backend through `VCPU.Flush`. A range removes only the affected entries. A global flush changes the generation so Capybara rebuilds the root on the next entry. Changing page directory, replacing VMM backing, flushing a large range or exhausting the table pool also discards the cached root. ARM64 uses address space identifiers 0 and 1 for the VMM and guest. AMD64 reloads CR3 with PCID disabled. Only one Linux address space is cached at a time.
 
-The experiment is limited to a single virtual CPU and trusted guest builds. It charges timer slices against Linux's run budget, so the instruction count is approximate. Single-step execution uses the interpreter. ARM64 direct mode advertises no SVE. AMD64 direct mode targets 64-bit user code and preserves vector state through AVX. This prototype does not reproduce every optional instruction, debug facility or feature register of the translated CPU.
+Capybara is the first Roomette backend. A future backend could use KVM, macOS Hypervisor.framework or Windows Hypervisor Platform. Today's `ACCEL=kvm` and `ACCEL=hvf` options belong to QEMU.
 
-Run `task test:mmu` or `ARCH=amd64 task test:mmu` to execute the same two [Linux probes](../test/mmu/probe.go) in both modes. The checks cover breakpoint delivery, syscall routing, private and shared mappings, atomic copy-on-write, protected memory, fixed-address replacement, timers and a memory checksum. Elapsed times are observations, never pass criteria.
+Direct execution is limited to a single virtual CPU and trusted guest builds. It charges timer slices against Linux's run budget, so the instruction count is approximate. Single-step execution uses the interpreter. ARM64 direct mode advertises no SVE. AMD64 direct mode targets 64-bit user code and preserves vector state through AVX. This prototype does not reproduce every optional instruction, debug facility or feature register of the translated CPU.
+
+Run `task test:mmu` or `ARCH=amd64 task test:mmu` to execute the same two [Linux probes](../test/mmu/probe.go) in both modes. The checks cover breakpoint delivery, syscall routing, private and shared mappings, atomic copy-on-write, protected memory, fixed-address replacement, timers and a memory checksum. A separate boot disables the shadow syscall and checks that a request for direct execution reports an error. Elapsed times are observations, never pass criteria.
 
 ### Measuring CLI startup
 
-On an Apple M4 Max with Go 1.27.5 and QEMU 11.2.0, the first `wingman --help` after a fresh boot took the following median elapsed times. Each pair used the same CLI and virtual CPU, with networking off.
+With Roomette’s `Config.Accelerator` interface on an Apple M4 Max, the first `wingman --help` after a fresh boot took the following median elapsed times. The build used Go 1.27.5 and QEMU 11.2.0. Each pair used the same CLI and virtual CPU, with networking off.
 
 | Target and QEMU accelerator | Boots per mode | Software MMU | Shadow MMU |
 | --- | ---: | ---: | ---: |
-| ARM64 · HVF | 5 | 0.577 s | 0.150 s |
-| AMD64 · TCG | 3 | 16.953 s | 3.300 s |
+| ARM64 · HVF | 5 | 0.621 s | 0.177 s |
+| AMD64 · TCG | 3 | 18.973 s | 3.563 s |
 
 To reproduce, run `NETWORK=off ARCH=arm64 MMU=software task run:wingman`. At the Debian prompt, run `time wingman --help >/dev/null` once and record the `real` time. Exit Linux, power off Capybara and repeat with `MMU=shadow`. Set `ARCH=amd64` for the second pair. These measurements exclude boot time and describe this one workload. TCG emulates the entire AMD64 CPU on this Mac. The results say little about AMD64 on KVM or about other applications.
 
@@ -127,4 +137,4 @@ Capybara implements a small subset of the Linux syscall ABI for this one process
 
 With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. With the [CLI option](../guest/wingman.go), Roomette also serves a read-only VirtIO filesystem containing the executable and a pinned Bubblewrap package. Debian starts at a Bash prompt in a temporary project directory. Environment variables for the agent are set inside that shell.
 
-This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. There is no support for running arbitrary applications directly on Capybara, multiple simultaneous guests or physical boards.
+This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Capybara supports one guest at a time in QEMU. Running arbitrary applications directly on Capybara and running Roomette on the Raspberry Pi targets remain unsupported.

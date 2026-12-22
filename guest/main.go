@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,13 +15,12 @@ import (
 	"github.com/adrianliechti/roomette/zdisk"
 )
 
-// Populated by debian.go only for the optional Mola image build.
-var rootImage string
-
-var busyboxImage []byte
-
-// Set by wingman.go for the image that includes the optional CLI.
-var addTools func(*roomette.Config)
+// Each launcher includes only the assets selected at build time.
+var (
+	busyboxOverride []byte                 // AMD64 replaces the bundled ARM64 BusyBox
+	debianRoot      string                 // Mola's compressed EROFS image
+	addWingman      func(*roomette.Config) // optional read-only tool share
+)
 
 const busyboxInit = `#!/bin/busybox sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/ TERM=vt100
@@ -67,8 +67,8 @@ func run() error {
 		ConsoleInput: os.Stdin,
 		InitFiles:    map[string][]byte{"init": []byte(busyboxInit)},
 	}
-	if busyboxImage != nil {
-		cfg.InitFiles["bin/busybox"] = busyboxImage
+	if busyboxOverride != nil {
+		cfg.InitFiles["bin/busybox"] = busyboxOverride
 	}
 	if os.Getenv("CAPYBARA_NETWORK") == "on" {
 		network, err := roomette.NewNetwork(context.Background())
@@ -79,26 +79,33 @@ func run() error {
 		cfg.Network = network
 	}
 	if os.Getenv("CAPYBARA_GUEST") == "debian" {
-		if rootImage == "" {
-			return fmt.Errorf("Debian image missing. Start Capybara with task run:debian")
-		}
-		image, err := zdisk.Open(strings.NewReader(rootImage), int64(len(rootImage)))
-		if err != nil {
+		if err := configureDebian(&cfg); err != nil {
 			return err
 		}
-		cfg.Memory = 256 << 20
-		cfg.Disks = []roomette.Disk{{Image: image, Size: image.Size()}}
-		cfg.InitFiles = map[string][]byte{
-			"kw/layer/usr/local/sbin/":        nil,
-			"kw/layer/usr/local/sbin/kw-init": []byte(debianSetup + debianShell),
-			"etc/inittab":                     []byte("::sysinit:/bin/sh /rescue\n"),
-			"rescue":                          []byte("cat /run/kw-base /run/kw-overlay.msg 2>/dev/null\nexec /bin/busybox halt -f\n"),
-		}
-		if addTools != nil {
-			addTools(&cfg)
-		}
 	}
-	return roomette.Run(context.Background(), cfg)
+	return runLinux(cfg)
+}
+
+func configureDebian(cfg *roomette.Config) error {
+	if debianRoot == "" {
+		return errors.New("Debian image missing. Start Capybara with task run:debian")
+	}
+	image, err := zdisk.Open(strings.NewReader(debianRoot), int64(len(debianRoot)))
+	if err != nil {
+		return err
+	}
+	cfg.Memory = 256 << 20
+	cfg.Disks = []roomette.Disk{{Image: image, Size: image.Size()}}
+	cfg.InitFiles = map[string][]byte{
+		"kw/layer/usr/local/sbin/":        nil,
+		"kw/layer/usr/local/sbin/kw-init": []byte(debianSetup + debianShell),
+		"etc/inittab":                     []byte("::sysinit:/bin/sh /rescue\n"),
+		"rescue":                          []byte("cat /run/kw-base /run/kw-overlay.msg 2>/dev/null\nexec /bin/busybox halt -f\n"),
+	}
+	if addWingman != nil {
+		addWingman(cfg)
+	}
+	return nil
 }
 
 func main() {

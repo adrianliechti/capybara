@@ -1,10 +1,10 @@
 package vm
 
-// Linux in Roomette uses the arch/wasm page-table format. A page number
-// is relative to PhysBase in the VMM's linear memory. It is never a
-// physical address that can be installed in a CPU descriptor as-is.
-type GuestSpace struct {
-	Size, PhysBase, PGD uint64
+// GuestAddressSpace describes Linux's four-level page tables in Roomette.
+// PhysicalBase is the offset of physical address zero in the VMM's RAM.
+// PageTableRoot is a byte address relative to PhysicalBase.
+type GuestAddressSpace struct {
+	RAMSize, PhysicalBase, PageTableRoot uint64
 }
 
 // GuestRAM reads a little-endian word at a checked offset in the VMM's
@@ -23,23 +23,23 @@ const (
 	dirtyPTE    = 1 << 7
 )
 
-// Walk returns a page-aligned offset in guest RAM and the permissions
-// which may be cached in a shadow PTE. On failure Roomette checks
-// the instruction or reports Linux faults for absent, not-yet-
-// accessed, clean and copy-on-write pages. Never widen access to a page
-// just because one of its aliases was already mapped.
-func (g GuestSpace) Walk(mem GuestRAM, va, access uint64) (uint64, uint64, bool) {
-	if va>>48 != 0 || g.PhysBase%Page != 0 || g.PGD%Page != 0 || g.PhysBase >= g.Size || g.Size-g.PhysBase < Page {
+// Walk returns a page-aligned RAM offset and the permissions Capybara
+// may cache in a shadow PTE. Linux handles missing pages, access and
+// dirty bits, and copy-on-write. Roomette interprets valid accesses
+// that the hardware cannot represent, such as execute-only mappings.
+func (g GuestAddressSpace) Walk(mem GuestRAM, va, access uint64) (uint64, uint64, bool) {
+	if va>>48 != 0 || (g.PhysicalBase|g.PageTableRoot)%Page != 0 ||
+		g.PhysicalBase >= g.RAMSize || g.RAMSize-g.PhysicalBase < Page {
 		return 0, 0, false
 	}
-	last := g.Size - g.PhysBase - Page
-	next := g.PGD
+	lastPage := g.RAMSize - g.PhysicalBase - Page
+	next := g.PageTableRoot
 	for shift := 39; shift >= 12; shift -= 9 {
-		if next > last {
+		if next > lastPage {
 			return 0, 0, false
 		}
-		pos := g.PhysBase + next + ((va>>shift)&511)*8
-		pte, ok := mem.ReadPTE(pos)
+		pteOffset := g.PhysicalBase + next + ((va>>shift)&511)*8
+		pte, ok := mem.ReadPTE(pteOffset)
 		if !ok || pte&validPTE == 0 {
 			return 0, 0, false
 		}
@@ -51,20 +51,20 @@ func (g GuestSpace) Walk(mem GuestRAM, va, access uint64) (uint64, uint64, bool)
 			continue
 		}
 		const required = readPTE | userPTE | accessedPTE
-		if next > last || pte&required != required {
+		if next > lastPage || pte&required != required {
 			return 0, 0, false
 		}
-		prot := uint64(Read)
+		permissions := uint64(Read)
 		if pte&(writePTE|dirtyPTE) == writePTE|dirtyPTE {
-			prot |= Write
+			permissions |= Write
 		}
 		if pte&execPTE != 0 {
-			prot |= Exec
+			permissions |= Exec
 		}
-		if access == 0 || access&^prot != 0 {
+		if access == 0 || access&^permissions != 0 {
 			return 0, 0, false
 		}
-		return g.PhysBase + next, prot, true
+		return g.PhysicalBase + next, permissions, true
 	}
 	return 0, 0, false
 }

@@ -18,7 +18,7 @@ func endGICv3(id uint32)
 var gicv3 bool
 
 func initInterrupts() {
-	gicv3 = load32(bootInfo+12) == 3
+	gicv3 = load32(bootGICVersion) == 3
 	if gicv3 {
 		store32(gicR+0x14, load32(gicR+0x14)&^2) // GICR_WAKER.ProcessorSleep
 		for load32(gicR+0x14)&4 != 0 {

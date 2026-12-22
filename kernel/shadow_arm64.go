@@ -36,7 +36,7 @@ func (p *process) beginSlice() {
 }
 func (p *process) endSlice(event uint64) {
 	guestCounterAccess(2)
-	if event != shadowTick {
+	if event != exitTimer {
 		armTimer(p.nextTimer)
 	}
 }

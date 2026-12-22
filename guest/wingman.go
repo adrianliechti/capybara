@@ -12,28 +12,28 @@ import (
 )
 
 //go:embed wingman
-var executable []byte
+var wingmanBinary []byte
 
 //go:embed bubblewrap.deb
-var bubblewrap []byte
+var bubblewrapPackage []byte
 
 // The large CLI stays file-backed. Linux faults in the executable pages it
 // actually uses over a read-only VirtIO FS mount. No host path is shared.
 func init() {
-	addTools = func(cfg *roomette.Config) {
+	addWingman = func(cfg *roomette.Config) {
 		cfg.Memory = 384 << 20
 		files := fstest.MapFS{
-			"wingman":        {Data: executable, Mode: 0555},
-			"bubblewrap.deb": {Data: bubblewrap, Mode: 0444},
+			"wingman":        {Data: wingmanBinary, Mode: 0555},
+			"bubblewrap.deb": {Data: bubblewrapPackage, Mode: 0444},
 		}
 		cfg.Shares = []roomette.Share{{
 			Tag: "tools", FS: virtiofs.FromFS(files), Timeout: time.Hour,
 		}}
-		cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = []byte(debianSetup + mountTools + debianShell)
+		cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = []byte(debianSetup + mountWingmanTools + debianShell)
 	}
 }
 
-const mountTools = `
+const mountWingmanTools = `
 mkdir -p /run/tools
 if mount -t virtiofs -o ro,nodev,nosuid tools /run/tools &&
    dpkg-deb -x /run/tools/bubblewrap.deb /run/bubblewrap; then

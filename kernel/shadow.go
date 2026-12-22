@@ -8,43 +8,50 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Optional single-vCPU Roomette backend. Only Capybara owns these
-// page tables, in the spare area above the kernel stack and below nettool.
-// The VMM and its guest use different translation roots in user mode.
+// Roomette's accel/capybara package calls this private ABI. Capybara
+// keeps the shadow tables between the kernel stack and nettool. Linux
+// applications and the VMM use separate user-mode translation roots.
 const (
 	shadowRoot    = 0x40800000
+	sysShadow     = 0x4342
 	shadowVersion = 0x43420001
-	shadowTick    = 0
-	shadowSyscall = 1
-	shadowRead    = 2 // fault address in the second return register
-	shadowWrite   = 3
-	shadowExec    = 4
-	shadowStep    = 5 // let Roomette interpret this instruction
+
+	shadowProbe = 0
+	shadowRun   = 1
+	shadowFlush = 2
+
+	exitTimer        = 0
+	exitSyscall      = 1
+	exitReadFault    = 2 // fault address in the second return register
+	exitWriteFault   = 3
+	exitExecFault    = 4
+	exitInterpretOne = 5
 )
 
-type shadowSpace struct {
-	guest            vm.GuestSpace
-	base, generation uint64
-	next             uintptr
-	regs             registers
+type shadowMMU struct {
+	space      vm.GuestAddressSpace
+	ramBase    uint64 // start of linear memory in the VMM's virtual address space
+	generation uint64
+	nextTable  uintptr // zero forces a rebuild before the next entry
+	registers  registers
 
-	runs, maps, resets, calls, ticks, faults, steps uint64
+	runs, mappings, resets, syscalls, timerExits, faults, steps uint64
 }
 
-func (s *shadowSpace) report() {
+func (s *shadowMMU) report() {
 	if s.runs == 0 {
 		return
 	}
 	printText(archName + " shadow MMU: runs=")
 	printNumber(s.runs)
 	printText(" maps=")
-	printNumber(s.maps)
+	printNumber(s.mappings)
 	printText(" resets=")
 	printNumber(s.resets)
 	printText(" calls=")
-	printNumber(s.calls)
+	printNumber(s.syscalls)
 	printText(" ticks=")
-	printNumber(s.ticks)
+	printNumber(s.timerExits)
 	printText(" aborts=")
 	printNumber(s.faults)
 	printText(" steps=")
@@ -52,32 +59,32 @@ func (s *shadowSpace) report() {
 	put('\n')
 }
 
-func (s *shadowSpace) alloc() uintptr {
-	if s.next >= toolBase {
+func (s *shadowMMU) allocTable() uintptr {
+	if s.nextTable >= toolBase {
 		return 0
 	}
-	addr := s.next
-	s.next += pageSize
+	addr := s.nextTable
+	s.nextTable += pageSize
 	zeroPage(addr)
 	return addr
 }
 
-func (s *shadowSpace) reset() {
+func (s *shadowMMU) reset() {
 	s.resets++
 	invalidateGuest()
-	s.next = shadowRoot
+	s.nextTable = shadowRoot
 	// The CPU saves the frame and switches back to the VMM root before
 	// servicing any device. Omit all MMIO here, so Linux can place
 	// application data at the same virtual addresses as our devices.
-	root, l1 := s.alloc(), s.alloc()
+	root, l1 := s.allocTable(), s.allocTable()
 	initRoot(root, l1)
 }
 
-// ReadPTE is called only while the VMM's root is active. GuestSpace has
+// ReadPTE is called only while the VMM's root is active. GuestAddressSpace has
 // checked the offset against the supplied RAM size. Check the process
 // mapping independently, including holes and revoked access.
 func (m *memory) ReadPTE(offset uint64) (uint64, bool) {
-	word := m.user(m.shadow.base+offset, 8, vm.Read)
+	word := m.user(m.shadow.ramBase+offset, 8, vm.Read)
 	if word == nil {
 		return 0, false
 	}
@@ -86,20 +93,20 @@ func (m *memory) ReadPTE(offset uint64) (uint64, bool) {
 
 // Follow only tables allocated by this shadow root. In particular,
 // invalidating guest VA 0x40000000 must never change the kernel map.
-func (s *shadowSpace) leaf(va uint64, create bool) *uint64 {
+func (s *shadowMMU) leaf(va uint64, create bool) *uint64 {
 	tab := pageTable(shadowRoot)
 	for shift := 39; shift > 12; shift -= 9 {
 		desc := &tab[va>>shift&511]
 		if *desc == 0 && create {
-			next := s.alloc()
+			next := s.allocTable()
 			if next == 0 {
-				s.next = 0 // rebuild on the next call
+				s.nextTable = 0 // rebuild on the next call
 				return nil
 			}
 			*desc = uint64(next) | tableDesc
 		}
 		next := uintptr(*desc & physMask)
-		if !isTable(*desc) || next < shadowRoot || next >= s.next {
+		if !isTable(*desc) || next < shadowRoot || next >= s.nextTable {
 			return nil // privileged identity mappings
 		}
 		tab = pageTable(next)
@@ -110,12 +117,12 @@ func (s *shadowSpace) leaf(va uint64, create bool) *uint64 {
 // Linux can invalidate a range of one page directory or the entire
 // space. A full flush is cheaper for large or wrapped intervals. After
 // a range change the next root switch must see the updated page tables.
-func (s *shadowSpace) flush(phys, pgd, start, end uint64) {
-	if s.next == 0 || s.guest.PGD != pgd || s.guest.PhysBase != phys {
+func (s *shadowMMU) flush(physicalBase, pageTableRoot, start, end uint64) {
+	if s.nextTable == 0 || s.space.PageTableRoot != pageTableRoot || s.space.PhysicalBase != physicalBase {
 		return
 	}
 	if end <= start || end > 1<<48 || end-start > 16<<20 {
-		s.next = 0
+		s.nextTable = 0
 		return
 	}
 	changed := false
@@ -132,14 +139,14 @@ func (s *shadowSpace) flush(phys, pgd, start, end uint64) {
 
 func (m *memory) mapGuest(va, access uint64) bool {
 	s := &m.shadow
-	offset, prot, ok := s.guest.Walk(m, va, access)
+	offset, prot, ok := s.space.Walk(m, va, access)
 	if !ok {
 		return false
 	}
 	// A Linux PFN is an offset in ordinary, writable VMM memory.
 	// Resolve it through the VMM's own page tables before making an
 	// alias. Never accept a physical address supplied by the VMM.
-	addr := s.base + offset
+	addr := s.ramBase + offset
 	if m.user(addr, pageSize, vm.Write) == nil {
 		return false
 	}
@@ -161,66 +168,67 @@ func (m *memory) mapGuest(va, access uint64) bool {
 		invalidateGuest()
 	}
 	*entry = pte
-	s.maps++
+	s.mappings++
 	if prot&vm.Exec != 0 {
 		syncGuestCode()
 	}
 	return true
 }
 
-// A private ABI for the optional Roomette overlay. All arguments
+// A private ABI for Roomette's Capybara accelerator. All arguments
 // except the VMM base are lengths, offsets or guest virtual addresses.
 func (p *process) shadowCall(t *thread) uint64 {
-	if p.tool || load32(bootInfo+16) != 1 {
+	if p.tool || load32(bootShadowMMU) != 1 {
 		return unsupported
 	}
 	x := &t.x
 	switch x[0] {
-	case 0:
+	case shadowProbe:
 		return shadowVersion
-	case 1:
+	case shadowRun:
 		event := p.enterGuest(x[1], x[2], x[3], x[4], x[5])
-		if event >= shadowRead && event <= shadowExec {
-			t.second(p.shadow.regs.far)
+		if event >= exitReadFault && event <= exitExecFault {
+			t.second(p.shadow.registers.far)
 		}
 		return event
-	case 2:
+	case shadowFlush:
 		p.shadow.flush(x[1], x[2], x[3], x[4])
 		return 0
 	}
 	return invalid
 }
 
-func (p *process) enterGuest(base, size, cpu, frame, generation uint64) uint64 {
-	if !vm.Valid(base, size) || size > 1<<32 ||
-		cpu > size-64 || frame > size-uint64(unsafe.Sizeof(guestFrame{})) || (cpu|frame)&7 != 0 {
+func (p *process) enterGuest(ramBase, ramSize, cpuOffset, registersOffset, generation uint64) uint64 {
+	const frameSize = uint64(unsafe.Sizeof(guestFrame{}))
+	if !vm.Valid(ramBase, ramSize) || ramSize > 1<<32 ||
+		cpuOffset > ramSize-64 || registersOffset > ramSize-frameSize || (cpuOffset|registersOffset)&7 != 0 {
 		return invalid
 	}
-	c := p.words(base+cpu, 2, vm.Read)
-	b := p.user(base+frame, uint64(unsafe.Sizeof(guestFrame{})), vm.Write)
-	if c == nil || b == nil {
+	// The first two words of kw_cpu locate the active page tables.
+	cpu := p.words(ramBase+cpuOffset, 2, vm.Read)
+	frameBytes := p.user(ramBase+registersOffset, frameSize, vm.Write)
+	if cpu == nil || frameBytes == nil {
 		return badAddress
 	}
-	space := vm.GuestSpace{Size: size, PhysBase: c[0], PGD: c[1]}
+	space := vm.GuestAddressSpace{RAMSize: ramSize, PhysicalBase: cpu[0], PageTableRoot: cpu[1]}
 	s := &p.shadow
-	if s.next == 0 || s.base != base || s.guest != space || s.generation != generation {
-		s.base, s.guest, s.generation = base, space, generation
+	if s.nextTable == 0 || s.ramBase != ramBase || s.space != space || s.generation != generation {
+		s.ramBase, s.space, s.generation = ramBase, space, generation
 		s.reset()
 	}
-	f := (*guestFrame)(unsafe.Pointer(&b[0]))
-	r := &s.regs
-	if !f.load(r) {
+	frame := (*guestFrame)(unsafe.Pointer(&frameBytes[0]))
+	if !frame.load(&s.registers) {
 		return unsupported
 	}
 	s.runs++
-	event := p.runShadow(r)
-	f.save(r)
+	event := p.runShadow(&s.registers)
+	frame.save(&s.registers)
 	return event
 }
 
 func (p *process) runShadow(r *registers) uint64 {
 	p.beginSlice()
-	event := uint64(shadowStep)
+	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; retry++ {
 		switchAddressSpace(shadowRoot | guestASID)
 		enter(r)
@@ -228,33 +236,33 @@ func (p *process) runShadow(r *registers) uint64 {
 		if r.irq != 0 {
 			finishIRQ()
 			p.yield = true
-			p.shadow.ticks++
-			event = shadowTick
+			p.shadow.timerExits++
+			event = exitTimer
 			break
 		}
 		access := r.trap()
 		if access == trapSyscall {
-			p.shadow.calls++
-			event = shadowSyscall
+			p.shadow.syscalls++
+			event = exitSyscall
 		} else if access != 0 && r.pageAbort() {
 			if p.mapGuest(r.far, access) {
 				continue
 			}
 			switch access {
 			case vm.Read:
-				event = shadowRead
+				event = exitReadFault
 			case vm.Write:
-				event = shadowWrite
+				event = exitWriteFault
 			case vm.Exec:
-				event = shadowExec
+				event = exitExecFault
 			}
 		}
 		break
 	}
 	p.endSlice(event)
-	if event == shadowStep {
+	if event == exitInterpretOne {
 		p.shadow.steps++
-	} else if event >= shadowRead && event <= shadowExec {
+	} else if event >= exitReadFault && event <= exitExecFault {
 		p.shadow.faults++
 	}
 	return event

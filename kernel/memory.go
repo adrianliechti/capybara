@@ -9,8 +9,17 @@ import (
 )
 
 const (
-	toolBase = 0x41000000 // network utility
-	bootInfo = 0x41fff000 // guest size, startup mode and utility size
+	toolBase       = 0x41000000 // network utility
+	bootInfo       = 0x41fff000 // QEMU loader writes five 32-bit fields here
+	bootGuestSize  = bootInfo
+	bootMode       = bootInfo + 4
+	bootToolSize   = bootInfo + 8
+	bootGICVersion = bootInfo + 12
+	bootShadowMMU  = bootInfo + 16
+
+	bootBusyBox = 1
+	bootDebian  = 2
+
 	elfBase  = 0x42000000 // -device loader,force-raw=on
 	elfLimit = 0x54000000 // at most 288 MiB for a bundled guest
 	poolEnd  = 0x80000000
@@ -29,7 +38,7 @@ func raw(addr, size uint64) []byte {
 type memory struct {
 	exe        vm.Image
 	space      vm.Space
-	shadow     shadowSpace
+	shadow     shadowMMU
 	root       uintptr
 	next, free uintptr
 }
@@ -50,13 +59,13 @@ func (m *memory) allocate() uintptr {
 }
 
 func (m *memory) start(tool bool) bool {
-	guestSize := uint64(load32(bootInfo))
+	guestSize := uint64(load32(bootGuestSize))
 	if guestSize > elfLimit-elfBase {
 		return false
 	}
 	base, limit, size := uint64(elfBase), uint64(elfLimit), guestSize
 	if tool {
-		base, limit, size = toolBase, bootInfo, uint64(load32(bootInfo+8))
+		base, limit, size = toolBase, bootInfo, uint64(load32(bootToolSize))
 	}
 	if size == 0 || size > limit-base || !m.exe.ParseMachine(raw(base, size), elfMachine) {
 		return false
@@ -156,8 +165,8 @@ func (m *memory) change(start, size, prot uint64, discard bool) {
 	// A discarded page can be reused for a completely different purpose.
 	// No shadow alias of that page may survive until the next guest entry.
 	s := &m.shadow
-	if start < s.base+s.guest.Size && s.base < start+size {
-		s.next = 0
+	if start < s.ramBase+s.space.RAMSize && s.ramBase < start+size {
+		s.nextTable = 0
 	}
 	for addr := start; addr < start+size; {
 		pte, next := m.leaf(addr, false)

@@ -1,4 +1,4 @@
-// Package shell implements Capybara's serial command line. The kernel
+// Package shell implements Capybara's command line. The kernel
 // handles machine-level actions after the shell has consumed a line.
 package shell
 
@@ -20,6 +20,7 @@ type Shell struct {
 	FS           *fs.Volume
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
+	Standalone   bool // devices with a local filesystem and no machine actions
 	line         [MaxLine]byte
 	n            int
 	last         [MaxLine]byte
@@ -56,6 +57,12 @@ func (s *Shell) number(n int) {
 
 func (s *Shell) Prompt() { s.text("capybara> ") }
 
+// Redraw restores a partially typed command after a console notification.
+func (s *Shell) Redraw() {
+	s.Prompt()
+	s.bytes(s.line[:s.n])
+}
+
 func (s *Shell) erase() {
 	if s.n > 0 {
 		s.n--
@@ -63,7 +70,7 @@ func (s *Shell) erase() {
 	}
 }
 
-// Feed handles a UART byte, accepting CR, LF and CRLF. A line that
+// Feed handles a console byte, accepting CR, LF and CRLF. A line that
 // overflows is discarded whole, never interpreted as a truncated command.
 func (s *Shell) Feed(c byte) Action {
 	prevCR := s.cr
@@ -157,7 +164,7 @@ func word(b []byte) ([]byte, []byte) {
 	return b, nil
 }
 
-const help = `  ls                  list files and sizes in bytes
+const fileHelp = `  ls                  list files and sizes in bytes
   touch NAME          create an empty file if absent
   write NAME [TEXT]   create or replace, no implicit newline
   append NAME TEXT    add text to the end of a file
@@ -165,14 +172,20 @@ const help = `  ls                  list files and sizes in bytes
   mv OLD NEW          rename a file
   rm NAME             remove a file
   df                  show volume usage
-  net                 show network configuration and counters
+`
+
+const networkHelp = `  net                 show network configuration and counters
   ping HOST           send an ICMP echo request
   nslookup HOST       look up IPv4 addresses
-  wget URL [NAME]     download HTTP(S) to console or file
+`
+
+const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   roomette            start the optional BusyBox shell
   debian              start the optional Mola Debian shell
   clear, help, reboot, poweroff
+`
 
+const editingHelp = `
 Names use letters, digits, dot, dash and underscore (1-48 bytes).
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
@@ -218,6 +231,18 @@ func (s *Shell) list(usage bool) fs.Result {
 
 func (s *Shell) execute(line []byte) Action {
 	cmd, args := word(line)
+	if s.Standalone {
+		switch string(cmd) {
+		case "net", "ping", "nslookup":
+			if s.Network != nil {
+				break
+			}
+			fallthrough
+		case "wget", "poweroff", "reboot", "roomette", "debian":
+			s.text("unavailable on this board\n")
+			return Continue
+		}
+	}
 	name, rest := word(args)
 	extra := len(trim(rest)) != 0
 	var result fs.Result
@@ -228,7 +253,11 @@ func (s *Shell) execute(line []byte) Action {
 		dst, more := word(rest)
 		if string(cmd) == "net" && len(name) != 0 || string(cmd) != "net" && len(name) == 0 ||
 			string(cmd) != "wget" && extra || len(trim(more)) != 0 {
-			s.text("usage: net, ping HOST, nslookup HOST or wget URL [NAME]\n")
+			if s.Standalone {
+				s.text("usage: net, ping HOST or nslookup HOST\n")
+			} else {
+				s.text("usage: net, ping HOST, nslookup HOST or wget URL [NAME]\n")
+			}
 		} else if s.Network == nil {
 			s.text("network offline\n")
 		} else {
@@ -241,7 +270,16 @@ func (s *Shell) execute(line []byte) Action {
 		}
 		switch string(cmd) {
 		case "help":
-			s.text(help)
+			s.text(fileHelp)
+			if !s.Standalone || s.Network != nil {
+				s.text(networkHelp)
+			}
+			if s.Standalone {
+				s.text("  clear, help\n")
+			} else {
+				s.text(machineHelp)
+			}
+			s.text(editingHelp)
 		case "ls":
 			result = s.list(false)
 		case "df":

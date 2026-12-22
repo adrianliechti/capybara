@@ -1,0 +1,158 @@
+//go:build integration
+
+package test
+
+import (
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The Pi kernels poll forever. boot's cleanup stops QEMU after each case.
+func bootPi(t *testing.T, opts ...string) (*machine, string) {
+	t.Helper()
+	var board string
+	switch os.Getenv("PI_BOARD") {
+	case "":
+		t.Skip("run with make test-pi2 or make test-pi5")
+	case "pi2":
+		board = "Raspberry Pi 2 Model B  /  ARMv7"
+	case "raspi3b":
+		board = "QEMU raspi3b  /  ARM64"
+	case "xhci":
+		board = "QEMU virt  /  xHCI"
+	case "gem":
+		board = "QEMU ZynqMP  /  GEM"
+	default:
+		t.Fatal("unexpected Pi test machine")
+	}
+	m := boot(t, opts...)
+	banner := m.until(prompt)
+	if !strings.Contains(banner, board) || !strings.Contains(banner, "PASS    WFS1") ||
+		strings.Contains(banner, "HDMI unavailable") || strings.Contains(banner, "run.txt") {
+		t.Fatalf("boot failed: %q", banner)
+	}
+	return m, banner
+}
+
+func TestPiBoot(t *testing.T) {
+	m, banner := bootPi(t)
+	if !strings.Contains(banner, "no keyboard detected") {
+		t.Fatal(banner)
+	}
+	m.expect("ls", "(empty)\n")
+	m.expect("write note Hello", "")
+	m.expect("append note  Pi!", "")
+	m.expect("cat note", "Hello Pi!\n")
+	m.expect("mv note message", "")
+	m.expect("ls", "9  message\n")
+	m.expect("rm message", "")
+	m.expect("df", "WFS1  0/63 files, 0 bytes used, 65536 bytes max per file\n")
+	m.expect("roomette", "unavailable on this board\n")
+	m.expect("clear", "\x1b[2J\x1b[H")
+	m.expect("ls", "(empty)\n")
+	if os.Getenv("PI_BOARD") == "gem" {
+		checkPiNetwork(t, m)
+	} else {
+		m.expect("net", "Ethernet unavailable\n")
+	}
+}
+
+func TestPiUSB(t *testing.T) {
+	if board := os.Getenv("PI_BOARD"); board == "" || board == "gem" {
+		t.Skip("requires a Pi USB test machine")
+	}
+	dir, err := os.MkdirTemp("", "pi-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "qmp")
+	m, banner := bootPi(t, "-device", "usb-hub", "-device", "usb-kbd,id=keys,port=1.1",
+		"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth",
+		"-qmp", "unix:"+path+",server=on,wait=off")
+	if !strings.Contains(banner, "keyboard ready") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
+		t.Fatal(banner)
+	}
+
+	// Inject HID key presses through QEMU. No bytes are sent to the serial
+	// port until after we have verified the result of the USB command.
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	in, out := json.NewDecoder(conn), json.NewEncoder(conn)
+	var hello json.RawMessage
+	if err := in.Decode(&hello); err != nil {
+		t.Fatal(err)
+	}
+	command := func(name string, args map[string]any) {
+		t.Helper()
+		if err := out.Encode(map[string]any{"execute": name, "arguments": args}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var result map[string]json.RawMessage
+			if err := in.Decode(&result); err != nil {
+				t.Fatal(err)
+			}
+			if result["error"] != nil {
+				t.Fatalf("%s: %s", name, result["error"])
+			}
+			if result["return"] != nil {
+				return
+			}
+		}
+	}
+	command("qmp_capabilities", map[string]any{})
+	typeLS := func() {
+		t.Helper()
+		for _, key := range []string{"l", "s", "ret"} {
+			command("send-key", map[string]any{"keys": []map[string]string{{"type": "qcode", "data": key}}, "hold-time": 30})
+			time.Sleep(60 * time.Millisecond)
+		}
+		if got := m.until(prompt); got != "ls\n(empty)\n"+prompt {
+			t.Fatal(got)
+		}
+	}
+	typeLS()
+	command("device_del", map[string]any{"id": "keys"})
+	if got := m.until(prompt); !strings.Contains(got, "USB keyboard disconnected") {
+		t.Fatal(got)
+	}
+	command("device_add", map[string]any{"driver": "usb-kbd", "id": "keys2", "port": "1.1", "usb_version": 1})
+	if got := m.until(prompt); !strings.Contains(got, "USB keyboard ready") {
+		t.Fatal(got)
+	}
+	typeLS()
+	checkPiNetwork(t, m)
+	m.expect("write test serial still works", "")
+	m.expect("cat test", "serial still works\n")
+}
+
+func checkPiNetwork(t *testing.T, m *machine) {
+	t.Helper()
+	m.send("net")
+	if got := m.until(prompt); !strings.Contains(got, "10.0.2.15  (DHCP)") || !strings.Contains(got, "gateway 10.0.2.2  DNS 10.0.2.3") {
+		t.Fatal(got)
+	}
+	count := 1
+	switch os.Getenv("PI_BOARD") {
+	case "xhci":
+		count = 130 // wrap the event ring and both endpoint rings
+	case "gem":
+		count = 33 // wrap both descriptor rings
+	}
+	for i := 0; i < count; i++ {
+		m.send("ping gateway")
+		if got := m.until(prompt); !strings.Contains(got, "reply from 10.0.2.2") {
+			t.Fatalf("ping %d: %s", i+1, got)
+		}
+	}
+}

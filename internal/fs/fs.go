@@ -60,15 +60,26 @@ type Volume struct {
 	staging  [MaxSize]byte
 }
 
-// Format initializes a new image. Only the host image creator calls it.
+// Format initializes a new image on the host.
 func Format(d block.Device) Result {
+	return format(d, new(page))
+}
+
+// Format initializes an empty device using the volume's own scratch space.
+// The bare-metal RAM disk has no heap. Mount the device before using it.
+func (v *Volume) Format(d block.Device) Result {
+	v.dev = nil
+	return format(d, &v.pages[0])
+}
+
+func format(d block.Device, p *page) Result {
 	if d.Sectors() < Sectors {
 		return TooSmall
 	}
 	if d.ReadOnly() {
 		return ReadOnly
 	}
-	var p page
+	clear(p[:])
 	for i := 0; i < 2; i++ {
 		p.seal(uint64(i))
 		if !d.Write(uint64(i*pageSectors), p[:]) || !d.Flush() {

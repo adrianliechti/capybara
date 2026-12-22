@@ -7,9 +7,35 @@ tasks:
       - task --list
 
   build:
-    desc: Build Capybara OS for ARM64 or ARCH=amd64
+    desc: Build Capybara OS for ARM64 (default) or AMD64
     cmds:
       - make -s all
+
+  build:pi2:
+    desc: Build a Raspberry Pi 2 Model B v1.1 microSD image
+    cmds:
+      - make -s pi2
+
+  build:pi5:
+    desc: Build an experimental Raspberry Pi 5 microSD image
+    cmds:
+      - make -s pi5
+
+  run:pi2:
+    desc: Run the Pi 2 kernel and serial shell in QEMU
+    interactive: true
+    cmds:
+      - make -s run-pi2
+
+  test:pi2:
+    desc: Test the Pi 2 shell, USB keyboard and Ethernet on QEMU raspi2b
+    cmds:
+      - make -s test-pi2
+
+  test:pi5:
+    desc: Build the Pi 5 image and exercise ARM64 startup, xHCI and GEM in QEMU
+    cmds:
+      - make -s test-pi5
 
   run:
     desc: Boot the Capybara shell with a persistent disk
@@ -18,13 +44,13 @@ tasks:
       - make -s run
 
   run:roomette:
-    desc: Boot Capybara and start a Roomette Linux shell
+    desc: Boot Linux through Roomette and open a BusyBox shell
     interactive: true
     cmds:
       - make -s roomette
 
   run:debian:
-    desc: Boot Capybara and start Debian Bash using Mola's image
+    desc: Open a Debian Bash shell using Mola's image
     interactive: true
     cmds:
       - make -s debian
@@ -35,7 +61,7 @@ tasks:
       - make -s agent
 
   run:wingman:
-    desc: Boot Debian with the wingman CLI available at the shell prompt
+    desc: Open a Debian shell with the Wingman CLI installed
     interactive: true
     cmds:
       - make -s wingman
@@ -46,12 +72,12 @@ tasks:
       - make -s test
 
   test:roomette:
-    desc: Boot the upstream Roomette example and exercise an interactive Linux shell
+    desc: Boot Roomette’s hello example and test the BusyBox shell
     cmds:
       - make -s test-roomette
 
   test:mmu:
-    desc: Check Linux ARM64 and AMD64 programs with software and shadow page tables
+    desc: Run ARM64 and AMD64 Linux programs with translation and shadow page tables
     cmds:
       - make -s test-mmu
 

@@ -4,18 +4,18 @@
 package main
 
 import (
-	"context"
 	_ "embed"
+	"fmt"
 	"os"
 
 	"github.com/adrianliechti/roomette"
 )
 
 //go:embed probe-arm64
-var arm64 []byte
+var arm64Probe []byte
 
 //go:embed probe-amd64
-var amd64 []byte
+var amd64Probe []byte
 
 const initScript = `#!/bin/busybox sh
 export GOMAXPROCS=1
@@ -31,13 +31,16 @@ exec /bin/busybox poweroff -f
 `
 
 func main() {
-	err := roomette.Run(context.Background(), roomette.Config{
+	err := runLinux(roomette.Config{
 		Kernel: roomette.Bundle, Memory: 128 << 20, Console: os.Stdout,
 		InitFiles: map[string][]byte{
-			"init": []byte(initScript), "probe-arm64": arm64, "probe-amd64": amd64,
+			"init":        []byte(initScript),
+			"probe-arm64": arm64Probe,
+			"probe-amd64": amd64Probe,
 		},
 	})
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

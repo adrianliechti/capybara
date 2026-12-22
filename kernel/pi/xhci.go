@@ -1,0 +1,264 @@
+//go:build baremetal && arm64
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/usb"
+)
+
+// Polled xHCI, one fixed 512 KiB uncached arena per controller. DMA pointers
+// use the controller's inbound PCIe window. CPU addresses are identity mapped.
+//
+// 00000  DCBAA, ERST, scratchpad pointers and control transfer buffer
+// 01000  command ring        02000  event ring     03000  input context
+// 04000  output contexts     10000  scratchpads    20000  per-slot rings/data
+const (
+	xSlots   = 16
+	xStride  = 0x80000
+	xMemory  = ramBase + 0x01200000
+	xEvents  = 256
+	xEntries = 64
+	xIOC     = 1 << 5
+)
+
+var controllers [2]xhci
+
+type xhci struct {
+	op, door, irq      uintptr
+	mem, offset, ctx   uintptr
+	cmd                xring
+	cmdResult, cmdSlot uint32
+	event, eventCycle  uint32
+	slots              [xSlots + 1]xslot
+	offline            bool
+}
+
+type xslot struct {
+	ctrl, in, out xring
+	packet        uint16
+}
+
+type xring struct {
+	base             uintptr
+	next, cycle      uint32
+	active           bool
+	result, residual uint32
+}
+
+func (*xhci) Delay(ms uint32) { delayUS(ms * 1000) }
+
+func store64(ptr, v uintptr) {
+	write(ptr, uint32(v))
+	write(ptr+4, uint32(v>>32))
+}
+
+func (x *xhci) pointer(ptr, physical uintptr) {
+	store64(ptr, x.offset+physical)
+}
+
+func (x *xhci) init(base, mem, offset uintptr) bool {
+	cap := read(base)
+	if cap>>16 < 0x100 || cap>>16 > 0x120 || cap&255 < 0x20 {
+		return false
+	}
+	x.mem, x.offset = mem, offset
+	x.op = base + uintptr(cap&255)
+	x.door = base + uintptr(read(base+0x14)&^3)
+	x.irq = base + uintptr(read(base+0x18)&^31) + 0x20
+	hcs1, hcs2, hcc := read(base+4), read(base+8), read(base+16)
+	slots, ports := min(hcs1&255, uint32(xSlots)), hcs1>>24
+	scratch := hcs2>>27 | (hcs2>>16)&0x3e0
+	if slots == 0 || ports == 0 || ports > 32 || scratch > 16 || offset>>32 != 0 && hcc&1 == 0 {
+		return false
+	}
+	x.ctx = 32
+	if hcc&4 != 0 {
+		x.ctx = 64
+	}
+	// Quiesce firmware-owned rings before publishing any of our pointers.
+	write(x.op, 0)
+	if !waitBits(x.op+4, 1, 1, 100000) {
+		return false
+	}
+	write(x.op, 2)
+	if !waitBits(x.op, 2, 0, 1000000) || !waitBits(x.op+4, 1<<11, 0, 1000000) || read(x.op+8)&1 == 0 {
+		return false
+	}
+	clear((*[xStride]byte)(unsafe.Pointer(mem))[:])
+	if scratch != 0 {
+		x.pointer(mem, mem+0x200)
+		for i := uintptr(0); i < uintptr(scratch); i++ {
+			x.pointer(mem+0x200+i*8, mem+0x10000+i*4096)
+		}
+	}
+	x.cmd = xring{base: mem + 0x1000, cycle: 1}
+	x.eventCycle = 1
+	x.pointer(mem+0x100, mem+0x2000)
+	write(mem+0x108, xEvents)
+	barrier()
+	write(x.op+0x38, slots)
+	x.pointer(x.op+0x30, mem)
+	x.pointer(x.op+0x18, x.cmd.base|1)
+	write(x.irq+8, 1)
+	x.pointer(x.irq+0x18, mem+0x2000)
+	x.pointer(x.irq+0x10, mem+0x100)
+	barrier()
+	write(x.op, 1) // run, interrupts remain masked
+	if !waitBits(x.op+4, 1, 0, 100000) {
+		return false
+	}
+	for i := uint32(0); i < ports; i++ {
+		p := x.op + 0x400 + uintptr(i)*16
+		if read(p)&(1<<9) == 0 {
+			write(p, 1<<9)
+		}
+	}
+	x.Delay(120)
+	devices.Scan(x, byte(ports))
+	return !x.offline
+}
+
+func (x *xhci) Connected(port byte) (bool, bool) {
+	if x.offline {
+		return false, false
+	}
+	s := read(x.op + 0x400 + uintptr(port-1)*16)
+	return s&1 != 0 && (s>>10)&15 <= 3, s&(1<<17) != 0 // USB 2 only
+}
+
+func (x *xhci) Reset(port byte) usb.Speed {
+	p := x.op + 0x400 + uintptr(port-1)*16
+	write(p, 1<<9|1<<4) // power and reset
+	if !waitBits(p, 0x13, 3, 250000) {
+		return usb.Disconnected
+	}
+	x.Delay(20)
+	status := read(p)
+	write(p, 1<<9|status&0xfe0000) // acknowledge port changes
+	speed := usb.Speed(status >> 10 & 15)
+	if speed < usb.Full || speed > usb.High {
+		return usb.Disconnected
+	}
+	return speed
+}
+
+// Publish the cycle bit last. One outstanding TD per endpoint means that
+// a ring always has space for the complete request plus its Link TRB.
+func (x *xhci) enqueue(r *xring, param uintptr, size, flags uint32) {
+	ptr := r.base + uintptr(r.next)*16
+	store64(ptr, param)
+	write(ptr+8, size)
+	barrier()
+	write(ptr+12, flags|r.cycle)
+	r.next++
+	if r.next == xEntries-1 {
+		x.pointer(ptr+16, r.base)
+		barrier()
+		write(ptr+28, 6<<10|2|r.cycle)
+		r.next = 0
+		r.cycle ^= 1
+	}
+}
+
+func (s *xslot) endpoint(id uint32) *xring {
+	if id == 1 {
+		return &s.ctrl
+	}
+	if id&1 != 0 {
+		return &s.in
+	}
+	return &s.out
+}
+
+// Consume all ready events, including asynchronous bulk and keyboard input
+// that may have completed while a command was running on another slot.
+func (x *xhci) poll() {
+	for i := 0; i < xEvents; i++ {
+		ptr := x.mem + 0x2000 + uintptr(x.event)*16
+		flags := read(ptr + 12)
+		if flags&1 != x.eventCycle {
+			return
+		}
+		barrier()
+		status := read(ptr + 8)
+		code, slot := status>>24, flags>>24
+		switch (flags >> 10) & 63 {
+		case 32: // transfer event
+			id := flags >> 16 & 31
+			if slot > 0 && slot <= xSlots && id != 0 {
+				r := x.slots[slot].endpoint(id)
+				if r.active {
+					// A short control data stage precedes the final status event.
+					if code == 13 {
+						r.residual = status & 0xffffff
+					}
+					if code != 13 || id != 1 {
+						r.result = code
+					}
+				}
+			}
+		case 33: // command completion
+			x.cmdResult, x.cmdSlot = code, slot
+		case 37: // host controller event
+			x.offline = true
+		}
+		x.event++
+		if x.event == xEvents {
+			x.event = 0
+			x.eventCycle ^= 1
+		}
+		x.pointer(x.irq+0x18, x.mem+0x2000+uintptr(x.event)*16|8)
+	}
+}
+
+func (x *xhci) command(kind, slot uint32, param uintptr) bool {
+	if x.offline {
+		return false
+	}
+	x.cmdResult = 0
+	x.enqueue(&x.cmd, param, 0, kind<<10|slot<<24)
+	barrier()
+	write(x.door, 0)
+	start := read(timer)
+	for x.cmdResult == 0 {
+		x.poll()
+		if read(timer)-start >= 500000 {
+			x.offline = true
+			return false
+		}
+	}
+	return x.cmdResult == 1
+}
+
+func (x *xhci) ring(r *xring, slot byte, id uint32) {
+	r.active, r.result, r.residual = true, 0, 0
+	barrier()
+	write(x.door+uintptr(slot)*4, id)
+}
+
+func (x *xhci) finish(r *xring, data []byte, buf uintptr, in, wait bool) int {
+	start := read(timer)
+	for r.result == 0 {
+		x.poll()
+		if !wait && r.result == 0 {
+			return usb.Again
+		}
+		if x.offline || read(timer)-start >= 500000 {
+			// A timed-out TD may still own its DMA buffer. Never reuse it.
+			x.offline = true
+			return usb.Failed
+		}
+	}
+	r.active = false
+	if r.result != 1 && r.result != 13 || r.residual > uint32(len(data)) {
+		return usb.Failed
+	}
+	n := len(data) - int(r.residual)
+	if in && n != 0 {
+		barrier()
+		copy(data, (*[2048]byte)(unsafe.Pointer(buf))[:n])
+	}
+	return n
+}

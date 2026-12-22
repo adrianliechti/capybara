@@ -1,8 +1,10 @@
 # Capybara OS
 
-Capybara is a 64-bit Go operating system for ARM64 and AMD64. It boots to a serial shell with a persistent disk and IPv4 networking. It can also run [Roomette](https://github.com/adrianliechti/roomette) as a user process and boot Linux inside it.
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It can also run [Roomette](https://github.com/adrianliechti/roomette) as a user process and boot Linux inside it.
 
-## Run
+For the **Raspberry Pi 2 Model B v1.1** and **Raspberry Pi 5**, see the [microSD and HDMI guide](docs/raspberry-pi.md). Run `make pi2` or `make pi5` to build a standalone image with the Capybara shell, a RAM filesystem, USB keyboard input and wired Ethernet. The new drivers still need hardware testing on both boards.
+
+## Run in QEMU
 
 The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose a shell.
 
@@ -33,9 +35,16 @@ ARCH=amd64 MMU=shadow task run:roomette
 | `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
 | `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB | TCG | `x86_64` |
 
-**`ACCEL` selects how QEMU runs the CPU.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ARCH=amd64 ACCEL=kvm task run:roomette`. On Apple Silicon, AMD64 runs in software.
+**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ARCH=amd64 ACCEL=kvm task run:roomette`. On Apple Silicon, AMD64 runs in software.
 
-**`MMU` selects how Roomette runs Linux applications.** The default `MMU=software` uses Roomette's translators. The experimental `MMU=shadow` runs matching instructions on the virtual CPU in a separate address space. Roomette still translates applications built for the other CPU. With TCG the virtual CPU and its page tables are themselves emulated. On exit the shadow backend reports mappings, system calls, timer ticks and fallbacks.
+**`MMU` selects how Roomette runs Linux applications.** These modes work independently of `ACCEL`.
+
+| Mode | What runs the application | Required Roomette checkout |
+| --- | --- | --- |
+| `MMU=software` (default) | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
+| `MMU=shadow` (experimental) | Capybara runs matching applications directly on its virtual CPU using separate page tables. Roomette translates the other architecture. | Requires `roomette.Config.Accelerator` and the `accel/capybara` package. |
+
+For example, on Apple Silicon, `ARCH=amd64 MMU=shadow task run:roomette` runs x86-64 BusyBox directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran.
 
 ## How it fits together
 
@@ -44,7 +53,7 @@ ARCH=amd64 MMU=shadow task run:roomette
 3. Capybara runs one user process at a time. The network utility provides DNS, ping and HTTP(S). Roomette is the other option.
 4. Roomette runs a WebAssembly Linux kernel. BusyBox, Debian and the optional `wingman` CLI run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
-See the [architecture diagram and kernel notes](docs/kernel.md) for the two address spaces, the syscall boundary and the experiment's limitations.
+See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
 
 ### Requirements
 
@@ -52,7 +61,7 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the two addr
 - AMD64 uses Clang's x86-64 assembler for the reset ROM. Set `AMD64_CC` to override it. AMD64 Linux images also use `curl`, `ar`, `tar` with xz support, and `sha256sum` or `shasum` for [Debian's static BusyBox](https://packages.debian.org/trixie/amd64/busybox-static/download). The build checks the pinned package hash. Supply `BUSYBOX_DEB` for an offline build.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run`, `make roomette`, `make debian` and `make wingman`.
 
-The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. The shadow backend uses a Go build overlay and leaves the Roomette checkout unchanged.
+The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. The [shadow launcher](guest/run_shadow.go) opts into Roomette's Capybara backend. The [software launcher](guest/run_software.go) uses the default configuration. Both build directly against the selected checkout.
 
 ## Run the Wingman CLI
 
@@ -132,7 +141,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task build:wingman` | Cross-compile just the Linux CLI to `build/wingman` |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, gateway ping and file downloads from a local server |
-| `task test:roomette` | Boot the unmodified upstream hello example, then exercise the interactive Linux console and restart the guest |
+| `task test:roomette` | Verify the stock hello example uses the software CPU, then exercise BusyBox and restart the guest |
 | `task test:mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
 | `task test:architectures` | Run the kernel, Roomette and MMU tests on both QEMU machines |
 | `task test:debian` | Boot Mola's Debian image, test Bash, exit to Capybara and launch BusyBox |

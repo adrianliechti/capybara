@@ -30,6 +30,7 @@ type Stack struct {
 	neighbors    [8]neighbor
 	pending      [8]pending
 	sockets      [MaxSockets]socket
+	dhcp         lease
 }
 
 const (
@@ -42,12 +43,28 @@ const (
 )
 
 func (s *Stack) Init(link Link, cfg Config, seed uint32) {
+	s.dropAddress()
 	s.link, s.Config = link, cfg
+	s.dhcp = lease{}
 	s.port = 49152 + uint16(seed&16383)
 	s.sequence = seed
 }
 
-func (s *Stack) Up() bool { return s.link != nil }
+// A new network or expired lease invalidates queued datagrams, neighbors
+// and all sockets bound to the old address. Never transmit a TCP FIN after
+// losing the address. The next Open resets its socket buffers.
+func (s *Stack) dropAddress() {
+	s.Config = Config{MAC: s.MAC}
+	for i := range s.sockets {
+		s.sockets[i].proto = 0
+	}
+	for i := range s.pending {
+		s.pending[i].hop = 0
+	}
+	clear(s.neighbors[:])
+}
+
+func (s *Stack) Up() bool { return s.link != nil && s.Address != 0 }
 
 func u16(b []byte) uint16      { return uint16(b[0])<<8 | uint16(b[1]) }
 func u32(b []byte) uint32      { return uint32(u16(b))<<16 | uint32(u16(b[2:])) }
@@ -96,7 +113,7 @@ func (s *Stack) Input(b []byte) {
 	if len(b) >= 14 && (MAC(b[:6]) == s.MAC || MAC(b[:6]) == broadcast()) {
 		switch u16(b[12:]) {
 		case etherARP:
-			if s.inputARP(b) {
+			if s.Up() && s.inputARP(b) {
 				return
 			}
 		case etherIP:
@@ -118,10 +135,16 @@ func (s *Stack) inputIP(b []byte) bool {
 		return false
 	}
 	src, dst := IP(u32(b[12:])), IP(u32(b[16:]))
-	if dst != s.Address || !unicast(src) || src == dst {
+	if !unicast(src) || src == dst {
 		return false
 	}
 	data := b[n:total]
+	if s.dhcp.state != 0 && b[9] == UDP && len(data) >= 8 && u16(data[2:]) == 68 {
+		return s.inputDHCP(src, dst, data)
+	}
+	if !s.Up() || dst != s.Address {
+		return false
+	}
 	switch b[9] {
 	case ICMP:
 		return s.inputICMP(src, data)
@@ -152,9 +175,17 @@ func (s *Stack) output(dst IP, proto byte, n int) bool {
 	put32(h[12:], uint32(s.Address))
 	put32(h[16:], uint32(dst))
 	put16(h[10:], checksum(h, 0))
+	if dst == 0xffffffff {
+		s.ethernet(broadcast(), etherIP)
+		return s.send(s.frame[:34+n])
+	}
 	hop := dst
 	if dst&s.Mask != s.Address&s.Mask {
 		hop = s.Gateway
+		if hop == 0 {
+			s.Dropped++
+			return false
+		}
 	}
 	for i := range s.neighbors {
 		e := &s.neighbors[i]
@@ -250,9 +281,12 @@ func (s *Stack) inputARP(frame []byte) bool {
 	return true
 }
 
-// Poll advances ARP and TCP retransmission timers. now is in milliseconds.
+// Poll advances DHCP, ARP and TCP timers. now is in milliseconds.
 func (s *Stack) Poll(now uint64) {
 	s.now = now
+	if s.dhcp.state != 0 {
+		s.pollDHCP()
+	}
 	for i := range s.pending {
 		p := &s.pending[i]
 		if p.hop != 0 && now-p.sent >= 500 {

@@ -72,3 +72,61 @@ func TestNetworkCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestStandalone(t *testing.T) {
+	var out strings.Builder
+	s := Shell{Standalone: true, Put: func(c byte) { out.WriteByte(c) }}
+	s.execute([]byte("help"))
+	help := out.String()
+	if !strings.Contains(help, "write NAME") || !strings.Contains(help, "clear, help") {
+		t.Fatal(help)
+	}
+	for _, cmd := range []string{"net", "ping", "nslookup", "wget", "roomette", "debian", "reboot", "poweroff"} {
+		if strings.Contains(help, cmd) {
+			t.Errorf("help lists %s", cmd)
+		}
+		out.Reset()
+		if s.execute([]byte(cmd)) != Continue || !strings.Contains(out.String(), "unavailable") {
+			t.Errorf("expected %s to be unavailable", cmd)
+		}
+	}
+}
+
+func TestStandaloneNetworkAndRedraw(t *testing.T) {
+	var out strings.Builder
+	s := Shell{
+		Standalone: true,
+		Put:        func(c byte) { out.WriteByte(c) },
+		Network: func(cmd, arg, file []byte) {
+			out.Write(cmd)
+			out.WriteByte('/')
+			out.Write(arg)
+		},
+	}
+	s.execute([]byte("help"))
+	help := out.String()
+	for _, cmd := range []string{"net ", "ping HOST", "nslookup HOST"} {
+		if !strings.Contains(help, cmd) {
+			t.Fatalf("missing %q in %q", cmd, help)
+		}
+	}
+	if strings.Contains(help, "wget") || strings.Contains(help, "roomette") {
+		t.Fatal(help)
+	}
+	for _, c := range []byte("ping gat") {
+		s.Feed(c)
+	}
+	out.Reset()
+	s.Redraw()
+	for _, c := range []byte("eway\r") {
+		s.Feed(c)
+	}
+	if got := out.String(); got != "capybara> ping gateway\nping/gatewaycapybara> " {
+		t.Fatalf("lost the partial line: %q", got)
+	}
+	out.Reset()
+	s.execute([]byte("wget http://example.test"))
+	if out.String() != "unavailable on this board\n" {
+		t.Fatal(out.String())
+	}
+}

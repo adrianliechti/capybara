@@ -14,12 +14,12 @@ const (
 	fullPTE = validPTE | readPTE | writePTE | execPTE | userPTE | accessedPTE | dirtyPTE
 )
 
-func guestTables() (GuestSpace, guestMemory, [4]uint64) {
-	g := GuestSpace{Size: 9 * Page, PhysBase: 3 * Page, PGD: Page}
+func guestTables() (GuestAddressSpace, guestMemory, [4]uint64) {
+	g := GuestAddressSpace{RAMSize: 9 * Page, PhysicalBase: 3 * Page, PageTableRoot: Page}
 	m := guestMemory{}
 	var entries [4]uint64
 	for i := range 4 {
-		at := g.PhysBase + uint64(i+1)*Page + (testVA>>(39-9*i)&511)*8
+		at := g.PhysicalBase + uint64(i+1)*Page + (testVA>>(39-9*i)&511)*8
 		entries[i] = at
 		m[at] = uint64(i+2)<<10 | validPTE
 	}
@@ -36,12 +36,13 @@ func TestGuestPermissions(t *testing.T) {
 		for _, access := range []uint64{Read, Write, Exec, Read | Write, 0, 8} {
 			off, prot, ok := g.Walk(m, testVA, access)
 			want := uint64(0)
-			if flags&0x53 == 0x53 { // V R U A
+			const required = validPTE | readPTE | userPTE | accessedPTE
+			if flags&required == required {
 				want |= Read
-				if flags&0x84 == 0x84 {
+				if flags&(writePTE|dirtyPTE) == writePTE|dirtyPTE {
 					want |= Write
-				} // W D
-				if flags&8 != 0 {
+				}
+				if flags&execPTE != 0 {
 					want |= Exec
 				}
 			}
@@ -77,10 +78,10 @@ func TestGuestWalkRejectsInvalidTables(t *testing.T) {
 		}
 		m[addr] = pte
 	}
-	for _, invalid := range []GuestSpace{
-		{}, {Size: Page - 1}, {g.Size, g.PhysBase + 1, g.PGD}, {g.Size, g.PhysBase, g.PGD + 1},
-		{g.Size, g.Size, g.PGD}, {g.Size, g.PhysBase, g.Size}, {g.Size - 1, g.PhysBase, g.PGD},
-		{g.Size, ^uint64(Page - 1), g.PGD}, {g.Size, g.PhysBase, ^uint64(Page - 1)},
+	for _, invalid := range []GuestAddressSpace{
+		{}, {RAMSize: Page - 1}, {g.RAMSize, g.PhysicalBase + 1, g.PageTableRoot}, {g.RAMSize, g.PhysicalBase, g.PageTableRoot + 1},
+		{g.RAMSize, g.RAMSize, g.PageTableRoot}, {g.RAMSize, g.PhysicalBase, g.RAMSize}, {g.RAMSize - 1, g.PhysicalBase, g.PageTableRoot},
+		{g.RAMSize, ^uint64(Page - 1), g.PageTableRoot}, {g.RAMSize, g.PhysicalBase, ^uint64(Page - 1)},
 	} {
 		if _, _, ok := invalid.Walk(m, testVA, Read); ok {
 			t.Errorf("accepted invalid %#v", invalid)

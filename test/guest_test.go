@@ -27,6 +27,11 @@ func TestGuest(t *testing.T) {
 		if !strings.Contains(log, "hello from Linux ") || !strings.Contains(log, "aarch64\nRoomette exited with status 0") {
 			t.Fatal(log)
 		}
+		// The stock example leaves Config.Accelerator unset, even on a
+		// Capybara kernel that offers the shadow syscall.
+		if strings.Contains(log, "shadow MMU:") {
+			t.Fatalf("unrequested accelerator in the stock example: %s", log)
+		}
 		m.stop()
 		return
 	}
