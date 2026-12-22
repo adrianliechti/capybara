@@ -16,6 +16,8 @@ const (
 	hprt      = dwc + 0x440
 	powerPort = 1 << 12
 	hfnum     = dwc + 0x408
+	hfir      = dwc + 0x404
+	fsPHY     = 1 << 6
 	dmaBase   = 0x01200000
 	dmaSize   = 2048
 	hcEnable  = 1 << 31
@@ -27,9 +29,14 @@ const (
 	hcNYET    = 1 << 6
 	hcOverrun = 1 << 9
 	hcError   = 1<<2 | 1<<3 | 1<<7 | 1<<8 | 1<<10
+
+	missedSlot = -3 // interrupt split missed its scheduling window
 )
 
-type dwcHost struct{ receiving bool }
+type dwcHost struct {
+	receiving, fullSpeed bool
+	lastFailure          uint32
+}
 
 var dwcUSB dwcHost
 
@@ -55,20 +62,46 @@ func initIO() {
 	if read(dwc+0x40)>>16 != 0x4f54 {
 		return
 	}
+	// The Pi 2's LAN9514 hub carries both Ethernet and the keyboard.
+	// Its high-speed transaction translator failed every interrupt read
+	// from the Bolt receiver on a Pi 2 v1.1. Start at full speed so the
+	// receiver works at boot and after hotplug, without resetting live
+	// Ethernet DMA. The ARM64 raspi3b test machine keeps its normal PHY.
+	const full = unsafe.Sizeof(uintptr(0)) == 4
+	scanDWC(full)
+	if full && devices.Ethernet == nil {
+		text("USB full speed found no Ethernet adapter. Retrying at high speed.\n")
+		write(hprt, 0)
+		delayUS(100000)
+		scanDWC(false)
+	}
+	printUSBHost = printDWC
+}
+
+func scanDWC(full bool) {
+	devices = usb.Bus{}
+	dwcUSB = dwcHost{fullSpeed: full}
 	write(dwc+0x08, 0)
 	write(dwc+0x18, 0)
-	write(dwc+0x0c, read(dwc+0x0c)&^(1<<20|1<<22))
+	config := read(dwc+0x0c) &^ (1<<20 | 1<<22 | fsPHY)
+	if full {
+		config |= fsPHY
+	}
+	write(dwc+0x0c, config)
 	if !dwcReset() {
 		return
 	}
-	// BCM2836 uses the 8-bit UTMI+ PHY, 60 MHz reference clock.
-	write(dwc+0x0c, read(dwc+0x0c)&^(1<<3|1<<4|1<<6|1<<8|1<<9|1<<17|1<<19))
+	write(dwc+0x0c, read(dwc+0x0c)&^(1<<3|1<<4|1<<8|1<<9|1<<17|1<<19))
 	if !dwcReset() {
 		return
 	}
 	write(dwc+0x08, 1<<5|1<<22) // internal DMA, wait for AXI writes
 	write(dwc+0xe00, 0)
-	write(dwc+0x400, read(dwc+0x400)&^7)
+	host := read(dwc+0x400) &^ 7 // high-speed UTMI+, 60 MHz
+	if full {
+		host |= 1<<2 | 1 // FS/LS only, 48 MHz
+	}
+	write(dwc+0x400, host)
 	if read(dwc+0x48)&(1<<19) != 0 && read(dwc+0x4c)>>16 >= 3072 {
 		write(dwc+0x24, 1024)
 		write(dwc+0x28, 1024<<16|1024)
@@ -93,7 +126,7 @@ func (*dwcHost) Connected(byte) (bool, bool) {
 	return s&1 != 0, s&2 != 0
 }
 
-func (*dwcHost) Reset(byte) usb.Speed {
+func (h *dwcHost) Reset(byte) usb.Speed {
 	write(hprt, powerPort|1<<8|2) // reset and clear connect status change
 	delayUS(50000)
 	write(hprt, powerPort)
@@ -103,11 +136,39 @@ func (*dwcHost) Reset(byte) usb.Speed {
 	}
 	switch read(hprt) >> 17 & 3 {
 	case 1:
+		if h.fullSpeed {
+			write(hfir, 48000) // one 1 ms frame on the full-speed PHY
+		}
 		return usb.Full
 	case 2:
 		return usb.Low
 	}
 	return usb.High
+}
+
+func printDWC() {
+	text("DWC2    ")
+	switch read(hprt) >> 17 & 3 {
+	case 0:
+		text("high speed")
+	case 1:
+		text("full speed")
+	default:
+		text("low speed")
+	}
+	if d := devices.Keyboard; d != nil {
+		if hub, port := d.Translator(); hub != nil {
+			text("  split hub ")
+			number(uint32(hub.Address))
+			text(" port ")
+			number(uint32(port))
+		}
+		if devices.HID.Errors > 0 {
+			text("  last error HCINT ")
+			hexDigits(dwcUSB.lastFailure, 4)
+		}
+	}
+	put('\n')
 }
 
 // Keyboard transfers finish synchronously. The device owns no DMA here.
@@ -204,8 +265,12 @@ func packet(ch uintptr, d *usb.Device, ep, kind byte, mps uint16, pid uint32, da
 		return endChannel(ch, haltStatus(ch), size, data, in)
 	}
 	split := uint32(1<<31|3<<14) | uint32(hub.Address)<<7 | uint32(port)
+	timeout := usb.Failed
+	if kind == usb.Interrupt {
+		timeout = missedSlot
+	}
 	if !waitBits(hfnum, 7, 0, 2000) {
-		return usb.Failed
+		return timeout
 	}
 	startChannel(ch, d, ep, kind, mps, pid, split, size, 1)
 	status := haltStatus(ch)
@@ -223,8 +288,11 @@ func packet(ch uintptr, d *usb.Device, ep, kind byte, mps uint16, pid uint32, da
 		start := read(timer)
 		for (read(hfnum)-frame)&0x3fff < offset {
 			if read(timer)-start > 1000 {
-				return usb.Failed
+				return timeout
 			}
+		}
+		if kind == usb.Interrupt && (read(hfnum)-frame)&0x3fff > 5 {
+			return missedSlot
 		}
 		startChannel(ch, d, ep, kind, mps, pid, split|1<<16, size, 1)
 		status = haltStatus(ch)
@@ -282,41 +350,59 @@ func (h *dwcHost) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte) int {
 	}
 	if ep.Type == usb.Interrupt {
 		n := packet(1, d, ep.Address, ep.Type, ep.Packet, pid, data)
+		// Reissue a late split once in a fresh frame, with the same PID.
+		// A NAK or device error still goes straight back to the caller.
+		if n == missedSlot {
+			n = packet(1, d, ep.Address, ep.Type, ep.Packet, pid, data)
+			if n == missedSlot {
+				return usb.Failed
+			}
+		}
 		if n >= 0 {
 			ep.Toggle = !ep.Toggle
+		} else if n == usb.Failed {
+			h.lastFailure = read(channel(1) + 8)
 		}
 		return n
 	}
 	if len(data) > dmaSize || ep.Packet == 0 {
 		return usb.Failed
 	}
-	in := ep.Address&0x80 != 0
-	ch := uintptr(3)
-	if in {
-		ch = 2
+	if ep.Address&0x80 == 0 {
+		// An Ethernet frame can span 24 full-speed packets. Give each
+		// packet its own deadline and advance DATA0/DATA1 on each ACK.
+		// A single deadline for the frame could halt a progressing OUT
+		// transfer mid-frame and leave the adapter waiting for the rest.
+		sent := 0
+		for {
+			chunk := data[sent:min(sent+int(ep.Packet), len(data))]
+			n := packet(3, d, ep.Address, ep.Type, ep.Packet, pid, chunk)
+			if n < 0 {
+				return n
+			}
+			ep.Toggle = !ep.Toggle
+			pid ^= 2
+			sent += n
+			if sent == len(data) { // includes an explicit zero-length packet
+				return sent
+			}
+		}
 	}
-	if !in || !h.receiving {
+	const ch = 2
+	if !h.receiving {
 		count := uint32(1)
 		for n := int(ep.Packet); n < len(data); n += int(ep.Packet) {
 			count++
 		}
-		if !in {
-			copy(dmaBuffer(ch), data)
-		}
 		startChannel(ch, d, ep.Address, ep.Type, ep.Packet, pid, 0, len(data), count)
 	}
-	var status uint32
-	if in {
-		status = read(channel(ch) + 8)
-		h.receiving = status&hcHalted == 0
-		if h.receiving {
-			return usb.Again
-		}
-		barrier()
-	} else {
-		status = haltStatus(ch)
+	status := read(channel(ch) + 8)
+	h.receiving = status&hcHalted == 0
+	if h.receiving {
+		return usb.Again
 	}
-	n := endChannel(ch, status, len(data), data, in)
+	barrier()
+	n := endChannel(ch, status, len(data), data, true)
 	if n >= 0 {
 		// A short IN transfer ending on a packet boundary includes a ZLP.
 		remaining := n

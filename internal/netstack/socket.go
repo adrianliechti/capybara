@@ -108,7 +108,9 @@ func (s *Stack) find(proto byte, port uint16) *socket {
 	if port != 0 {
 		for i := range s.sockets {
 			c := &s.sockets[i]
-			if c.proto == proto && c.port == port {
+			// A closing accepted connection still handles its own FINs,
+			// but must not prevent restarting the listener.
+			if c.proto == proto && c.port == port && !(c.passive && c.closed) {
 				return c
 			}
 		}
@@ -128,6 +130,40 @@ func (s *Stack) Peer(i int) (Endpoint, int) {
 	return c.peer, 0
 }
 
+// ListenLocal accepts TCP connections from the interface's IPv4 subnet.
+// A listener owns one connection at a time, including the handshake.
+func (s *Stack) ListenLocal(i int) int {
+	c := &s.sockets[i]
+	if c.proto != TCP || c.port == 0 || c.state != 0 || s.Mask == 0 {
+		return Invalid
+	}
+	c.state = listening
+	return 0
+}
+
+func (s *Stack) pendingTCP(port uint16) int {
+	for i := range s.sockets {
+		c := &s.sockets[i]
+		if c.proto == TCP && c.port == port && c.pending {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *Stack) Accept(i int) (int, int) {
+	c := &s.sockets[i]
+	if c.proto != TCP || c.state != listening {
+		return -1, Invalid
+	}
+	j := s.pendingTCP(c.port)
+	if j < 0 || s.sockets[j].state != established || s.sockets[j].err != 0 {
+		return -1, Again
+	}
+	s.sockets[j].pending = false
+	return j, 0
+}
+
 func (s *Stack) Connect(i int, remote Endpoint) int {
 	c := &s.sockets[i]
 	if !unicast(remote.IP) || remote.IP == s.Address || remote.Port == 0 && c.proto != ICMP {
@@ -141,11 +177,8 @@ func (s *Stack) Connect(i int, remote Endpoint) int {
 	}
 	c.peer = remote
 	if c.proto == TCP {
-		s.sequence += 65537
-		c.seq = s.sequence + uint32(s.now)*250
-		c.state, c.mss, c.rto = synSent, MTU-40, 500
-		s.segment(c, syn, c.seq, 0, 0)
-		c.timer = s.now + c.rto
+		c.state, c.mss = synSent, MTU-40
+		s.startTCP(c, syn)
 		return InProgress
 	}
 	return 0
@@ -168,6 +201,13 @@ func (s *Stack) Events(i int) uint32 {
 	}
 	if c.proto != TCP {
 		return flags | Writable
+	}
+	if c.state == listening {
+		j := s.pendingTCP(c.port)
+		if j >= 0 && s.sockets[j].state == established && s.sockets[j].err == 0 {
+			return Readable
+		}
+		return 0
 	}
 	if c.state == established {
 		if c.eof {
@@ -321,6 +361,11 @@ func (s *Stack) Shutdown(i int) int {
 
 func (s *Stack) Close(i int) {
 	c := &s.sockets[i]
+	if c.proto == TCP && c.state == listening {
+		if j := s.pendingTCP(c.port); j >= 0 {
+			s.sockets[j].proto = 0
+		}
+	}
 	if s.Shutdown(i) == 0 && !(c.eof && c.finAcked) {
 		// The FD is no longer usable but queued bytes still need to be
 		// sent, and FINs in either direction must be acknowledged.

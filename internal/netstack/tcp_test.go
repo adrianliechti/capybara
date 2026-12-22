@@ -198,3 +198,128 @@ func TestTCPErrors(t *testing.T) {
 		t.Fatal("SYN timeout")
 	}
 }
+
+func listen(t *testing.T) *peer {
+	t.Helper()
+	s, w := host(15)
+	p := &peer{t: t, s: s, w: w, fd: open(t, s, TCP), remote: Endpoint{s.Gateway, 45678}, mac: MAC{2, 0, 0, 0, 0, 2}, seq: 0xfffffffe, window: 65535}
+	s.neighbors[0] = neighbor{p.remote.IP, p.mac, 60000}
+	if s.ListenLocal(p.fd) != Invalid || s.Bind(p.fd, Endpoint{Port: 2323}) != 0 ||
+		s.ListenLocal(p.fd) != 0 || s.ListenLocal(p.fd) != Invalid {
+		t.Fatal("listen requires an unused bound TCP socket")
+	}
+	return p
+}
+
+func (p *peer) knock() {
+	p.t.Helper()
+	p.send(syn, nil)
+	b := p.take(syn | ack)
+	if u32(b[8:]) != p.seq+1 || u16(b) != 2323 || peerMSS(b[20:]) != MTU-40 {
+		p.t.Fatal("invalid SYN/ACK")
+	}
+	p.seq++
+	p.ack = u32(b[4:]) + 1
+}
+
+func TestTCPListenLocal(t *testing.T) {
+	p := listen(t)
+	s, l := p.s, p.fd
+	p.knock()
+	if _, err := s.Accept(l); err != Again || s.Events(l) != 0 {
+		t.Fatal("accepted incomplete handshake")
+	}
+	// A lost SYN/ACK can trigger a retransmission on either side.
+	p.seq--
+	p.send(syn, nil)
+	p.seq++
+	if got := p.take(syn | ack); u32(got[4:])+1 != p.ack {
+		t.Fatal("duplicate SYN changed our sequence")
+	}
+	s.Poll(500)
+	p.take(syn | ack)
+	p.ack++
+	p.send(ack, []byte("bad ack"))
+	p.ack--
+	p.seq++
+	p.send(ack, []byte("gap"))
+	p.seq--
+	if s.Events(l) != 0 || len(p.w.frames) != 0 {
+		t.Fatal("bad ACK completed handshake")
+	}
+	p.send(ack|psh, []byte("hello"))
+	p.seq += 5
+	if u32(p.take(ack)[8:]) != p.seq || s.Events(l) != Readable {
+		t.Fatal("lost data in handshake")
+	}
+	fd, err := s.Accept(l)
+	if err != 0 || fd == l || s.Events(l) != 0 || s.Events(fd) != Readable|Writable {
+		t.Fatal("accept")
+	}
+	if ep, err := s.Peer(fd); ep != p.remote || err != 0 || s.Local(fd) != s.Local(l) {
+		t.Fatal("endpoints")
+	}
+	var buf [16]byte
+	if n, _, err := s.Read(fd, buf[:]); err != 0 || string(buf[:n]) != "hello" {
+		t.Fatal("lost first bytes")
+	}
+	p.remote.Port++
+	p.send(syn, nil)
+	p.remote.Port--
+	if _, err := s.Accept(l); err != Again || len(p.w.frames) != 0 {
+		t.Fatal("listener already in use")
+	}
+	if n, err := s.Write(fd, []byte("ok"), Endpoint{}); n != 2 || err != 0 || string(p.take(ack | psh)[20:]) != "ok" {
+		t.Fatal("server reply")
+	}
+	// A closing socket keeps its own tuple while the listener is reused.
+	s.Close(fd)
+	p.take(fin | ack)
+	s.Close(l)
+	l = open(t, s, TCP)
+	if s.Bind(l, Endpoint{Port: 2323}) != 0 || s.ListenLocal(l) != 0 {
+		t.Fatal("cannot restart listener")
+	}
+	old := *p
+	old.ack += 3
+	p.fd = l
+	p.remote.Port++
+	p.knock()
+	old.send(fin|ack, nil)
+	old.take(ack)
+	s.Poll(501)
+	p.send(ack|fin, nil)
+	p.take(ack)
+	if next, err := s.Accept(l); err != 0 || s.Events(next)&ReadClosed == 0 {
+		t.Fatal("lost FIN with handshake")
+	}
+}
+
+func TestTCPListenRecovery(t *testing.T) {
+	p := listen(t)
+	s := p.s
+	p.remote.IP = 0xc0000201
+	p.send(syn, nil)
+	p.remote.IP = s.Gateway
+	p.send(ack, nil)
+	p.send(syn|fin, nil)
+	if len(p.w.frames) != 0 || s.pendingTCP(2323) >= 0 {
+		t.Fatal("accepted unexpected traffic")
+	}
+	p.knock()
+	p.send(rst, nil)
+	p.knock()
+	for i := 1; i <= 3; i++ {
+		s.Poll(uint64(i) * 5000)
+		p.take(syn | ack)
+	}
+	s.Poll(20000)
+	p.knock()
+	p.send(ack, nil)
+	s.Close(p.fd)
+	for i := range s.sockets {
+		if s.Valid(i) {
+			t.Fatal("listener leaked a pending socket")
+		}
+	}
+}

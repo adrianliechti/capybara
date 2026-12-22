@@ -1,12 +1,15 @@
 package netstack
 
-// TCP supports active opens. RX accepts contiguous data, acknowledges
+// TCP supports active opens and single-client LAN listeners.
+// RX accepts contiguous data, acknowledges
 // duplicates and asks for a missing segment by repeating the last ACK.
 // TX retains bytes until acknowledged. We advertise neither SACK nor
 // window scaling, so the 16-bit window always counts bytes.
 const (
 	synSent     = 1
 	established = 2
+	listening   = 3
+	synReceived = 4
 	fin         = 1
 	syn         = 2
 	rst         = 4
@@ -16,6 +19,7 @@ const (
 
 type tcp struct {
 	state                                    byte
+	passive, pending                         bool
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
 	tx                                       [16384]byte
@@ -23,6 +27,13 @@ type tcp struct {
 	eof, shutdown, finSent, finAcked, closed bool
 	timer, rto, expires                      uint64
 	retries                                  int
+}
+
+func (s *Stack) startTCP(c *socket, flags byte) {
+	s.sequence += 65537
+	c.seq = s.sequence + uint32(s.now)*250
+	c.rto, c.timer = 500, s.now+500
+	s.segment(c, flags, c.seq, 0, 0)
 }
 
 func (c *socket) txNext() uint32 {
@@ -100,11 +111,19 @@ func (s *Stack) flushTCP(c *socket) {
 }
 
 func (s *Stack) tickTCP(c *socket) {
+	if c.pending && c.err != 0 {
+		c.proto = 0
+		return
+	}
 	if c.closed && (c.err != 0 || c.eof && c.finAcked || s.now >= c.expires) {
 		c.proto = 0
 		return
 	}
 	if c.err != 0 || c.timer == 0 || s.now < c.timer {
+		return
+	}
+	if c.state == synReceived && c.retries >= 3 {
+		c.proto = 0 // release the listener after an incomplete handshake
 		return
 	}
 	if c.retries >= 6 {
@@ -119,6 +138,8 @@ func (s *Stack) tickTCP(c *socket) {
 	switch {
 	case c.state == synSent:
 		s.segment(c, syn, c.seq, 0, 0)
+	case c.state == synReceived:
+		s.segment(c, syn|ack, c.seq, 0, 0)
 	case c.txLen != 0:
 		if c.sent == 0 {
 			c.sent = 1 // probe a zero window
@@ -129,6 +150,31 @@ func (s *Stack) tickTCP(c *socket) {
 	default:
 		s.acknowledge(c)
 	}
+}
+
+// A listener shares its port with the accepted socket. Always match the
+// full tuple first, even for a closed socket draining its last bytes.
+func (s *Stack) lookupTCP(port uint16, peer Endpoint) *socket {
+	var listener *socket
+	busy := false
+	for i := range s.sockets {
+		c := &s.sockets[i]
+		if c.proto != TCP || c.port != port {
+			continue
+		}
+		if c.peer == peer {
+			return c
+		}
+		if c.state == listening {
+			listener = c
+		} else if !c.closed {
+			busy = true
+		}
+	}
+	if busy {
+		return nil
+	}
+	return listener
 }
 
 func peerMSS(options []byte) int {
@@ -159,12 +205,46 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	if h < 20 || h > len(b) {
 		return false
 	}
-	c := s.find(TCP, u16(b[2:]))
-	if c == nil || c.err != 0 || c.peer != (Endpoint{src, u16(b)}) {
+	peer := Endpoint{src, u16(b)}
+	c := s.lookupTCP(u16(b[2:]), peer)
+	if c == nil || c.err != 0 {
 		return false
 	}
 	seq, a, flags := u32(b[4:]), u32(b[8:]), b[13]
-	if c.state == synSent {
+	switch c.state {
+	case listening:
+		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 ||
+			src&s.Mask != s.Address&s.Mask || src|s.Mask == 0xffffffff {
+			return false
+		}
+		i, err := s.Open(TCP)
+		if err != 0 {
+			return false
+		}
+		child := &s.sockets[i]
+		child.port, child.peer = c.port, peer
+		child.state, child.passive, child.pending = synReceived, true, true
+		child.next, child.mss = seq+1, peerMSS(b[20:h])
+		s.startTCP(child, syn|ack)
+		return true
+	case synReceived:
+		if flags&rst != 0 {
+			if seq == c.next {
+				c.proto = 0
+			}
+			return true
+		}
+		if flags&(syn|ack|fin) == syn && seq+1 == c.next {
+			s.segment(c, syn|ack, c.seq, 0, 0)
+			return true
+		}
+		if flags&(syn|ack) != ack || seq != c.next || a != c.seq+1 {
+			return false
+		}
+		c.seq, c.cwnd = a, 4*c.mss
+		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		// The final ACK can carry both data and FIN.
+	case synSent:
 		if flags&ack == 0 || a != c.seq+1 {
 			return false
 		}
@@ -213,8 +293,8 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 
 	data := b[h:]
 	if len(data) != 0 || flags&fin != 0 {
-		skip := int(c.next - seq)
-		if !c.eof && skip <= len(data) {
+		if !c.eof && c.next-seq <= uint32(len(data)) {
+			skip := int(c.next - seq)
 			n := min(len(data)-skip, len(c.rx)-c.used)
 			c.push(data[skip : skip+n])
 			c.next += uint32(n)

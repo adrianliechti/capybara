@@ -40,7 +40,11 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 }
 
 func TestPiBoot(t *testing.T) {
-	m, banner := bootPi(t)
+	var opts []string
+	if os.Getenv("PI_BOARD") == "gem" {
+		opts = []string{"-nic", "user,model=cadence_gem,ipv6=off"}
+	}
+	m, banner := bootPi(t, opts...)
 	if !strings.Contains(banner, "no keyboard detected") {
 		t.Fatal(banner)
 	}
@@ -59,6 +63,8 @@ func TestPiBoot(t *testing.T) {
 		checkPiNetwork(t, m)
 	} else {
 		m.expect("net", "Ethernet unavailable\n")
+		m.expect("remote on", "Ethernet unavailable\n")
+		m.expect("remote", "Remote off. Type remote on to enable.\n")
 	}
 }
 
@@ -75,8 +81,11 @@ func TestPiUSB(t *testing.T) {
 	m, banner := bootPi(t, "-device", "usb-hub", "-device", "usb-kbd,id=keys,port=1.1",
 		"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth",
 		"-qmp", "unix:"+path+",server=on,wait=off")
-	if !strings.Contains(banner, "keyboard ready") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
+	if !strings.Contains(banner, "keyboard detected (US)") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
 		t.Fatal(banner)
+	}
+	if os.Getenv("PI_BOARD") == "pi2" && !strings.Contains(banner, "DWC2    full speed") {
+		t.Fatalf("Pi 2 did not use full-speed USB: %s", banner)
 	}
 
 	// Inject HID key presses through QEMU. No bytes are sent to the serial
@@ -122,12 +131,17 @@ func TestPiUSB(t *testing.T) {
 		}
 	}
 	typeLS()
+	m.send("usb")
+	if got := m.until(prompt); !strings.Contains(got, "8-byte boot") || !strings.Contains(got, "presses 3\n") ||
+		!strings.Contains(got, "last size 8  short 0  errors 0") || !strings.Contains(got, "keys down 0") {
+		t.Fatalf("keyboard status: %s", got)
+	}
 	command("device_del", map[string]any{"id": "keys"})
 	if got := m.until(prompt); !strings.Contains(got, "USB keyboard disconnected") {
 		t.Fatal(got)
 	}
 	command("device_add", map[string]any{"driver": "usb-kbd", "id": "keys2", "port": "1.1", "usb_version": 1})
-	if got := m.until(prompt); !strings.Contains(got, "USB keyboard ready") {
+	if got := m.until(prompt); !strings.Contains(got, "USB keyboard detected") {
 		t.Fatal(got)
 	}
 	typeLS()

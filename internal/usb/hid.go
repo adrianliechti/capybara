@@ -1,10 +1,10 @@
 package usb
 
-// Keyboard consumes eight-byte HID boot reports. Byte 0 contains modifiers,
-// byte 1 is reserved and bytes 2 through 7 contain the currently held keys.
-// The shell accepts ASCII and ANSI arrow sequences on its serial input too.
+// Keyboard tracks usages across reports. A boot keyboard has six slots,
+// while the Bolt keyboard bitmap can represent 112 simultaneous usages.
 type Keyboard struct {
-	held         [6]byte
+	held         [112]byte
+	count        int
 	mods, repeat byte
 	caps         bool
 	next         uint32
@@ -19,27 +19,55 @@ func contains(keys []byte, code byte) bool {
 	return false
 }
 
-// Report emits only new presses. A rollover report does not release any
-// keys, but cancels repetition until the keyboard reports a valid state.
-func (k *Keyboard) Report(data []byte, now uint32, feed func(byte)) {
-	if len(data) != 8 {
-		return
+// Report consumes the standard eight-byte boot keyboard prefix. Byte 0
+// contains modifiers, byte 1 is reserved, and bytes 2..7 list held keys.
+func (k *Keyboard) Report(data []byte, now uint32, feed func(byte)) int {
+	if len(data) < 8 {
+		return 0
 	}
-	keys := data[2:]
+	keys := data[2:8]
 	for _, key := range keys {
 		if key > 0 && key < 4 {
+			// Rollover cancels repeat but does not release keys.
 			k.repeat = 0
-			return
+			return 0
 		}
 	}
-	k.mods = data[0]
+	return k.update(data[0], keys, now, feed)
+}
+
+// The 046d:c548 keyboard interface has no report ID. Byte 0 is the
+// modifier bitmap. Bytes 1..14 encode usages 0x04..0x73, least significant
+// bit first. The last byte holds international and language keys.
+func (k *Keyboard) boltReport(data []byte, now uint32, feed func(byte)) int {
+	if len(data) != 16 {
+		return 0
+	}
+	var keys [112]byte
+	n := 0
+	for i, bits := range data[1:15] {
+		for key := byte(4 + 8*i); bits != 0; key++ {
+			if bits&1 != 0 {
+				keys[n] = key
+				n++
+			}
+			bits >>= 1
+		}
+	}
+	return k.update(data[0], keys[:n], now, feed)
+}
+
+func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) int {
+	k.mods = mods
 	if !contains(keys, k.repeat) {
 		k.repeat = 0
 	}
+	pressed := 0
 	for i, key := range keys {
-		if key == 0 || contains(k.held[:], key) || contains(keys[:i], key) {
+		if key == 0 || contains(k.held[:k.count], key) || contains(keys[:i], key) {
 			continue
 		}
+		pressed++
 		if key == 57 {
 			k.caps = !k.caps
 			continue
@@ -48,7 +76,8 @@ func (k *Keyboard) Report(data []byte, now uint32, feed func(byte)) {
 			k.repeat, k.next = key, now+450
 		}
 	}
-	copy(k.held[:], keys)
+	k.count = copy(k.held[:], keys)
+	return pressed
 }
 
 func (k *Keyboard) Repeat(now uint32, feed func(byte)) {

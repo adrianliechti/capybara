@@ -57,4 +57,4 @@ $(BUILD)/kernel.elf: $(KERNEL) $(OBJECTS) $(BUILD)/runtime.a $(LIB)/shell.a
 	$(AS) -p main -gensymabis -o $(BUILD)/symabis $(ASM)
 	$(COMPILE) -p main -symabis $(BUILD)/symabis -o $(BUILD)/main.a $(KERNEL)
 	$(KGO) pack r $(BUILD)/main.a $(OBJECTS)
-	$(KGO) link -w -d -L $(BUILD) -E _start -T $(TEXT_ADDR) -R 0x1000 -o $@ $(BUILD)/main.a
+	$(KGO) link -w -d $(KERNEL_LDFLAGS) -L $(BUILD) -E _start -T $(TEXT_ADDR) -R 0x1000 -o $@ $(BUILD)/main.a

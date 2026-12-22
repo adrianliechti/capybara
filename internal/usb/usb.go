@@ -60,6 +60,7 @@ type Device struct {
 	Ports, Think                                 byte
 	kind, config, iface, alt, control, macString byte
 	In, Out                                      Endpoint
+	bitmap                                       bool
 }
 
 // Translator locates the upstream high-speed hub responsible for a
@@ -87,9 +88,11 @@ type Bus struct {
 	devices            [16]Device
 	Count, Errors      int
 	Keyboard, Ethernet *Device
+	HID                KeyboardStats
 	keys               Keyboard
 	report             [64]byte
-	next               uint32
+	next, nextProbe    uint32
+	lastIRQ            uint32
 	scratch            [1024]byte
 }
 
@@ -208,11 +211,9 @@ func (b *Bus) enumerate(d *Device) bool {
 		return b.scanHub(d, uint32(buf[5])*2)
 	case keyboard:
 		if b.Keyboard == nil {
-			// HID SET_PROTOCOL(boot) and SET_IDLE(no periodic duplicates).
-			if d.controlTransfer(0x21, 11, 0, uint16(d.iface), nil) != 0 {
+			if !d.configureKeyboard(buf) {
 				return false
 			}
-			d.controlTransfer(0x21, 10, 0, uint16(d.iface), nil)
 			b.Keyboard = d
 		}
 	case lan95, ecm:
@@ -411,6 +412,7 @@ func (b *Bus) checkKeyboard() {
 		b.release(d)
 		b.Keyboard = nil
 		b.keys = Keyboard{}
+		b.HID = KeyboardStats{}
 	}
 	for _, r := range b.roots {
 		for p := byte(1); p <= r.ports && b.Keyboard == nil; p++ {
@@ -431,8 +433,9 @@ func (b *Bus) PollKeys(now uint32, feed func(byte)) {
 	if int32(now-b.nextScan) >= 0 {
 		b.nextScan = now + 500
 		b.checkKeyboard()
-		if b.Keyboard == nil {
+		if b.Keyboard == nil || b.HID.Polls == 0 {
 			b.next = now
+			b.nextProbe = now + 1500
 		}
 	}
 	d := b.Keyboard
@@ -444,14 +447,17 @@ func (b *Bus) PollKeys(now uint32, feed func(byte)) {
 		if d.Speed == High {
 			interval = (1 << (min(max(interval, 1), 11) - 1)) / 8
 		}
+		if b.HID.Control {
+			interval = 12
+		}
 		b.next = now + max(interval, 1)
-		n := d.Host.Transfer(d, &d.In, b.report[:d.In.Packet])
-		if n == 8 {
-			b.keys.Report(b.report[:8], now, feed)
-		}
-		if n == Failed {
-			b.keys.repeat = 0
-		}
+		b.pollKeyboard(now, feed)
+	}
+	// Bolt is asked for a report every 100 ms. If those stop, an old
+	// press is no longer evidence that the key is still down. Ordinary
+	// boot keyboards can stay silent for the entire duration of a hold.
+	if d.Bolt() && now-b.lastIRQ >= 250 {
+		b.keys.repeat = 0
 	}
 	b.keys.Repeat(now, feed)
 }

@@ -15,6 +15,10 @@ func barrier()
 var serialFailed bool
 
 func put(b byte) {
+	if remote.capture {
+		remotePut(b)
+		return
+	}
 	if b == '\n' {
 		put('\r')
 	}
@@ -98,7 +102,10 @@ func main() {
 	printUSB()
 	initNetwork()
 	ink = fg
-	console = shell.Shell{FS: &volume, Put: put, Standalone: true, Network: networkCommand}
+	console = shell.Shell{FS: &volume, Put: put, Standalone: true, Network: networkCommand, Remote: remoteCommand, USB: printUSBStatus}
+	if usbDebug == "1" {
+		initUSBTest()
+	}
 	text("\nType help for commands.\n\n")
 	console.Prompt()
 	cursor(true)
@@ -128,18 +135,25 @@ func poll(flashes uint32) {
 		}
 		if flashes == 2 {
 			hadKeyboard := devices.Keyboard != nil
-			devices.PollKeys(uint32(millis()), feed)
+			now := uint32(millis())
+			devices.PollKeys(now, feed)
 			if hadKeyboard != (devices.Keyboard != nil) {
 				cursor(false)
 				if hadKeyboard {
 					text("\nUSB keyboard disconnected.\n")
 				} else {
-					text("\nUSB keyboard ready (US).\n")
+					text("\nUSB keyboard detected (US).\n")
+					printKeyboard()
+					usbCheckAt = now + 5000
 				}
 				console.Redraw()
 				cursor(true)
 			}
 			serviceNetwork()
+			if usbDebug == "1" {
+				pollUSBTest(now)
+			}
+			pollRemote()
 		}
 	}
 }

@@ -85,15 +85,25 @@ clean:
 	rm -rf build
 
 # Keep the physical boards independent of the QEMU architecture and guests.
-.PHONY: pi2 pi5 run-pi2 test-pi2 test-pi5
-pi2 pi5:
+.PHONY: pi2 pi5 pi2-usb pi5-usb run-pi2 test-pi2 test-pi5
+# With multiple goals under -j, serialize sub-makes that write to the
+# same board directory. Standalone tests still build only what they need.
+test-pi2: | $(filter pi2 pi2-usb,$(MAKECMDGOALS))
+test-pi5: | $(filter pi5,$(MAKECMDGOALS))
+run-pi2: | $(filter pi2 test-pi2,$(MAKECMDGOALS))
+
+pi2 pi5 pi2-usb pi5-usb:
 	$(MAKE) -f kernel/pi/Makefile BOARD=$@ image
 
 run-pi2:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi2 run
 
-test-pi2 test-pi5:
-	$(MAKE) -f kernel/pi/Makefile BOARD=$(patsubst test-%,%,$@) test
+test-pi2:
+	$(MAKE) -f kernel/pi/Makefile BOARD=pi2 test
+	$(MAKE) -f kernel/pi/Makefile BOARD=pi2-usb test
+
+test-pi5:
+	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test
 
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/vm -o $@ $(VM)

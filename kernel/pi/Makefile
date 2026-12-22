@@ -4,6 +4,11 @@
 .DELETE_ON_ERROR:
 KERNEL_DIR := kernel/pi
 BUILD := build/$(BOARD)
+ifneq ($(filter pi2-usb pi5-usb,$(BOARD)),)
+USB_IMAGE := $(BUILD)/capybara-$(BOARD).img
+override BOARD := $(patsubst %-usb,%,$(BOARD))
+KERNEL_LDFLAGS := -X main.usbDebug=1
+endif
 ifeq ($(BOARD),pi2)
 override ARCH := arm
 SOC := bcm283x
@@ -30,14 +35,14 @@ MACHINE := virt,highmem=off,virtualization=on -cpu cortex-a76 -m 512M -nodefault
 LOAD := -kernel
 else ifeq ($(BOARD),gem)
 SOC := zynqmp
-MACHINE := xlnx-zcu102 -m 512M -nic user,model=cadence_gem,ipv6=off
+MACHINE := xlnx-zcu102 -m 512M
 LOAD := -kernel
 endif
 else
 $(error expected BOARD=pi2 or BOARD=pi5)
 endif
 
-KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go display.go font.go $(SOC).go)
+KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go remote.go display.go font.go $(SOC).go)
 ifneq ($(BOARD),gem)
 KERNEL += $(KERNEL_DIR)/pl011.go
 endif
@@ -86,7 +91,12 @@ $(RAW): $(BUILD)/kernel.elf $(PIIMAGE)
 .PHONY: image run test
 image: $(RAW) $(BOARD_DIR)/config.txt $(KERNEL_DIR)/notice.txt
 	$(PIIMAGE) image $(BOARD) $(BUILD) "$(PI_FIRMWARE)"
+ifneq ($(USB_IMAGE),)
+	mv $(IMAGE) $(USB_IMAGE)
+	@echo "USB test image (plain LAN console starts after DHCP): $(USB_IMAGE)"
+else
 	@echo "SD image: $(IMAGE)"
+endif
 
 ifeq ($(BOARD),pi5)
 test: image
@@ -100,10 +110,19 @@ else
 BOOT := $(if $(filter xhci gem,$(BOARD)),$(BUILD)/kernel.elf,$(RAW))
 PI_FLAGS := -M $(MACHINE) $(LOAD) $(BOOT) -display none
 
+ifneq ($(PI_REMOTE_PORT),)
+PI_FORWARD := ,hostfwd=tcp:127.0.0.1:$(PI_REMOTE_PORT)-:2323
+endif
+ifeq ($(BOARD),gem)
+PI_NET := -nic user,model=cadence_gem,ipv6=off$(PI_FORWARD)
+else
+PI_NET := -device usb-hub -device usb-kbd,port=1.1 -netdev user,id=eth$(PI_FORWARD) -device usb-net,port=1.2,netdev=eth
+endif
+
 run: $(RAW)
-	$(PI_QEMU) $(PI_FLAGS) -device usb-hub -device usb-kbd,port=1.1 -netdev user,id=eth -device usb-net,port=1.2,netdev=eth -serial mon:stdio
+	$(PI_QEMU) $(PI_FLAGS) $(PI_NET) -serial mon:stdio
 
 test: $(BOOT)
 	QEMU="$(PI_QEMU)" QEMUFLAGS="$(PI_FLAGS) -serial stdio -monitor none" \
-		PI_BOARD=$(BOARD) go test -count=1 -tags=integration -run '^TestPi' ./test
+		PI_BOARD=$(BOARD) PI_USB_TEST=$(if $(USB_IMAGE),1,0) go test -count=1 -tags=integration -run '^TestPi' ./test
 endif
