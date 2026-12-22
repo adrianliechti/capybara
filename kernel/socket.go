@@ -5,11 +5,11 @@ package main
 import (
 	"unsafe"
 
-	"wingman-os/internal/netstack"
-	"wingman-os/internal/vm"
+	"github.com/adrianliechti/capybara/internal/netstack"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Linux/arm64 nonblocking socket ABI used by Go's net package. IPv6,
+// Linux nonblocking socket ABI used by Go's net package. IPv6,
 // raw sockets, listening, and arbitrary socket options are unsupported.
 const (
 	socketBase = 10
@@ -170,9 +170,9 @@ func (p *process) socketIO(i int, write bool, data, count, addr, length uint64) 
 	return uint64(n)
 }
 
-func (p *process) socketCall(t *thread) uint64 {
+func (p *process) socketCall(t *thread, n uint64) uint64 {
 	x := &t.x
-	n, fd, a, b, c, d, e := x[8], x[0], x[1], x[2], x[3], x[4], x[5]
+	fd, a, b, c, d, e := x[0], x[1], x[2], x[3], x[4], x[5]
 	if n == 198 {
 		return p.openSocket(fd, a, b)
 	}

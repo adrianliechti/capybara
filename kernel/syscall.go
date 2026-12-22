@@ -5,10 +5,11 @@ package main
 import (
 	"unsafe"
 
-	"wingman-os/internal/vm"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Negative Linux/arm64 errno values in the return register.
+// Both CPUs use the same Linux errno values. The common dispatcher
+// uses asm-generic syscall numbers. AMD64 normalizes its own on entry.
 const (
 	noEntry     = ^uint64(1)
 	badFD       = ^uint64(8)
@@ -121,7 +122,9 @@ func (p *process) clone(t *thread, sp uint64) uint64 {
 		if child.status == unused {
 			p.tid++
 			*child = thread{registers: t.registers, status: runnable, tid: p.tid}
-			child.sp, child.x[0] = sp, 0
+			child.sp = sp
+			child.cloneTLS()
+			child.result(0)
 			return child.tid
 		}
 	}
@@ -130,8 +133,10 @@ func (p *process) clone(t *thread, sp uint64) uint64 {
 
 func (p *process) call(t *thread) uint64 {
 	x := &t.x
-	n, a, b, c, d := x[8], x[0], x[1], x[2], x[3]
+	n, a, b, c, d := t.syscallNumber(), x[0], x[1], x[2], x[3]
 	switch n {
+	case 0x4342: // Capybara guest execution
+		return p.shadowCall(t)
 	case 19, 20, 21, 22:
 		return p.poll(t, n, a, b, c, d)
 	case 25: // fcntl
@@ -144,18 +149,24 @@ func (p *process) call(t *thread) uint64 {
 			}
 			return 0
 		}
-		if a <= 2 {
+		if a <= 2 || p.info(a) != nil {
 			return 0
 		}
 		return badFD
-	case 56:
-		return noEntry // openat
+	case 56: // openat
+		return p.openInfo(b, c)
 	case 57: // close
+		if f := p.info(a); f != nil {
+			*f = infoFile{}
+		}
 		if i := p.socketID(a); i >= 0 {
 			p.closeSocket(a, i)
 		}
 		return 0
 	case 63:
+		if f := p.info(a); f != nil {
+			return p.readInfo(f, b, c)
+		}
 		if i := p.socketID(a); i >= 0 {
 			return p.socketIO(i, false, b, c, 0, 0)
 		}
@@ -197,6 +208,13 @@ func (p *process) call(t *thread) uint64 {
 			put(ch)
 		}
 		return c
+	case 79: // fstatat
+		return p.statInfo(p.infoData(b), c)
+	case 80: // fstat
+		if f := p.info(a); f != nil {
+			return p.statInfo(f.data, b)
+		}
+		return badFD
 	case 93:
 		t.status = unused
 		p.yield = true
@@ -248,7 +266,7 @@ func (p *process) call(t *thread) uint64 {
 	case 178:
 		return t.tid
 	case 198, 200, 203, 204, 205, 206, 207, 208, 209, 210:
-		return p.socketCall(t)
+		return p.socketCall(t, n)
 	case 215, 226, 233:
 		return p.vmCall(n, a, b, c)
 	case 220:
@@ -265,7 +283,7 @@ func (p *process) call(t *thread) uint64 {
 		}
 		return b
 	}
-	return unsupported
+	return p.archCall(t)
 }
 
 // There is no signal delivery in the initial ABI. Runtime startup can

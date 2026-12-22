@@ -1,6 +1,6 @@
 //go:build ignore
 
-// One short-lived EL0 program for the Wingman shell. No Linux VM,
+// One short-lived user program for the Capybara shell. No Linux VM,
 // external proxy, host files or host process are needed at runtime.
 package main
 
@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"wingman-os/internal/fs"
+	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 //go:embed roots.pem
@@ -40,7 +40,7 @@ func ping(ip netip.Addr) error {
 	}
 	// The kernel fills in the ICMP identifier and checksum.
 	packet := [32]byte{8, 0, 0, 0, 0, 0, 0, 1}
-	copy(packet[8:], "Wingman OS")
+	copy(packet[8:], "Capybara OS")
 	if _, err := f.Write(packet[:]); err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func command(cmd, arg string) error {
 }
 
 func main() {
-	if len(os.Args) != 3 || !configureNetwork() {
+	if len(os.Args) != 3 {
 		os.Exit(2)
 	}
 	if err := command(os.Args[1], os.Args[2]); err != nil {

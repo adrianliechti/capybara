@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"wingman-os/internal/block"
-	"wingman-os/internal/fs"
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 type image struct {
@@ -35,7 +35,7 @@ func (d image) Write(sector uint64, src []byte) bool {
 func (d image) Flush() bool { return d.file.Sync() == nil }
 
 func create(path string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".wingman-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".capybara-*")
 	if err != nil {
 		return err
 	}

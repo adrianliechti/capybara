@@ -5,7 +5,7 @@ package main
 import (
 	"unsafe"
 
-	"wingman-os/internal/block"
+	"github.com/adrianliechti/capybara/internal/block"
 )
 
 // VirtIO 1.x MMIO transport with split virtqueues. The kernel's identity
@@ -124,7 +124,7 @@ func (d *queue) fail() {
 }
 
 func (d *queue) negotiate(id, wanted uint32) string {
-	for i := uintptr(0); i < 32; i++ {
+	for i := uintptr(0); i < virtioSlots; i++ {
 		d.base = virtioBase + i*0x200
 		if d.read(0) == 0x74726976 && d.read(8) == id {
 			if d.read(4) != 2 {

@@ -1,0 +1,70 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/vm"
+)
+
+const (
+	exceptionLabel = " ESR="
+	addressLabel   = " FAR="
+	extraLabel     = " LR="
+	elfMachine     = vm.MachineARM64
+	userMode       = "EL0"
+	initialFlags   = 0x340
+	epollSize      = 16
+	statWords      = 16
+)
+
+// Full AArch64 trap frame. See user_arm64.s.
+type registers struct {
+	x                   [31]uint64
+	sp, pc, pstate, tls uint64
+	fpcr, fpsr          uint64
+	esr, far, irq       uint64
+	v                   [32][2]uint64
+}
+
+// Keep the assembly's scalar and vector save areas in sync.
+var _ [248]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
+var _ [320]byte = [unsafe.Offsetof(registers{}.v)]byte{}
+
+func instructionSet() uint64
+func hwcap() uint64                        { return vm.HWCAP(instructionSet()) }
+func (r *registers) result(value uint64)   { r.x[0] = value }
+func (r *registers) second(value uint64)   { r.x[1] = value }
+func (r *registers) syscallNumber() uint64 { return r.x[8] }
+func (r *registers) trap() uint64 {
+	switch r.esr >> 26 {
+	case 0x15:
+		return trapSyscall
+	case 0x20:
+		return vm.Exec
+	case 0x24:
+		if r.esr&(1<<6) != 0 {
+			return vm.Write
+		}
+		return vm.Read
+	}
+	return 0
+}
+func (r *registers) pageAbort() bool {
+	fsc := r.esr & 63
+	return fsc >= 4 && fsc <= 15 && r.far>>48 == 0
+}
+func (r *registers) cloneTLS() {
+	if r.x[0]&0x80000 != 0 {
+		r.tls = r.x[3]
+	}
+}
+func setStatMode(st []uint64) { st[2] = 1<<32 | 0100444 }
+
+func enter(state *registers)
+func armTimer(deadline uint64)
+func (r *registers) initFP()                 {}
+func (p *process) archCall(t *thread) uint64 { return unsupported }
+
+func (r *registers) exceptionDetail() uint64 { return r.x[30] }

@@ -1,0 +1,82 @@
+//go:build baremetal
+
+package main
+
+const (
+	archName    = "amd64"
+	virtioBase  = 0xfeb00000
+	virtioSlots = 24
+	serial      = 0x3f8
+	systemOff   = 0
+	systemReset = 1
+)
+
+func inb(port uint16) byte
+func outb(port uint16, value byte)
+func store8(addr uintptr, value byte)
+
+func initConsole() {
+	outb(serial+1, 0)
+	outb(serial+3, 0x80)
+	outb(serial, 1)
+	outb(serial+1, 0)
+	outb(serial+3, 3)
+	outb(serial+2, 0xc7)
+	outb(serial+4, 3)
+}
+
+func serialReady() bool { return inb(serial+5)&1 != 0 }
+func serialRead() byte  { return inb(serial) }
+func serialWrite(ch byte) {
+	for inb(serial+5)&0x20 == 0 {
+	}
+	outb(serial, ch)
+}
+
+// microvm's ACPI generic event device implements sleep and reset.
+func power(function uint32) {
+	if function == systemOff {
+		store8(0xfea00200, 0x20|5<<2)
+	} else {
+		store8(0xfea00202, 0x42)
+	}
+	for {
+	}
+}
+
+func cmos(index byte) byte {
+	outb(0x70, index)
+	return inb(0x71)
+}
+
+func rtcField(index byte, binary bool) uint64 {
+	v := cmos(index)
+	if !binary {
+		v = (v>>4)*10 + v&15
+	}
+	return uint64(v)
+}
+
+func wallTime() uint64 {
+	for {
+		for cmos(10)&0x80 != 0 {
+		}
+		binary := cmos(11)&4 != 0
+		s := rtcField(0, binary)
+		minute, hour := rtcField(2, binary), rtcField(4, binary)
+		day, month, year := rtcField(7, binary), rtcField(8, binary), rtcField(9, binary)+2000
+		if cmos(10)&0x80 != 0 || rtcField(0, binary) != s {
+			continue
+		}
+		if month < 1 || month > 12 || day < 1 || day > 31 {
+			return 0
+		}
+		// QEMU supplies a UTC 24-hour RTC. Years are 2000..2099.
+		before := [...]uint64{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334}
+		days := (year-1970)*365 + (year-1969)/4 + before[month-1] + day - 1
+		if month > 2 && year%4 == 0 {
+			days++
+		}
+		return days*86400 + hour*3600 + minute*60 + s
+	}
+}

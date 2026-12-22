@@ -5,20 +5,10 @@ package main
 import (
 	"unsafe"
 
-	"wingman-os/internal/vm"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Full AArch64 trap frame. See user_arm64.s.
-type registers struct {
-	x                   [31]uint64
-	sp, pc, pstate, tls uint64
-	fpcr, fpsr          uint64
-	esr, far, irq       uint64
-	v                   [32][2]uint64
-}
-
-func enter(state *registers)
-func armTimer(deadline uint64)
+const trapSyscall = 8
 
 const (
 	unused = iota
@@ -37,6 +27,7 @@ type thread struct {
 
 type process struct {
 	poller
+	processInfo
 	memory
 	threads                [32]thread
 	tid                    uint64
@@ -46,6 +37,7 @@ type process struct {
 	output                 int
 	exitCode               uint64
 	hz                     uint64
+	nextTimer              uint64
 	wallSeconds, wallTicks uint64
 	input                  [4096]byte
 	head, tail             uint64
@@ -66,9 +58,9 @@ func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 	words := (*[64]uint64)(unsafe.Pointer(&b[0]))
 	// argc, argv, envp and the ELF auxiliary vector consumed by rt0_go.
 	words[0] = 3
-	mode := "WINGMAN_GUEST=busybox"
+	mode := "CAPYBARA_GUEST=busybox"
 	if debian {
-		mode = "WINGMAN_GUEST=debian"
+		mode = "CAPYBARA_GUEST=debian"
 	}
 	// Three arguments for either executable. The shell provides one
 	// bounded argument to the network tool without shell expansion.
@@ -86,25 +78,30 @@ func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 			at += copy(b[at:], s) + 1
 		}
 	}
-	dns := "WINGMAN_DNS="
+	link := "CAPYBARA_NETWORK=off"
 	if network.Up() {
-		dns = "WINGMAN_DNS=10.0.2.3:53"
+		link = "CAPYBARA_NETWORK=on"
 	}
 	for i, arg := range [...]string{
-		mode, dns, "GOMAXPROCS=1",
+		mode, link, "GOMAXPROCS=1",
 		"GODEBUG=asyncpreemptoff=1,containermaxprocs=0,updatemaxprocs=0",
 	} {
 		words[i+5] = base + uint64(at)
 		at += copy(b[at:], arg) + 1
 	}
-	words[10], words[11] = 6, vm.Page     // AT_PAGESZ
-	words[12], words[13] = 16, 3          // AT_HWCAP: FP, ASIMD
-	words[14], words[15] = 25, base+512   // AT_RANDOM
-	words[16], words[17] = 9, p.exe.Entry // AT_ENTRY
+	p.auxv = [10]uint64{
+		6, vm.Page, // AT_PAGESZ
+		16, hwcap(), // AT_HWCAP
+		25, base + 512, // AT_RANDOM
+		9, p.exe.Entry, // AT_ENTRY
+		0, 0, // AT_NULL
+	}
+	copy(words[10:], p.auxv[:])
 	t := &p.threads[0]
 	p.tid = 1
 	t.status, t.tid = runnable, 1
-	t.sp, t.pc, t.pstate = base, p.exe.Entry, 0x340 // EL0t, IRQ enabled
+	t.sp, t.pc, t.pstate = base, p.exe.Entry, initialFlags
+	t.initFP()
 	return true
 }
 
@@ -120,6 +117,7 @@ func runRoomette(debian bool) {
 		printText("Roomette exited with status ")
 		printNumber(guest.exitCode)
 		put('\n')
+		guest.shadow.report()
 	}
 }
 
@@ -127,15 +125,15 @@ func runUser(debian bool, cmd, arg []byte) bool {
 	p := &guest
 	*p = process{tool: len(cmd) != 0}
 	p.hz = frequency()
-	// PL031 supplies UTC seconds. Interpolate from the virtual counter.
-	p.wallSeconds, p.wallTicks = uint64(load32(0x09010000)), counter()
+	// Interpolate from the RTC snapshot using the CPU counter.
+	p.wallSeconds, p.wallTicks = wallTime(), counter()
 	if !p.start(p.tool) {
 		if p.tool {
 			printText("network utility is missing\n")
 		} else if debian {
-			printText("Start Wingman with task run:debian to load the Debian image.\n")
+			printText("Start Capybara with task run:debian to load the Debian image.\n")
 		} else {
-			printText("Start Wingman with task run:roomette to load Roomette.\n")
+			printText("Start Capybara with task run:roomette to load Roomette.\n")
 		}
 		return false
 	}
@@ -145,7 +143,7 @@ func runUser(debian bool, cmd, arg []byte) bool {
 		return false
 	}
 	if !p.tool {
-		printText("Starting Roomette at EL0. Type exit to return, Ctrl-] to stop.\n")
+		printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-] to stop.\n")
 	}
 	timerIRQ(true)
 	p.run()
@@ -173,39 +171,31 @@ func (p *process) run() {
 			p.yield = true
 			continue
 		}
-		switch t.esr >> 26 {
-		case 0x15: // SVC64
-			t.x[0] = p.call(t)
+		reason := t.trap()
+		if reason == trapSyscall {
+			t.result(p.call(t))
 			continue
-		case 0x20: // instruction abort
-			if p.fault(t.far, vm.Exec) {
-				continue
-			}
-		case 0x24: // data abort
-			access := uint64(vm.Read)
-			if t.esr&(1<<6) != 0 {
-				access = vm.Write
-			}
-			if p.fault(t.far, access) {
-				continue
+		}
+		if reason != 0 && p.fault(t.far, reason) {
+			continue
+		}
+		printText("\nUser exception")
+		printException(t.esr, t.pc, t.far, t.exceptionDetail())
+		if code := p.user(t.pc, 16, vm.Read); code != nil {
+			printText(" bytes=")
+			for _, b := range code {
+				put("0123456789abcdef"[b>>4])
+				put("0123456789abcdef"[b&15])
 			}
 		}
-		printText("\nUser exception ESR=")
-		printHex(t.esr)
-		printText(" PC=")
-		printHex(t.pc)
-		printText(" FAR=")
-		printHex(t.far)
-		printText(" LR=")
-		printHex(t.x[30])
 		put('\n')
 		p.exitCode = 128
 		return
 	}
 }
 
-// One CPU, round-robin runnable threads. The virtual timer preempts EL0
-// and wakes WFI when the earliest blocked thread reaches its timeout.
+// One CPU, round-robin runnable threads. A timer preempts user mode
+// and wakes the idle CPU to check blocked threads and the console.
 func (p *process) schedule() {
 	for {
 		serviceNetwork()
@@ -225,12 +215,12 @@ func (p *process) schedule() {
 			p.wakePoll(t)
 			if t.status == reading && p.head != p.tail {
 				t.status = runnable
-				t.x[0] = p.readConsole(t, t.x[1], t.x[2])
+				t.result(p.readConsole(t, t.x[1], t.x[2]))
 			}
 			if t.status != runnable && t.deadline != 0 {
 				if now >= t.deadline {
 					if t.status == waiting {
-						t.x[0] = timedOut
+						t.result(timedOut)
 					}
 					t.status = runnable
 				} else {
@@ -241,6 +231,7 @@ func (p *process) schedule() {
 				ready = id
 			}
 		}
+		p.nextTimer = deadline
 		armTimer(deadline)
 		if ready >= 0 {
 			p.current = ready
@@ -252,10 +243,10 @@ func (p *process) schedule() {
 }
 
 // Capture input even during guest startup. Ctrl-] always returns control
-// to Wingman, independent of the line discipline in the Linux guest.
+// to Capybara, independent of the line discipline in the Linux guest.
 func (p *process) receive() {
-	for load32(uart+0x18)&(1<<4) == 0 {
-		ch := byte(load32(uart))
+	for serialReady() {
+		ch := serialRead()
 		if ch == 29 || p.tool && ch == 3 {
 			if p.tool {
 				pendingInput.head = pendingInput.tail

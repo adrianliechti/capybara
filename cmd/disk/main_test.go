@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"wingman-os/internal/block"
-	"wingman-os/internal/fs"
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 func TestCreationIsExclusive(t *testing.T) {

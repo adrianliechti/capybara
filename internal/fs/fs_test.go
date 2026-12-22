@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"wingman-os/internal/block"
+	"github.com/adrianliechti/capybara/internal/block"
 )
 
 type memoryDisk struct {

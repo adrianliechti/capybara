@@ -1,7 +1,7 @@
 //go:build ignore
 
-// Built from the sibling Roomette module as a static Linux/arm64 process.
-// Wingman runs this program at EL0, with no Linux host or helper process.
+// Built from the sibling Roomette module as a static Linux process.
+// Capybara runs this program in user mode, with no Linux host or helper process.
 package main
 
 import (
@@ -16,6 +16,8 @@ import (
 
 // Populated by debian.go only for the optional Mola image build.
 var rootImage string
+
+var busyboxImage []byte
 
 // Set by wingman.go for the image that includes the optional CLI.
 var addTools func(*roomette.Config)
@@ -65,7 +67,10 @@ func run() error {
 		ConsoleInput: os.Stdin,
 		InitFiles:    map[string][]byte{"init": []byte(busyboxInit)},
 	}
-	if configureNetwork() {
+	if busyboxImage != nil {
+		cfg.InitFiles["bin/busybox"] = busyboxImage
+	}
+	if os.Getenv("CAPYBARA_NETWORK") == "on" {
 		network, err := roomette.NewNetwork(context.Background())
 		if err != nil {
 			return err
@@ -73,9 +78,9 @@ func run() error {
 		defer network.Close()
 		cfg.Network = network
 	}
-	if os.Getenv("WINGMAN_GUEST") == "debian" {
+	if os.Getenv("CAPYBARA_GUEST") == "debian" {
 		if rootImage == "" {
-			return fmt.Errorf("Debian image missing. Start Wingman with task run:debian")
+			return fmt.Errorf("Debian image missing. Start Capybara with task run:debian")
 		}
 		image, err := zdisk.Open(strings.NewReader(rootImage), int64(len(rootImage)))
 		if err != nil {

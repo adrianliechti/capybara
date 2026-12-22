@@ -3,8 +3,8 @@
 package main
 
 import (
-	"wingman-os/internal/fs"
-	"wingman-os/internal/shell"
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/shell"
 )
 
 var (
@@ -17,7 +17,7 @@ func main() {
 	initConsole()
 	initMemory()
 	rng.init(4, 0)
-	printText("\nWingman OS  /  arm64\n")
+	printText("\nCapybara OS  /  " + archName + "\n")
 	if msg := disk.init(); msg != "" {
 		printText(msg)
 	} else if err := volume.Mount(&disk); err != fs.OK {

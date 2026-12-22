@@ -11,18 +11,19 @@ import (
 	"time"
 )
 
-// The full path is QEMU -> Wingman EL1 -> Go process EL0 -> Roomette Linux.
+// The full path is QEMU -> Capybara -> user-mode Go VMM -> Linux.
 // Wait for replies at each prompt so the test exercises blocking console I/O.
 func TestGuest(t *testing.T) {
 	kind := os.Getenv("TEST_GUEST")
 	if kind == "" {
 		t.Skip("optional Linux boot, run task test:roomette or task test:debian")
 	}
-	path := filepath.Join(t.TempDir(), "wingman.img")
+	path := filepath.Join(t.TempDir(), "capybara.img")
 	image(t, "create", path)
 	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
 	if kind == "hello" {
 		log := m.until(prompt)
+		checkKernel(t, log)
 		if !strings.Contains(log, "hello from Linux ") || !strings.Contains(log, "aarch64\nRoomette exited with status 0") {
 			t.Fatal(log)
 		}
@@ -30,13 +31,18 @@ func TestGuest(t *testing.T) {
 		return
 	}
 
+	machine := "aarch64" // Mola's Debian distribution is ARM64.
+	if kind == "roomette" && os.Getenv("TEST_ARCH") == "amd64" {
+		machine = "x86_64"
+	}
 	guestPrompt := "linux# "
 	if kind == "debian" || kind == "wingman" {
 		guestPrompt = "debian# "
 	}
 	banner := m.until(guestPrompt)
-	if !strings.Contains(banner, "Wingman OS") || !strings.Contains(banner, "WFS1 mounted") ||
-		!strings.Contains(banner, "Linux ") || !strings.Contains(banner, "aarch64") {
+	checkKernel(t, banner)
+	if !strings.Contains(banner, "WFS1 mounted") ||
+		!strings.Contains(banner, "Linux ") || !strings.Contains(banner, machine) {
 		t.Fatal(banner)
 	}
 
@@ -53,7 +59,7 @@ func TestGuest(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q", cmd, got, want)
 		}
 	}
-	check("uname -srm", "aarch64")
+	check("uname -srm", machine)
 	check("tty", "/dev/hvc0")
 	check("echo abc >/tmp/file && cat /tmp/file", "\nabc\n")
 	if kind == "debian" || kind == "wingman" {
@@ -87,13 +93,28 @@ func TestGuest(t *testing.T) {
 		t.Fatalf("guest clock: %q", log)
 	}
 	m.send("exit")
-	if got := m.until(prompt); !strings.Contains(got, "Roomette exited with status 0") {
-		t.Fatal(got)
+	exit := m.until(prompt)
+	if !strings.Contains(exit, "Roomette exited with status 0") {
+		t.Fatal(exit)
+	}
+	// A boot can succeed through translation even if the requested
+	// backend never ran. Mola's plain Debian image only runs ARM64.
+	arch := os.Getenv("TEST_ARCH")
+	if kind != "debian" || arch == "arm64" {
+		if strings.Contains(exit, arch+" shadow MMU: runs=") != (os.Getenv("TEST_MMU") == "shadow") {
+			t.Fatalf("unexpected guest execution path: %s", exit)
+		}
 	}
 
 	m.expect("write host persistent", "")
 	m.send("roomette")
-	m.until("linux# ")
+	busyboxArch := "aarch64"
+	if os.Getenv("TEST_ARCH") == "amd64" {
+		busyboxArch = "x86_64"
+	}
+	if banner := m.until("linux# "); !strings.Contains(banner, busyboxArch) {
+		t.Fatalf("restarted BusyBox architecture: %s", banner)
+	}
 	m.send("test ! -e /tmp/file && echo fresh")
 	if got := m.until("linux# "); !strings.Contains(got, "\nfresh\n") {
 		t.Fatal(got)

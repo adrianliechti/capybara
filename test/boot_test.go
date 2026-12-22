@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const prompt = "wingman> "
+const prompt = "capybara> "
 
 type machine struct {
 	t   *testing.T
@@ -112,10 +112,20 @@ func image(t *testing.T, args ...string) string {
 	return string(data)
 }
 
+func checkKernel(t *testing.T, banner string) {
+	t.Helper()
+	arch := os.Getenv("TEST_ARCH")
+	if (arch != "amd64" && arch != "arm64") || !strings.Contains(banner, "Capybara OS  /  "+arch+"\n") {
+		t.Fatalf("expected Capybara OS on %q, got %q", arch, banner)
+	}
+}
+
 func withDisk(t *testing.T, path string) *machine {
 	t.Helper()
 	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
-	if banner := m.until(prompt); !strings.Contains(banner, "WFS1 mounted") {
+	banner := m.until(prompt)
+	checkKernel(t, banner)
+	if !strings.Contains(banner, "WFS1 mounted") {
 		t.Fatal(banner)
 	}
 	return m

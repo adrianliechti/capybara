@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"wingman-os/internal/fs"
+	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 // QEMU's IPv4 user network routes the gateway address to host loopback.
@@ -76,7 +76,7 @@ data: [DONE]
 	}
 }
 
-// Exercise the real NIC, QEMU NAT, EL0 Go client and WFS1 commit. The
+// Exercise the real NIC, QEMU NAT, user-mode Go client and WFS1 commit. The
 // response crosses multiple TCP windows and contains non-text bytes.
 func TestNetwork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "download.img")

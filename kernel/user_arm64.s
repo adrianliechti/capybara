@@ -4,7 +4,7 @@
 
 // enter resumes an EL0 thread. SP_EL1 stays on this frame. A syscall,
 // page fault or timer IRQ saves the complete thread and returns to Go.
-// Offsets here match registers in process.go.
+// Offsets here match registers in process_arm64.go.
 TEXT ·enter(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD state+0(FP), R0
 	SUB $80, RSP
@@ -134,5 +134,18 @@ TEXT ·armTimer(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD $1, R0
 disable:
 	MSR R0, CNTV_CTL_EL0
+	ISB $15
+	RET
+
+TEXT ·guestCounterAccess(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD bits+0(FP), R0
+	MSR R0, CNTKCTL_EL1
+	ISB $15
+	RET
+
+TEXT ·syncGuestCode(SB),NOSPLIT|NOFRAME,$0
+	DSB $15
+	WORD $0xd508751f // IC IALLU
+	DSB $15
 	ISB $15
 	RET

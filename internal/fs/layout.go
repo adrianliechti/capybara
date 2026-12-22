@@ -1,8 +1,8 @@
-// Package fs implements Wingman's flat, copy-on-write filesystem. The
+// Package fs implements Capybara's flat, copy-on-write filesystem. The
 // on-disk encoding is independent of Go's struct layout and byte order.
 package fs
 
-import "wingman-os/internal/block"
+import "github.com/adrianliechti/capybara/internal/block"
 
 const (
 	recordSize    = 64

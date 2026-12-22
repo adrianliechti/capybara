@@ -5,8 +5,8 @@ package main
 import (
 	"unsafe"
 
-	"wingman-os/internal/fs"
-	"wingman-os/internal/netstack"
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
 // QEMU's user network on the virt machine. The QEMU command line pins
@@ -48,9 +48,7 @@ func (d *virtioNet) init() string {
 	}
 	r.ready()
 	r.write(queueNotify, 0)
-	// Virt machine MMIO slot i uses SPI 16+i, INTID 48+i.
-	id := 48 + (r.base-virtioBase)/0x200
-	enableSPI(id)
+	enableNetworkIRQ(r.base)
 	seed := uint32(counter())
 	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
 	network.Init(d, cfg, seed)
@@ -69,7 +67,7 @@ func (d *virtioNet) Send(frame []byte) bool {
 }
 
 // Service RX from the scheduler and the idle shell, never from an
-// asynchronous handler. Limit each pass so traffic cannot starve EL0.
+// asynchronous handler. Limit each pass so traffic cannot starve the user process.
 func serviceNetwork() {
 	r := &nic.rx
 	if r.base == 0 || nic.tx.base == 0 {
@@ -143,7 +141,7 @@ func printNetwork() {
 	put('\n')
 }
 
-// EL0 only gets stdout and stderr. Only a successful command can
+// The utility only gets stdout and stderr. Only a successful command can
 // replace a file, via the same WFS1 commit as the shell's write command.
 var download [fs.MaxSize]byte
 

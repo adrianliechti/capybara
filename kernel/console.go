@@ -2,35 +2,11 @@
 
 package main
 
-const (
-	uart        = 0x09000000
-	virtioBase  = 0x0a000000
-	systemOff   = 0x84000008
-	systemReset = 0x84000009
-)
-
 func load32(addr uintptr) uint32
 func store32(addr uintptr, value uint32)
 func barrier()
 func waitIRQ()
-func power(function uint32)
 func counter() uint64
-func frequency() uint64
-
-func initConsole() {
-	// PL011 at 24 MHz, 115200 8N1. With FIFO disabled one byte
-	// asserts the RX level interrupt until the data register is read.
-	store32(uart+0x30, 0)
-	store32(uart+0x44, 0x7ff)
-	store32(uart+0x24, 13)
-	store32(uart+0x28, 1)
-	store32(uart+0x2c, 3<<5)
-	store32(uart+0x30, 0x301)
-	store32(uart+0x38, 1<<4)
-
-	// IRQs stay masked in EL1 so WFI wakes without taking an exception.
-	initInterrupts()
-}
 
 var sentCR bool
 
@@ -53,9 +29,7 @@ func put(ch byte) {
 	if ch == '\n' && !sentCR {
 		put('\r')
 	}
-	for load32(uart+0x18)&(1<<5) != 0 {
-	}
-	store32(uart, uint32(ch))
+	serialWrite(ch)
 	sentCR = ch == '\r'
 }
 
@@ -66,11 +40,11 @@ func get() byte {
 		q.head++
 		return ch
 	}
-	for load32(uart+0x18)&(1<<4) != 0 {
+	for !serialReady() {
 		serviceNetwork()
 		waitIRQ()
 	}
-	return byte(load32(uart))
+	return serialRead()
 }
 
 func printText(s string) {
@@ -86,15 +60,20 @@ func printHex(n uint64) {
 	}
 }
 
-func fault(esr, pc, addr, link uint64) {
-	printText("\nKernel exception ESR=")
-	printHex(esr)
+func printException(code, pc, addr, extra uint64) {
+	printText(exceptionLabel)
+	printHex(code)
 	printText(" PC=")
 	printHex(pc)
-	printText(" FAR=")
+	printText(addressLabel)
 	printHex(addr)
-	printText(" LR=")
-	printHex(link)
+	printText(extraLabel)
+	printHex(extra)
+}
+
+func fault(code, pc, addr, extra uint64) {
+	printText("\nKernel exception")
+	printException(code, pc, addr, extra)
 	put('\n')
 	power(systemOff)
 }

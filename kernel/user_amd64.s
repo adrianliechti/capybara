@@ -1,0 +1,259 @@
+//go:build baremetal
+
+#include "textflag.h"
+
+TEXT ·loadTables(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ gdtr+0(FP), AX
+	LGDT (AX)
+	MOVQ idtr+8(FP), AX
+	LIDT (AX)
+	MOVW $0x28, DX
+	LTR DX
+	RET
+
+TEXT ·initXState(SB),NOSPLIT|NOFRAME,$0
+	MOVL $1, AX
+	CPUID
+	ANDL $0x14000000, CX
+	CMPL CX, $0x14000000
+	JNE noAVX
+	MOVQ CR4, AX
+	ORQ $0x40000, AX
+	MOVQ AX, CR4
+	XORL CX, CX
+	XORL DX, DX
+	MOVL $7, AX
+	XSETBV
+	MOVB $1, ·useAVX(SB)
+noAVX:
+	RET
+
+TEXT ·setSyscall(SB),NOSPLIT|NOFRAME,$0
+	// STAR selects kernel CS 8, SS 16. All returns use IRETQ.
+	MOVL $0xc0000081, CX
+	XORL AX, AX
+	MOVL $0x00100008, DX
+	WRMSR
+	INCL CX
+	LEAQ userCall<>(SB), AX
+	XORL DX, DX
+	WRMSR
+	// FMASK clears TF, IF, DF, NT and AC on kernel entry.
+	MOVL $0xc0000084, CX
+	MOVL $0x44700, AX
+	WRMSR
+	RET
+
+#define INSTALL(name, off) LEAQ name<>(SB), BX; MOVQ BX, off(AX)
+TEXT ·handlers(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ vectors+0(FP), AX
+	INSTALL(divide, 0)
+	INSTALL(debugTrap, 8)
+	INSTALL(nmi, 16)
+	INSTALL(breakpoint, 24)
+	INSTALL(overflow, 32)
+	INSTALL(bounds, 40)
+	INSTALL(badOpcode, 48)
+	INSTALL(noDevice, 56)
+	INSTALL(doubleFault, 64)
+	INSTALL(badTSS, 80)
+	INSTALL(segment, 88)
+	INSTALL(stackFault, 96)
+	INSTALL(protection, 104)
+	INSTALL(pageFault, 112)
+	INSTALL(fpuTrap, 128)
+	INSTALL(alignFault, 136)
+	INSTALL(machineCheck, 144)
+	INSTALL(simdTrap, 152)
+	INSTALL(timer, 256)
+	RET
+
+// Normalize all entries to vector, error, RIP, CS, flags, RSP, SS.
+#define NOERR(name, n) TEXT name<>(SB),NOSPLIT|NOFRAME,$0; SUBQ $16, SP; MOVQ $n, 0(SP); MOVQ $0, 8(SP); JMP trap<>(SB)
+#define ERR(name, n) TEXT name<>(SB),NOSPLIT|NOFRAME,$0; SUBQ $8, SP; MOVQ $n, 0(SP); JMP trap<>(SB)
+NOERR(divide, 0)
+NOERR(debugTrap, 1)
+NOERR(nmi, 2)
+NOERR(breakpoint, 3)
+NOERR(overflow, 4)
+NOERR(bounds, 5)
+NOERR(badOpcode, 6)
+NOERR(noDevice, 7)
+ERR(doubleFault, 8)
+ERR(badTSS, 10)
+ERR(segment, 11)
+ERR(stackFault, 12)
+ERR(protection, 13)
+ERR(pageFault, 14)
+NOERR(fpuTrap, 16)
+ERR(alignFault, 17)
+NOERR(machineCheck, 18)
+NOERR(simdTrap, 19)
+NOERR(timer, 32)
+
+// SYSCALL keeps user RSP. Interrupts are masked until IRETQ. Only the
+// kernel's own stack is used for the simulated hardware frame.
+GLOBL userSP<>(SB), NOPTR, $8
+GLOBL userAX<>(SB), NOPTR, $8
+DATA mxcsr<>+0(SB)/4, $0x1f80
+GLOBL mxcsr<>(SB), RODATA, $4
+
+TEXT userCall<>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SP, userSP<>(SB)
+	MOVQ ·tss+4(SB), SP
+	SUBQ $56, SP
+	MOVQ $256, 0(SP)
+	MOVQ $0, 8(SP)
+	MOVQ CX, 16(SP)
+	MOVQ $0x23, 24(SP)
+	MOVQ R11, 32(SP)
+	MOVQ AX, userAX<>(SB)
+	MOVQ userSP<>(SB), AX
+	MOVQ AX, 40(SP)
+	MOVQ $0x1b, 48(SP)
+	MOVQ userAX<>(SB), AX
+	JMP trap<>(SB)
+
+TEXT trap<>(SB),NOSPLIT|NOFRAME,$0
+	CLD
+	MOVQ AX, userAX<>(SB)
+	TESTB $3, 24(SP)
+	JNZ fromUser
+	CMPQ 0(SP), $32
+	JNE fatal
+	// An interrupt woke the kernel's STI/HLT pair.
+	MOVB $0x20, AX
+	BYTE $0xe6; BYTE $0x20
+	MOVQ userAX<>(SB), AX
+	ADDQ $16, SP
+	IRETQ
+fatal:
+	MOVQ 0(SP), AX
+	MOVQ 16(SP), BX
+	MOVQ CR2, CX
+	MOVQ 8(SP), DX
+	MOVQ $0x40800000, SP
+	SUBQ $32, SP
+	MOVQ AX, 0(SP)
+	MOVQ BX, 8(SP)
+	MOVQ CX, 16(SP)
+	MOVQ DX, 24(SP)
+	MOVQ ·bootTLS(SB), R14
+	XORPS X15, X15
+	CALL ·fault(SB)
+	UD2
+fromUser:
+	MOVQ ·tss+4(SB), AX
+	MOVQ 0(AX), AX
+	MOVQ DI, 0(AX)
+	MOVQ SI, 8(AX)
+	MOVQ DX, 16(AX)
+	MOVQ R10, 24(AX)
+	MOVQ R8, 32(AX)
+	MOVQ R9, 40(AX)
+	MOVQ BX, 48(AX)
+	MOVQ CX, 56(AX)
+	MOVQ userAX<>(SB), BX
+	MOVQ BX, 64(AX)
+	MOVQ R11, 72(AX)
+	MOVQ R12, 80(AX)
+	MOVQ R13, 88(AX)
+	MOVQ R14, 96(AX)
+	MOVQ R15, 104(AX)
+	MOVQ BP, 112(AX)
+	MOVQ 40(SP), BX
+	MOVQ BX, 120(AX)
+	MOVQ 16(SP), BX
+	MOVQ BX, 128(AX)
+	MOVQ 32(SP), BX
+	MOVQ BX, 136(AX)
+	MOVQ 0(SP), BX
+	MOVQ BX, 160(AX)
+	MOVQ CR2, CX
+	MOVQ CX, 168(AX)
+	XORL CX, CX
+	CMPQ BX, $32
+	SETEQ CL
+	MOVQ CX, 176(AX)
+	MOVQ 8(SP), BX
+	MOVQ BX, 184(AX)
+	MOVQ ·tss+4(SB), SP
+	MOVQ 8(SP), BX
+	CMPB ·useAVX(SB), $0
+	JE fxSave
+	MOVL $7, AX
+	XORL DX, DX
+	XSAVE64 (BX)
+	JMP saved
+fxSave:
+	FXSAVE64 (BX)
+saved:
+	BYTE $0xdb; BYTE $0xe3  // FNINIT
+	LDMXCSR mxcsr<>(SB)
+	XORPS X15, X15
+	// Go's ABI0 wrappers reload g from FS:-8.
+	MOVL $0xc0000100, CX
+	LEAQ ·bootTLS+8(SB), AX
+	XORL DX, DX
+	WRMSR
+	INCL CX
+	XORL AX, AX
+	WRMSR
+	MOVQ 16(SP), R14
+	MOVQ 24(SP), BP
+	ADDQ $32, SP
+	RET
+
+TEXT ·enterX86(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ state+0(FP), BX
+	MOVQ fx+8(FP), DI
+	SUBQ $32, SP
+	MOVQ BX, 0(SP)
+	MOVQ DI, 8(SP)
+	MOVQ R14, 16(SP)
+	MOVQ BP, 24(SP)
+	MOVQ SP, ·tss+4(SB)
+	MOVL $0xc0000100, CX
+	MOVQ 144(BX), AX
+	MOVQ AX, DX
+	SHRQ $32, DX
+	WRMSR
+	INCL CX
+	MOVQ 152(BX), AX
+	MOVQ AX, DX
+	SHRQ $32, DX
+	WRMSR
+	CMPB ·useAVX(SB), $0
+	JE fxRestore
+	MOVL $7, AX
+	XORL DX, DX
+	XRSTOR64 (DI)
+	JMP restored
+fxRestore:
+	FXRSTOR64 (DI)
+restored:
+	SUBQ $40, SP
+	MOVQ 128(BX), AX
+	MOVQ AX, 0(SP)
+	MOVQ $0x23, 8(SP)
+	MOVQ 136(BX), AX
+	MOVQ AX, 16(SP)
+	MOVQ 120(BX), AX
+	MOVQ AX, 24(SP)
+	MOVQ $0x1b, 32(SP)
+	MOVQ 0(BX), DI
+	MOVQ 8(BX), SI
+	MOVQ 16(BX), DX
+	MOVQ 24(BX), R10
+	MOVQ 32(BX), R8
+	MOVQ 40(BX), R9
+	MOVQ 56(BX), CX
+	MOVQ 64(BX), AX
+	MOVQ 72(BX), R11
+	MOVQ 80(BX), R12
+	MOVQ 88(BX), R13
+	MOVQ 96(BX), R14
+	MOVQ 104(BX), R15
+	MOVQ 112(BX), BP
+	MOVQ 48(BX), BX
+	IRETQ

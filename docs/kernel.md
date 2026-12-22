@@ -1,43 +1,130 @@
 # Kernel notes
 
+## Architecture
+
+Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The kernel can hand the console to one user program, then resume the shell when that program exits. Arrows point from a caller to the component it uses.
+
+```mermaid
+flowchart TD
+    subgraph guest["Optional Linux guest"]
+        apps["BusyBox or Debian Bash · optional wingman CLI"]
+        linux["Linux kernel · temporary filesystem"]
+        apps --> linux
+    end
+    subgraph user["Capybara user mode · EL0 or ring 3"]
+        roomette["Roomette VMM"]
+        tool["Network utility · Go DNS, HTTP and TLS"]
+    end
+    subgraph kernel["Capybara kernel · EL1 or ring 0"]
+        shadow["Shadow page tables"]
+        abi["System calls · virtual memory · threads"]
+        shell["capybara> shell"]
+        fs["WFS1"]
+        net["IPv4 · TCP · UDP · ICMP"]
+        drivers["UART, timer, interrupts and VirtIO drivers"]
+        shell --> fs --> drivers
+        abi --> net --> drivers
+        abi --> drivers
+    end
+    linux --> roomette --> abi
+    apps -.->|optional same-CPU execution| shadow
+    shadow --> abi
+    tool --> abi
+    drivers --> machine["QEMU virt · ARM64 or microvm · AMD64"]
+    machine --> disk["data.img · persistent Capybara files"]
+    machine --> nat["QEMU user networking · host and Internet"]
+```
+
+For example, `write note hello` stays in the kernel and goes straight to WFS1. `wget https://example.com note` starts the user utility. It opens sockets through Capybara and sends the response back on stdout. The kernel writes the file only on success. A Debian `curl` takes a third path through Linux and Roomette before reaching those same Capybara sockets.
+
 ## Boot
 
-QEMU loads the Go-linked ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1. The loader initializes the ELF segments, including zeroing BSS. The assembly sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [`main`](../kernel/main.go) configures the PL011 UART, enables address translation and probes the VirtIO MMIO transports.
+The [Makefile](../Makefile) sets `GOOS=linux` and `GOARCH=arm64` or `amd64` for Go's ELF format and calling convention. It compiles the kernel packages with `go tool compile`, assembles the target's entry and interrupt code, and links [the local runtime](../kernel/runtime) with `go tool link`. The kernel runs on the virtual hardware.
 
-The Makefile selects `GOOS=linux GOARCH=arm64` for Go's ELF format and calling convention. It compiles each kernel package directly with `go tool compile` and links [the local runtime](../kernel/runtime) with `go tool link`. There is no host kernel under Wingman. The ARM64 assembly handles boot, registers, exception entry, barriers, MMIO, memory primitives and PSCI shutdown and reset.
+**ARM64** uses QEMU's `virt` board. QEMU loads the ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1. The code sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [Interrupt handling](../kernel/interrupt_arm64.go) uses GICv2 on the Cortex-A72 software CPU and GICv3 with Apple's Hypervisor framework. The idle CPU waits in WFI for the UART, the virtual timer or a network interrupt.
 
-The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC or LR. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
+**AMD64** uses QEMU's [`microvm` machine](https://www.qemu.org/docs/master/system/i386/microvm.html). QEMU stages the ELF with its generic loader. The [reset ROM](../kernel/amd64/reset.S) starts in real mode, establishes a temporary identity map, enables long mode, NX and write protection, then jumps to [the Go kernel entry](../kernel/boot_amd64.s). [The ROM packager](../cmd/bootrom/main.go) reads that address from the linked ELF. The kernel installs its own page tables, GDT, TSS, IDT and SYSCALL entry. The [interrupt code](../kernel/interrupt_amd64.go) calibrates the timestamp counter against the PIT, routes IRQ0 through the local APIC and uses a periodic 1 ms tick. The idle CPU waits in HLT. Each tick lets the scheduler poll COM1 and VirtIO.
+
+The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC. Use `build/amd64/kernel.elf` for x86-64. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
 
 ## Address space and devices
 
-The current target is a single virtual CPU with GICv2 and a fixed QEMU `virt` memory map. The MMU uses four levels and 4 KiB pages. Kernel code is read-only and executable. The data, stack and device mappings are execute-never. The shell idles with WFI until the UART interrupt is pending.
+Both targets use a single virtual CPU and four levels of page tables. User pages and the kernel image use 4 KiB mappings. Kernel text is read-only and executable. The stack, data and devices are execute-never. ARM64 has 1 GiB of RAM starting at 1 GiB. AMD64 has 2 GiB starting at zero, with the same upper 1 GiB reserved for Capybara. This keeps the kernel, boot metadata, DMA buffers and loaded images at identical physical addresses on both targets.
 
-| Address | Purpose |
+| Shared address | Purpose |
 | --- | --- |
-| `0x08000000` | GICv2 distributor, CPU interface at `+0x10000` |
-| `0x09000000` | PL011 serial console |
-| `0x09010000` | PL031 real-time clock |
-| `0x0a000000` | 32 VirtIO MMIO slots at 512-byte intervals |
-| `0x40000000` | Start of RAM, kernel text at `0x40080000` |
+| `0x40000000` | Start of kernel RAM, text at `0x40080000` |
 | `0x40200000` | Kernel translation tables |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | 2 MiB kernel stack growing down from `0x40800000` |
-| `0x41fff000` | Optional user ELF length and boot mode as two little-endian uint32 values |
-| `0x42000000` | Optional raw ELF, up to 96 MiB |
-| `0x48000000` – `0x7fffffff` | Demand-allocated process pages and translation tables |
+| `0x40800000` | 8 MiB pool for optional guest shadow page tables |
+| `0x41000000` | Optional network utility ELF |
+| `0x41fff000` | Five little-endian uint32 values holding guest length, boot mode, utility length, GICv3 selection and shadow backend enablement |
+| `0x42000000` | Optional Roomette ELF, up to 288 MiB |
+| First page after the guest ELF through `0x7fffffff` | Demand-allocated user pages and translation tables |
+
+| Device | ARM64 | AMD64 |
+| --- | --- | --- |
+| Console | PL011 at `0x09000000` | COM1 at port `0x3f8` |
+| Time | PL031 at `0x09010000` and virtual counter | RTC ports `0x70–0x71`, PIT and TSC |
+| Interrupts | GIC at `0x08000000` | PIC and local APIC at `0xfee00000` |
+| VirtIO MMIO | `0x0a000000`, 32 slots | `0xfeb00000`, up to 24 slots |
+| Power control | PSCI via HVC | [ACPI GED](https://github.com/qemu/qemu/blob/master/include/hw/acpi/generic_event_device.h) at `0xfea00200` |
+
+User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or between 256 MiB and 1 GiB for the large CLI bundle. The gap keeps user mappings clear of device registers. Anonymous user mappings begin at 4 GiB.
+
+## Guest memory and execution
+
+[Capybara's memory manager](../kernel/memory.go) always uses the virtual CPU's MMU, including in the default mode. QEMU's `ACCEL` setting determines how that CPU executes. Under HVF or KVM, the host hypervisor owns the outer mapping into host memory. Under TCG, QEMU emulates the CPU and its MMU.
+
+Roomette runs a WebAssembly Linux kernel in the user process. Linux owns its own four-level page tables in the VMM's linear memory. Linux applications can contain ARM64 or x86-64 instructions. In the default `MMU=software` mode, Roomette translates those instructions and caches guest addresses in software. ARM64 reports [CPU capabilities](https://docs.kernel.org/arch/arm64/elf_hwcaps.html) in the ELF auxiliary vector and through `/proc/self/auxv`. AMD64 uses CPUID and, where available, enables XSAVE for x87, SSE and AVX.
+
+### Opt-in shadow page tables
+
+`MMU=shadow` builds a [Go overlay](../cmd/roomoverlay/main.go) against the sibling Roomette source. The integration was tested with Roomette commit `9af0843`. It checks each source hook, writes generated files under the build directory and leaves the checkout untouched. The [bridge](../guest/_roomette/capybara_mmu.go) checks for the private Capybara syscall before enabling the backend. Ordinary builds omit the overlay and disable the syscall.
+
+1. Roomette passes its RAM range and offsets to the Linux CPU and register frames. [The kernel](../kernel/shadow.go) validates those ranges and copies the user registers into a kernel-owned frame. It supplies its own privileged stack, selectors and interrupt state. See the [ARM64](../kernel/shadow_arm64.go) and [AMD64](../kernel/shadow_amd64.go) conversions.
+2. Capybara switches to a separate page table for Linux application code. An application fault invokes a [checked walk](../internal/vm/shadow.go) of Linux's tables. A page number selects an offset in the VMM's RAM. Capybara resolves the backing page through the VMM's own mappings and installs only permitted accesses. The shadow root shares privileged kernel RAM and omits the VMM's user pages and device mappings.
+3. A system call exits to Roomette and Linux. A missing page, a clean write or a copy-on-write fault is rechecked by Roomette and returned to Linux. The interpreter handles unsupported instructions, virtual clock reads and collisions with the kernel's address range. A program for the other CPU continues through Roomette's translator. Switching back to direct execution invalidates translated code that direct stores could change.
+4. Linux mapping changes remove the affected shadow entries. Changing page directory, replacing VMM backing, flushing a large range or exhausting the table pool discards the cached root. ARM64 uses address space identifiers 0 and 1 for the VMM and guest. AMD64 reloads CR3 with PCID disabled. Only one Linux address space is cached at a time.
+
+The experiment is limited to a single virtual CPU and trusted guest builds. It charges timer slices against Linux's run budget, so the instruction count is approximate. Single-step execution uses the interpreter. ARM64 direct mode advertises no SVE. AMD64 direct mode targets 64-bit user code and preserves vector state through AVX. This prototype does not reproduce every optional instruction, debug facility or feature register of the translated CPU.
+
+Run `task test:mmu` or `ARCH=amd64 task test:mmu` to execute the same two [Linux probes](../test/mmu/probe.go) in both modes. The checks cover breakpoint delivery, syscall routing, private and shared mappings, atomic copy-on-write, protected memory, fixed-address replacement, timers and a memory checksum. Elapsed times are observations, never pass criteria.
+
+### Measuring CLI startup
+
+On an Apple M4 Max with Go 1.27.5 and QEMU 11.2.0, the first `wingman --help` after a fresh boot took the following median elapsed times. Each pair used the same CLI and virtual CPU, with networking off.
+
+| Target and QEMU accelerator | Boots per mode | Software MMU | Shadow MMU |
+| --- | ---: | ---: | ---: |
+| ARM64 · HVF | 5 | 0.577 s | 0.150 s |
+| AMD64 · TCG | 3 | 16.953 s | 3.300 s |
+
+To reproduce, run `NETWORK=off ARCH=arm64 MMU=software task run:wingman`. At the Debian prompt, run `time wingman --help >/dev/null` once and record the `real` time. Exit Linux, power off Capybara and repeat with `MMU=shadow`. Set `ARCH=amd64` for the second pair. These measurements exclude boot time and describe this one workload. TCG emulates the entire AMD64 CPU on this Mac. The results say little about AMD64 on KVM or about other applications.
 
 ## Storage
 
-[`kernel/virtio.go`](../kernel/virtio.go) negotiates modern VirtIO, sets up a split queue per device and issues one synchronous request at a time. The disk and entropy devices each own a DMA buffer. The block interface transfers 512-byte sectors in requests up to 64 KiB. A read-only disk or one without flush support mounts read-only.
+[`kernel/virtio.go`](../kernel/virtio.go) negotiates modern VirtIO and sets up split queues. The disk and entropy devices each own a DMA buffer and issue one synchronous request at a time. The block interface transfers 512-byte sectors in requests up to 64 KiB. A read-only disk or one without flush support mounts read-only.
 
 WFS1 occupies 8,208 sectors. [The encoder](../internal/fs/layout.go) uses explicit little-endian fields. Sectors 0–7 and 8–15 hold two directory snapshots. Each has a 64-byte header with an IEEE CRC-32, magic and generation, followed by 63 fixed-size records. The 64 data extents start at sector 16 and each hold 128 sectors. A full volume retains one spare extent for replacement writes.
 
-A mutation writes the new contents to a free extent and flushes the device before publishing a new directory snapshot to the inactive slot. A second flush completes the commit. Rename and removal only change the directory. Mount selects the newest structurally valid snapshot with a matching checksum. Reads verify file data separately. After an ambiguous write or flush error, Wingman disables further writes until remount. This design assumes the device honors flush requests. It has no partitions, directories, timestamps, permissions or secure erase.
+A mutation writes the new contents to a free extent and flushes the device before publishing a new directory snapshot to the inactive slot. A second flush completes the commit. Rename and removal only change the directory. Mount selects the newest structurally valid snapshot with a matching checksum. Reads verify file data separately. After an ambiguous write or flush error, Capybara disables further writes until remount. This design assumes the device honors flush requests. It has no partitions, directories, timestamps, permissions or secure erase.
+
+## Networking
+
+The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and has a separate synchronous transmit queue. The UART loop and scheduler drain received packets and advance retransmission timers. A single CPU serializes all calls into [the Go network stack](../internal/netstack).
+
+Capybara uses a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and outbound TCP connections with flow control, retransmission, in-order reception and half-close. It has 16 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress, IP fragment reassembly, DHCP, TCP listeners and inbound port forwarding are outside this implementation.
+
+The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages at most one WFS1 file and filters control characters for direct terminal output.
 
 ## Roomette
 
-The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux/arm64 executable using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Wingman validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots either its BusyBox initramfs or the compressed Debian root from Mola.
+The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots either its BusyBox initramfs or the compressed Debian root from Mola.
 
-Wingman implements a small subset of Linux's ARM64 syscall ABI for this one process. It schedules up to 32 threads on one CPU, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The ARM virtual timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use.
+Capybara implements a small subset of the Linux syscall ABI for this one process. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads on one CPU, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The virtual timer or PIT preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use.
 
-This is an experimental environment for trusted builds. The ABI lacks general file access, networking and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. There is no support for running arbitrary applications, multiple simultaneous guests or physical boards.
+With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. With the [CLI option](../guest/wingman.go), Roomette also serves a read-only VirtIO filesystem containing the executable and a pinned Bubblewrap package. Debian starts at a Bash prompt in a temporary project directory. Environment variables for the agent are set inside that shell.
+
+This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. There is no support for running arbitrary applications directly on Capybara, multiple simultaneous guests or physical boards.

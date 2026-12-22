@@ -62,6 +62,31 @@ func TestELF(t *testing.T) {
 	}
 }
 
+func TestExecutableAddressWindows(t *testing.T) {
+	// sampleELF maps two 4 KiB pages beginning at the supplied VA.
+	for _, tc := range []struct {
+		addr uint64
+		ok   bool
+	}{
+		{0x07ffe000, true},
+		{0x07fff000, false}, // overlaps the GIC
+		{0x09000000, false}, // UART
+		{0x0a000000, false}, // VirtIO
+		{0x10000000, true},  // large Roomette image
+		{0x3fffe000, true},
+		{0x3ffff000, false}, // overlaps privileged RAM
+		{0x40000000, false},
+	} {
+		b := sampleELF()
+		binary.LittleEndian.PutUint64(b[24:], tc.addr)
+		binary.LittleEndian.PutUint64(b[64+16:], tc.addr)
+		var img Image
+		if got := img.Parse(b); got != tc.ok {
+			t.Errorf("load at %#x: Parse returned %t", tc.addr, got)
+		}
+	}
+}
+
 func FuzzELF(f *testing.F) {
 	f.Add(sampleELF())
 	f.Fuzz(func(t *testing.T, file []byte) {
@@ -72,4 +97,26 @@ func FuzzELF(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestELFMachine(t *testing.T) {
+	var img Image
+	b := sampleELF()
+	if img.ParseMachine(b, MachineAMD64) {
+		t.Fatal("ARM64 program accepted on AMD64")
+	}
+	binary.LittleEndian.PutUint16(b[18:], MachineAMD64)
+	binary.LittleEndian.PutUint64(b[24:], 0x10001)
+	if !img.ParseMachine(b, MachineAMD64) || img.ParseMachine(b, MachineARM64) {
+		t.Fatal("AMD64 entry alignment or machine check")
+	}
+	binary.LittleEndian.PutUint64(b[24:], 0x10004)
+	if img.ParseMachine(b, MachineAMD64) {
+		t.Fatal("AMD64 entry in BSS")
+	}
+	binary.LittleEndian.PutUint16(b[18:], 3)
+	binary.LittleEndian.PutUint64(b[24:], 0x10000)
+	if img.ParseMachine(b, 3) {
+		t.Fatal("accepted 32-bit machine")
+	}
 }

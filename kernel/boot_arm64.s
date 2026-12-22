@@ -198,3 +198,25 @@ TEXT ·endGICv3(SB),NOSPLIT|NOFRAME,$0-4
 	MSR R0, ICC_EOIR1_EL1
 	ISB $15
 	RET
+
+TEXT ·instructionSet(SB),NOSPLIT|NOFRAME,$0-8
+	MRS ID_AA64ISAR0_EL1, R0
+	MOVD R0, ret+0(FP)
+	RET
+
+// Guest user pages and VMM mappings have nG set. Keep both ASIDs
+// resident across guest traps and discard ASID 1 when its PTEs change.
+TEXT ·switchAddressSpace(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD root+0(FP), R0
+	DSB $15
+	MSR R0, TTBR0_EL1
+	ISB $15
+	RET
+
+TEXT ·invalidateGuest(SB),NOSPLIT|NOFRAME,$0
+	MOVD $0x1000000000000, R0
+	DSB $15
+	TLBI ASIDE1, R0
+	DSB $15
+	ISB $15
+	RET

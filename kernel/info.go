@@ -1,0 +1,93 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/vm"
+)
+
+// Two small read-only files for standard Go programs. These are kernel
+// snapshots, with no path lookup on the WFS1 volume or the host.
+const (
+	infoBase   = 5
+	resolvConf = "nameserver 10.0.2.3\n"
+)
+
+type infoFile struct {
+	data []byte
+	pos  int
+}
+
+type processInfo struct {
+	auxv  [10]uint64
+	dns   [len(resolvConf)]byte
+	files [socketBase - infoBase]infoFile
+}
+
+func (p *process) infoData(path uint64) []byte {
+	const aux = "/proc/self/auxv\x00"
+	const dns = "/etc/resolv.conf\x00"
+	if string(p.user(path, uint64(len(aux)), vm.Read)) == aux {
+		return unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8)
+	}
+	if network.Up() && string(p.user(path, uint64(len(dns)), vm.Read)) == dns {
+		copy(p.dns[:], resolvConf)
+		return p.dns[:]
+	}
+	return nil
+}
+
+func (p *process) openInfo(path, flags uint64) uint64 {
+	data := p.infoData(path)
+	if data == nil {
+		return noEntry
+	}
+	if flags&(3|0x40|0x200) != 0 { // write, create, truncate
+		return ^uint64(29) // EROFS
+	}
+	for i := range p.files {
+		if p.files[i].data == nil {
+			p.files[i] = infoFile{data: data}
+			return uint64(infoBase + i)
+		}
+	}
+	return ^uint64(23) // EMFILE
+}
+
+func (p *process) info(fd uint64) *infoFile {
+	if fd >= infoBase && fd < socketBase && p.files[fd-infoBase].data != nil {
+		return &p.files[fd-infoBase]
+	}
+	return nil
+}
+
+func (p *process) readInfo(f *infoFile, addr, count uint64) uint64 {
+	left := f.data[f.pos:]
+	n := min(count, uint64(len(left)))
+	if n == 0 {
+		return 0
+	}
+	dst := p.user(addr, n, vm.Write)
+	if dst == nil {
+		return badAddress
+	}
+	f.pos += copy(dst, left)
+	return n
+}
+
+func (p *process) statInfo(data []byte, addr uint64) uint64 {
+	if data == nil {
+		return noEntry
+	}
+	st := p.words(addr, statWords, vm.Write)
+	if st == nil {
+		return badAddress
+	}
+	clear(st)
+	st[1] = uint64(len(data))
+	setStatMode(st)
+	st[6], st[7], st[8] = uint64(len(data)), vm.Page, 1
+	return 0
+}

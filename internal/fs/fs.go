@@ -1,6 +1,6 @@
 package fs
 
-import "wingman-os/internal/block"
+import "github.com/adrianliechti/capybara/internal/block"
 
 type Result uint8
 

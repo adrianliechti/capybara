@@ -3,8 +3,10 @@
 package main
 
 import (
-	"wingman-os/internal/netstack"
-	"wingman-os/internal/vm"
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/netstack"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
 
 // One process, one epoll set. Go uses edge-triggered socket events and
@@ -52,11 +54,13 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 		if op != 1 && op != 3 {
 			return invalid
 		}
-		event := p.words(last, 2, vm.Read)
+		event := p.user(last, epollSize, vm.Read)
 		if event == nil {
 			return badAddress
 		}
-		*w = interest{tag: event[1], mask: uint32(event[0]) | netstack.Error | netstack.Hangup, registered: true}
+		tag := *(*uint64)(unsafe.Pointer(&event[epollSize-8]))
+		mask := *(*uint32)(unsafe.Pointer(&event[0]))
+		*w = interest{tag: tag, mask: mask | netstack.Error | netstack.Hangup, registered: true}
 		return 0
 	case 22: // epoll_pwait
 		if fd != epollFD || arg == 0 {
@@ -107,11 +111,12 @@ func (p *process) deliver(addr, maxEvents uint64) uint64 {
 		if flags == 0 {
 			continue
 		}
-		event := p.words(addr+count*16, 2, vm.Write)
+		event := p.user(addr+count*epollSize, epollSize, vm.Write)
 		if event == nil {
 			return badAddress
 		}
-		event[0], event[1] = uint64(flags), w.tag
+		*(*uint32)(unsafe.Pointer(&event[0])) = flags
+		*(*uint64)(unsafe.Pointer(&event[epollSize-8])) = w.tag
 		w.reported |= flags
 		count++
 	}
@@ -121,7 +126,8 @@ func (p *process) deliver(addr, maxEvents uint64) uint64 {
 func (p *process) wakePoll(t *thread) {
 	if t.status == polling {
 		if count := p.deliver(t.x[1], t.x[2]); count != 0 {
-			t.x[0], t.status = count, runnable
+			t.result(count)
+			t.status = runnable
 		}
 	}
 }

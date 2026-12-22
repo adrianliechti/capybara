@@ -1,6 +1,11 @@
 package vm
 
-// Image describes a static little-endian AArch64 ELF. File bytes remain
+const (
+	MachineARM64 = 183
+	MachineAMD64 = 62
+)
+
+// Image describes a static little-endian 64-bit ELF. File bytes remain
 // in the loader's staging area, so faults can populate pages on demand.
 type Image struct {
 	Entry    uint64
@@ -17,10 +22,12 @@ func u16(p []byte) uint64 { return uint64(p[0]) | uint64(p[1])<<8 }
 func u32(p []byte) uint64 { return u16(p) | u16(p[2:])<<16 }
 func u64(p []byte) uint64 { return u32(p) | u32(p[4:])<<32 }
 
-func (img *Image) Parse(file []byte) bool {
+func (img *Image) Parse(file []byte) bool { return img.ParseMachine(file, MachineARM64) }
+
+func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 	img.count = 0
-	if len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
-		u16(file[16:]) != 2 || u16(file[18:]) != 183 ||
+	if machine != MachineARM64 && machine != MachineAMD64 || len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
+		u16(file[16:]) != 2 || u16(file[18:]) != machine ||
 		u32(file[20:]) != 1 || u16(file[52:]) != 64 || u16(file[54:]) != 56 {
 		return false
 	}
@@ -61,7 +68,11 @@ func (img *Image) Parse(file []byte) bool {
 		img.count++
 	}
 	prot, data := img.Lookup(img.Entry)
-	return img.Entry%4 == 0 && prot&Exec != 0 && (img.Entry%Page)+4 <= uint64(len(data))
+	alignment := uint64(4)
+	if machine == MachineAMD64 {
+		alignment = 1
+	}
+	return img.Entry%alignment == 0 && prot&Exec != 0 && (img.Entry%Page)+alignment <= uint64(len(data))
 }
 
 // Lookup returns the permissions and file-backed prefix of a page.

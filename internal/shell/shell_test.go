@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"wingman-os/internal/fs"
+	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 func TestTerminal(t *testing.T) {
@@ -24,7 +24,7 @@ func TestTerminal(t *testing.T) {
 		}
 	}
 	exec("help\r\n", "write NAME", Continue)
-	if strings.Count(out.String(), "wingman> ") != 1 {
+	if strings.Count(out.String(), "capybara> ") != 1 {
 		t.Fatal("duplicate CRLF prompt")
 	}
 	exec("\x1b[A\n", "write NAME", Continue)
@@ -44,5 +44,31 @@ func TestTextSpacing(t *testing.T) {
 	name, data := word(args)
 	if string(name) != "log" || string(data) != "  hello  there " {
 		t.Fatalf("%q %q", name, data)
+	}
+}
+
+func TestNetworkCommands(t *testing.T) {
+	var result strings.Builder
+	s := Shell{
+		Put: func(c byte) { result.WriteByte(c) },
+		Network: func(cmd, arg, file []byte) {
+			result.WriteString(string(cmd) + "|" + string(arg) + "|" + string(file))
+		},
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"net", "net||"},
+		{"ping 10.0.2.2", "ping|10.0.2.2|"},
+		{"nslookup  example.com ", "nslookup|example.com|"},
+		{"wget https://example.com/?a=b   hello ", "wget|https://example.com/?a=b|hello"},
+		{"wget https://example.com", "wget|https://example.com|"},
+		{"net x", "usage:"},
+		{"ping", "usage:"},
+		{"nslookup a b", "usage:"},
+		{"wget a b c", "usage:"},
+	} {
+		result.Reset()
+		if s.execute([]byte(tc.line)) != Continue || !strings.HasPrefix(result.String(), tc.want) {
+			t.Errorf("%q produced %q, want %q", tc.line, result.String(), tc.want)
+		}
 	}
 }

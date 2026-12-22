@@ -1,8 +1,8 @@
-// Package shell implements Wingman's serial command line. The kernel
+// Package shell implements Capybara's serial command line. The kernel
 // handles machine-level actions after the shell has consumed a line.
 package shell
 
-import "wingman-os/internal/fs"
+import "github.com/adrianliechti/capybara/internal/fs"
 
 type Action uint8
 
@@ -54,7 +54,7 @@ func (s *Shell) number(n int) {
 	s.bytes(buf[i:])
 }
 
-func (s *Shell) Prompt() { s.text("wingman> ") }
+func (s *Shell) Prompt() { s.text("capybara> ") }
 
 func (s *Shell) erase() {
 	if s.n > 0 {

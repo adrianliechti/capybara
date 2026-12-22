@@ -1,42 +1,62 @@
-# Wingman OS
+# Capybara OS
 
-Wingman is a 64-bit Go operating system for QEMU's ARM `virt` machine. It boots to a serial shell with a persistent disk and IPv4 networking. It can also run [Roomette](https://github.com/adrianliechti/roomette) as a user process and boot Linux inside it.
+Capybara is a 64-bit Go operating system for ARM64 and AMD64. It boots to a serial shell with a persistent disk and IPv4 networking. It can also run [Roomette](https://github.com/adrianliechti/roomette) as a user process and boot Linux inside it.
 
 ## Run
 
-From this directory, choose a shell.
+The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose a shell.
 
 | Command | First prompt | Required checkout |
 | --- | --- | --- |
-| `task run` | `wingman>` | Wingman only |
+| `task run` | `capybara>` | Capybara only |
 | `task run:roomette` | `linux#` · BusyBox | `../roomette` |
 | `task run:debian` | `debian#` · Bash | `../roomette` and `../mola` |
 | `task run:wingman` | `debian#` · Bash with the Wingman CLI | Both above and `../wingman-agent` |
 
-For a quick Linux check, run `task run:roomette`, then type `uname -srm` and `tty`. **Type `exit` in Linux to return to Wingman, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. From `wingman>`, run `roomette` or `debian` to start a fresh guest when the corresponding image is loaded. A reboot repeats the original boot mode.
+For a quick Linux check, run `task run:roomette`, then type `uname -srm` and `tty`. **Type `exit` in Linux to return to Capybara, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. From `capybara>`, run `roomette` or `debian` to start a fresh guest when the corresponding image is loaded. A reboot repeats the original boot mode.
 
-**Wingman files persist in `data.img`. Linux changes are temporary.** The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Wingman's disk.
+**Capybara files persist in `data.img`. Linux changes are temporary.** The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
+
+## Choose a CPU and execution mode
+
+ARM64 is the default. Set `ARCH=amd64` before any build, run or test command for x86-64.
+
+```sh
+task run:roomette
+ARCH=amd64 task run:roomette
+MMU=shadow task run:roomette
+ARCH=amd64 MMU=shadow task run:roomette
+```
+
+| Capybara target | QEMU machine | Default accelerator | BusyBox `uname -m` |
+| --- | --- | --- | --- |
+| `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
+| `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB | TCG | `x86_64` |
+
+**`ACCEL` selects how QEMU runs the CPU.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ARCH=amd64 ACCEL=kvm task run:roomette`. On Apple Silicon, AMD64 runs in software.
+
+**`MMU` selects how Roomette runs Linux applications.** The default `MMU=software` uses Roomette's translators. The experimental `MMU=shadow` runs matching instructions on the virtual CPU in a separate address space. Roomette still translates applications built for the other CPU. With TCG the virtual CPU and its page tables are themselves emulated. On exit the shadow backend reports mappings, system calls, timer ticks and fallbacks.
 
 ## How it fits together
 
-1. QEMU supplies the virtual CPU, memory, serial terminal and VirtIO devices. Wingman is the first OS to boot.
-2. The Go kernel runs at ARM's privileged level, EL1. It handles interrupts, memory, the disk, TCP/IP and the `wingman>` shell.
-3. Wingman can run one user program at a time at EL0. A small Go utility provides DNS, ping and HTTP(S) for the native shell. The other option is Roomette, a Go virtual machine monitor.
-4. Roomette runs Linux. BusyBox, Debian and the optional `wingman` CLI run **inside that Linux guest**. Exiting Linux returns to the same Wingman kernel.
+1. QEMU supplies one virtual CPU, memory, a serial terminal and VirtIO devices. Capybara boots first.
+2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara>` shell.
+3. Capybara runs one user process at a time. The network utility provides DNS, ping and HTTP(S). Roomette is the other option.
+4. Roomette runs a WebAssembly Linux kernel. BusyBox, Debian and the optional `wingman` CLI run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
-See the [architecture diagram and kernel notes](docs/kernel.md) for the boundaries between these layers.
+See the [architecture diagram and kernel notes](docs/kernel.md) for the two address spaces, the syscall boundary and the experiment's limitations.
 
 ### Requirements
 
-- Go 1.26 or later for Wingman. The tested Roomette checkout requires Go 1.27.4 and the CLI requires Go 1.27.5 or later.
-- GNU Make and `qemu-system-aarch64` with user networking. The virtual machine uses one CPU and 1 GiB of RAM. Apple Silicon defaults to hardware acceleration. Use `ACCEL=tcg task run:wingman` for software emulation, the default on other hosts.
-- [Task](https://taskfile.dev/) for the commands above. [Taskfile.yml](Taskfile.yml) provides shortcuts. The [Makefile](Makefile) compiles the custom Go runtime and assembly, tracks build dependencies, packages guest images and launches QEMU. The equivalent targets are `make run`, `make roomette`, `make debian` and `make wingman`.
+- Go 1.26 or later for Capybara, GNU Make, and QEMU for your target, including user networking. The tested Roomette checkout requires Go 1.27.4 and the CLI requires Go 1.27.5 or later.
+- AMD64 uses Clang's x86-64 assembler for the reset ROM. Set `AMD64_CC` to override it. AMD64 Linux images also use `curl`, `ar`, `tar` with xz support, and `sha256sum` or `shasum` for [Debian's static BusyBox](https://packages.debian.org/trixie/amd64/busybox-static/download). The build checks the pinned package hash. Supply `BUSYBOX_DEB` for an offline build.
+- [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run`, `make roomette`, `make debian` and `make wingman`.
 
-The kernel and its disk utility use the installed Go toolchain with no external Go modules. The optional guests build in the local Roomette module with `-mod=readonly`. The first guest build may download its dependencies. The Debian build also reads `../mola/shell/assets/debian.erofs.zst`. Set the `ROOMETTE` and `MOLA` environment variables for other checkout paths.
+The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. The shadow backend uses a Go build overlay and leaves the Roomette checkout unchanged.
 
 ## Run the Wingman CLI
 
-`task run:wingman` cross-compiles `../wingman-agent/cmd/wingman` for Linux ARM64. It boots Debian at `/workspace` with the executable on `PATH`. The CLI waits for you to run it. No host credentials are forwarded.
+`task run:wingman` cross-compiles `../wingman-agent/cmd/wingman` for Linux on the selected CPU. It boots Debian at `/workspace` with the executable on `PATH`. The CLI waits for you to run it. No host credentials are forwarded.
 
 At `debian#`, set the gateway yourself. For a gateway listening on port 4242 on the computer running QEMU, use the following. Substitute your HTTPS gateway URL for a remote service.
 
@@ -54,7 +74,7 @@ Set `WINGMAN_AGENT` to change the source checkout. This build also uses `curl` a
 
 ## Try the network
 
-At `wingman>`, run the following commands.
+At `capybara>`, run the following commands.
 
 ```text
 net
@@ -66,13 +86,13 @@ cat index.html
 
 `wget URL` prints a text response. Adding a filename saves the original bytes to WFS1. A failed request, invalid certificate, interruption or response over 65,536 bytes leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
 
-QEMU provides outbound IPv4 through NAT. Wingman uses `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`. Roomette gives Linux `192.168.127.2` and forwards connections through Wingman. From either shell, `10.0.2.2` reaches services on the host's loopback interface. No inbound ports are forwarded. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
+QEMU provides outbound IPv4 through NAT. Capybara uses `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`. Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. No inbound ports are forwarded. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
 In BusyBox try `wget -qO- http://example.com`. In Debian try `curl -fsS https://example.com`. Use `NETWORK=off task run` or the same prefix on a Linux boot command to omit the network device.
 
-## Try the Wingman filesystem
+## Try the Capybara filesystem
 
-Run `task run` and enter these commands at `wingman>`.
+Run `task run` and enter these commands at `capybara>`.
 
 ```text
 touch todo
@@ -104,6 +124,8 @@ go run ./cmd/disk check data.img
 
 ## Build and test
 
+ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both targets use the same WFS1 format. Stop one QEMU instance before using its disk with the other.
+
 | Command | Coverage |
 | --- | --- |
 | `task build` | Build `build/kernel.elf` and the network utility |
@@ -111,7 +133,9 @@ go run ./cmd/disk check data.img
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, gateway ping and file downloads from a local server |
 | `task test:roomette` | Boot the unmodified upstream hello example, then exercise the interactive Linux console and restart the guest |
-| `task test:debian` | Boot Mola's Debian image, test Bash, exit to Wingman and launch BusyBox |
+| `task test:mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
+| `task test:architectures` | Run the kernel, Roomette and MMU tests on both QEMU machines |
+| `task test:debian` | Boot Mola's Debian image, test Bash, exit to Capybara and launch BusyBox |
 | `task test:wingman` | Verify the CLI, sandbox, and a conversation with a local mock gateway using a disposable token |
 
 The boot tests create their own disposable images. See [Kernel notes](docs/kernel.md) for the memory map, boot sequence, storage format and limitations.
