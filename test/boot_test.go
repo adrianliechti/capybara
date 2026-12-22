@@ -1,0 +1,215 @@
+//go:build integration
+
+// These tests use the real kernel and disposable raw disks. Run with make test.
+package test
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const prompt = "wingman> "
+
+type machine struct {
+	t   *testing.T
+	cmd *exec.Cmd
+	out *bufio.Reader
+	in  io.WriteCloser
+}
+
+func boot(t *testing.T, opts ...string) *machine {
+	t.Helper()
+	timeout := 90 * time.Second
+	if os.Getenv("TEST_GUEST") == "wingman" {
+		// The agent loads a large static Go program through two levels
+		// of emulation on hosts without hardware acceleration.
+		timeout = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	t.Cleanup(cancel)
+	args := strings.Fields(os.Getenv("QEMUFLAGS"))
+	cmd := exec.CommandContext(ctx, os.Getenv("QEMU"), append(args, opts...)...)
+	cmd.Dir = ".."
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	return &machine{t, cmd, bufio.NewReader(out), in}
+}
+
+func (m *machine) until(end string) string {
+	m.t.Helper()
+	var out []byte
+	for len(out) < 256<<10 {
+		c, err := m.out.ReadByte()
+		if err != nil {
+			m.t.Fatalf("waiting for %q: %v\n%s", end, err, out)
+		}
+		if c == '\r' {
+			continue
+		}
+		out = append(out, c)
+		if len(out) >= len(end) && string(out[len(out)-len(end):]) == end {
+			return string(out)
+		}
+	}
+	m.t.Fatalf("excess output waiting for %q", end)
+	return ""
+}
+
+func (m *machine) send(command string) {
+	m.t.Helper()
+	if _, err := fmt.Fprintln(m.in, command); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m *machine) expect(command, result string) {
+	m.t.Helper()
+	m.send(command)
+	if got := m.until(prompt); got != command+"\n"+result+prompt {
+		m.t.Fatalf("command %q returned %q, expected %q", command, got, result)
+	}
+}
+
+func (m *machine) stop() {
+	m.t.Helper()
+	m.send("poweroff")
+	m.until("Powering off.\n")
+	if err := m.cmd.Wait(); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func image(t *testing.T, args ...string) string {
+	t.Helper()
+	data, err := exec.Command(os.Getenv("DISK_TOOL"), args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("disk %v: %v, %s", args, err, data)
+	}
+	return string(data)
+}
+
+func withDisk(t *testing.T, path string) *machine {
+	t.Helper()
+	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	if banner := m.until(prompt); !strings.Contains(banner, "WFS1 mounted") {
+		t.Fatal(banner)
+	}
+	return m
+}
+
+func TestCRUD(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.img")
+	image(t, "create", path)
+	m := withDisk(t, path)
+	m.expect("ls", "(empty)\n")
+	m.expect("touch note", "")
+	m.expect("ls", "0  note\n")
+	m.expect("write note hello", "")
+	m.expect("append note  Go", "")
+	m.expect("cat note", "hello Go\n")
+	m.expect("mv note hello.txt", "")
+	m.expect("cat note", "error: file not found\n")
+	m.expect("write hello.txt updated", "")
+	line := strings.Repeat("aBc1", 200)
+	m.expect("write big "+line, "")
+	m.expect("append big "+line, "")
+	m.expect("cat big", line+line+"\n")
+	m.send("reboot")
+	if got := m.until(prompt); !strings.Contains(got, "WFS1 mounted") {
+		t.Fatal(got)
+	}
+	m.expect("cat hello.txt", "updated\n")
+	m.expect("cat big", line+line+"\n")
+	m.expect("rm big", "")
+	m.stop()
+
+	if got := image(t, "cat", path, "hello.txt"); got != "updated" {
+		t.Fatalf("host read %q", got)
+	}
+	if got := image(t, "check", path); got != "WFS1 OK, 1 files verified\n" {
+		t.Fatal(got)
+	}
+	m = withDisk(t, path+",readonly=on")
+	m.expect("cat big", "error: file not found\n")
+	m.expect("cat hello.txt", "updated\n")
+	m.expect("rm hello.txt", "error: filesystem is read-only\n")
+	m.stop()
+}
+
+func TestNoDisk(t *testing.T) {
+	m := boot(t)
+	if got := m.until(prompt); !strings.Contains(got, "no VirtIO block device") {
+		t.Fatal(got)
+	}
+	m.expect("ls", "error: no filesystem mounted\n")
+	m.stop()
+}
+
+func TestUnknownDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown.img")
+	if err := os.WriteFile(path, []byte("keep me"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	if got := m.until(prompt); !strings.Contains(got, "no valid WFS1 directory") {
+		t.Fatal(got)
+	}
+	m.expect("write note text", "error: no filesystem mounted\n")
+	m.stop()
+	data, err := os.ReadFile(path)
+	if err != nil || string(data[:7]) != "keep me" {
+		t.Fatal("unrecognized disk modified", err)
+	}
+}
+
+func TestFullSizeFileAfterPowerLoss(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "max.img")
+	image(t, "create", path)
+	m := withDisk(t, path)
+	line := strings.Repeat("0123456789", 100)
+	for i := 0; i < 65; i++ {
+		m.expect("append max "+line, "")
+	}
+	m.expect("append max "+line[:536], "")
+	m.expect("append max !", "error: file exceeds 65536 bytes\n")
+	m.expect("ls", "65536  max\n")
+	// Stop the emulator without a guest shutdown after the last prompt.
+	if err := m.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	m.cmd.Wait()
+	want := strings.Repeat(line, 65) + line[:536]
+	if got := image(t, "cat", path, "max"); got != want {
+		t.Fatal("lost committed data")
+	}
+	m = withDisk(t, path)
+	m.expect("cat max", want+"\n")
+	m.stop()
+}

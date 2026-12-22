@@ -1,0 +1,304 @@
+// Package shell implements Wingman's serial command line. The kernel
+// handles machine-level actions after the shell has consumed a line.
+package shell
+
+import "wingman-os/internal/fs"
+
+type Action uint8
+
+const (
+	Continue Action = iota
+	PowerOff
+	Reboot
+	Roomette
+	Debian
+)
+
+const MaxLine = 1024
+
+type Shell struct {
+	FS           *fs.Volume
+	Put          func(byte)
+	Network      func(cmd, arg, file []byte)
+	line         [MaxLine]byte
+	n            int
+	last         [MaxLine]byte
+	lastN        int
+	escape       byte
+	overflow, cr bool
+}
+
+func (s *Shell) text(text string) {
+	for i := 0; i < len(text); i++ {
+		s.Put(text[i])
+	}
+}
+
+func (s *Shell) bytes(b []byte) {
+	for _, c := range b {
+		s.Put(c)
+	}
+}
+
+func (s *Shell) number(n int) {
+	var buf [20]byte
+	i := len(buf)
+	for {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+		if n == 0 {
+			break
+		}
+	}
+	s.bytes(buf[i:])
+}
+
+func (s *Shell) Prompt() { s.text("wingman> ") }
+
+func (s *Shell) erase() {
+	if s.n > 0 {
+		s.n--
+		s.text("\b \b")
+	}
+}
+
+// Feed handles a UART byte, accepting CR, LF and CRLF. A line that
+// overflows is discarded whole, never interpreted as a truncated command.
+func (s *Shell) Feed(c byte) Action {
+	prevCR := s.cr
+	s.cr = c == '\r'
+	if c == '\n' && prevCR {
+		return Continue
+	}
+	switch c {
+	case '\r', '\n':
+		s.Put('\n')
+		action := Continue
+		if s.overflow {
+			s.text("error: line too long (1024 bytes max)\n")
+		} else if s.n > 0 {
+			s.lastN = copy(s.last[:], s.line[:s.n])
+			action = s.execute(s.line[:s.n])
+		}
+		s.n, s.escape, s.overflow = 0, 0, false
+		if action == Continue {
+			s.Prompt()
+		}
+		return action
+	case 3, 21: // Ctrl-C / Ctrl-U
+		if c == 3 {
+			s.text("^C\n")
+			s.Prompt()
+			s.n = 0
+		} else {
+			for s.n > 0 {
+				s.erase()
+			}
+		}
+		s.escape, s.overflow = 0, false
+		return Continue
+	}
+	if s.overflow {
+		return Continue
+	}
+	switch {
+	case c == 27:
+		s.escape = 1
+	case s.escape == 1:
+		s.escape = 0
+		if c == '[' || c == 'O' {
+			s.escape = 2
+		}
+	case s.escape == 2:
+		if c >= 0x40 && c <= 0x7e {
+			s.escape = 0
+			if c == 'A' || c == 'B' {
+				for s.n > 0 {
+					s.erase()
+				}
+				if c == 'A' {
+					s.n = copy(s.line[:], s.last[:s.lastN])
+					s.bytes(s.line[:s.n])
+				}
+			}
+		}
+	case c == 8 || c == 127:
+		s.erase()
+	case c >= 32 && c < 127:
+		if s.n == len(s.line) {
+			s.overflow = true
+			s.Put(7)
+		} else {
+			s.line[s.n] = c
+			s.n++
+			s.Put(c)
+		}
+	}
+	return Continue
+}
+
+func trim(b []byte) []byte {
+	for len(b) > 0 && b[0] == ' ' {
+		b = b[1:]
+	}
+	return b
+}
+
+// Consume just one delimiter after the word. Extra spaces in file
+// contents, including leading and trailing spaces, are data.
+func word(b []byte) ([]byte, []byte) {
+	b = trim(b)
+	for i, c := range b {
+		if c == ' ' {
+			return b[:i], b[i+1:]
+		}
+	}
+	return b, nil
+}
+
+const help = `  ls                  list files and sizes in bytes
+  touch NAME          create an empty file if absent
+  write NAME [TEXT]   create or replace, no implicit newline
+  append NAME TEXT    add text to the end of a file
+  cat NAME            display a file
+  mv OLD NEW          rename a file
+  rm NAME             remove a file
+  df                  show volume usage
+  net                 show network configuration and counters
+  ping HOST           send an ICMP echo request
+  nslookup HOST       look up IPv4 addresses
+  wget URL [NAME]     download HTTP(S) to console or file
+  roomette            start the optional BusyBox shell
+  debian              start the optional Mola Debian shell
+  clear, help, reboot, poweroff
+
+Names use letters, digits, dot, dash and underscore (1-48 bytes).
+Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
+`
+
+func (s *Shell) list(usage bool) fs.Result {
+	if !s.FS.Mounted() {
+		return fs.NoVolume
+	}
+	count, total := 0, 0
+	for i := 0; i < fs.MaxFiles; i++ {
+		name, size := s.FS.Entry(i)
+		if len(name) == 0 {
+			continue
+		}
+		count++
+		total += size
+		if !usage {
+			s.number(size)
+			s.text("  ")
+			s.bytes(name)
+			s.Put('\n')
+		}
+	}
+	if usage {
+		s.text("WFS1  ")
+		s.number(count)
+		s.Put('/')
+		s.number(fs.MaxFiles)
+		s.text(" files, ")
+		s.number(total)
+		s.text(" bytes used, ")
+		s.number(fs.MaxSize)
+		s.text(" bytes max per file")
+		if s.FS.ReadOnly() {
+			s.text(" (read-only)")
+		}
+		s.Put('\n')
+	} else if count == 0 {
+		s.text("(empty)\n")
+	}
+	return fs.OK
+}
+
+func (s *Shell) execute(line []byte) Action {
+	cmd, args := word(line)
+	name, rest := word(args)
+	extra := len(trim(rest)) != 0
+	var result fs.Result
+	switch string(cmd) {
+	case "":
+		return Continue
+	case "net", "ping", "nslookup", "wget":
+		dst, more := word(rest)
+		if string(cmd) == "net" && len(name) != 0 || string(cmd) != "net" && len(name) == 0 ||
+			string(cmd) != "wget" && extra || len(trim(more)) != 0 {
+			s.text("usage: net, ping HOST, nslookup HOST or wget URL [NAME]\n")
+		} else if s.Network == nil {
+			s.text("network offline\n")
+		} else {
+			s.Network(cmd, name, dst)
+		}
+	case "help", "ls", "df", "clear", "poweroff", "reboot", "roomette", "debian":
+		if len(name) != 0 {
+			s.text("error: unexpected argument\n")
+			return Continue
+		}
+		switch string(cmd) {
+		case "help":
+			s.text(help)
+		case "ls":
+			result = s.list(false)
+		case "df":
+			result = s.list(true)
+		case "clear":
+			s.text("\x1b[2J\x1b[H")
+		case "poweroff":
+			return PowerOff
+		case "reboot":
+			return Reboot
+		case "roomette":
+			return Roomette
+		case "debian":
+			return Debian
+		}
+	case "write", "append":
+		if len(name) == 0 {
+			s.text("usage: write NAME [TEXT] or append NAME TEXT\n")
+			return Continue
+		}
+		result = s.FS.Write(name, rest, cmd[0] == 'a')
+	case "mv":
+		dst, more := word(rest)
+		if len(dst) == 0 || len(trim(more)) != 0 {
+			s.text("usage: mv OLD NEW\n")
+			return Continue
+		}
+		result = s.FS.Rename(name, dst)
+	case "cat", "rm", "touch":
+		if len(name) == 0 || extra {
+			s.text("usage: ")
+			s.bytes(cmd)
+			s.text(" NAME\n")
+			return Continue
+		}
+		switch cmd[0] {
+		case 'c':
+			var buf []byte
+			buf, result = s.FS.Read(name)
+			if result == fs.OK {
+				s.bytes(buf)
+				if len(buf) == 0 || buf[len(buf)-1] != '\n' {
+					s.Put('\n')
+				}
+			}
+		case 'r':
+			result = s.FS.Remove(name)
+		case 't':
+			result = s.FS.Touch(name)
+		}
+	default:
+		s.text("unknown command, try help\n")
+	}
+	if result != fs.OK {
+		s.text("error: ")
+		s.text(result.String())
+		s.Put('\n')
+	}
+	return Continue
+}

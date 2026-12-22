@@ -1,0 +1,230 @@
+package netstack
+
+// TCP supports active opens. RX accepts contiguous data, acknowledges
+// duplicates and asks for a missing segment by repeating the last ACK.
+// TX retains bytes until acknowledged. We advertise neither SACK nor
+// window scaling, so the 16-bit window always counts bytes.
+const (
+	synSent     = 1
+	established = 2
+	fin         = 1
+	syn         = 2
+	rst         = 4
+	psh         = 8
+	ack         = 16
+)
+
+type tcp struct {
+	state                                    byte
+	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
+	window, advertised, mss, cwnd            int
+	tx                                       [16384]byte
+	txHead, txLen, sent                      int
+	eof, shutdown, finSent, finAcked, closed bool
+	timer, rto, expires                      uint64
+	retries                                  int
+}
+
+func (c *socket) txNext() uint32 {
+	next := c.seq + uint32(c.sent)
+	if c.finSent && !c.finAcked {
+		next++
+	}
+	return next
+}
+
+func (s *Stack) segment(c *socket, flags byte, seq uint32, offset, size int) {
+	h := 20
+	if flags&syn != 0 {
+		h += 4
+	}
+	p := s.payload(h + size)
+	clear(p[:h])
+	put16(p, c.port)
+	put16(p[2:], c.peer.Port)
+	put32(p[4:], seq)
+	put32(p[8:], c.next)
+	p[12], p[13] = byte(h/4)<<4, flags
+	c.advertised = len(c.rx) - c.used
+	put16(p[14:], uint16(c.advertised))
+	if flags&syn != 0 {
+		p[20], p[21] = 2, 4 // MSS
+		put16(p[22:], MTU-40)
+	}
+	if size > 0 {
+		start := (c.txHead + offset) % len(c.tx)
+		n := copy(p[h:], c.tx[start:])
+		copy(p[h+n:], c.tx[:])
+	}
+	put16(p[16:], checksum(p, pseudo(s.Address, c.peer.IP, TCP, len(p))))
+	s.output(c.peer.IP, TCP, len(p))
+}
+
+func (s *Stack) acknowledge(c *socket) {
+	s.segment(c, ack, c.txNext(), 0, 0)
+}
+
+func (s *Stack) writeTCP(c *socket, data []byte) (int, int) {
+	if c.state != established {
+		return 0, NotConnected
+	}
+	if c.shutdown {
+		return 0, BrokenPipe
+	}
+	n := min(len(c.tx)-c.txLen, len(data))
+	if n == 0 && len(data) != 0 {
+		return 0, Again
+	}
+	tail := (c.txHead + c.txLen) % len(c.tx)
+	first := copy(c.tx[tail:], data[:n])
+	copy(c.tx[:], data[first:n])
+	c.txLen += n
+	s.flushTCP(c)
+	return n, 0
+}
+
+func (s *Stack) flushTCP(c *socket) {
+	limit := min(c.window, c.cwnd)
+	for c.sent < min(c.txLen, limit) {
+		n := min(c.mss, limit-c.sent, c.txLen-c.sent)
+		s.segment(c, ack|psh, c.txNext(), c.sent, n)
+		c.sent += n
+	}
+	if c.shutdown && !c.finSent && c.sent == c.txLen && c.sent < limit {
+		s.segment(c, ack|fin, c.txNext(), 0, 0)
+		c.finSent = true
+	}
+	if c.timer == 0 && (c.txLen != 0 || c.shutdown && !c.finAcked) {
+		c.timer = s.now + c.rto
+	}
+}
+
+func (s *Stack) tickTCP(c *socket) {
+	if c.closed && (c.err != 0 || c.eof && c.finAcked || s.now >= c.expires) {
+		c.proto = 0
+		return
+	}
+	if c.err != 0 || c.timer == 0 || s.now < c.timer {
+		return
+	}
+	if c.retries >= 6 {
+		c.err = TimedOut
+		return
+	}
+	s.Retransmits++
+	c.retries++
+	c.rto = min(4000, c.rto*2)
+	c.timer = s.now + c.rto
+	c.cwnd = c.mss
+	switch {
+	case c.state == synSent:
+		s.segment(c, syn, c.seq, 0, 0)
+	case c.txLen != 0:
+		if c.sent == 0 {
+			c.sent = 1 // probe a zero window
+		}
+		s.segment(c, ack|psh, c.seq, 0, min(c.mss, c.sent))
+	case c.finSent && !c.finAcked:
+		s.segment(c, ack|fin, c.seq, 0, 0)
+	default:
+		s.acknowledge(c)
+	}
+}
+
+func peerMSS(options []byte) int {
+	for len(options) > 0 {
+		switch options[0] {
+		case 0:
+			return 536
+		case 1:
+			options = options[1:]
+			continue
+		}
+		if len(options) < 2 || options[1] < 2 || int(options[1]) > len(options) {
+			break
+		}
+		if options[0] == 2 && options[1] == 4 {
+			return min(MTU-40, max(64, int(u16(options[2:]))))
+		}
+		options = options[options[1]:]
+	}
+	return 536
+}
+
+func (s *Stack) inputTCP(src IP, b []byte) bool {
+	if len(b) < 20 || checksum(b, pseudo(src, s.Address, TCP, len(b))) != 0 {
+		return false
+	}
+	h := int(b[12]>>4) * 4
+	if h < 20 || h > len(b) {
+		return false
+	}
+	c := s.find(TCP, u16(b[2:]))
+	if c == nil || c.err != 0 || c.peer != (Endpoint{src, u16(b)}) {
+		return false
+	}
+	seq, a, flags := u32(b[4:]), u32(b[8:]), b[13]
+	if c.state == synSent {
+		if flags&ack == 0 || a != c.seq+1 {
+			return false
+		}
+		if flags&rst != 0 {
+			c.err = Refused
+			return true
+		}
+		if flags&syn == 0 || flags&fin != 0 {
+			return false
+		}
+		c.seq, c.next = a, seq+1
+		c.mss = peerMSS(b[20:h])
+		c.cwnd, c.window = 4*c.mss, int(u16(b[14:]))
+		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		s.acknowledge(c)
+		return true
+	}
+	if flags&rst != 0 {
+		if seq == c.next {
+			c.err = ResetByPeer
+		}
+		return true
+	}
+	if flags&ack == 0 || flags&syn != 0 || int32(seq-c.next) > 0 || int32(a-c.txNext()) > 0 {
+		s.acknowledge(c)
+		return false
+	}
+
+	// Sequence numbers wrap modulo 2^32. Distances within either
+	// window are small enough for a signed 32-bit comparison.
+	if advanced := int32(a - c.seq); advanced >= 0 {
+		c.window = int(u16(b[14:]))
+		if advanced > 0 {
+			n := min(int(advanced), c.sent)
+			if int(advanced) > n {
+				c.finAcked = true
+			}
+			c.seq = a
+			c.txHead = (c.txHead + n) % len(c.tx)
+			c.txLen -= n
+			c.sent -= n
+			c.cwnd = min(len(c.tx), c.cwnd+min(n, c.mss))
+			c.timer, c.rto, c.retries = 0, 500, 0
+		}
+	}
+
+	data := b[h:]
+	if len(data) != 0 || flags&fin != 0 {
+		skip := int(c.next - seq)
+		if !c.eof && skip <= len(data) {
+			n := min(len(data)-skip, len(c.rx)-c.used)
+			c.push(data[skip : skip+n])
+			c.next += uint32(n)
+			if flags&fin != 0 && skip+n == len(data) && c.used < len(c.rx) {
+				c.eof = true
+				c.next++
+			}
+		}
+		s.acknowledge(c)
+	}
+	s.flushTCP(c)
+	return true
+}

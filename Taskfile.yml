@@ -1,0 +1,66 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List the available commands
+    cmds:
+      - task --list
+
+  build:
+    desc: Build the freestanding ARM64 kernel
+    cmds:
+      - make -s all
+
+  run:
+    desc: Boot the Wingman shell with a persistent disk
+    interactive: true
+    cmds:
+      - make -s run
+
+  run:roomette:
+    desc: Boot Wingman and start a Roomette Linux shell
+    interactive: true
+    cmds:
+      - make -s roomette
+
+  run:debian:
+    desc: Boot Wingman and start Debian Bash using Mola's image
+    interactive: true
+    cmds:
+      - make -s debian
+
+  build:wingman:
+    desc: Cross-compile the wingman-agent CLI as build/wingman for Linux ARM64
+    cmds:
+      - make -s agent
+
+  run:wingman:
+    desc: Boot Debian with the wingman CLI available at the shell prompt
+    interactive: true
+    cmds:
+      - make -s wingman
+
+  test:
+    desc: Test the kernel, shell and filesystem on the host and in QEMU
+    cmds:
+      - make -s test
+
+  test:roomette:
+    desc: Boot the upstream Roomette example and exercise an interactive Linux shell
+    cmds:
+      - make -s test-roomette
+
+  test:debian:
+    desc: Exercise a Debian shell and return to Wingman
+    cmds:
+      - make -s test-debian
+
+  test:wingman:
+    desc: Test the CLI in Debian with a local mock gateway
+    cmds:
+      - make -s test-wingman
+
+  clean:
+    desc: Remove build artifacts and keep the persistent disk
+    cmds:
+      - make -s clean

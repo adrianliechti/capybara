@@ -1,0 +1,283 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"wingman-os/internal/vm"
+)
+
+// Negative Linux/arm64 errno values in the return register.
+const (
+	noEntry     = ^uint64(1)
+	badFD       = ^uint64(8)
+	again       = ^uint64(10)
+	noMemory    = ^uint64(11)
+	badAddress  = ^uint64(13)
+	invalid     = ^uint64(21)
+	unsupported = ^uint64(37)
+	timedOut    = ^uint64(109)
+)
+
+func (p *process) mmap(addr, length, prot, flags uint64) uint64 {
+	size := vm.Length(length)
+	if size == 0 || flags&0x22 != 0x22 || prot > 7 {
+		return invalid
+	}
+	if flags&0x10 == 0 {
+		addr = p.space.Gap(addr, size)
+	}
+	if !p.space.Set(addr, size, prot, false) {
+		return noMemory
+	}
+	if flags&0x10 != 0 {
+		p.change(addr, size, 0, true)
+	}
+	return addr
+}
+
+func (p *process) vmCall(n, a, b, c uint64) uint64 {
+	size := vm.Length(b)
+	if !vm.Valid(a, size) {
+		return invalid
+	}
+	switch n {
+	case 215: // munmap
+		if !p.space.Set(a, size, 0, true) {
+			return noMemory
+		}
+		p.change(a, size, 0, true)
+	case 226: // mprotect
+		if !p.space.Covers(a, size) || !p.space.Set(a, size, c, false) {
+			return noMemory
+		}
+		p.change(a, size, c, false)
+	case 233: // madvise
+		if c == 4 || c == 8 {
+			p.change(a, size, 0, true)
+		}
+	}
+	return 0
+}
+
+func (p *process) words(addr, n, access uint64) []uint64 {
+	b := p.user(addr, n*8, access)
+	if b == nil {
+		return nil
+	}
+	return unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), n)
+}
+
+func (p *process) sleepUntil(addr uint64) uint64 {
+	ts := p.words(addr, 2, vm.Read)
+	if ts == nil || ts[1] >= 1e9 || int64(ts[0]) < 0 {
+		return 0
+	}
+	base := counter() + ts[1]*p.hz/1e9
+	if ts[0] > (^uint64(0)-base)/p.hz {
+		return ^uint64(0)
+	}
+	return base + ts[0]*p.hz
+}
+
+func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
+	b := p.user(addr, 4, vm.Read)
+	if b == nil {
+		return badAddress
+	}
+	switch op & 127 {
+	case 0: // FUTEX_WAIT
+		if *(*uint32)(unsafe.Pointer(&b[0])) != uint32(val) {
+			return again
+		}
+		var deadline uint64
+		if timeout != 0 {
+			deadline = p.sleepUntil(timeout)
+			if deadline == 0 {
+				return invalid
+			}
+		}
+		t.status, t.futex, t.deadline = waiting, addr, deadline
+		p.yield = true
+		return 0
+	case 1: // FUTEX_WAKE
+		woken := uint64(0)
+		for i := range p.threads {
+			w := &p.threads[i]
+			if w.status == waiting && w.futex == addr && woken < val {
+				w.status = runnable
+				woken++
+			}
+		}
+		return woken
+	}
+	return unsupported
+}
+
+func (p *process) clone(t *thread, sp uint64) uint64 {
+	for i := range p.threads {
+		child := &p.threads[i]
+		if child.status == unused {
+			p.tid++
+			*child = thread{registers: t.registers, status: runnable, tid: p.tid}
+			child.sp, child.x[0] = sp, 0
+			return child.tid
+		}
+	}
+	return again
+}
+
+func (p *process) call(t *thread) uint64 {
+	x := &t.x
+	n, a, b, c, d := x[8], x[0], x[1], x[2], x[3]
+	switch n {
+	case 19, 20, 21, 22:
+		return p.poll(t, n, a, b, c, d)
+	case 25: // fcntl
+		if i := p.socketID(a); i >= 0 {
+			if b == 0 || b == 1030 { // F_DUPFD, F_DUPFD_CLOEXEC
+				return p.newFD(i, c)
+			}
+			if b == 3 { // F_GETFL
+				return 0x802 // O_RDWR | O_NONBLOCK
+			}
+			return 0
+		}
+		if a <= 2 {
+			return 0
+		}
+		return badFD
+	case 56:
+		return noEntry // openat
+	case 57: // close
+		if i := p.socketID(a); i >= 0 {
+			p.closeSocket(a, i)
+		}
+		return 0
+	case 63:
+		if i := p.socketID(a); i >= 0 {
+			return p.socketIO(i, false, b, c, 0, 0)
+		}
+		if a == eventFD {
+			return p.event(b, c, false)
+		}
+		if a != 0 {
+			return badFD
+		}
+		return p.readConsole(t, b, c)
+	case 64: // write
+		if i := p.socketID(a); i >= 0 {
+			return p.socketIO(i, true, b, c, 0, 0)
+		}
+		if a == eventFD {
+			return p.event(b, c, true)
+		}
+		if a != 1 && a != 2 {
+			return badFD
+		}
+		data := p.user(b, c, vm.Read)
+		if data == nil && c != 0 {
+			return badAddress
+		}
+		if p.tool {
+			if a == 1 {
+				if len(data) > len(download)-p.output {
+					return ^uint64(26) // EFBIG
+				}
+				p.output += copy(download[p.output:], data)
+			} else {
+				for _, ch := range data {
+					putRemote(ch)
+				}
+			}
+			return c
+		}
+		for _, ch := range data {
+			put(ch)
+		}
+		return c
+	case 93:
+		t.status = unused
+		p.yield = true
+		return 0
+	case 94: // exit_group
+		p.exitCode, p.exited = a, true
+		return 0
+	case 98:
+		return p.futex(t, a, b, c, d)
+	case 101:
+		t.deadline = p.sleepUntil(a)
+		if t.deadline == 0 {
+			return invalid
+		}
+		t.status = sleeping
+		p.yield = true
+		return 0
+	case 113: // clock_gettime
+		ts := p.words(b, 2, vm.Write)
+		if ts == nil {
+			return badAddress
+		}
+		now := counter()
+		var epoch uint64
+		if a == 0 { // CLOCK_REALTIME
+			now -= p.wallTicks
+			epoch = p.wallSeconds
+		}
+		ts[0], ts[1] = epoch+now/p.hz, (now%p.hz)*1e9/p.hz
+		return 0
+	case 123: // sched_getaffinity
+		dst := p.words(c, 1, vm.Write)
+		if dst == nil || b < 8 {
+			return invalid
+		}
+		dst[0] = 1
+		return 8
+	case 124:
+		p.yield = true
+		return 0
+	case 132: // sigaltstack
+		return p.resetSignalState(b, 3)
+	case 134: // rt_sigaction
+		return p.resetSignalState(c, 4)
+	case 135: // rt_sigprocmask
+		return p.resetSignalState(c, 1)
+	case 172:
+		return 1
+	case 178:
+		return t.tid
+	case 198, 200, 203, 204, 205, 206, 207, 208, 209, 210:
+		return p.socketCall(t)
+	case 215, 226, 233:
+		return p.vmCall(n, a, b, c)
+	case 220:
+		return p.clone(t, b)
+	case 222:
+		return p.mmap(a, b, c, d)
+	case 278: // getrandom
+		data := p.user(a, b, vm.Write)
+		if data == nil && b != 0 {
+			return badAddress
+		}
+		if !randomBytes(data) {
+			return again
+		}
+		return b
+	}
+	return unsupported
+}
+
+// There is no signal delivery in the initial ABI. Runtime startup can
+// query the default disposition and empty mask. In particular, Roomette
+// must not infer that a SIGSEGV handler can recover from a user fault.
+func (p *process) resetSignalState(addr, count uint64) uint64 {
+	if addr != 0 {
+		state := p.words(addr, count, vm.Write)
+		if state == nil {
+			return badAddress
+		}
+		clear(state)
+	}
+	return 0
+}
