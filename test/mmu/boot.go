@@ -4,9 +4,11 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"os"
+	"syscall"
 
 	"github.com/adrianliechti/roomette"
 )
@@ -16,6 +18,18 @@ var arm64Probe []byte
 
 //go:embed probe-amd64
 var amd64Probe []byte
+
+//go:embed newcode
+var newCode []byte
+
+// Programs that rewrite their code run only with the shadow MMU, once on
+// the side that Roomette chooses and once directly throughout. Capybara
+// reports the counters of the last guest.
+const newCodeScript = `#!/bin/busybox sh
+/bin/busybox mount -t proc proc /proc
+/newcode
+exec /bin/busybox poweroff -f
+`
 
 const initScript = `#!/bin/busybox sh
 export GOMAXPROCS=1
@@ -31,10 +45,23 @@ exec /bin/busybox poweroff -f
 `
 
 func main() {
-	err := runLinux(roomette.Config{
+	const sysShadow = 0x4342
+	if version, _, errno := syscall.RawSyscall(sysShadow, 0, 0, 0); errno == 0 && version != 0 {
+		boot(newCodeScript)
+		boot(initScript)
+		os.Setenv("ROOMETTE_ACCEL", "on")
+		os.Setenv("ROOMETTE_DEBUG", "direct=1")
+		boot(newCodeScript)
+	}
+	boot(initScript)
+}
+
+func boot(script string) {
+	err := roomette.Run(context.Background(), roomette.Config{
 		Kernel: roomette.Bundle, Memory: 128 << 20, Console: os.Stdout,
 		InitFiles: map[string][]byte{
-			"init":        []byte(initScript),
+			"init":        []byte(script),
+			"newcode":     newCode,
 			"probe-arm64": arm64Probe,
 			"probe-amd64": amd64Probe,
 		},

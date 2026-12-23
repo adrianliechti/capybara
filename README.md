@@ -42,9 +42,9 @@ ARCH=amd64 MMU=shadow task run:roomette
 | Mode | What runs the application | Required Roomette checkout |
 | --- | --- | --- |
 | `MMU=software` (default) | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
-| `MMU=shadow` (experimental) | Capybara runs matching applications directly on its virtual CPU using separate page tables. Roomette translates the other architecture. | Requires `roomette.Config.Accelerator` and the `accel/capybara` package. |
+| `MMU=shadow` (experimental) | Capybara runs matching applications directly on its virtual CPU using separate page tables. On ARM64 with HVF, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
 
-For example, on Apple Silicon, `ARCH=amd64 MMU=shadow task run:roomette` runs x86-64 BusyBox directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran.
+For example, on Apple Silicon, `ARCH=amd64 MMU=shadow task run:roomette` runs x86-64 BusyBox directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. On ARM64 with HVF they appear only if a program computed for a while, as Roomette translates the others.
 
 ## How it fits together
 
@@ -61,7 +61,7 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 - AMD64 uses Clang's x86-64 assembler for the reset ROM. Set `AMD64_CC` to override it. AMD64 Linux images also use `curl`, `ar`, `tar` with xz support, and `sha256sum` or `shasum` for [Debian's static BusyBox](https://packages.debian.org/trixie/amd64/busybox-static/download). The build checks the pinned package hash. Supply `BUSYBOX_DEB` for an offline build.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run`, `make roomette`, `make debian` and `make wingman`.
 
-The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. The [shadow launcher](guest/run_shadow.go) opts into Roomette's Capybara backend. The [software launcher](guest/run_software.go) uses the default configuration. Both build directly against the selected checkout.
+The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. One [launcher](guest/main.go) serves both modes and builds directly against the selected checkout. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
 
 ## Run the Wingman CLI
 

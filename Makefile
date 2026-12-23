@@ -140,17 +140,15 @@ $(DISK): | $(BUILD)/disk
 BUILD_ABS := $(abspath $(BUILD))
 ifeq ($(MMU),shadow)
 QEMUFLAGS += -device loader,addr=0x41fff010,data=1,data-len=4
+# Roomette then finds Capybara's shadow MMU and runs matching programs with it.
 else ifneq ($(MMU),software)
 $(error MMU must be software or shadow)
 endif
-# Only the shadow launcher imports Roomette's experimental accelerator.
-# The portable launcher also works with checkouts predating that API.
-GUEST_RUNNER := guest/run_$(MMU).go
 ROOMETTE_GO := $(TARGET) go -C "$(ROOMETTE)" build -mod=readonly -trimpath
 BUILD_GUEST := $(ROOMETTE_GO) -ldflags="-s -w"
 
 GUEST_DIR := $(BUILD_ABS)/.guest
-GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/run_$(MMU).go"
+GUEST_SOURCES := "$(GUEST_DIR)/main.go"
 # Roomette ships ARM64 BusyBox. Use Debian's static AMD64 binary for
 # the x86 shell. The hash comes from trixie's signed package index.
 ifeq ($(ARCH),amd64)
@@ -169,7 +167,7 @@ endif
 .PHONY: guest guest-debian guest-wingman roomette debian wingman hello agent launcher distro
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
-	cp guest/main.go $(GUEST_RUNNER) "$(GUEST_DIR)/"
+	cp guest/main.go "$(GUEST_DIR)/"
 ifeq ($(ARCH),amd64)
 	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
 		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
@@ -209,7 +207,7 @@ guest-wingman: distro agent $(BWRAP_DEB)
 	@test $$(wc -c < $(BUILD)/wingman.elf) -le 301989888 || { echo "Guest image exceeds 288 MiB"; exit 1; }
 
 hello: | $(BUILD)
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/hello.elf" ./examples/hello
+	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
 
 # Pass the executable as bytes, its size and a boot mode. Capybara loads
 # its segments, schedules its threads and services its system calls.
@@ -258,9 +256,15 @@ test-mmu:
 	$(MAKE) NETWORK=off MMU=software test-mmu-mode
 	$(MAKE) NETWORK=off MMU=shadow test-mmu-mode
 
-test-mmu-mode: all $(MMU_DIR)/probe-arm64 $(MMU_DIR)/probe-amd64
-	cp test/mmu/boot.go $(GUEST_RUNNER) $(MMU_DIR)/
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/.mmu/$(MMU).elf" "$(BUILD_ABS)/.mmu/boot.go" "$(BUILD_ABS)/.mmu/run_$(MMU).go"
+# Roomette's own guest for code that changes while programs change sides.
+.PHONY: newcode
+newcode: | $(BUILD)
+	mkdir -p $(MMU_DIR)
+	$(ROOMETTE_GO) -o "$(BUILD_ABS)/.mmu/newcode" ./testdata/newcode
+
+test-mmu-mode: all newcode $(MMU_DIR)/probe-arm64 $(MMU_DIR)/probe-amd64
+	cp test/mmu/boot.go $(MMU_DIR)/
+	$(BUILD_GUEST) -o "$(BUILD_ABS)/.mmu/$(MMU).elf" "$(BUILD_ABS)/.mmu/boot.go"
 	$(TEST_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.mmu/$(MMU),$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run TestGuestMMU -count=1 -v ./test
 
@@ -271,7 +275,7 @@ BENCH_DIR := $(BUILD)/.bench/$(MMU)
 bench: all
 	mkdir -p $(BENCH_DIR)
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BENCH_DIR)/probe test/bench/probe.go
-	cp test/bench/boot.go $(GUEST_RUNNER) $(BENCH_DIR)/
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/.bench/$(MMU).elf" "$(BUILD_ABS)/.bench/$(MMU)/boot.go" "$(BUILD_ABS)/.bench/$(MMU)/run_$(MMU).go"
+	cp test/bench/boot.go $(BENCH_DIR)/
+	$(BUILD_GUEST) -o "$(BUILD_ABS)/.bench/$(MMU).elf" "$(BUILD_ABS)/.bench/$(MMU)/boot.go"
 	$(TEST_ENV) TEST_BENCH=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.bench/$(MMU),$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run TestGuestBench -count=1 -v ./test

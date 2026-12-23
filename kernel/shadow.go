@@ -12,7 +12,7 @@ import (
 // applications and the VMM use separate user-mode translation roots.
 const (
 	sysShadow     = 0x4342
-	shadowVersion = 0x43420002
+	shadowVersion = 0x43420003
 
 	shadowProbe = 0 // -> version
 	shadowOpen  = 1 // RAM address, RAM size
@@ -444,7 +444,7 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 	}
 	deadline := min(counter()+p.hz/1000, p.nextTimer)
 	armTimer(deadline)
-	p.trapClock(true)
+	p.trapReads(true)
 	root := shadowRoot(slot) | guestASID(slot)
 	switchAddressSpace(root)
 	event := uint64(exitInterpretOne)
@@ -481,13 +481,13 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 			case vm.Exec:
 				event = exitExecFault
 			}
-		} else if p.readClock(slot, r) {
+		} else if p.readSystem(slot, r) {
 			continue
 		}
 		break
 	}
 	switchAddressSpace(p.root)
-	p.trapClock(false)
+	p.trapReads(false)
 	if event == exitInterpretOne {
 		s.steps++
 	}

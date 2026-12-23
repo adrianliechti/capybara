@@ -21,7 +21,20 @@ func TestGuestMMU(t *testing.T) {
 	t.Logf("%s\n%s", mode, log)
 	result := regexp.MustCompile(`(?m)^MMU (arm64|amd64) ok checksum=125829120 elapsed_us=[1-9][0-9]*$`)
 	matches := result.FindAllStringSubmatch(log, -1)
-	if len(matches) != 3 || matches[0][1] != "arm64" || matches[1][1] != "amd64" || matches[2][1] != "arm64" ||
+	// With the shadow MMU: programs that change sides, then all direct.
+	guests := 1
+	if mode == "shadow" {
+		guests = 2
+		if strings.Count(log, "newcode ok\n") != guests {
+			t.Error("programs ran code that had changed")
+		}
+	}
+	for i, match := range matches {
+		if want := []string{"arm64", "amd64", "arm64"}[i%3]; match[1] != want {
+			t.Fatalf("program %d is for %s, want %s", i, match[1], want)
+		}
+	}
+	if len(matches) != 3*guests || strings.Count(log, "MMU sequence complete\n") != guests ||
 		!strings.Contains(log, "MMU sequence complete\nRoomette exited with status 0\n") {
 		t.Fatal("failed ARM64 → AMD64 → ARM64 memory checks")
 	}
@@ -31,8 +44,8 @@ func TestGuestMMU(t *testing.T) {
 	}
 }
 
-// Boot the same launcher with the kernel's private syscall disabled.
-// A requested accelerator must report the mismatch before Linux starts.
+// Boot the same launcher with the kernel's private syscall disabled:
+// Roomette translates every program instead.
 func TestGuestMMUUnavailable(t *testing.T) {
 	if os.Getenv("TEST_MMU") != "shadow" {
 		t.Skip("requires the shadow launcher")
@@ -47,8 +60,7 @@ func TestGuestMMUUnavailable(t *testing.T) {
 	log := m.until(prompt)
 	m.stop()
 	checkKernel(t, log)
-	if !strings.Contains(log, "accelerator unavailable") ||
-		!strings.Contains(log, "Roomette exited with status 1") || strings.Contains(log, "MMU sequence complete") {
+	if !strings.Contains(log, "MMU sequence complete\nRoomette exited with status 0\n") || strings.Contains(log, "shadow MMU:") {
 		t.Fatalf("unexpected result without the Capybara syscall\n%s", log)
 	}
 }

@@ -27,10 +27,10 @@ func TestGuest(t *testing.T) {
 		if !strings.Contains(log, "hello from Linux ") || !strings.Contains(log, "aarch64\nRoomette exited with status 0") {
 			t.Fatal(log)
 		}
-		// The stock example leaves Config.Accelerator unset, even on a
-		// Capybara kernel that offers the shadow syscall.
-		if strings.Contains(log, "shadow MMU:") {
-			t.Fatalf("unrequested accelerator in the stock example: %s", log)
+		// The stock example finds the shadow MMU by itself, but only where
+		// MMU=shadow has the kernel offer it.
+		if strings.Contains(log, "shadow MMU:") && os.Getenv("TEST_MMU") != "shadow" {
+			t.Fatalf("the shadow MMU ran without MMU=shadow: %s", log)
 		}
 		m.stop()
 		return
@@ -97,6 +97,9 @@ func TestGuest(t *testing.T) {
 	if !valid {
 		t.Fatalf("guest clock: %q", log)
 	}
+	// Roomette translates a shell that waits for input. One that computes
+	// runs directly, if the image has a backend.
+	check("i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo count $i", "\ncount 200000\n")
 	m.send("exit")
 	exit := m.until(prompt)
 	if !strings.Contains(exit, "Roomette exited with status 0") {

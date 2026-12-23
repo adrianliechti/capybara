@@ -137,9 +137,22 @@ disable:
 	ISB $15
 	RET
 
-TEXT ·guestCounterAccess(SB),NOSPLIT|NOFRAME,$0-8
-	MOVD bits+0(FP), R0
+// trapGuestReads has EL0 trap on its counters and on CTR_EL0 (SCTLR_EL1.UCT).
+TEXT ·trapGuestReads(SB),NOSPLIT|NOFRAME,$0-0
+	MSR ZR, CNTKCTL_EL1
+	MRS SCTLR_EL1, R0
+	BIC $0x8000, R0
+	MSR R0, SCTLR_EL1
+	ISB $15
+	RET
+
+// allowReads gives the VMM the virtual counter and CTR_EL0.
+TEXT ·allowReads(SB),NOSPLIT|NOFRAME,$0-0
+	MOVD $2, R0
 	MSR R0, CNTKCTL_EL1
+	MRS SCTLR_EL1, R0
+	ORR $0x8000, R0
+	MSR R0, SCTLR_EL1
 	ISB $15
 	RET
 

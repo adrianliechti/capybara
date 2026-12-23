@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"os"
@@ -23,7 +24,7 @@ exec /bin/busybox poweroff -f
 `
 
 func main() {
-	err := runLinux(roomette.Config{
+	err := roomette.Run(context.Background(), roomette.Config{
 		Kernel: roomette.Bundle, Memory: 128 << 20, Console: os.Stdout,
 		InitFiles: map[string][]byte{"init": []byte(initScript), "probe": probe},
 	})

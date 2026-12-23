@@ -83,7 +83,7 @@ func run() error {
 			return err
 		}
 	}
-	return runLinux(cfg)
+	return roomette.Run(context.Background(), cfg)
 }
 
 func configureDebian(cfg *roomette.Config) error {

@@ -130,8 +130,8 @@ func cleanCode(page uintptr) {}
 func syncGuestCode()         {} // CR3 switches serialize instruction fetch.
 func trapTSC(trap uint64)
 
-// trapClock keeps the CPU's own counter from a guest, whose clock differs.
-func (p *process) trapClock(trap bool) {
+// trapReads keeps the CPU's own counter from a guest, whose clock differs.
+func (p *process) trapReads(trap bool) {
 	if trap {
 		trapTSC(1)
 	} else {
@@ -139,9 +139,9 @@ func (p *process) trapClock(trap bool) {
 	}
 }
 
-// readClock emulates RDTSC and RDTSCP, which count nanoseconds for Linux
+// readSystem emulates RDTSC and RDTSCP, which count nanoseconds for Linux
 // programs. CR4.TSD turns them into a general protection fault.
-func (p *process) readClock(slot int, r *registers) bool {
+func (p *process) readSystem(slot int, r *registers) bool {
 	var code [3]byte
 	if r.esr != 13 || r.code != 0 || !p.shadow.guestCode(slot, r.pc, code[:2]) || code[0] != 0x0f {
 		return false
