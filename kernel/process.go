@@ -148,7 +148,7 @@ func runUser(debian bool, cmd, arg []byte) bool {
 	timerIRQ(true)
 	p.run()
 	network.Reset()
-	armTimer(0)
+	disarmTimer()
 	timerIRQ(false)
 	switchRoot(rootTable)
 	return true
@@ -168,7 +168,7 @@ func (p *process) run() {
 		enter(&t.registers)
 		if t.irq != 0 {
 			finishIRQ()
-			p.yield = true
+			p.yield = !early(p.nextTimer)
 			continue
 		}
 		reason := t.trap()
@@ -237,16 +237,18 @@ func (p *process) schedule() {
 			p.current = ready
 			return
 		}
-		waitIRQ()
-		armTimer(0)
+		idle()
 	}
 }
 
 // Capture input even during guest startup. Ctrl-] always returns control
 // to Capybara, independent of the line discipline in the Linux guest.
 func (p *process) receive() {
-	for serialReady() {
-		ch := serialRead()
+	for {
+		ch, ok := serialInput()
+		if !ok {
+			return
+		}
 		if ch == 29 || p.tool && ch == 3 {
 			if p.tool {
 				pendingInput.head = pendingInput.tail

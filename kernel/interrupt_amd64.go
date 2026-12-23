@@ -4,6 +4,34 @@ package main
 
 import "unsafe"
 
+// Vectors after the CPU's exceptions, in the order of the irq* bits. The
+// trap stubs in user_amd64.s set a bit in irqs for each.
+const (
+	timerVector    = 32
+	serialVector   = 33
+	networkVector  = 34
+	spuriousVector = 47
+
+	lapic        = 0xfee00000
+	lapicEOI     = lapic + 0xb0
+	lapicTimer   = lapic + 0x320
+	lapicInitial = lapic + 0x380
+	lapicCurrent = lapic + 0x390
+	lapicDivide  = lapic + 0x3e0
+	ioapic       = 0xfec00000 // ISA lines
+	ioapicVirtIO = 0xfec10000 // one line for each VirtIO MMIO slot
+)
+
+// The local APIC timer compares the TSC itself where the CPU can, and else
+// counts down lapicTicks of its own clock in 2^32 TSC ticks.
+var (
+	tscDeadline bool
+	lapicTicks  uint64
+)
+
+func hasTSCDeadline() bool
+func writeTSCDeadline(deadline uint64)
+
 // One TSS for the single virtual CPU. The CPU enters the interrupt
 // stack at RSP0 for a ring 3 exception. SYSCALL uses the same stack.
 var (
@@ -52,13 +80,10 @@ func initInterrupts() {
 	setSyscall()
 	initXState()
 
-	// The reset ROM leaves the local APIC masked. Route PIC output
-	// through LINT0 in virtual-wire mode and enable the local APIC.
-	store32(0xfee000f0, 0x1ff)
-	store32(0xfee00350, 7<<8)
-
-	// Remap the legacy PIC away from the CPU exceptions. IRQ0 is the
-	// PIT. Service the serial port and VirtIO queues at each tick.
+	// Enable the local APIC, which the reset ROM leaves off. The I/O APICs
+	// deliver the serial port and the network, so mask the legacy PIC.
+	store32(lapic+0xf0, 0x100|spuriousVector)
+	store32(lapic+0x350, 1<<16)
 	outb(0x20, 0x11)
 	outb(0xa0, 0x11)
 	outb(0x21, 32)
@@ -69,8 +94,11 @@ func initInterrupts() {
 	outb(0xa1, 1)
 	outb(0x21, 0xff)
 	outb(0xa1, 0xff)
-	// Measure the TSC against the PIT, including on hosts whose TSC
-	// frequency differs from QEMU's software CPU.
+	// Measure the TSC and the APIC timer against the PIT, including on
+	// hosts whose TSC frequency differs from QEMU's software CPU.
+	store32(lapicDivide, 11)
+	store32(lapicTimer, 1<<16)
+	store32(lapicInitial, 0xffffffff)
 	setPIT(65535)
 	start := counter()
 	first := pitCount()
@@ -78,9 +106,25 @@ func initInterrupts() {
 	for ticks < 11932 {
 		ticks = first - pitCount()
 	}
-	tscHz = (counter() - start) * 1193182 / uint64(ticks)
-	setPIT(1193)
-	outb(0x21, 0xfe)
+	elapsed := counter() - start
+	lapicTicks = max(1, uint64(0xffffffff-load32(lapicCurrent))<<32/elapsed)
+	tscHz = elapsed * 1193182 / uint64(ticks)
+	store32(lapicInitial, 0)
+	if tscDeadline = hasTSCDeadline(); tscDeadline {
+		store32(lapicTimer, 2<<17|timerVector)
+	} else {
+		store32(lapicTimer, timerVector)
+	}
+	routeIRQ(ioapic, 4, serialVector) // COM1
+	outb(serial+1, 1)                 // received data
+}
+
+// routeIRQ delivers the rising edge of an I/O APIC pin to this CPU.
+func routeIRQ(base uintptr, pin, vector uint32) {
+	store32(base, 0x11+2*pin)
+	store32(base+16, 0)
+	store32(base, 0x10+2*pin)
+	store32(base+16, vector)
 }
 
 func setPIT(divisor uint16) {
@@ -93,9 +137,44 @@ func pitCount() uint16 {
 	return uint16(inb(0x40)) | uint16(inb(0x40))<<8
 }
 func frequency() uint64 { return tscHz }
-func finishIRQ()        { outb(0x20, 0x20) }
 
-// The periodic 1 ms tick covers every deadline, including shell idle.
-func armTimer(deadline uint64)      {}
-func timerIRQ(enable bool)          {}
-func enableNetworkIRQ(base uintptr) {}
+// finishIRQ completes the interrupt that ended a user program's slice. The
+// trap stub recorded it, but has no mapping of the APIC in a guest's root.
+func finishIRQ() {
+	store32(lapicEOI, 0)
+	timerFired()
+}
+
+func timerFired() {
+	if irqs&irqTimer != 0 {
+		irqs &^= irqTimer
+		timerAt = 0
+	}
+}
+
+// idle sleeps until an interrupt. Its handler runs inside waitIRQ.
+func idle() {
+	waitIRQ()
+	timerFired()
+}
+
+func setTimer(deadline uint64) {
+	if tscDeadline {
+		writeTSCDeadline(deadline)
+		return
+	}
+	var ticks uint64
+	if deadline != 0 {
+		// Never round a deadline down to zero, which stops the timer.
+		now := counter()
+		wait := max(deadline, now+1) - now
+		ticks = min(min(wait, 1<<31)*lapicTicks>>32+1, 0xffffffff)
+	}
+	store32(lapicInitial, uint32(ticks))
+}
+
+func timerIRQ(enable bool) {}
+
+func enableNetworkIRQ(base uintptr) {
+	routeIRQ(ioapicVirtIO, uint32((base-virtioBase)/0x200), networkVector)
+}

@@ -80,6 +80,23 @@ TEXT ·counter(SB),NOSPLIT|NOFRAME,$0-8
 	MOVQ AX, ret+0(FP)
 	RET
 
+TEXT ·hasTSCDeadline(SB),NOSPLIT|NOFRAME,$0-1
+	MOVL $1, AX
+	XORL CX, CX
+	CPUID
+	BTL $24, CX
+	SETCS ret+0(FP)
+	RET
+
+// The fence orders the write after the APIC's switch to deadline mode.
+TEXT ·writeTSCDeadline(SB),NOSPLIT|NOFRAME,$0-8
+	MFENCE
+	MOVL deadline+0(FP), AX
+	MOVL deadline+4(FP), DX
+	MOVL $0x6e0, CX
+	WRMSR
+	RET
+
 TEXT ·waitIRQ(SB),NOSPLIT|NOFRAME,$0
 	STI
 	HLT

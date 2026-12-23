@@ -63,7 +63,7 @@ func (r *registers) cloneTLS() {
 func setStatMode(st []uint64) { st[2] = 1<<32 | 0100444 }
 
 func enter(state *registers)
-func armTimer(deadline uint64)
+func setTimer(deadline uint64)
 func (r *registers) initFP()                 {}
 func (p *process) archCall(t *thread) uint64 { return unsupported }
 

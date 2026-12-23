@@ -20,7 +20,7 @@ const (
 type virtioNet struct {
 	rx, tx  queue
 	buffers [queueSize][netBuffer]byte
-	out     [netBuffer]byte
+	out     [queueSize][netBuffer]byte
 	seen    uint16
 }
 
@@ -33,7 +33,7 @@ func (d *virtioNet) init() string {
 		return msg
 	}
 	d.tx.base = r.base
-	if r.features&netMAC == 0 || !r.configure(0, queueSize, true) || !d.tx.configure(1, 8, false) {
+	if r.features&netMAC == 0 || !r.configure(0, queueSize, true) || !d.tx.configure(1, queueSize, false) {
 		r.fail()
 		return "VirtIO network setup failed"
 	}
@@ -47,7 +47,7 @@ func (d *virtioNet) init() string {
 		r.publish(uint16(i))
 	}
 	r.ready()
-	r.write(queueNotify, 0)
+	r.notify()
 	enableNetworkIRQ(r.base)
 	seed := uint32(counter())
 	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
@@ -59,11 +59,20 @@ func (d *virtioNet) Send(frame []byte) bool {
 	if len(frame) > netBuffer-netHeader || d.tx.base == 0 {
 		return false
 	}
+	// The device takes frames in the order of the ring and completes them
+	// that way too. Wait only for the slot that this frame goes into.
+	t := &d.tx
+	if !t.await(t.avail.index - queueSize + 1) {
+		return false
+	}
+	slot := t.avail.index % queueSize
 	// No checksum or segmentation offload. The zero header is permanent.
-	copy(d.out[netHeader:], frame)
-	d.tx.desc[0] = descriptor{uint64(uintptr(unsafe.Pointer(&d.out))), uint32(netHeader + len(frame)), 0, 0}
-	_, ok := d.tx.submit()
-	return ok
+	out := &d.out[slot]
+	copy(out[netHeader:], frame)
+	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out))), uint32(netHeader + len(frame)), 0, 0}
+	t.publish(slot)
+	t.notify()
+	return true
 }
 
 // Service RX from the scheduler and the idle shell, never from an
@@ -73,8 +82,13 @@ func serviceNetwork() {
 	if r.base == 0 || nic.tx.base == 0 {
 		return
 	}
-	if pending := r.read(interruptStatus); pending != 0 {
-		r.write(interruptAck, pending)
+	if irqs&irqNetwork != 0 {
+		// Lower the line before looking at the ring. A frame that arrives
+		// after this raises it again.
+		irqs &^= irqNetwork
+		if pending := r.read(interruptStatus); pending != 0 {
+			r.write(interruptAck, pending)
+		}
 	}
 	network.Poll(counter() / (frequency() / 1000))
 	end := r.completed()
@@ -98,7 +112,7 @@ func serviceNetwork() {
 		r.publish(uint16(used.id))
 		nic.seen++
 	}
-	r.write(queueNotify, 0)
+	r.notify()
 }
 
 func printIP(addr netstack.IP) {

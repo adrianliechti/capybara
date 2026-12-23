@@ -128,5 +128,12 @@ func (f *guestFrame) save(r *registers) {
 
 func syncGuestCode() {} // CR3 switches serialize instruction fetch.
 func trapTSC(trap uint64)
-func (p *process) beginSlice()           { trapTSC(1) }
-func (p *process) endSlice(event uint64) { trapTSC(0) }
+
+// trapClock keeps the CPU's own counter from a guest, whose clock differs.
+func (p *process) trapClock(trap bool) {
+	if trap {
+		trapTSC(1)
+	} else {
+		trapTSC(0)
+	}
+}

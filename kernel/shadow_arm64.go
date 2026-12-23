@@ -30,13 +30,11 @@ func (f *guestFrame) save(r *registers) {
 	f.nzcv, f.fpcr, f.fpsr = uint32(r.pstate)&0xf0000000, uint32(r.fpcr), uint32(r.fpsr)
 }
 
-func (p *process) beginSlice() {
-	armTimer(min(counter()+p.hz/1000, p.nextTimer))
-	guestCounterAccess(0)
-}
-func (p *process) endSlice(event uint64) {
-	guestCounterAccess(2)
-	if event != exitTimer {
-		armTimer(p.nextTimer)
+// trapClock keeps the CPU's own counter from a guest, whose clock differs.
+func (p *process) trapClock(trap bool) {
+	if trap {
+		guestCounterAccess(0)
+	} else {
+		guestCounterAccess(2)
 	}
 }

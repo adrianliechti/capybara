@@ -227,14 +227,19 @@ func (p *process) enterGuest(ramBase, ramSize, cpuOffset, registersOffset, gener
 }
 
 func (p *process) runShadow(r *registers) uint64 {
-	p.beginSlice()
+	deadline := min(counter()+p.hz/1000, p.nextTimer)
+	armTimer(deadline)
+	p.trapClock(true)
 	event := uint64(exitInterpretOne)
-	for retry := 0; retry < 256; retry++ {
+	for retry := 0; retry < 256; {
 		switchAddressSpace(shadowRoot | guestASID)
 		enter(r)
 		switchAddressSpace(p.root)
 		if r.irq != 0 {
 			finishIRQ()
+			if early(deadline) {
+				continue
+			}
 			p.yield = true
 			p.shadow.timerExits++
 			event = exitTimer
@@ -246,6 +251,7 @@ func (p *process) runShadow(r *registers) uint64 {
 			event = exitSyscall
 		} else if access != 0 && r.pageAbort() {
 			if p.mapGuest(r.far, access) {
+				retry++
 				continue
 			}
 			switch access {
@@ -259,7 +265,7 @@ func (p *process) runShadow(r *registers) uint64 {
 		}
 		break
 	}
-	p.endSlice(event)
+	p.trapClock(false)
 	if event == exitInterpretOne {
 		p.shadow.steps++
 	} else if event >= exitReadFault && event <= exitExecFault {

@@ -47,9 +47,13 @@ For example, `write note hello` stays in the kernel and goes straight to WFS1. `
 
 The [Makefile](../Makefile) sets `GOOS=linux` and `GOARCH=arm64` or `amd64` for Go's ELF format and calling convention. It compiles the kernel packages with `go tool compile`, assembles the target's entry and interrupt code, and links [the local runtime](../kernel/runtime) with `go tool link`. The kernel runs on the virtual hardware.
 
-**ARM64** uses QEMU's `virt` board. QEMU loads the ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1. The code sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [Interrupt handling](../kernel/interrupt_arm64.go) uses GICv2 on the Cortex-A72 software CPU and GICv3 with Apple's Hypervisor framework. The idle CPU waits in WFI for the UART, the virtual timer or a network interrupt.
+**ARM64** uses QEMU's `virt` board. QEMU loads the ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1. The code sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [Interrupt handling](../kernel/interrupt_arm64.go) uses GICv2 on the Cortex-A72 software CPU and GICv3 with Apple's Hypervisor framework. The UART, the network device and the virtual timer each raise their own interrupt. The idle CPU waits for them in WFI.
 
-**AMD64** uses QEMU's [`microvm` machine](https://www.qemu.org/docs/master/system/i386/microvm.html). QEMU stages the ELF with its generic loader. The [reset ROM](../kernel/amd64/reset.S) starts in real mode, establishes a temporary identity map, enables long mode, NX and write protection, then jumps to [the Go kernel entry](../kernel/boot_amd64.s). [The ROM packager](../cmd/bootrom/main.go) reads that address from the linked ELF. The kernel installs its own page tables, GDT, TSS, IDT and SYSCALL entry. The [interrupt code](../kernel/interrupt_amd64.go) calibrates the timestamp counter against the PIT, routes IRQ0 through the local APIC and uses a periodic 1 ms tick. The idle CPU waits in HLT. Each tick lets the scheduler poll COM1 and VirtIO.
+**AMD64** uses QEMU's [`microvm` machine](https://www.qemu.org/docs/master/system/i386/microvm.html). QEMU stages the ELF with its generic loader. The [reset ROM](../kernel/amd64/reset.S) starts in real mode, establishes a temporary identity map, enables long mode, NX and write protection, then jumps to [the Go kernel entry](../kernel/boot_amd64.s). [The ROM packager](../cmd/bootrom/main.go) reads that address from the linked ELF. The kernel installs its own page tables, GDT, TSS, IDT and SYSCALL entry. The [interrupt code](../kernel/interrupt_amd64.go) calibrates the timestamp counter against the PIT once at boot. After that the PIC and PIT stay off. COM1 and VirtIO reach the CPU through the two I/O APICs of the machine, and the local APIC timer fires once per deadline. It uses TSC-deadline mode where the CPU has it. The idle CPU waits in HLT.
+
+### Device accesses
+
+Under a hypervisor every access to a device register leaves the virtual machine, which costs thousands of instructions. The kernel therefore reads a device only after its [interrupt](../kernel/irq.go), sets the timer once per slice, and writes the console in FIFO-sized batches. An interrupt that arrives before the current deadline resumes the same thread. Run `task bench` or `ARCH=amd64 task bench` to count instructions and device accesses in QEMU. The counts repeat from run to run. The wall times depend on the machine.
 
 The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC. Use `build/amd64/kernel.elf` for x86-64. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
 
@@ -72,8 +76,8 @@ Both targets use a single virtual CPU and four levels of page tables. User pages
 | Device | ARM64 | AMD64 |
 | --- | --- | --- |
 | Console | PL011 at `0x09000000` | COM1 at port `0x3f8` |
-| Time | PL031 at `0x09010000` and virtual counter | RTC ports `0x70–0x71`, PIT and TSC |
-| Interrupts | GIC at `0x08000000` | PIC and local APIC at `0xfee00000` |
+| Time | PL031 at `0x09010000` and virtual counter | RTC ports `0x70–0x71`, TSC and local APIC timer |
+| Interrupts | GIC at `0x08000000` | I/O APICs at `0xfec00000` and `0xfec10000`, local APIC at `0xfee00000` |
 | VirtIO MMIO | `0x0a000000`, 32 slots | `0xfeb00000`, up to 24 slots |
 | Power control | PSCI via HVC | [ACPI GED](https://github.com/qemu/qemu/blob/master/include/hw/acpi/generic_event_device.h) at `0xfea00200` |
 
@@ -123,7 +127,7 @@ A mutation writes the new contents to a free extent and flushes the device befor
 
 ## Networking
 
-The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and has a separate synchronous transmit queue. The UART loop and scheduler drain received packets and advance retransmission timers. A single CPU serializes all calls into [the Go network stack](../internal/netstack).
+The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. A single CPU serializes all calls into [the Go network stack](../internal/netstack).
 
 The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. It has 16 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
@@ -135,7 +139,7 @@ The [socket ABI](../kernel/socket.go) implements the nonblocking operations used
 
 The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots either its BusyBox initramfs or the compressed Debian root from Mola.
 
-Capybara implements a small subset of the Linux syscall ABI for this one process. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads on one CPU, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The virtual timer or PIT preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use.
+Capybara implements a small subset of the Linux syscall ABI for this one process. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads on one CPU, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use.
 
 With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. With the [CLI option](../guest/wingman.go), Roomette also serves a read-only VirtIO filesystem containing the executable and a pinned Bubblewrap package. Debian starts at a Bash prompt in a temporary project directory. Environment variables for the agent are set inside that shell.
 

@@ -143,6 +143,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task test` | Host tests and QEMU boots, including disk recovery, gateway ping and file downloads from a local server |
 | `task test:roomette` | Verify the stock hello example uses the software CPU, then exercise BusyBox and restart the guest |
 | `task test:mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
+| `MMU=shadow task bench` | Count the instructions and device accesses behind system calls, page faults, context switches and process creation in QEMU |
 | `task test:architectures` | Run the kernel, Roomette and MMU tests on both QEMU machines |
 | `task test:debian` | Boot Mola's Debian image, test Bash, exit to Capybara and launch BusyBox |
 | `task test:wingman` | Verify the CLI, sandbox, and a conversation with a local mock gateway using a disposable token |

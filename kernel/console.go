@@ -40,11 +40,25 @@ func get() byte {
 		q.head++
 		return ch
 	}
-	for !serialReady() {
+	for {
+		if ch, ok := serialInput(); ok {
+			return ch
+		}
 		serviceNetwork()
-		waitIRQ()
+		idle()
 	}
-	return serialRead()
+}
+
+// serialInput reads a byte that the UART's interrupt announced.
+func serialInput() (byte, bool) {
+	if irqs&irqSerial == 0 {
+		return 0, false
+	}
+	if serialReady() {
+		return serialRead(), true
+	}
+	irqs &^= irqSerial
+	return 0, false
 }
 
 func printText(s string) {
