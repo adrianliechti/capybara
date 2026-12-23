@@ -91,7 +91,7 @@ Roomette runs a WebAssembly Linux kernel in the user process. Linux owns its own
 
 ### Opt-in shadow page tables
 
-The [shadow launcher](../guest/run_shadow.go) selects `cfg.Accelerator = capybara.Open` from `github.com/adrianliechti/roomette/accel/capybara`. The [software launcher](../guest/run_software.go) leaves that field unset. Both use the sibling Go module directly. The ARM64 and AMD64 integration tests passed with Roomette revision `d3b16ed`. The QEMU loader enables the private Capybara syscall only for `MMU=shadow`. If the backend cannot start, Roomette reports the error.
+The [shadow launcher](../guest/run_shadow.go) selects `cfg.Accelerator = capybara.Open` from `github.com/adrianliechti/roomette/accel/capybara`. The [software launcher](../guest/run_software.go) leaves that field unset. Both use the sibling Go module directly. The ARM64 and AMD64 integration tests passed with Roomette revision `ce092d0`. The QEMU loader enables the private Capybara syscall only for `MMU=shadow`. If the backend cannot start, Roomette reports the error.
 
 Roomette opens a VM for the guest and creates a vCPU on a locked OS thread. The VM describes the supported CPU features and the shared linear memory. Each call to `VCPU.Run` names the current Linux address space, register frame and instruction budget. The backend returns an exit reason, and Roomette updates Linux's CPU state. VirtIO carries device traffic independently of CPU execution.
 
