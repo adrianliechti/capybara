@@ -267,19 +267,19 @@ func (m *memory) ReadPTE(offset uint64) (uint64, bool) {
 	return *(*uint64)(unsafe.Pointer(word)), true
 }
 
-// backing returns the VMM's PTE of a page that Linux may hand to an
-// application. A Linux PFN is an offset in ordinary, writable VMM memory.
+// backing returns the VMM's own entry and the physical address of a page
+// that Linux may hand to an application. A Linux PFN is an offset in ordinary, writable VMM memory.
 // Never accept a physical address supplied by the VMM.
-func (m *memory) backing(offset uint64, create bool) *uint64 {
+func (m *memory) backing(offset uint64, create bool) (*uint64, uint64) {
 	addr := m.shadow.ramBase + offset
 	if create && m.physical(addr, vm.Write) == 0 {
-		return nil
+		return nil, 0
 	}
-	pte, _ := m.leaf(addr, false)
-	if pte == nil || *pte&userAccess == 0 || !writable(*pte) {
-		return nil
+	entry, _ := m.leaf(addr, false)
+	if entry == nil || *entry&userAccess == 0 || !writable(*entry) {
+		return nil, 0
 	}
-	return pte
+	return entry, pageAddress(*entry, addr)
 }
 
 // mapGuest handles a fault with either translation root active. It reads
@@ -301,7 +301,7 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	if !ok {
 		return false
 	}
-	backing := m.backing(offset, true)
+	backing, page := m.backing(offset, true)
 	if backing == nil {
 		return false
 	}
@@ -310,7 +310,7 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 		return false
 	}
 	entry := &entries[index]
-	if *entry == *backing&physMask|permissions(prot) {
+	if *entry == page|permissions(prot) {
 		return false // e.g. an alignment exception, not a missing mapping
 	}
 	if *entry != 0 {
@@ -318,15 +318,17 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 		*entry = 0
 		invalidatePage(guestASID(slot), va)
 	}
-	s.share(entry, backing, prot)
+	*backing |= aliased // see memory.change
+	s.share(entry, page, prot)
 	first, mapped := index&^(shadowWindow-1), prot
 	for i := first; i < first+shadowWindow; i++ {
 		if entries[i] != 0 {
 			continue
 		}
 		if offset, prot, ok := s.guest.Page(ptes[i], vm.Read); ok {
-			if backing := m.backing(offset, false); backing != nil {
-				s.share(&entries[i], backing, prot)
+			if backing, page := m.backing(offset, false); backing != nil {
+				*backing |= aliased
+				s.share(&entries[i], page, prot)
 				mapped |= prot
 			}
 		}
@@ -338,12 +340,11 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	return true
 }
 
-func (s *shadowMMU) share(entry, backing *uint64, prot uint64) {
-	*entry = *backing&physMask | permissions(prot)
-	*backing |= aliased // see memory.change
+func (s *shadowMMU) share(entry *uint64, page, prot uint64) {
+	*entry = page | permissions(prot)
 	s.mappings++
 	if prot&vm.Exec != 0 {
-		cleanCode(uintptr(*backing & physMask))
+		cleanCode(uintptr(page))
 	}
 }
 

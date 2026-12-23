@@ -25,6 +25,7 @@ func invalidatePage(asid uintptr, va uint64)
 // ASID, so its translations survive while others run. Only identical,
 // privileged kernel RAM may be global.
 func guestASID(slot int) uintptr { return uintptr(slot+1) << 48 }
+func invalidateUser()            { invalidateSpace(0) }
 
 func initMemory() {
 	text, rodata, data, end := sections()
@@ -76,6 +77,9 @@ func (m *memory) initDevices(l1 uintptr) {
 }
 
 func isTable(entry uint64) bool  { return entry&3 == tableDesc }
+func isBlock(entry uint64) bool  { return entry&3 == 1 }
+func toBlock(page uint64) uint64 { return page &^ 2 }
+func toPage(block uint64) uint64 { return block | 2 }
 func writable(entry uint64) bool { return entry&readOnly == 0 }
 
 func permissions(prot uint64) uint64 {

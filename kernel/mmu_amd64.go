@@ -64,6 +64,9 @@ func (*memory) initDevices(l1 uintptr) {
 }
 
 func isTable(entry uint64) bool  { return entry&(present|largePage) == present }
+func isBlock(entry uint64) bool  { return entry&(present|largePage) == present|largePage }
+func toBlock(page uint64) uint64 { return page | largePage }
+func toPage(block uint64) uint64 { return block &^ largePage }
 func writable(entry uint64) bool { return entry&writePage != 0 }
 
 func permissions(prot uint64) uint64 {
@@ -85,4 +88,5 @@ func permissions(prot uint64) uint64 {
 func guestASID(slot int) uintptr      { return 0 }
 func switchAddressSpace(root uintptr) { switchRoot(root) }
 func invalidateSpace(asid uintptr)    {}
+func invalidateUser()                 { invalidate() }
 func invalidatePage(asid uintptr, va uint64)

@@ -16,6 +16,9 @@ func TestMemoryLayout(t *testing.T) {
 	if !s.Set(Base+Page, Page, 0, true) || s.Gap(0, Page) != Base+Page || s.Covers(Base, 3*Page) {
 		t.Fatal("incorrect gap after unmapping a page")
 	}
+	if !s.Uniform(Base+2*Page, 128<<20-2*Page) || s.Uniform(Base+2*Page, 128<<20) || s.Uniform(Base, Page*2) || s.Uniform(Base+Page, Page) {
+		t.Fatal("incorrect extent of a region")
+	}
 	if s.Gap(Limit-Page, Page) != Limit-Page {
 		t.Fatal("free hint ignored")
 	}

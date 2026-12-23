@@ -171,6 +171,16 @@ TEXT ·publishPage(SB),NOSPLIT|NOFRAME,$0
 TEXT ·zeroPage(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD addr+0(FP), R0
 	ADD $4096, R0, R1
+	MRS DCZID_EL0, R2
+	TBNZ $4, R2, zero
+	MOVD $4, R3
+	LSL R2, R3
+lines:
+	WORD $0xd50b7420 // DC ZVA, X0
+	ADD R3, R0
+	CMP R0, R1
+	BNE lines
+	RET
 zero:
 	STP.P (ZR, ZR), 16(R0)
 	CMP R0, R1
