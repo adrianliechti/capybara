@@ -2,11 +2,8 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -85,34 +82,14 @@ func TestBadManifest(t *testing.T) {
 	}
 }
 
-func TestFirmwareOffline(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "bootcode.bin")
-	content := []byte("fixture")
-	hash := fmt.Sprintf("%x", sha256.Sum256(content))
-	if _, err := firmware(path, "", hash, true); err == nil {
-		t.Fatal("accepted missing firmware")
-	}
-	if err := os.WriteFile(path, content, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := firmware(path, "", "different", true); err == nil {
-		t.Fatal("accepted modified firmware")
-	}
-	if got, err := firmware(path, "", hash, true); err != nil || !bytes.Equal(got, content) {
-		t.Fatal("expected cached firmware", err)
-	}
-}
-
 // The firmware must enter the shell even on a fresh card with no script.
 func TestStandaloneConfig(t *testing.T) {
-	for _, b := range []struct{ board, kernel string }{{"pi2", "kernel7.img"}, {"pi5", "kernel8.img"}} {
-		cfg, err := os.ReadFile(filepath.Join("..", "..", "kernel", "pi", b.board, "config.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg = bytes.ReplaceAll(cfg, []byte("\r\n"), []byte("\n"))
-		if !bytes.Contains(cfg, []byte("kernel="+b.kernel+"\n")) || bytes.Contains(cfg, []byte("ramfs")) || bytes.Contains(cfg, []byte("run.txt")) {
-			t.Fatalf("unexpected %s config: %s", b.board, cfg)
-		}
+	cfg, err := os.ReadFile("../../kernel/pi/pi5/config.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = bytes.ReplaceAll(cfg, []byte("\r\n"), []byte("\n"))
+	if !bytes.Contains(cfg, []byte("kernel="+kernelName+"\n")) || bytes.Contains(cfg, []byte("ramfs")) || bytes.Contains(cfg, []byte("run.txt")) {
+		t.Fatalf("unexpected config: %s", cfg)
 	}
 }

@@ -89,9 +89,9 @@ func (b *Bus) pollKeyboard(now uint32, feed func(byte)) {
 		b.keys.repeat = 0
 	}
 	if !stats.Control {
-		// A Pi 2 talks to this full-speed receiver through the onboard
-		// high-speed hub. Control transfers can work even if interrupt
-		// splits never complete. Probe only a silent Bolt interface.
+		// Behind a high-speed hub, control transfers to this full-speed
+		// receiver can work even if interrupt splits never complete.
+		// Probe only a silent Bolt interface.
 		if !d.Bolt() || int32(now-b.nextProbe) < 0 {
 			return
 		}

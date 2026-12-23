@@ -33,7 +33,7 @@ func boardMAC() [6]byte {
 }
 
 func initNetwork() {
-	if nic.ethernet == nil && devices.Ethernet != nil && usbNIC.Init(devices.Ethernet, boardMAC()) {
+	if nic.ethernet == nil && devices.Ethernet != nil && usbNIC.Init(devices.Ethernet) {
 		nic.ethernet, nic.mac = &usbNIC, usbNIC.MAC
 	}
 	if nic.ethernet == nil {

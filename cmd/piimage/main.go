@@ -33,13 +33,13 @@ func run(args []string) error {
 			return err
 		}
 		return save(args[2], raw)
-	case len(args) == 4 && args[0] == "image":
-		return image(args[1], args[2], args[3])
+	case len(args) == 2 && args[0] == "image":
+		return image(args[1])
 	}
-	return errors.New("usage: piimage kernel input.elf kernel.img | piimage image pi2|pi5 build-dir firmware-dir")
+	return errors.New("usage: piimage kernel input.elf kernel.img | piimage image build-dir")
 }
 
-// Publish only complete outputs, including after an interrupted firmware fetch.
+// Publish only complete outputs, including after an interrupted build.
 func save(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".piimage-*")
 	if err != nil {
@@ -57,16 +57,10 @@ func save(path string, data []byte) error {
 }
 
 // The firmware jumps to byte zero of a flat binary. Reserve the page before
-// .text for a single unconditional branch. ARM reads PC as the current
-// instruction plus 8, while AArch64 branches relative to the instruction.
+// .text for a single unconditional branch.
 func flatten(f *elf.File) ([]byte, error) {
-	var base, pc, branch uint64
-	switch {
-	case f.Machine == elf.EM_ARM && f.Class == elf.ELFCLASS32:
-		base, pc, branch = 0x8000, 8, 0xea000000
-	case f.Machine == elf.EM_AARCH64 && f.Class == elf.ELFCLASS64:
-		base, branch = 0x80000, 0x14000000
-	default:
+	const base, branch = 0x80000, 0x14000000
+	if f.Machine != elf.EM_AARCH64 || f.Class != elf.ELFCLASS64 {
 		return nil, fmt.Errorf("unexpected Pi architecture %v", f.Machine)
 	}
 	text := f.Section(".text")
@@ -105,6 +99,6 @@ func flatten(f *elf.File) ([]byte, error) {
 		}
 	}
 	clear(raw[:4096])
-	binary.LittleEndian.PutUint32(raw, uint32(branch|(f.Entry-base-pc)/4))
+	binary.LittleEndian.PutUint32(raw, uint32(branch|(f.Entry-base)/4))
 	return raw, nil
 }

@@ -85,22 +85,18 @@ clean:
 	rm -rf build
 
 # Keep the physical boards independent of the QEMU architecture and guests.
-.PHONY: pi2 pi5 pi2-usb pi5-usb run-pi2 test-pi2 test-pi5
+.PHONY: pi5 pi5-usb run-pi5 test-pi5
 # With multiple goals under -j, serialize sub-makes that write to the
 # same board directory. Standalone tests still build only what they need.
-test-pi2: | $(filter pi2 pi2-usb,$(MAKECMDGOALS))
 test-pi5: | $(filter pi5,$(MAKECMDGOALS))
-run-pi2: | $(filter pi2 test-pi2,$(MAKECMDGOALS))
+run-pi5: | $(filter test-pi5,$(MAKECMDGOALS))
 
-pi2 pi5 pi2-usb pi5-usb:
+pi5 pi5-usb:
 	$(MAKE) -f kernel/pi/Makefile BOARD=$@ image
 
-run-pi2:
-	$(MAKE) -f kernel/pi/Makefile BOARD=pi2 run
-
-test-pi2:
-	$(MAKE) -f kernel/pi/Makefile BOARD=pi2 test
-	$(MAKE) -f kernel/pi/Makefile BOARD=pi2-usb test
+# QEMU has no Pi 5. This is the same shell with its USB driver on virt.
+run-pi5:
+	$(MAKE) -f kernel/pi/Makefile BOARD=xhci run
 
 test-pi5:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test

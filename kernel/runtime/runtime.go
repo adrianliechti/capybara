@@ -33,7 +33,7 @@ func memequal16(a, b *uint16) bool { return *a == *b }
 func memequal32(a, b *uint32) bool { return *a == *b }
 
 // The concrete values of the block, USB and network interfaces are pointers.
-// The type and data fields are each one machine word, including on ARMv7.
+// The type and data fields are each one machine word.
 func interequal(a, b *[2]uintptr) bool { return a[0] == b[0] && a[1] == b[1] }
 
 // The compiler compares the interface tables before calling ifaceeq.

@@ -5,7 +5,6 @@ package main
 import "github.com/adrianliechti/capybara/internal/usb"
 
 var devices usb.Bus
-var printUSBHost func()
 
 func delayUS(us uint32) {
 	start := read(timer)
@@ -23,7 +22,7 @@ func waitBits(addr uintptr, mask, want, timeout uint32) bool {
 	return true
 }
 
-// Extend the 1 MHz counter without 64-bit division on ARMv7. Call frequently
+// Extend the 32-bit 1 MHz counter to 64-bit milliseconds. Call frequently
 // enough to observe every wrap, including while waiting for network input.
 var ticks uint64
 var lastUS, fraction uint32
@@ -62,9 +61,6 @@ func printUSB() {
 		number(uint32(devices.Errors))
 	}
 	put('\n')
-	if printUSBHost != nil {
-		printUSBHost()
-	}
 	if devices.Keyboard == nil {
 		text("Plug in a USB keyboard to type here.\n")
 	} else {

@@ -99,7 +99,6 @@ type Bus struct {
 const (
 	hub = iota + 1
 	keyboard
-	lan95
 	ecm
 )
 
@@ -216,7 +215,7 @@ func (b *Bus) enumerate(d *Device) bool {
 			}
 			b.Keyboard = d
 		}
-	case lan95, ecm:
+	case ecm:
 		if b.Ethernet == nil {
 			b.Ethernet = d
 		}
@@ -254,8 +253,6 @@ func (d *Device) selectConfig(buf []byte) bool {
 				return true
 			case desc[5] == 3 && desc[6] == 1 && desc[7] == 1 && alt == 0:
 				kind = keyboard
-			case d.Vendor == 0x0424 && (d.Product == 0xec00 || d.Product == 0x9500) && alt == 0:
-				kind = lan95
 			case desc[5] == 2 && desc[6] == 6:
 				cdc = true
 				d.control = iface
@@ -314,7 +311,7 @@ func (b *Bus) scanHub(d *Device, powerMS uint32) bool {
 }
 
 // Root ports use controller registers. A downstream port uses hub class
-// transfers, including the Pi 2's built-in high-speed hub.
+// transfers.
 func (b *Bus) connected(h Controller, parent *Device, port byte) (present, changed bool) {
 	if parent == nil {
 		return h.Connected(port)

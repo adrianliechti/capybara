@@ -103,7 +103,11 @@ func (x *xhci) init(base, mem, offset uintptr) bool {
 	x.pointer(x.op+0x18, x.cmd.base|1)
 	write(x.irq+8, 1)
 	x.pointer(x.irq+0x18, mem+0x2000)
-	x.pointer(x.irq+0x10, mem+0x100)
+	// RP1's DWC3 can read the event ring table as soon as the low half is
+	// written, other controllers once the high half is. Serve both.
+	table := offset + mem + 0x100
+	write(x.irq+0x14, uint32(table>>32))
+	store64(x.irq+0x10, table)
 	barrier()
 	write(x.op, 1) // run, interrupts remain masked
 	if !waitBits(x.op+4, 1, 0, 100000) {

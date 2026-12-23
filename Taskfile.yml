@@ -11,29 +11,19 @@ tasks:
     cmds:
       - make -s all
 
-  build:pi2:
-    desc: Build a Raspberry Pi 2 Model B v1.1 microSD image
-    cmds:
-      - make -s pi2
-
   build:pi5:
     desc: Build an experimental Raspberry Pi 5 microSD image
     cmds:
       - make -s pi5
 
-  run:pi2:
-    desc: Run the Pi 2 kernel and serial shell in QEMU
+  run:pi5:
+    desc: Run the Pi shell in QEMU, on a test machine with the Pi 5's USB driver
     interactive: true
     cmds:
-      - make -s run-pi2
-
-  test:pi2:
-    desc: Test the Pi 2 shell, USB keyboard and Ethernet on QEMU raspi2b
-    cmds:
-      - make -s test-pi2
+      - make -s run-pi5
 
   test:pi5:
-    desc: Build the Pi 5 image and exercise ARM64 startup, xHCI and GEM in QEMU
+    desc: Build the Pi 5 image and exercise ARM64 startup, HDMI, xHCI and GEM in QEMU
     cmds:
       - make -s test-pi5
 

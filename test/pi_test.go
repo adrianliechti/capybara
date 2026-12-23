@@ -18,9 +18,7 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 	var board string
 	switch os.Getenv("PI_BOARD") {
 	case "":
-		t.Skip("run with make test-pi2 or make test-pi5")
-	case "pi2":
-		board = "Raspberry Pi 2 Model B  /  ARMv7"
+		t.Skip("run with make test-pi5")
 	case "raspi3b":
 		board = "QEMU raspi3b  /  ARM64"
 	case "xhci":
@@ -69,8 +67,8 @@ func TestPiBoot(t *testing.T) {
 }
 
 func TestPiUSB(t *testing.T) {
-	if board := os.Getenv("PI_BOARD"); board == "" || board == "gem" {
-		t.Skip("requires a Pi USB test machine")
+	if os.Getenv("PI_BOARD") != "xhci" {
+		t.Skip("requires the USB test machine")
 	}
 	dir, err := os.MkdirTemp("", "pi-")
 	if err != nil {
@@ -83,9 +81,6 @@ func TestPiUSB(t *testing.T) {
 		"-qmp", "unix:"+path+",server=on,wait=off")
 	if !strings.Contains(banner, "keyboard detected (US)") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
 		t.Fatal(banner)
-	}
-	if os.Getenv("PI_BOARD") == "pi2" && !strings.Contains(banner, "DWC2    full speed") {
-		t.Fatalf("Pi 2 did not use full-speed USB: %s", banner)
 	}
 
 	// Inject HID key presses through QEMU. No bytes are sent to the serial

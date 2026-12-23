@@ -1,8 +1,0 @@
-# Raspberry Pi 2 Model B rev 1.1 (BCM2836, ARMv7).
-arm_64bit=0
-kernel=kernel7.img
-device_tree=
-enable_uart=1
-init_uart_clock=48000000
-disable_overscan=1
-hdmi_force_hotplug=1

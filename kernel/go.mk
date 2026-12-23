@@ -5,9 +5,6 @@ LIB := $(BUILD)/$(MODULE)/internal
 FS := internal/fs/fs.go internal/fs/layout.go
 GOROOT_DIR := $(shell go env GOROOT)
 TARGET := GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0
-ifeq ($(ARCH),arm)
-TARGET += GOARM=7,softfloat
-endif
 KGO := $(TARGET) go tool
 # Use module-relative source locations in the kernel's PC/line tables.
 TRIMPATH := -trimpath "$(CURDIR)=>$(MODULE);$(GOROOT_DIR)=>go"
@@ -29,13 +26,6 @@ $(BUILD)/runtime.a: kernel/runtime/runtime.go kernel/runtime/$(ARCH).s $(MAKEFIL
 	$(COMPILE) -p runtime -+ -o $@ $<
 	$(AS) -p runtime -o $(BUILD)/runtime.o kernel/runtime/$(ARCH).s
 	$(KGO) pack r $@ $(BUILD)/runtime.o
-ifeq ($(ARCH),arm)
-	# These leaf routines follow the installed compiler's ARM calling convention.
-	@set -e; for name in memclr memmove duff; do \
-		$(AS) -p runtime -o $(BUILD)/$$name.o "$(GOROOT_DIR)/src/runtime/$$name"_arm.s; \
-		$(KGO) pack r $@ $(BUILD)/$$name.o; \
-	done
-endif
 
 $(LIB)/block.a: internal/block/block.go go.mod $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/block -o $@ $<
