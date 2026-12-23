@@ -28,6 +28,9 @@ MACHINE := virt,highmem=off,virtualization=on -cpu cortex-a76 -m 512M -nodefault
 else ifeq ($(BOARD),gem)
 SOC := zynqmp
 MACHINE := xlnx-zcu102 -m 512M
+else ifeq ($(BOARD),pi5)
+# PCIe as the firmware leaves it with pciex4_reset=0.
+MACHINE := raspi5b,pcie2-preinit=on
 endif
 
 KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go remote.go display.go font.go mmu_arm64.go $(SOC).go)
@@ -91,14 +94,22 @@ test: image
 	$(MAKE) -f kernel/pi/Makefile BOARD=xhci-usb test
 	@echo "Testing the Pi 5 Ethernet driver with a Cadence GEM on QEMU ZynqMP."
 	$(MAKE) -f kernel/pi/Makefile BOARD=gem test
-else
+ifneq ($(PI5_QEMU),)
+	@echo "Testing the Pi 5 image on an emulated Pi 5."
+	$(PI_TEST)
+endif
+endif
+
 BOOT := $(if $(filter xhci gem,$(BOARD)),$(BUILD)/kernel.elf,$(RAW))
 PI_FLAGS := -M $(MACHINE) -kernel $(BOOT) -display none
 
 ifneq ($(PI_REMOTE_PORT),)
 PI_FORWARD := ,hostfwd=tcp:127.0.0.1:$(PI_REMOTE_PORT)-:2323
 endif
-ifeq ($(BOARD),gem)
+ifeq ($(BOARD),pi5)
+PI_QEMU := $(PI5_QEMU)
+PI_NET := -nic user,ipv6=off$(PI_FORWARD) -device usb-kbd,bus=usb-bus.0
+else ifeq ($(BOARD),gem)
 PI_NET := -nic user,model=cadence_gem,ipv6=off$(PI_FORWARD)
 else
 PI_NET := -device usb-hub -device usb-kbd,port=1.1 -netdev user,id=eth$(PI_FORWARD) -device usb-net,port=1.2,netdev=eth
@@ -107,7 +118,9 @@ endif
 run: $(BOOT)
 	$(PI_QEMU) $(PI_FLAGS) $(PI_NET) -serial mon:stdio
 
+PI_TEST = QEMU="$(PI_QEMU)" QEMUFLAGS="$(PI_FLAGS) -serial stdio -monitor none" \
+	PI_BOARD=$(BOARD) PI_USB_TEST=$(if $(USB_IMAGE),1,0) go test -count=1 -tags=integration -run '^TestPi' ./test
+ifneq ($(BOARD),pi5)
 test: $(BOOT)
-	QEMU="$(PI_QEMU)" QEMUFLAGS="$(PI_FLAGS) -serial stdio -monitor none" \
-		PI_BOARD=$(BOARD) PI_USB_TEST=$(if $(USB_IMAGE),1,0) go test -count=1 -tags=integration -run '^TestPi' ./test
+	$(PI_TEST)
 endif

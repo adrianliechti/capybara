@@ -25,6 +25,8 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 		board = "QEMU virt  /  xHCI"
 	case "gem":
 		board = "QEMU ZynqMP  /  GEM"
+	case "pi5":
+		board = "Raspberry Pi 5  /  ARM64"
 	default:
 		t.Fatal("unexpected Pi test machine")
 	}
@@ -39,8 +41,11 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 
 func TestPiBoot(t *testing.T) {
 	var opts []string
-	if os.Getenv("PI_BOARD") == "gem" {
+	switch os.Getenv("PI_BOARD") {
+	case "gem":
 		opts = []string{"-nic", "user,model=cadence_gem,ipv6=off"}
+	case "pi5":
+		opts = []string{"-nic", "user,ipv6=off"}
 	}
 	m, banner := bootPi(t, opts...)
 	if !strings.Contains(banner, "no keyboard detected") {
@@ -57,7 +62,7 @@ func TestPiBoot(t *testing.T) {
 	m.expect("roomette", "unavailable on this board\n")
 	m.expect("clear", "\x1b[2J\x1b[H")
 	m.expect("ls", "(empty)\n")
-	if os.Getenv("PI_BOARD") == "gem" {
+	if len(opts) != 0 {
 		checkPiNetwork(t, m)
 	} else {
 		m.expect("net", "Ethernet unavailable\n")
@@ -67,7 +72,16 @@ func TestPiBoot(t *testing.T) {
 }
 
 func TestPiUSB(t *testing.T) {
-	if os.Getenv("PI_BOARD") != "xhci" {
+	// The Pi 5 has two controllers. Its devices need the name of a bus.
+	var bus string
+	network := []string{"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth"}
+	switch os.Getenv("PI_BOARD") {
+	case "xhci":
+		bus = "xhci.0"
+	case "pi5":
+		bus = "usb-bus.0"
+		network = []string{"-nic", "user,ipv6=off"}
+	default:
 		t.Skip("requires the USB test machine")
 	}
 	dir, err := os.MkdirTemp("", "pi-")
@@ -76,9 +90,8 @@ func TestPiUSB(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "qmp")
-	m, banner := bootPi(t, "-device", "usb-hub", "-device", "usb-kbd,id=keys,port=1.1",
-		"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth",
-		"-qmp", "unix:"+path+",server=on,wait=off")
+	m, banner := bootPi(t, append([]string{"-device", "usb-hub,bus=" + bus, "-device", "usb-kbd,id=keys,port=1.1,bus=" + bus,
+		"-qmp", "unix:" + path + ",server=on,wait=off"}, network...)...)
 	if !strings.Contains(banner, "keyboard detected (US)") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
 		t.Fatal(banner)
 	}
@@ -135,7 +148,7 @@ func TestPiUSB(t *testing.T) {
 	if got := m.until(prompt); !strings.Contains(got, "USB keyboard disconnected") {
 		t.Fatal(got)
 	}
-	command("device_add", map[string]any{"driver": "usb-kbd", "id": "keys2", "port": "1.1", "usb_version": 1})
+	command("device_add", map[string]any{"driver": "usb-kbd", "id": "keys2", "bus": bus, "port": "1.1", "usb_version": 1})
 	if got := m.until(prompt); !strings.Contains(got, "USB keyboard detected") {
 		t.Fatal(got)
 	}
@@ -155,7 +168,7 @@ func checkPiNetwork(t *testing.T, m *machine) {
 	switch os.Getenv("PI_BOARD") {
 	case "xhci":
 		count = 130 // wrap the event ring and both endpoint rings
-	case "gem":
+	case "gem", "pi5":
 		count = 33 // wrap both descriptor rings
 	}
 	for i := 0; i < count; i++ {
