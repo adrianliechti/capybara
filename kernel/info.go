@@ -21,7 +21,7 @@ type infoFile struct {
 }
 
 type processInfo struct {
-	auxv  [10]uint64
+	auxv  [14]uint64
 	dns   [len(resolvConf)]byte
 	files [socketBase - infoBase]infoFile
 }

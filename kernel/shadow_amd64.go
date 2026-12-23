@@ -44,29 +44,29 @@ func (f *guestFrame) load(r *registers) bool {
 	copy(x[10:14], g[12:])
 	r.pc, r.pstate, r.tls, r.gs = f.rip, f.flags&guestFlags|initialFlags, f.fsBase, f.gsBase
 
-	// Construct the standard XSAVE layout in trusted memory. Never take
-	// its component mask, reserved bytes or offsets from a caller.
-	r.fp = [832]byte{}
-	if useAVX {
-		r.fp[512] = 7
-	}
-	image := (*fxImage)(unsafe.Pointer(&r.fp[0]))
+	// Build the standard XSAVE layout in trusted memory. Its component
+	// mask and reserved bytes never change. Never take them from a caller.
+	fx := r.fx()
+	image := (*fxImage)(unsafe.Pointer(fx))
 	image.cw, image.sw, image.op = f.cw, f.sw, f.op&0x7ff
 	image.ip, image.dp, image.mxcsr = f.ip, f.dp, f.mxcsr
-	for i := range 8 {
-		if f.tw>>(2*i)&3 != 3 {
-			image.tags |= 1 << i
+	image.tags = 0
+	if f.tw == 0xffff && f.sw>>11&7 == 0 {
+		image.st = f.st // no x87 code ran, the usual case
+	} else {
+		for i := range 8 {
+			if f.tw>>(2*i)&3 != 3 {
+				image.tags |= 1 << i
+			}
+			image.st[i] = f.st[(i+int(f.sw>>11))&7]
 		}
-		image.st[i] = f.st[(i+int(f.sw>>11))&7]
 	}
-	for i := range 16 {
-		copy(image.xmm[i][:], f.zmm[i][:16])
-		if useAVX {
-			copy(image.ymm[i][:], f.zmm[i][16:32])
-		}
-	}
+	loadVectors(fx, &f.zmm)
 	return true
 }
+
+func loadVectors(image *[832]byte, zmm *[32][64]byte)
+func saveVectors(image *[832]byte, zmm *[32][64]byte)
 
 // Standard, non-compacted x87/SSE/AVX image (XCR0=7).
 type fxImage struct {
@@ -95,9 +95,15 @@ func (f *guestFrame) save(r *registers) {
 	g[8], g[9], g[10], g[11] = x[4], x[5], x[3], x[9]
 	copy(g[12:], x[10:14])
 	f.rip, f.flags = r.pc, r.pstate&guestFlags|initialFlags
-	image := (*fxImage)(unsafe.Pointer(&r.fp[0]))
+	fx := r.fx()
+	saveVectors(fx, &f.zmm)
+	image := (*fxImage)(unsafe.Pointer(fx))
 	f.cw, f.sw, f.op = image.cw, image.sw, image.op&0x7ff
 	f.ip, f.dp, f.mxcsr = image.ip, image.dp, image.mxcsr
+	if image.tags == 0 && f.sw>>11&7 == 0 {
+		f.st, f.tw = image.st, 0xffff
+		return
+	}
 	f.tw = 0
 	for i := range 8 {
 		physical := (i + int(f.sw>>11)) & 7
@@ -118,15 +124,10 @@ func (f *guestFrame) save(r *registers) {
 		}
 		f.tw |= tag << (2 * physical)
 	}
-	for i := range 16 {
-		copy(f.zmm[i][:16], image.xmm[i][:])
-		if useAVX {
-			copy(f.zmm[i][16:32], image.ymm[i][:])
-		}
-	}
 }
 
-func syncGuestCode() {} // CR3 switches serialize instruction fetch.
+func cleanCode(page uintptr) {}
+func syncGuestCode()         {} // CR3 switches serialize instruction fetch.
 func trapTSC(trap uint64)
 
 // trapClock keeps the CPU's own counter from a guest, whose clock differs.
@@ -136,4 +137,28 @@ func (p *process) trapClock(trap bool) {
 	} else {
 		trapTSC(0)
 	}
+}
+
+// readClock emulates RDTSC and RDTSCP, which count nanoseconds for Linux
+// programs. CR4.TSD turns them into a general protection fault.
+func (p *process) readClock(slot int, r *registers) bool {
+	var code [3]byte
+	if r.esr != 13 || r.code != 0 || !p.shadow.guestCode(slot, r.pc, code[:2]) || code[0] != 0x0f {
+		return false
+	}
+	switch code[1] {
+	case 0x31:
+		r.pc += 2
+	case 0x01:
+		if !p.shadow.guestCode(slot, r.pc, code[:]) || code[2] != 0xf9 {
+			return false
+		}
+		r.x[7] = 0 // the CPU number in ECX
+		r.pc += 3
+	default:
+		return false
+	}
+	now := p.guestClock()
+	r.x[8], r.x[2] = now&(1<<32-1), now>>32
+	return true
 }

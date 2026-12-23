@@ -22,7 +22,7 @@ BWRAP_DEB ?= build/$(BWRAP_PACKAGE)
 
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
-ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s
+ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
 TEXT_ADDR := 0x40080000
 include kernel/go.mk
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go

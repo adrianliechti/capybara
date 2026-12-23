@@ -8,17 +8,15 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Roomette's accel/capybara package calls this private ABI. Capybara
-// keeps the shadow tables between the kernel stack and nettool. Linux
+// Roomette's accel/capybara package calls this private ABI. Linux
 // applications and the VMM use separate user-mode translation roots.
 const (
-	shadowRoot    = 0x40800000
 	sysShadow     = 0x4342
-	shadowVersion = 0x43420001
+	shadowVersion = 0x43420002
 
-	shadowProbe = 0
-	shadowRun   = 1
-	shadowFlush = 2
+	shadowProbe = 0 // -> version
+	shadowOpen  = 1 // RAM address, RAM size
+	shadowRun   = 2 // CPU offset, frame offset, clock, flushes, count -> exit, address
 
 	exitTimer        = 0
 	exitSyscall      = 1
@@ -28,14 +26,46 @@ const (
 	exitInterpretOne = 5
 )
 
-type shadowMMU struct {
-	space      vm.GuestAddressSpace
-	ramBase    uint64 // start of linear memory in the VMM's virtual address space
-	generation uint64
-	nextTable  uintptr // zero forces a rebuild before the next entry
-	registers  registers
+// The shadow tables are between the kernel stack and nettool. The first
+// page holds the registers of the running application, and each cached
+// address space has two more for its top-level tables. The rest is a pool.
+const (
+	shadowPool   = 0x40800000
+	shadowPages  = (toolBase - shadowPool) / pageSize
+	shadowSpaces = 16
+	shadowWindow = 16 // map up to this many aligned pages around a fault
 
-	runs, mappings, resets, syscalls, timerExits, faults, steps uint64
+	maxFlushes  = 16
+	flushAll    = ^uint64(0) // drop every address space
+	flushPages  = 16         // more pages than this invalidate the whole space
+	flushTables = 16 << 20   // a longer range drops the space's tables
+)
+
+// shadowSpace caches translations of one Linux page directory. Linux tells
+// the VMM about every page whose access it takes away, in any address space,
+// so a space stays valid while others run.
+type shadowSpace struct {
+	pageTableRoot uint64
+	used          uint64 // when it last ran, zero if the slot is free
+	tables        uint16 // pages from the pool, linked through shadowMMU.next
+
+	// The last fault that Linux handles. It has normally filled in the page
+	// when the space runs again, so map it without taking the fault twice.
+	fault, access uint64
+}
+
+type shadowFlush struct{ physicalBase, pageTableRoot, start, end uint64 }
+
+type shadowMMU struct {
+	guest       vm.GuestAddressSpace // the space that runs now or ran last
+	ramBase     uint64               // start of linear memory in the VMM's address space
+	spaces      [shadowSpaces]shadowSpace
+	next        [shadowPages]uint16
+	free, fresh uint16 // released pages, and the first that was never used
+
+	clock, clockAt uint64 // Linux's clock and the CPU's counter at the last entry
+
+	runs, mappings, resets, syscalls, timerExits, faults, steps, clocks uint64
 }
 
 func (s *shadowMMU) report() {
@@ -56,127 +86,290 @@ func (s *shadowMMU) report() {
 	printNumber(s.faults)
 	printText(" steps=")
 	printNumber(s.steps)
+	printText(" clocks=")
+	printNumber(s.clocks)
 	put('\n')
 }
 
-func (s *shadowMMU) allocTable() uintptr {
-	if s.nextTable >= toolBase {
-		return 0
+func guestRegisters() *registers {
+	return (*registers)(unsafe.Pointer(uintptr(shadowPool)))
+}
+
+func shadowRoot(slot int) uintptr {
+	return shadowPool + uintptr(1+2*slot)*pageSize
+}
+
+// open starts with empty address spaces for a new VMM.
+func (s *shadowMMU) open(ramBase, ramSize uint64) {
+	*s = shadowMMU{ramBase: ramBase, guest: vm.GuestAddressSpace{RAMSize: ramSize}, fresh: 1 + 2*shadowSpaces}
+	zeroPage(shadowPool)
+	guestRegisters().initFP()
+	for slot := range s.spaces {
+		s.initRoot(slot)
 	}
-	addr := s.nextTable
-	s.nextTable += pageSize
+}
+
+// The CPU saves the frame and switches back to the VMM root before
+// servicing any device. Omit all MMIO here, so Linux can place
+// application data at the same virtual addresses as our devices.
+func (s *shadowMMU) initRoot(slot int) {
+	root := shadowRoot(slot)
+	zeroPage(root)
+	zeroPage(root + pageSize)
+	initRoot(root, root+pageSize)
+	invalidateSpace(guestASID(slot))
+}
+
+// clear drops all translations of one address space.
+func (s *shadowMMU) clear(slot int) {
+	space := &s.spaces[slot]
+	last := space.tables
+	if last == 0 {
+		return // every translation needs a last-level table
+	}
+	for s.next[last] != 0 {
+		last = s.next[last]
+	}
+	s.next[last], s.free = s.free, space.tables
+	space.tables = 0
+	s.initRoot(slot)
+	s.resets++
+}
+
+func (s *shadowMMU) clearAll() {
+	for slot := range s.spaces {
+		s.clear(slot)
+	}
+}
+
+// slot finds the current address space, replacing the one that has not run
+// for the longest time.
+func (s *shadowMMU) slot() int {
+	s.runs++
+	oldest := 0
+	for i := range s.spaces {
+		space := &s.spaces[i]
+		if space.used != 0 && space.pageTableRoot == s.guest.PageTableRoot {
+			space.used = s.runs
+			return i
+		}
+		if space.used < s.spaces[oldest].used {
+			oldest = i
+		}
+	}
+	s.clear(oldest)
+	s.spaces[oldest] = shadowSpace{pageTableRoot: s.guest.PageTableRoot, used: s.runs}
+	return oldest
+}
+
+// allocTable returns zero after it had to clear the space itself, when a
+// walk that holds pointers to its tables starts again.
+func (s *shadowMMU) allocTable(slot int) uintptr {
+	i := s.free
+	if i == 0 && s.fresh == shadowPages {
+		victim := slot
+		for j := range s.spaces {
+			if j != slot && s.spaces[j].tables != 0 &&
+				(victim == slot || s.spaces[j].used < s.spaces[victim].used) {
+				victim = j
+			}
+		}
+		s.clear(victim)
+		if victim == slot {
+			return 0
+		}
+		i = s.free
+	}
+	if i != 0 {
+		s.free = s.next[i]
+	} else {
+		i = s.fresh
+		s.fresh++
+	}
+	s.next[i] = s.spaces[slot].tables
+	s.spaces[slot].tables = i
+	addr := shadowPool + uintptr(i)*pageSize
 	zeroPage(addr)
 	return addr
 }
 
-func (s *shadowMMU) reset() {
-	s.resets++
-	invalidateGuest()
-	s.nextTable = shadowRoot
-	// The CPU saves the frame and switches back to the VMM root before
-	// servicing any device. Omit all MMIO here, so Linux can place
-	// application data at the same virtual addresses as our devices.
-	root, l1 := s.allocTable(), s.allocTable()
-	initRoot(root, l1)
-}
-
-// ReadPTE is called only while the VMM's root is active. GuestAddressSpace has
-// checked the offset against the supplied RAM size. Check the process
-// mapping independently, including holes and revoked access.
-func (m *memory) ReadPTE(offset uint64) (uint64, bool) {
-	word := m.user(m.shadow.ramBase+offset, 8, vm.Read)
-	if word == nil {
-		return 0, false
-	}
-	return *(*uint64)(unsafe.Pointer(&word[0])), true
-}
-
-// Follow only tables allocated by this shadow root. In particular,
-// invalidating guest VA 0x40000000 must never change the kernel map.
-func (s *shadowMMU) leaf(va uint64, create bool) *uint64 {
-	tab := pageTable(shadowRoot)
+// table returns the last-level table for va. Follow only tables allocated
+// by this space. In particular, invalidating guest VA 0x40000000 must
+// never change the kernel map.
+func (s *shadowMMU) table(slot int, va uint64, create bool) *table {
+retry:
+	tab := pageTable(shadowRoot(slot))
 	for shift := 39; shift > 12; shift -= 9 {
 		desc := &tab[va>>shift&511]
 		if *desc == 0 && create {
-			next := s.allocTable()
+			next := s.allocTable(slot)
 			if next == 0 {
-				s.nextTable = 0 // rebuild on the next call
-				return nil
+				goto retry
 			}
 			*desc = uint64(next) | tableDesc
 		}
 		next := uintptr(*desc & physMask)
-		if !isTable(*desc) || next < shadowRoot || next >= s.nextTable {
+		if !isTable(*desc) || next < shadowPool || next >= toolBase {
 			return nil // privileged identity mappings
 		}
 		tab = pageTable(next)
 	}
-	return &tab[va>>12&511]
+	return tab
 }
 
-// Linux can invalidate a range of one page directory or the entire
-// space. A full flush is cheaper for large or wrapped intervals. After
-// a range change the next root switch must see the updated page tables.
-func (s *shadowMMU) flush(physicalBase, pageTableRoot, start, end uint64) {
-	if s.nextTable == 0 || s.space.PageTableRoot != pageTableRoot || s.space.PhysicalBase != physicalBase {
+// flush drops a range of one page directory, whether or not it runs. A
+// full flush is cheaper for large or wrapped intervals.
+func (s *shadowMMU) flush(f *shadowFlush) {
+	if f.physicalBase != s.guest.PhysicalBase {
+		s.clearAll()
 		return
 	}
-	if end <= start || end > 1<<48 || end-start > 16<<20 {
-		s.nextTable = 0
-		return
-	}
-	changed := false
-	for va := start &^ pageMask; va < end; va += pageSize {
-		if pte := s.leaf(va, false); pte != nil && *pte != 0 {
-			*pte = 0
-			changed = true
+	for slot := range s.spaces {
+		space := &s.spaces[slot]
+		if space.used == 0 || space.pageTableRoot != f.pageTableRoot {
+			continue
 		}
-	}
-	if changed {
-		invalidateGuest()
+		if f.end <= f.start || f.end > 1<<48 || f.end-f.start > flushTables {
+			s.clear(slot)
+			return
+		}
+		changed := 0
+		var tab *table
+		for va := f.start &^ pageMask; va < f.end; va += pageSize {
+			if tab == nil || va>>12&511 == 0 {
+				if tab = s.table(slot, va, false); tab == nil {
+					va |= 511 * pageSize // the last page of this table
+					continue
+				}
+			}
+			if pte := &tab[va>>12&511]; *pte != 0 {
+				*pte = 0
+				if changed++; changed <= flushPages {
+					invalidatePage(guestASID(slot), va)
+				}
+			}
+		}
+		if changed > flushPages {
+			invalidateSpace(guestASID(slot))
+		}
+		return
 	}
 }
 
-func (m *memory) mapGuest(va, access uint64) bool {
+// ReadPTE reads Linux's page tables. GuestAddressSpace has checked the
+// offset against the supplied RAM size. Check the process mapping
+// independently, including holes and revoked access.
+func (m *memory) ReadPTE(offset uint64) (uint64, bool) {
+	word := m.physical(m.shadow.ramBase+offset, vm.Read)
+	if word == 0 {
+		return 0, false
+	}
+	return *(*uint64)(unsafe.Pointer(word)), true
+}
+
+// backing returns the VMM's PTE of a page that Linux may hand to an
+// application. A Linux PFN is an offset in ordinary, writable VMM memory.
+// Never accept a physical address supplied by the VMM.
+func (m *memory) backing(offset uint64, create bool) *uint64 {
+	addr := m.shadow.ramBase + offset
+	if create && m.physical(addr, vm.Write) == 0 {
+		return nil
+	}
+	pte, _ := m.leaf(addr, false)
+	if pte == nil || *pte&userAccess == 0 || !writable(*pte) {
+		return nil
+	}
+	return pte
+}
+
+// mapGuest handles a fault with either translation root active. It reads
+// and writes tables through the kernel's own mapping of RAM. The pages
+// next to the address that Linux has made accessible are mapped along.
+func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	s := &m.shadow
-	offset, prot, ok := s.space.Walk(m, va, access)
+	offset, ok := s.guest.Table(m, va)
 	if !ok {
 		return false
 	}
-	// A Linux PFN is an offset in ordinary, writable VMM memory.
-	// Resolve it through the VMM's own page tables before making an
-	// alias. Never accept a physical address supplied by the VMM.
-	addr := s.ramBase + offset
-	if m.user(addr, pageSize, vm.Write) == nil {
+	linux := m.physical(s.ramBase+offset, vm.Read)
+	if linux == 0 {
 		return false
 	}
-	backing, _ := m.leaf(addr, false)
-	if backing == nil || *backing&userAccess == 0 || !writable(*backing) {
+	ptes := pageTable(linux)
+	index := va >> 12 & 511
+	offset, prot, ok := s.guest.Page(ptes[index], access)
+	if !ok {
 		return false
 	}
-	entry := s.leaf(va, true)
-	if entry == nil {
+	backing := m.backing(offset, true)
+	if backing == nil {
 		return false
 	}
-	pte := *backing&physMask | permissions(prot)
-	if *entry == pte {
+	entries := s.table(slot, va, true)
+	if entries == nil {
+		return false
+	}
+	entry := &entries[index]
+	if *entry == *backing&physMask|permissions(prot) {
 		return false // e.g. an alignment exception, not a missing mapping
 	}
 	if *entry != 0 {
 		// Break before make when a clean page becomes writable.
 		*entry = 0
-		invalidateGuest()
+		invalidatePage(guestASID(slot), va)
 	}
-	*entry = pte
-	s.mappings++
-	if prot&vm.Exec != 0 {
+	s.share(entry, backing, prot)
+	first, mapped := index&^(shadowWindow-1), prot
+	for i := first; i < first+shadowWindow; i++ {
+		if entries[i] != 0 {
+			continue
+		}
+		if offset, prot, ok := s.guest.Page(ptes[i], vm.Read); ok {
+			if backing := m.backing(offset, false); backing != nil {
+				s.share(&entries[i], backing, prot)
+				mapped |= prot
+			}
+		}
+	}
+	publishPage()
+	if mapped&vm.Exec != 0 {
 		syncGuestCode()
 	}
 	return true
 }
 
-// A private ABI for Roomette's Capybara accelerator. All arguments
-// except the VMM base are lengths, offsets or guest virtual addresses.
+func (s *shadowMMU) share(entry, backing *uint64, prot uint64) {
+	*entry = *backing&physMask | permissions(prot)
+	*backing |= aliased // see memory.change
+	s.mappings++
+	if prot&vm.Exec != 0 {
+		cleanCode(uintptr(*backing & physMask))
+	}
+}
+
+// guestCode copies the instruction at a page that ran a moment ago.
+func (s *shadowMMU) guestCode(slot int, pc uint64, code []byte) bool {
+	for i := range code {
+		tab := s.table(slot, pc+uint64(i), false)
+		if tab == nil || tab[(pc+uint64(i))>>12&511] == 0 {
+			return false
+		}
+		pa := tab[(pc+uint64(i))>>12&511]&physMask | (pc+uint64(i))&pageMask
+		code[i] = *(*byte)(unsafe.Pointer(uintptr(pa)))
+	}
+	return true
+}
+
+// guestClock is the nanosecond counter that applications share with Linux.
+// The VMM read it just before this entry and reads it again after the exit,
+// so an application never sees time run backwards.
+func (p *process) guestClock() uint64 {
+	p.shadow.clocks++
+	return p.shadow.clock + p.nanoseconds(counter()-p.shadow.clockAt)
+}
+
+// A private ABI for Roomette's Capybara accelerator. All arguments except
+// the RAM and flush addresses are lengths, offsets or guest addresses.
 func (p *process) shadowCall(t *thread) uint64 {
 	if p.tool || load32(bootShadowMMU) != 1 {
 		return unsupported
@@ -185,75 +378,100 @@ func (p *process) shadowCall(t *thread) uint64 {
 	switch x[0] {
 	case shadowProbe:
 		return shadowVersion
+	case shadowOpen:
+		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
+			return invalid
+		}
+		p.shadow.open(x[1], x[2])
+		return 0
 	case shadowRun:
-		event := p.enterGuest(x[1], x[2], x[3], x[4], x[5])
+		event, address := p.enterGuest(x[1], x[2], x[3], x[4], x[5])
 		if event >= exitReadFault && event <= exitExecFault {
-			t.second(p.shadow.registers.far)
+			t.second(address)
 		}
 		return event
-	case shadowFlush:
-		p.shadow.flush(x[1], x[2], x[3], x[4])
-		return 0
 	}
 	return invalid
 }
 
-func (p *process) enterGuest(ramBase, ramSize, cpuOffset, registersOffset, generation uint64) uint64 {
+func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint64) (uint64, uint64) {
 	const frameSize = uint64(unsafe.Sizeof(guestFrame{}))
-	if !vm.Valid(ramBase, ramSize) || ramSize > 1<<32 ||
-		cpuOffset > ramSize-64 || registersOffset > ramSize-frameSize || (cpuOffset|registersOffset)&7 != 0 {
-		return invalid
+	s := &p.shadow
+	s.clock, s.clockAt = clock, counter()
+	size := s.guest.RAMSize
+	if size < frameSize || cpuOffset > size-64 || frameOffset > size-frameSize || (cpuOffset|frameOffset)&7 != 0 ||
+		count > maxFlushes && count != flushAll {
+		return invalid, 0
+	}
+	if count == flushAll {
+		s.clearAll()
+	} else if count != 0 {
+		words := p.words(flushes, count*uint64(unsafe.Sizeof(shadowFlush{})/8), vm.Read)
+		if words == nil {
+			return badAddress, 0
+		}
+		for i := range int(count) {
+			s.flush((*shadowFlush)(unsafe.Pointer(&words[4*i])))
+		}
 	}
 	// The first two words of kw_cpu locate the active page tables.
-	cpu := p.words(ramBase+cpuOffset, 2, vm.Read)
-	frameBytes := p.user(ramBase+registersOffset, frameSize, vm.Write)
+	cpu := p.words(s.ramBase+cpuOffset, 2, vm.Read)
+	frameBytes := p.user(s.ramBase+frameOffset, frameSize, vm.Write)
 	if cpu == nil || frameBytes == nil {
-		return badAddress
+		return badAddress, 0
 	}
-	space := vm.GuestAddressSpace{RAMSize: ramSize, PhysicalBase: cpu[0], PageTableRoot: cpu[1]}
-	s := &p.shadow
-	if s.nextTable == 0 || s.ramBase != ramBase || s.space != space || s.generation != generation {
-		s.ramBase, s.space, s.generation = ramBase, space, generation
-		s.reset()
+	if s.guest.PhysicalBase != cpu[0] {
+		s.clearAll()
+		s.guest.PhysicalBase = cpu[0]
 	}
-	frame := (*guestFrame)(unsafe.Pointer(&frameBytes[0]))
-	if !frame.load(&s.registers) {
-		return unsupported
+	s.guest.PageTableRoot = cpu[1]
+	frame, r := (*guestFrame)(unsafe.Pointer(&frameBytes[0])), guestRegisters()
+	if !frame.load(r) {
+		return unsupported, 0
 	}
-	s.runs++
-	event := p.runShadow(&s.registers)
-	frame.save(&s.registers)
-	return event
+	event := p.runShadow(s.slot(), r)
+	frame.save(r)
+	return event, r.far
 }
 
-func (p *process) runShadow(r *registers) uint64 {
+func (p *process) runShadow(slot int, r *registers) uint64 {
+	s := &p.shadow
+	space := &s.spaces[slot]
+	if space.access != 0 {
+		p.mapGuest(slot, space.fault, space.access)
+		space.access = 0
+	}
 	deadline := min(counter()+p.hz/1000, p.nextTimer)
 	armTimer(deadline)
 	p.trapClock(true)
+	root := shadowRoot(slot) | guestASID(slot)
+	switchAddressSpace(root)
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
-		switchAddressSpace(shadowRoot | guestASID)
 		enter(r)
-		switchAddressSpace(p.root)
 		if r.irq != 0 {
+			switchAddressSpace(p.root) // maps the devices
 			finishIRQ()
 			if early(deadline) {
+				switchAddressSpace(root)
 				continue
 			}
 			p.yield = true
-			p.shadow.timerExits++
+			s.timerExits++
 			event = exitTimer
 			break
 		}
 		access := r.trap()
 		if access == trapSyscall {
-			p.shadow.syscalls++
+			s.syscalls++
 			event = exitSyscall
 		} else if access != 0 && r.pageAbort() {
-			if p.mapGuest(r.far, access) {
+			if p.mapGuest(slot, r.far, access) {
 				retry++
 				continue
 			}
+			space.fault, space.access = r.far, access
+			s.faults++
 			switch access {
 			case vm.Read:
 				event = exitReadFault
@@ -262,14 +480,15 @@ func (p *process) runShadow(r *registers) uint64 {
 			case vm.Exec:
 				event = exitExecFault
 			}
+		} else if p.readClock(slot, r) {
+			continue
 		}
 		break
 	}
+	switchAddressSpace(p.root)
 	p.trapClock(false)
 	if event == exitInterpretOne {
-		p.shadow.steps++
-	} else if event >= exitReadFault && event <= exitExecFault {
-		p.shadow.faults++
+		s.steps++
 	}
 	return event
 }

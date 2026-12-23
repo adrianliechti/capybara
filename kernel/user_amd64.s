@@ -200,6 +200,7 @@ synchronous:
 	MOVL $7, AX
 	XORL DX, DX
 	XSAVE64 (BX)
+	VZEROUPPER
 	JMP saved
 fxSave:
 	FXSAVE64 (BX)
@@ -273,3 +274,22 @@ restored:
 	MOVQ 112(BX), BP
 	MOVQ 48(BX), BX
 	IRETQ
+
+// The guest's frame has 64-byte vector slots. An XSAVE image splits the
+// halves of a YMM register. A CPU without AVX ignores the upper ones here
+// and leaves them unchanged in the frame.
+#define LOAD(n) MOVOU (64*n)(SI), X0; MOVOU (64*n+16)(SI), X1; MOVOU X0, (160+16*n)(DI); MOVOU X1, (576+16*n)(DI)
+#define SAVE(n) MOVOU (160+16*n)(DI), X0; MOVOU (576+16*n)(DI), X1; MOVOU X0, (64*n)(SI); MOVOU X1, (64*n+16)(SI)
+#define ALL(op) op(0); op(1); op(2); op(3); op(4); op(5); op(6); op(7); op(8); op(9); op(10); op(11); op(12); op(13); op(14); op(15)
+
+TEXT ·loadVectors(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ image+0(FP), DI
+	MOVQ zmm+8(FP), SI
+	ALL(LOAD)
+	RET
+
+TEXT ·saveVectors(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ image+0(FP), DI
+	MOVQ zmm+8(FP), SI
+	ALL(SAVE)
+	RET

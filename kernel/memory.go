@@ -159,19 +159,33 @@ func (m *memory) user(va, size, access uint64) []byte {
 	return raw(va, size)
 }
 
+// physical checks one address like user, and returns where the kernel sees
+// it. Unlike the address itself, this works with any translation root.
+func (m *memory) physical(va, access uint64) uintptr {
+	if va >= vm.Limit {
+		return 0
+	}
+	entry, _ := m.leaf(va, false)
+	if entry == nil || *entry == 0 {
+		if !m.fault(va, access) {
+			return 0
+		}
+		entry, _ = m.leaf(va, false)
+	} else if *entry&userAccess == 0 || access == vm.Write && !writable(*entry) {
+		return 0
+	}
+	return uintptr(*entry&physMask | va&pageMask)
+}
+
 // change applies new protection to resident pages or releases their
 // physical backing. Callers first validate the anonymous address range.
 func (m *memory) change(start, size, prot uint64, discard bool) {
-	// A discarded page can be reused for a completely different purpose.
-	// No shadow alias of that page may survive until the next guest entry.
-	s := &m.shadow
-	if start < s.ramBase+s.space.RAMSize && s.ramBase < start+size {
-		s.nextTable = 0
-	}
+	shared := false
 	for addr := start; addr < start+size; {
 		pte, next := m.leaf(addr, false)
 		if pte != nil && *pte != 0 {
 			pa := *pte & physMask
+			shared = shared || *pte&aliased != 0
 			if discard {
 				*pte = 0
 				pageTable(uintptr(pa))[0] = uint64(m.free)
@@ -181,6 +195,11 @@ func (m *memory) change(start, size, prot uint64, discard bool) {
 			}
 		}
 		addr = next
+	}
+	if shared {
+		// A discarded page can be reused for a completely different purpose.
+		// No shadow alias of it may survive until the next guest entry.
+		m.shadow.clearAll()
 	}
 	invalidate()
 }

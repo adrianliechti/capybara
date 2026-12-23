@@ -5,12 +5,12 @@ package main
 import "github.com/adrianliechti/capybara/internal/vm"
 
 const (
-	guestASID  = 0
 	present    = 1
 	writePage  = 2
 	userAccess = 4
 	uncached   = 1 << 4
 	largePage  = 1 << 7
+	aliased    = 1 << 9 // ignored by the CPU
 	noExec     = 1 << 63
 	tableDesc  = present | writePage | userAccess
 )
@@ -80,6 +80,9 @@ func permissions(prot uint64) uint64 {
 	return flags
 }
 
-// With PCID disabled, reloading CR3 drops all user translations.
+// With PCID disabled, reloading CR3 drops all user translations. A page
+// that the running application only gained needs no invalidation at all.
+func guestASID(slot int) uintptr      { return 0 }
 func switchAddressSpace(root uintptr) { switchRoot(root) }
-func invalidateGuest()                {}
+func invalidateSpace(asid uintptr)    {}
+func invalidatePage(asid uintptr, va uint64)

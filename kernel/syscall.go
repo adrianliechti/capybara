@@ -237,13 +237,12 @@ func (p *process) call(t *thread) uint64 {
 		if ts == nil {
 			return badAddress
 		}
-		now := counter()
-		var epoch uint64
 		if a == 0 { // CLOCK_REALTIME
-			now -= p.wallTicks
-			epoch = p.wallSeconds
+			ts[0], ts[1] = p.wall()
+			return 0
 		}
-		ts[0], ts[1] = epoch+now/p.hz, (now%p.hz)*1e9/p.hz
+		now := p.nanoseconds(counter())
+		ts[0], ts[1] = now/1e9, now%1e9
 		return 0
 	case 123: // sched_getaffinity
 		dst := p.words(c, 1, vm.Write)

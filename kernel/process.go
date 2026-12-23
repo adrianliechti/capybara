@@ -29,18 +29,18 @@ type process struct {
 	poller
 	processInfo
 	memory
-	threads                [32]thread
-	tid                    uint64
-	current                int
-	yield, exited          bool
-	tool                   bool
-	output                 int
-	exitCode               uint64
-	hz                     uint64
-	nextTimer              uint64
-	wallSeconds, wallTicks uint64
-	input                  [4096]byte
-	head, tail             uint64
+	threads       [32]thread
+	tid           uint64
+	current       int
+	yield, exited bool
+	tool          bool
+	output        int
+	exitCode      uint64
+	hz            uint64
+	nextTimer     uint64
+	clock
+	input      [4096]byte
+	head, tail uint64
 }
 
 var guest process
@@ -89,11 +89,14 @@ func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 		words[i+5] = base + uint64(at)
 		at += copy(b[at:], arg) + 1
 	}
-	p.auxv = [10]uint64{
+	caps, caps2 := hwcap()
+	p.auxv = [14]uint64{
 		6, vm.Page, // AT_PAGESZ
-		16, hwcap(), // AT_HWCAP
+		16, caps, // AT_HWCAP
+		26, caps2, // AT_HWCAP2
 		25, base + 512, // AT_RANDOM
 		9, p.exe.Entry, // AT_ENTRY
+		33, vdso, // AT_SYSINFO_EHDR
 		0, 0, // AT_NULL
 	}
 	copy(words[10:], p.auxv[:])
@@ -125,8 +128,7 @@ func runUser(debian bool, cmd, arg []byte) bool {
 	p := &guest
 	*p = process{tool: len(cmd) != 0}
 	p.hz = frequency()
-	// Interpolate from the RTC snapshot using the CPU counter.
-	p.wallSeconds, p.wallTicks = wallTime(), counter()
+	p.clock = newClock(p.hz)
 	if !p.start(p.tool) {
 		if p.tool {
 			printText("network utility is missing\n")
@@ -137,7 +139,7 @@ func runUser(debian bool, cmd, arg []byte) bool {
 		}
 		return false
 	}
-	if !p.initialStack(debian, cmd, arg) {
+	if !p.mapVDSO() || !p.initialStack(debian, cmd, arg) {
 		printText("Unable to initialize user stack or VirtIO RNG.\n")
 		switchRoot(rootTable)
 		return false

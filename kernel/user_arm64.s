@@ -143,6 +143,23 @@ TEXT ·guestCounterAccess(SB),NOSPLIT|NOFRAME,$0-8
 	ISB $15
 	RET
 
+TEXT ·cacheType(SB),NOSPLIT|NOFRAME,$0-8
+	MRS CTR_EL0, R0
+	MOVD R0, ret+0(FP)
+	RET
+
+// cleanData cleans one page to the point of unification.
+TEXT ·cleanData(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD addr+0(FP), R0
+	MOVD line+8(FP), R1
+	ADD $4096, R0, R2
+clean:
+	WORD $0xd50b7b20 // DC CVAU, X0
+	ADD R1, R0
+	CMP R2, R0
+	BLO clean
+	RET
+
 TEXT ·syncGuestCode(SB),NOSPLIT|NOFRAME,$0
 	DSB $15
 	WORD $0xd508751f // IC IALLU

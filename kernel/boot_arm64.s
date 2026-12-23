@@ -199,13 +199,20 @@ TEXT ·endGICv3(SB),NOSPLIT|NOFRAME,$0-4
 	ISB $15
 	RET
 
-TEXT ·instructionSet(SB),NOSPLIT|NOFRAME,$0-8
-	MRS ID_AA64ISAR0_EL1, R0
-	MOVD R0, ret+0(FP)
+TEXT ·readFeatures(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD registers+0(FP), R0
+	MRS ID_AA64ISAR0_EL1, R1
+	MRS ID_AA64ISAR1_EL1, R2
+	STP (R1, R2), (R0)
+	MRS ID_AA64PFR0_EL1, R1
+	MRS ID_AA64MMFR1_EL1, R2
+	STP (R1, R2), 16(R0)
+	MRS ID_AA64MMFR2_EL1, R1
+	MOVD R1, 32(R0)
 	RET
 
-// Guest user pages and VMM mappings have nG set. Keep both ASIDs
-// resident across guest traps and discard ASID 1 when its PTEs change.
+// Guest user pages and VMM mappings have nG set. Keep all ASIDs resident
+// across guest traps and discard only what a changed PTE described.
 TEXT ·switchAddressSpace(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD root+0(FP), R0
 	DSB $15
@@ -213,10 +220,21 @@ TEXT ·switchAddressSpace(SB),NOSPLIT|NOFRAME,$0-8
 	ISB $15
 	RET
 
-TEXT ·invalidateGuest(SB),NOSPLIT|NOFRAME,$0
-	MOVD $0x1000000000000, R0
+TEXT ·invalidateSpace(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD asid+0(FP), R0
 	DSB $15
 	TLBI ASIDE1, R0
+	DSB $15
+	ISB $15
+	RET
+
+TEXT ·invalidatePage(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD asid+0(FP), R0
+	MOVD va+8(FP), R1
+	UBFX $12, R1, $36, R1
+	ORR R1, R0
+	DSB $15
+	TLBI VAE1, R0
 	DSB $15
 	ISB $15
 	RET
