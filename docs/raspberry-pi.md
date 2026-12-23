@@ -2,7 +2,7 @@
 
 You can use the shell with a monitor and an ordinary wired USB keyboard. For networking, connect the Pi’s Ethernet port to a router that provides DHCP. You can leave Ethernet unplugged and use the shell offline. No serial cable is needed.
 
-**This image has not booted on a physical Pi 5 yet.** Its parts are [tested in QEMU](#implementation-and-tests), which has no Pi 5.
+**This image has not booted on a physical Pi 5 yet.** Its parts are [tested in QEMU](#implementation-and-tests), which has no Pi 5, and on an [emulated Pi 5](#emulated-pi-5) from a modified QEMU.
 
 ## Try it without a board
 
@@ -95,4 +95,16 @@ The [image builder](../cmd/piimage) creates an MBR and a FAT32 partition. It als
 | `make run-pi5` | Interactive shell in QEMU |
 | `make test-pi5` | Builds the image, then runs three test machines: `raspi3b` for ARM64 startup, the raw image and the firmware framebuffer, `virt` for xHCI with a keyboard and Ethernet, in the standard and the USB test build, and `xlnx-zcu102` for GEM Ethernet. The last two also test the remote console. |
 
-[QEMU’s Raspberry Pi models](https://www.qemu.org/docs/master/system/arm/raspi.html) do not include the Pi 5. These tests bypass the firmware. A real board is needed to verify the complete boot path, the RP1 behind PCIe, USB timing, physical Ethernet links, HDMI modes, ACT LED and UART wiring.
+[QEMU’s Raspberry Pi models](https://www.qemu.org/docs/master/system/arm/raspi.html) do not include the Pi 5. These tests bypass the firmware. A real board is needed to verify the complete boot path, the PCIe state the firmware leaves, USB timing, physical Ethernet links, HDMI modes, ACT LED and UART wiring.
+
+### Emulated Pi 5
+
+`PI5_QEMU` names a QEMU with a `raspi5b` machine. With it, `make run-pi5 PI5_QEMU=<path>` runs the Pi 5’s own `kernel8.img`, and `make test-pi5 PI5_QEMU=<path>` also tests it: UART10, the framebuffer, PCIe, and RP1’s USB and Ethernet.
+
+Such a QEMU can be built from these third-party sources (GPL-2.0-or-later):
+
+1. [rpi5_machine](https://github.com/hatter6822/rpi5_machine) at `3548a769`, with its QEMU 11.1.1 submodule.
+2. The base patches, RP1 model and QEMU patches in `os/emulator` of [ElixirSSI](https://github.com/jordanhubbard/ElixirSSI) at `49bf27f4`. Its `build-qemu.sh` shows the order. The script needs GNU tools, so on a Mac apply the patches by hand.
+3. In `hw/misc/rp1.c`, `phy-addr` changed from 0 to 1. The Ethernet PHY has address 0 on a Compute Module 5 and 1 on a Pi 5.
+
+The PCIe state at startup is that project’s assumption about the firmware, not a dump from a board. Attach USB devices to one of the two controllers only: this QEMU aborts when both have a device of the same kind.

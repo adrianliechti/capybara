@@ -17,7 +17,7 @@ import (
 // Forward only on host loopback. The kernel still sees a normal LAN TCP
 // connection through its USB Ethernet or GEM driver.
 func TestPiRemote(t *testing.T) {
-	if board := os.Getenv("PI_BOARD"); board != "xhci" && board != "gem" {
+	if board := os.Getenv("PI_BOARD"); board != "xhci" && board != "gem" && board != "pi5" {
 		t.Skip("requires a Pi network test machine")
 	}
 	port, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -28,8 +28,11 @@ func TestPiRemote(t *testing.T) {
 	port.Close()
 	forward := ",hostfwd=tcp:" + addr + "-:2323"
 	opts := []string{"-netdev", "user,id=eth,ipv6=off" + forward, "-device", "usb-net,netdev=eth"}
-	if os.Getenv("PI_BOARD") == "gem" {
+	switch os.Getenv("PI_BOARD") {
+	case "gem":
 		opts = []string{"-nic", "user,model=cadence_gem,ipv6=off" + forward}
+	case "pi5":
+		opts = []string{"-nic", "user,ipv6=off" + forward}
 	}
 	local, status := bootPi(t, opts...)
 	if os.Getenv("PI_USB_TEST") == "1" {

@@ -95,8 +95,9 @@ pi5 pi5-usb:
 	$(MAKE) -f kernel/pi/Makefile BOARD=$@ image
 
 # QEMU has no Pi 5. This is the same shell with its USB driver on virt.
+# PI5_QEMU names a QEMU with a raspi5b machine, which runs the Pi 5 image.
 run-pi5:
-	$(MAKE) -f kernel/pi/Makefile BOARD=xhci run
+	$(MAKE) -f kernel/pi/Makefile BOARD=$(if $(PI5_QEMU),pi5,xhci) run
 
 test-pi5:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test
