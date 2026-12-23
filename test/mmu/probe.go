@@ -78,6 +78,31 @@ func mappings() {
 	}
 }
 
+// tags reaches fresh pages through addresses with a tag in their top byte,
+// which ARM64 ignores.
+func tags() {
+	if runtime.GOARCH != "arm64" {
+		return
+	}
+	const size, tag = 1 << 20, 0x5a << 56
+	data, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(data)
+	base := uint64(uintptr(unsafe.Pointer(&data[0]))) | tag
+	at := func(i int) *uint64 {
+		p := base + uint64(i)
+		return *(**uint64)(unsafe.Pointer(&p))
+	}
+	for i := 0; i < size; i += 8 {
+		*at(i) = uint64(i)
+	}
+	for i := 0; i < size; i += 8 {
+		if *at(i) != uint64(i) || data[i] != byte(i) || data[i+1] != byte(i>>8) {
+			panic("tagged address")
+		}
+	}
+}
+
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64
 
@@ -189,6 +214,7 @@ func main() {
 		panic("Linux syscall escaped the guest")
 	}
 	mappings()
+	tags()
 	clocks()
 	processes()
 	// Exchange data across exec and architecture changes in one boot.

@@ -97,8 +97,9 @@ TEXT ·enableMMU(SB),NOSPLIT|NOFRAME,$0-8
 	// Attr0 = Device-nGnRnE, Attr1 = normal write-back.
 	MOVD $0xff00, R0
 	MSR R0, MAIR_EL1
-	// 48-bit VA, 4 KiB granule, inner shareable, WBWA, EPD1.
-	MOVD $0x803510, R0
+	// 48-bit VA, 4 KiB granule, inner shareable, WBWA, EPD1. TBI0: Linux
+	// programs may have a tag in the top byte of an address.
+	MOVD $0x2000803510, R0
 	MSR R0, TCR_EL1
 	ISB $15
 	TLBI VMALLE1

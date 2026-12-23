@@ -50,6 +50,7 @@ func (r *registers) trap() uint64 {
 	case 0x20:
 		return vm.Exec
 	case 0x24:
+		r.far = uint64(int64(r.far<<8) >> 8) // without a tag (TCR_EL1.TBI0)
 		if r.esr&(1<<6) != 0 {
 			return vm.Write
 		}
