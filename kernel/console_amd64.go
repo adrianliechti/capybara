@@ -22,14 +22,23 @@ func initConsole() {
 	outb(serial+1, 0)
 	outb(serial+3, 3)
 	outb(serial+2, 0xc7)
-	outb(serial+4, 3)
+	outb(serial+4, 0xb) // OUT2 connects the interrupt
 }
 
 func serialReady() bool { return inb(serial+5)&1 != 0 }
 func serialRead() byte  { return inb(serial) }
+
+// serialRoom is how many bytes the UART's transmit FIFO surely takes. The
+// status register reports only an empty one, so read it once every 16.
+var serialRoom int
+
 func serialWrite(ch byte) {
-	for inb(serial+5)&0x20 == 0 {
+	if serialRoom == 0 {
+		for inb(serial+5)&0x20 == 0 {
+		}
+		serialRoom = 16
 	}
+	serialRoom--
 	outb(serial, ch)
 }
 

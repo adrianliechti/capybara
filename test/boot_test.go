@@ -28,7 +28,7 @@ type machine struct {
 func boot(t *testing.T, opts ...string) *machine {
 	t.Helper()
 	timeout := 90 * time.Second
-	if os.Getenv("TEST_GUEST") == "wingman" {
+	if os.Getenv("TEST_GUEST") == "wingman" || os.Getenv("TEST_BENCH") != "" {
 		// The agent loads a large static Go program through two levels
 		// of emulation on hosts without hardware acceleration.
 		timeout = 4 * time.Minute

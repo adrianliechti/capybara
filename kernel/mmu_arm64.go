@@ -5,9 +5,6 @@ package main
 import "github.com/adrianliechti/capybara/internal/vm"
 
 const (
-	// Address space 0 is the VMM, 1 is the current Linux address
-	// space. Only identical, privileged kernel RAM may be global.
-	guestASID  = 1 << 48
 	nonGlobal  = 1 << 11
 	userAccess = 1 << 6
 	tableDesc  = 3
@@ -15,12 +12,20 @@ const (
 	readOnly   = 1 << 7
 	pxn        = 1 << 53
 	uxn        = 1 << 54
+	aliased    = 1 << 55 // for software use
 	noExec     = pxn | uxn
 )
 
 func enableMMU(root uintptr)
 func switchAddressSpace(root uintptr)
-func invalidateGuest()
+func invalidateSpace(asid uintptr)
+func invalidatePage(asid uintptr, va uint64)
+
+// Address space 0 is the VMM. Every cached Linux address space has its own
+// ASID, so its translations survive while others run. Only identical,
+// privileged kernel RAM may be global.
+func guestASID(slot int) uintptr { return uintptr(slot+1) << 48 }
+func invalidateUser()            { invalidateSpace(0) }
 
 func initMemory() {
 	text, rodata, data, end := sections()
@@ -72,6 +77,9 @@ func (m *memory) initDevices(l1 uintptr) {
 }
 
 func isTable(entry uint64) bool  { return entry&3 == tableDesc }
+func isBlock(entry uint64) bool  { return entry&3 == 1 }
+func toBlock(page uint64) uint64 { return page &^ 2 }
+func toPage(block uint64) uint64 { return block | 2 }
 func writable(entry uint64) bool { return entry&readOnly == 0 }
 
 func permissions(prot uint64) uint64 {

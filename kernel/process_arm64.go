@@ -14,6 +14,7 @@ const (
 	extraLabel     = " LR="
 	elfMachine     = vm.MachineARM64
 	userMode       = "EL0"
+	vdsoName       = "__kernel_clock_gettime"
 	initialFlags   = 0x340
 	epollSize      = 16
 	statWords      = 16
@@ -32,8 +33,13 @@ type registers struct {
 var _ [248]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
 var _ [320]byte = [unsafe.Offsetof(registers{}.v)]byte{}
 
-func instructionSet() uint64
-func hwcap() uint64                        { return vm.HWCAP(instructionSet()) }
+var cpuFeatures vm.ARM64Features
+
+func readFeatures(registers *vm.ARM64Features)
+func hwcap() (uint64, uint64) {
+	readFeatures(&cpuFeatures)
+	return cpuFeatures.HWCAP()
+}
 func (r *registers) result(value uint64)   { r.x[0] = value }
 func (r *registers) second(value uint64)   { r.x[1] = value }
 func (r *registers) syscallNumber() uint64 { return r.x[8] }
@@ -44,6 +50,7 @@ func (r *registers) trap() uint64 {
 	case 0x20:
 		return vm.Exec
 	case 0x24:
+		r.far = uint64(int64(r.far<<8) >> 8) // without a tag (TCR_EL1.TBI0)
 		if r.esr&(1<<6) != 0 {
 			return vm.Write
 		}
@@ -63,7 +70,7 @@ func (r *registers) cloneTLS() {
 func setStatMode(st []uint64) { st[2] = 1<<32 | 0100444 }
 
 func enter(state *registers)
-func armTimer(deadline uint64)
+func setTimer(deadline uint64)
 func (r *registers) initFP()                 {}
 func (p *process) archCall(t *thread) uint64 { return unsupported }
 

@@ -9,6 +9,16 @@ func (m guestMemory) ReadPTE(at uint64) (uint64, bool) {
 	return word, ok
 }
 
+// Walk resolves one address as the kernel does.
+func (g GuestAddressSpace) Walk(m guestMemory, va, access uint64) (uint64, uint64, bool) {
+	table, ok := g.Table(m, va)
+	if !ok {
+		return 0, 0, false
+	}
+	pte, _ := m.ReadPTE(table + (va>>12&511)*8)
+	return g.Page(pte, access)
+}
+
 const (
 	testVA  = 0x7fa491eabcde
 	fullPTE = validPTE | readPTE | writePTE | execPTE | userPTE | accessedPTE | dirtyPTE

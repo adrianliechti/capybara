@@ -81,6 +81,11 @@ tasks:
     cmds:
       - make -s test-mmu
 
+  bench:
+    desc: Count instructions and device accesses of guest programs (MMU=shadow or MMU=software)
+    cmds:
+      - make -s bench
+
   test:architectures:
     desc: Boot both Capybara kernels and verify mixed ARM64 and AMD64 Linux programs
     cmds:

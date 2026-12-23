@@ -27,13 +27,16 @@ func (p *process) mmap(addr, length, prot, flags uint64) uint64 {
 		return invalid
 	}
 	if flags&0x10 == 0 {
-		addr = p.space.Gap(addr, size)
+		hint := addr
+		if addr = p.space.Gap(hint, size); addr != hint && size >= blockSize {
+			// Leave room to align the mapping, so that blocks can back it.
+			if at := p.space.Gap(0, size+blockSize); at != 0 {
+				addr = (at + blockMask) &^ blockMask
+			}
+		}
 	}
-	if !p.space.Set(addr, size, prot, false) {
+	if !p.space.Set(addr, size, prot, false) || flags&0x10 != 0 && !p.change(addr, size, 0, true) {
 		return noMemory
-	}
-	if flags&0x10 != 0 {
-		p.change(addr, size, 0, true)
 	}
 	return addr
 }
@@ -45,18 +48,21 @@ func (p *process) vmCall(n, a, b, c uint64) uint64 {
 	}
 	switch n {
 	case 215: // munmap
-		if !p.space.Set(a, size, 0, true) {
+		if !p.space.Set(a, size, 0, true) || !p.change(a, size, 0, true) {
 			return noMemory
 		}
-		p.change(a, size, 0, true)
 	case 226: // mprotect
-		if !p.space.Covers(a, size) || !p.space.Set(a, size, c, false) {
+		if !p.space.Covers(a, size) || !p.space.Set(a, size, c, false) || !p.change(a, size, c, false) {
 			return noMemory
 		}
-		p.change(a, size, c, false)
 	case 233: // madvise
-		if c == 4 || c == 8 {
-			p.change(a, size, 0, true)
+		switch c {
+		case 4, 8: // MADV_DONTNEED, MADV_FREE
+			if !p.change(a, size, 0, true) {
+				return noMemory
+			}
+		case 14: // MADV_HUGEPAGE
+			p.advise(a, size)
 		}
 	}
 	return 0
@@ -237,13 +243,12 @@ func (p *process) call(t *thread) uint64 {
 		if ts == nil {
 			return badAddress
 		}
-		now := counter()
-		var epoch uint64
 		if a == 0 { // CLOCK_REALTIME
-			now -= p.wallTicks
-			epoch = p.wallSeconds
+			ts[0], ts[1] = p.wall()
+			return 0
 		}
-		ts[0], ts[1] = epoch+now/p.hz, (now%p.hz)*1e9/p.hz
+		now := p.nanoseconds(counter())
+		ts[0], ts[1] = now/1e9, now%1e9
 		return 0
 	case 123: // sched_getaffinity
 		dst := p.words(c, 1, vm.Write)

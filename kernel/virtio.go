@@ -9,8 +9,9 @@ import (
 )
 
 // VirtIO 1.x MMIO transport with split virtqueues. The kernel's identity
-// map gives DMA addresses. Block, RNG and network TX use submit for one
-// request at a time. Network RX keeps a ring of writable buffers posted.
+// map gives DMA addresses. Block and RNG use submit for one request at a
+// time. Network RX keeps a ring of writable buffers posted, and TX returns
+// before the device has read a frame.
 const (
 	deviceFeatures    = 0x10
 	deviceFeaturesSel = 0x14
@@ -253,29 +254,43 @@ func (d *queue) completed() uint16 {
 	return uint16(load32(uintptr(unsafe.Pointer(&d.used))) >> 16)
 }
 
+// notify tells the device of published buffers, unless it says that it is
+// looking at the ring anyway (VRING_USED_F_NO_NOTIFY).
+func (d *queue) notify() {
+	barrier()
+	if load32(uintptr(unsafe.Pointer(&d.used)))&1 == 0 {
+		d.write(queueNotify, uint32(d.number))
+	}
+}
+
+// await spins until the device has completed the buffers before index.
+func (d *queue) await(index uint16) bool {
+	if int16(d.completed()-index) >= 0 {
+		return true
+	}
+	start, timeout := counter(), 5*frequency()
+	for int16(d.completed()-index) < 0 {
+		if counter()-start > timeout {
+			// Quarantine the queue and its DMA buffer. A late completion
+			// must never overwrite a caller's memory or a new request.
+			d.fail()
+			return false
+		}
+	}
+	return true
+}
+
 func (d *queue) submit() (uint32, bool) {
 	if d.base == 0 {
 		return 0, false
 	}
 	index := d.avail.index
 	d.publish(0)
-	d.write(queueNotify, uint32(d.number))
-	start, timeout := counter(), 5*frequency()
-	for d.completed() != index+1 {
-		if counter()-start > timeout {
-			// Quarantine the queue and its DMA buffer. A late completion
-			// must never overwrite a caller's memory or a new request.
-			d.fail()
-			return 0, false
-		}
+	d.notify()
+	if !d.await(index + 1) {
+		return 0, false
 	}
 	barrier()
-	// Network TX (queue 1) shares an interrupt with RX (queue 0).
-	if d.number == 0 {
-		if irq := d.read(interruptStatus); irq != 0 {
-			d.write(interruptAck, irq)
-		}
-	}
 	used := &d.used.ring[index%d.size]
 	return used.length, used.id == 0
 }

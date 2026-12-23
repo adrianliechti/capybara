@@ -59,6 +59,12 @@ func (s *Space) Protection(addr uint64) uint64 {
 	return 0
 }
 
+// Uniform reports whether one region, with one protection, holds the range.
+func (s *Space) Uniform(start, size uint64) bool {
+	i := s.first(start)
+	return i < s.count && s.regions[i].start <= start && size <= s.regions[i].end-start
+}
+
 // Gap honors a free hint, otherwise uses first fit.
 func (s *Space) Gap(hint, size uint64) uint64 {
 	if Valid(hint, size) {

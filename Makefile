@@ -22,7 +22,7 @@ BWRAP_DEB ?= build/$(BWRAP_PACKAGE)
 
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
-ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s
+ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
 TEXT_ADDR := 0x40080000
 include kernel/go.mk
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go
@@ -263,3 +263,15 @@ test-mmu-mode: all $(MMU_DIR)/probe-arm64 $(MMU_DIR)/probe-amd64
 	$(BUILD_GUEST) -o "$(BUILD_ABS)/.mmu/$(MMU).elf" "$(BUILD_ABS)/.mmu/boot.go" "$(BUILD_ABS)/.mmu/run_$(MMU).go"
 	$(TEST_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.mmu/$(MMU),$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run TestGuestMMU -count=1 -v ./test
+
+# Time the paths between a Linux program, Roomette and Capybara, and count
+# the accesses to QEMU's devices. Select MMU=software or MMU=shadow.
+BENCH_DIR := $(BUILD)/.bench/$(MMU)
+.PHONY: bench
+bench: all
+	mkdir -p $(BENCH_DIR)
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BENCH_DIR)/probe test/bench/probe.go
+	cp test/bench/boot.go $(GUEST_RUNNER) $(BENCH_DIR)/
+	$(BUILD_GUEST) -o "$(BUILD_ABS)/.bench/$(MMU).elf" "$(BUILD_ABS)/.bench/$(MMU)/boot.go" "$(BUILD_ABS)/.bench/$(MMU)/run_$(MMU).go"
+	$(TEST_ENV) TEST_BENCH=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.bench/$(MMU),$(BOOT_BUSYBOX))" \
+		go test -tags=integration -run TestGuestBench -count=1 -v ./test

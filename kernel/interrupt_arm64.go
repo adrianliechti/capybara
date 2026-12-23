@@ -9,6 +9,8 @@ const (
 	gicCPU = gic + 0x10000
 	gicR   = 0x080a0000 // CPU 0 redistributor
 	gicSGI = gicR + 0x10000
+
+	serialSPI = 33 // PL011
 )
 
 func initGICv3CPU()
@@ -33,7 +35,7 @@ func initInterrupts() {
 		store32(gicCPU+4, 0xff)
 		store32(gicCPU, 1)
 	}
-	enableSPI(33) // PL011
+	enableSPI(serialSPI)
 }
 
 func enableSPI(id uintptr) {
@@ -61,15 +63,40 @@ func timerIRQ(enable bool) {
 	}
 }
 
+// networkSPI is the interrupt of the VirtIO slot that has the NIC.
+var networkSPI uint32
+
+// finishIRQ completes the interrupt that ended a user program's slice or
+// woke an idle CPU. Disarming the timer lowers its line, so a tick needs no
+// access to the interrupt controller, which can be an exit to the VMM. An
+// interrupt that came with it is still pending at the next entry.
 func finishIRQ() {
-	armTimer(0)
+	if timerAt != 0 && counter() >= timerAt {
+		disarmTimer()
+		return
+	}
+	var id uint32
 	if gicv3 {
-		if id := ackGICv3(); id < 1020 {
+		if id = ackGICv3(); id < 1020 {
 			endGICv3(id)
 		}
 	} else {
-		if id := load32(gicCPU + 12); id&1023 < 1020 {
-			store32(gicCPU+16, id)
+		ack := load32(gicCPU + 12)
+		if id = ack & 1023; id < 1020 {
+			store32(gicCPU+16, ack)
 		}
 	}
+	switch id {
+	case serialSPI:
+		irqs |= irqSerial
+	case networkSPI:
+		irqs |= irqNetwork
+	}
+}
+
+// idle sleeps until an interrupt. They stay masked at EL1, so WFI returns
+// without an exception and leaves the interrupt pending.
+func idle() {
+	waitIRQ()
+	finishIRQ()
 }

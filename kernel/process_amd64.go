@@ -14,6 +14,7 @@ const (
 	extraLabel     = " error="
 	elfMachine     = vm.MachineAMD64
 	userMode       = "ring 3"
+	vdsoName       = "__vdso_clock_gettime"
 	initialFlags   = 0x202 // IF and reserved bit 1
 	epollSize      = 12
 	statWords      = 18
@@ -25,14 +26,14 @@ type registers struct {
 	x                       [15]uint64 // DI SI DX R10 R8 R9 BX CX AX R11 R12 R13 R14 R15 BP
 	sp, pc, pstate, tls, gs uint64
 	esr, far, irq, code     uint64
-	fp                      [832]byte
+	fp                      [832 + 96]byte // see fx
 }
 
 // Offsets used by the interrupt and SYSCALL stubs in user_amd64.s.
 var _ [120]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
 var _ [184]byte = [unsafe.Offsetof(registers{}.code)]byte{}
 
-func hwcap() uint64                      { return 0 } // Go probes x86 features with CPUID.
+func hwcap() (uint64, uint64)            { return 0, 0 } // Go probes x86 features with CPUID.
 func (r *registers) result(value uint64) { r.x[8] = value }
 func (r *registers) second(value uint64) { r.x[2] = value }
 
@@ -60,10 +61,11 @@ func (r *registers) cloneTLS() {
 func setStatMode(st []uint64) { st[2], st[3] = 1, 0100444 }
 
 func (r *registers) initFP() {
-	r.fp[0], r.fp[1] = 0x7f, 3
-	r.fp[24], r.fp[25] = 0x80, 0x1f
+	fx := r.fx()
+	fx[0], fx[1] = 0x7f, 3
+	fx[24], fx[25] = 0x80, 0x1f
 	if useAVX {
-		r.fp[512] = 7
+		fx[512] = 7
 	}
 }
 
@@ -73,7 +75,14 @@ var useAVX bool
 
 func initXState()
 
-var fxStorage [832 + 63]byte
+// fx is the aligned image inside of fp. Threads are a multiple of 64 bytes
+// apart, so that a copy of the registers has its image in the same place.
+func (r *registers) fx() *[832]byte {
+	at := uintptr(unsafe.Pointer(&r.fp[0]))
+	return (*[832]byte)(unsafe.Pointer((at + 63) &^ 63))
+}
+
+var _ [0]byte = [unsafe.Sizeof(thread{}) % 64]byte{}
 
 func enterX86(state *registers, fx *[832]byte)
 func enter(r *registers) {
@@ -83,11 +92,7 @@ func enter(r *registers) {
 		r.esr, r.irq, r.far, r.code = 13, 0, r.pc, 0
 		return
 	}
-	base := uintptr(unsafe.Pointer(&fxStorage[0]))
-	fx := (*[832]byte)(unsafe.Pointer((base + 63) &^ 63))
-	*fx = r.fp
-	enterX86(r, fx)
-	r.fp = *fx
+	enterX86(r, r.fx())
 }
 
 // Translate x86-64 syscall numbers to the asm-generic IDs used by

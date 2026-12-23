@@ -23,48 +23,56 @@ const (
 	dirtyPTE    = 1 << 7
 )
 
-// Walk returns a page-aligned RAM offset and the permissions Capybara
-// may cache in a shadow PTE. Linux handles missing pages, access and
-// dirty bits, and copy-on-write. Roomette interprets valid accesses
-// that the hardware cannot represent, such as execute-only mappings.
-func (g GuestAddressSpace) Walk(mem GuestRAM, va, access uint64) (uint64, uint64, bool) {
+// Table returns the page-aligned RAM offset of the last-level table with
+// the entry for va. The next 511 entries describe the pages next to it.
+func (g GuestAddressSpace) Table(mem GuestRAM, va uint64) (uint64, bool) {
 	if va>>48 != 0 || (g.PhysicalBase|g.PageTableRoot)%Page != 0 ||
 		g.PhysicalBase >= g.RAMSize || g.RAMSize-g.PhysicalBase < Page {
-		return 0, 0, false
+		return 0, false
 	}
 	lastPage := g.RAMSize - g.PhysicalBase - Page
-	next := g.PageTableRoot
-	for shift := 39; shift >= 12; shift -= 9 {
-		if next > lastPage {
-			return 0, 0, false
-		}
-		pteOffset := g.PhysicalBase + next + ((va>>shift)&511)*8
-		pte, ok := mem.ReadPTE(pteOffset)
-		if !ok || pte&validPTE == 0 {
-			return 0, 0, false
-		}
-		next = (pte >> 10 & ((1 << 44) - 1)) << 12
-		if shift != 12 {
-			if pte&(readPTE|writePTE|execPTE) != 0 {
-				return 0, 0, false // no large pages in this ABI
-			}
-			continue
-		}
-		const required = readPTE | userPTE | accessedPTE
-		if next > lastPage || pte&required != required {
-			return 0, 0, false
-		}
-		permissions := uint64(Read)
-		if pte&(writePTE|dirtyPTE) == writePTE|dirtyPTE {
-			permissions |= Write
-		}
-		if pte&execPTE != 0 {
-			permissions |= Exec
-		}
-		if access == 0 || access&^permissions != 0 {
-			return 0, 0, false
-		}
-		return g.PhysicalBase + next, permissions, true
+	if g.PageTableRoot > lastPage {
+		return 0, false
 	}
-	return 0, 0, false
+	table := g.PhysicalBase + g.PageTableRoot
+	for shift := 39; shift > 12; shift -= 9 {
+		pte, ok := mem.ReadPTE(table + (va>>shift&511)*8)
+		// There are no large pages in this ABI.
+		if !ok || pte&(validPTE|readPTE|writePTE|execPTE) != validPTE {
+			return 0, false
+		}
+		next := frame(pte)
+		if next > lastPage {
+			return 0, false
+		}
+		table = g.PhysicalBase + next
+	}
+	return table, true
+}
+
+func frame(pte uint64) uint64 { return pte >> 10 & (1<<44 - 1) << 12 }
+
+// Page decodes one entry of a last-level table. It returns a page-aligned
+// RAM offset and the permissions Capybara may cache in a shadow PTE. Linux
+// handles missing pages, access and dirty bits, and copy-on-write. Roomette
+// interprets valid accesses that the hardware cannot represent, such as
+// execute-only mappings.
+func (g GuestAddressSpace) Page(pte, access uint64) (uint64, uint64, bool) {
+	const required = validPTE | readPTE | userPTE | accessedPTE
+	next := frame(pte)
+	if pte&required != required || g.PhysicalBase >= g.RAMSize ||
+		g.RAMSize-g.PhysicalBase < Page || next > g.RAMSize-g.PhysicalBase-Page {
+		return 0, 0, false
+	}
+	permissions := uint64(Read)
+	if pte&(writePTE|dirtyPTE) == writePTE|dirtyPTE {
+		permissions |= Write
+	}
+	if pte&execPTE != 0 {
+		permissions |= Exec
+	}
+	if access == 0 || access&^permissions != 0 {
+		return 0, 0, false
+	}
+	return g.PhysicalBase + next, permissions, true
 }

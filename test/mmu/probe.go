@@ -5,9 +5,12 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -75,9 +78,134 @@ func mappings() {
 	}
 }
 
+// tags reaches fresh pages through addresses with a tag in their top byte,
+// which ARM64 ignores.
+func tags() {
+	if runtime.GOARCH != "arm64" {
+		return
+	}
+	const size, tag = 1 << 20, 0x5a << 56
+	data, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(data)
+	base := uint64(uintptr(unsafe.Pointer(&data[0]))) | tag
+	at := func(i int) *uint64 {
+		p := base + uint64(i)
+		return *(**uint64)(unsafe.Pointer(&p))
+	}
+	for i := 0; i < size; i += 8 {
+		*at(i) = uint64(i)
+	}
+	for i := 0; i < size; i += 8 {
+		if *at(i) != uint64(i) || data[i] != byte(i) || data[i+1] != byte(i>>8) {
+			panic("tagged address")
+		}
+	}
+}
+
+//go:linkname nanotime runtime.nanotime
+func nanotime() int64
+
+// Linux and its programs count the same nanoseconds. The vDSO reads the
+// CPU's counter, the system call asks the kernel.
+func clocks() {
+	for range 2000 {
+		before := nanotime()
+		var ts syscall.Timespec
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&ts)), 0); errno != 0 {
+			panic(errno)
+		}
+		if after := nanotime(); before > ts.Nano() || ts.Nano() > after {
+			panic(fmt.Sprintf("clock went from %d to %d to %d", before, ts.Nano(), after))
+		}
+	}
+}
+
+const peers = 20
+
+// peer runs in a separate process, on the parent's pages. Its commands name
+// the value that it has to find in them.
+func peer(id int) {
+	shared, err := syscall.Mmap(3, 0, 2*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	check(err)
+	private := make([]byte, 4096)
+	var b [1]byte
+	for round := byte(0); ; round++ {
+		if n, _ := os.Stdin.Read(b[:]); n != 1 {
+			return
+		}
+		if shared[0] != b[0] || shared[4096+id] != b[0] || private[id] != round {
+			panic(fmt.Sprintf("peer %d round %d sees %d, %d and %d", id, round, shared[0], shared[4096+id], private[id]))
+		}
+		private[id]++
+		shared[4096+id] = ^b[0]
+		os.Stdout.Write(b[:])
+	}
+}
+
+// More processes than there are cached address spaces take turns. Linux
+// takes pages away from all of them while none is running.
+func processes() {
+	f, err := os.CreateTemp("/tmp", "peers")
+	check(err)
+	defer os.Remove(f.Name())
+	defer f.Close()
+	check(f.Truncate(2 * 4096))
+	shared, err := syscall.Mmap(int(f.Fd()), 0, 2*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	check(err)
+	defer syscall.Munmap(shared)
+	type process struct {
+		*exec.Cmd
+		in  io.WriteCloser
+		out io.ReadCloser
+	}
+	var list [peers]process
+	for i := range list {
+		p := &list[i]
+		p.Cmd = exec.Command("/proc/self/exe", "peer", strconv.Itoa(i))
+		p.ExtraFiles, p.Stderr = []*os.File{f}, os.Stderr
+		p.in, err = p.StdinPipe()
+		check(err)
+		p.out, err = p.StdoutPipe()
+		check(err)
+		check(p.Start())
+	}
+	for round := range byte(6) {
+		value := round + 1
+		if round%2 == 0 {
+			// New pages of the file, at the same addresses, are zero.
+			check(f.Truncate(0))
+			check(f.Truncate(2 * 4096))
+			value = 0
+		} else {
+			for i := range shared {
+				shared[i] = value
+			}
+		}
+		for i := range list {
+			b := [1]byte{value}
+			_, err := list[i].in.Write(b[:])
+			check(err)
+			if _, err := io.ReadFull(list[i].out, b[:]); err != nil || shared[4096+i] != ^value {
+				panic(fmt.Sprintf("peer %d wrote %d: %v", i, shared[4096+i], err))
+			}
+		}
+	}
+	for i := range list {
+		check(list[i].in.Close())
+		check(list[i].Wait())
+	}
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "breakpoint" {
 		runtime.Breakpoint()
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "peer" {
+		id, err := strconv.Atoi(os.Args[2])
+		check(err)
+		peer(id)
 		return
 	}
 	// This call exists only in Capybara. A Linux application must always
@@ -86,6 +214,9 @@ func main() {
 		panic("Linux syscall escaped the guest")
 	}
 	mappings()
+	tags()
+	clocks()
+	processes()
 	// Exchange data across exec and architecture changes in one boot.
 	if len(os.Args) == 2 {
 		b, err := os.ReadFile("/tmp/arch")

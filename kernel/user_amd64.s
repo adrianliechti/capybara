@@ -66,6 +66,9 @@ TEXT ·handlers(SB),NOSPLIT|NOFRAME,$0-8
 	INSTALL(machineCheck, 144)
 	INSTALL(simdTrap, 152)
 	INSTALL(timer, 256)
+	INSTALL(serial, 264)
+	INSTALL(network, 272)
+	INSTALL(spurious, 376)
 	RET
 
 // Normalize all entries to vector, error, RIP, CS, flags, RSP, SS.
@@ -90,6 +93,12 @@ ERR(alignFault, 17)
 NOERR(machineCheck, 18)
 NOERR(simdTrap, 19)
 NOERR(timer, 32)
+NOERR(serial, 33)
+NOERR(network, 34)
+
+// The local APIC lost an interrupt between two priorities. It takes no EOI.
+TEXT spurious<>(SB),NOSPLIT|NOFRAME,$0
+	IRETQ
 
 // SYSCALL keeps user RSP. Interrupts are masked until IRETQ. Only the
 // kernel's own stack is used for the simulated hardware frame.
@@ -119,11 +128,13 @@ TEXT trap<>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, userAX<>(SB)
 	TESTB $3, 24(SP)
 	JNZ fromUser
-	CMPQ 0(SP), $32
-	JNE fatal
-	// An interrupt woke the kernel's STI/HLT pair.
-	MOVB $0x20, AX
-	BYTE $0xe6; BYTE $0x20
+	MOVQ 0(SP), AX
+	SUBQ $32, AX
+	JCS fatal
+	// An interrupt woke the kernel's STI/HLT pair. Record and complete it.
+	BTSL AX, ·irqs(SB)
+	MOVL $0xfee000b0, AX
+	MOVL $0, (AX)
 	MOVQ userAX<>(SB), AX
 	ADDQ $16, SP
 	IRETQ
@@ -171,10 +182,15 @@ fromUser:
 	MOVQ BX, 160(AX)
 	MOVQ CR2, CX
 	MOVQ CX, 168(AX)
+	// Vectors 32 to 63 are interrupts, which finishIRQ completes.
 	XORL CX, CX
+	SUBQ $32, BX
 	CMPQ BX, $32
-	SETEQ CL
+	SETCS CL
 	MOVQ CX, 176(AX)
+	JCC synchronous
+	BTSL BX, ·irqs(SB)
+synchronous:
 	MOVQ 8(SP), BX
 	MOVQ BX, 184(AX)
 	MOVQ ·tss+4(SB), SP
@@ -184,6 +200,7 @@ fromUser:
 	MOVL $7, AX
 	XORL DX, DX
 	XSAVE64 (BX)
+	VZEROUPPER
 	JMP saved
 fxSave:
 	FXSAVE64 (BX)
@@ -257,3 +274,22 @@ restored:
 	MOVQ 112(BX), BP
 	MOVQ 48(BX), BX
 	IRETQ
+
+// The guest's frame has 64-byte vector slots. An XSAVE image splits the
+// halves of a YMM register. A CPU without AVX ignores the upper ones here
+// and leaves them unchanged in the frame.
+#define LOAD(n) MOVOU (64*n)(SI), X0; MOVOU (64*n+16)(SI), X1; MOVOU X0, (160+16*n)(DI); MOVOU X1, (576+16*n)(DI)
+#define SAVE(n) MOVOU (160+16*n)(DI), X0; MOVOU (576+16*n)(DI), X1; MOVOU X0, (64*n)(SI); MOVOU X1, (64*n+16)(SI)
+#define ALL(op) op(0); op(1); op(2); op(3); op(4); op(5); op(6); op(7); op(8); op(9); op(10); op(11); op(12); op(13); op(14); op(15)
+
+TEXT ·loadVectors(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ image+0(FP), DI
+	MOVQ zmm+8(FP), SI
+	ALL(LOAD)
+	RET
+
+TEXT ·saveVectors(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ image+0(FP), DI
+	MOVQ zmm+8(FP), SI
+	ALL(SAVE)
+	RET
