@@ -82,6 +82,8 @@ cat index.html
 
 QEMU provides outbound IPv4 through NAT. Capybara uses `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`. Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. QEMU forwards no inbound ports unless you set `API_PORT` or `FORWARD`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
+Capybara [sets its clock](docs/machines.md#set-the-clock) from a time server. `date` shows the time and where it is from.
+
 In BusyBox try `wget -qO- http://example.com`. In Debian try `curl -fsS https://example.com`. Use `NETWORK=off task run` or the same prefix on a Linux boot command to omit the network device.
 
 ## Try the Capybara filesystem
@@ -141,7 +143,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine |
 | `make test-management` | Install and use a guest over the network only |
-| `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, and look for lost memory |
+| `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, and correct the clock under running programs |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
 | `MMU=shadow task bench` | Count the instructions and device accesses behind system calls, page faults, context switches and process creation in QEMU |
 

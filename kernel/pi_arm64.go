@@ -9,7 +9,6 @@ import "unsafe"
 // else is in files of its own.
 const (
 	bootPlatform = bootInfo + 28 // 2 for a Raspberry Pi
-	bootTime     = bootInfo + 56
 	bootStates   = bootInfo + 64 // of the other CPUs, for piSecondary
 
 	// The first GiB. Devices share the uncached part with the CPUs, and the
@@ -326,20 +325,19 @@ func piPower(function uint32) {
 	}
 }
 
-// No Pi 4 has a clock that runs without power, and few Pi 5 have a battery
-// for theirs. Time then starts when the image was built, which is enough for
-// most certificates.
+// piWallTime returns zero if the board does not know the time. No Pi 4 has a
+// clock that runs without power, and few Pi 5 have a battery for theirs.
 func piWallTime() uint64 {
-	built := *(*uint64)(unsafe.Pointer(uintptr(bootTime)))
-	if piClock.start == 0 {
-		piClock.start = built
-		now := [2]uint32{}
-		if board == pi5 && property(0x30087, now[:]) && uint64(now[1]) > built {
-			piClock.start = uint64(now[1])
-		}
-		piClock.ticks = counter()
+	now := [2]uint32{} // register 0 is the time
+	if board != pi5 || !property(0x30087, now[:]) {
+		return 0
 	}
-	return piClock.start + (counter()-piClock.ticks)/frequency()
+	return uint64(now[1])
 }
 
-var piClock struct{ start, ticks uint64 }
+func setPiWallTime(seconds uint64) {
+	if board == pi5 {
+		now := [2]uint32{0, uint32(seconds)}
+		property(0x38087, now[:])
+	}
+}

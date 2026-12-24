@@ -89,6 +89,13 @@ func wallTime() uint64 {
 	return uint64(load32(uart + 0x10000)) // PL031
 }
 
+// setWallTime has the machine's own clock go on from a better time.
+func setWallTime(seconds uint64) {
+	if onPi() {
+		setPiWallTime(seconds)
+	}
+}
+
 func enableNetworkIRQ(base uintptr) {
 	// QEMU's virt wires MMIO slot i to interrupt 48+i.
 	networkSPI = uint32(48 + (base-virtioBase)/0x200)

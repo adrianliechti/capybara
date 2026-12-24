@@ -19,7 +19,7 @@ func dhcpReply(client []byte, kind byte, server, address IP) []byte {
 	boot[0] = 2
 	put32(boot[16:], uint32(address))
 	clear(boot[240:])
-	copy(boot[240:], []byte{53, 1, kind, 54, 4, 0, 0, 0, 0, 1, 4, 255, 255, 255, 0, 3, 4, 192, 168, 20, 1, 6, 4, 192, 168, 20, 53, 51, 4, 0, 0, 0, 40, 255})
+	copy(boot[240:], []byte{53, 1, kind, 54, 4, 0, 0, 0, 0, 1, 4, 255, 255, 255, 0, 3, 4, 192, 168, 20, 1, 6, 4, 192, 168, 20, 53, 42, 8, 192, 168, 20, 2, 192, 168, 20, 3, 51, 4, 0, 0, 0, 40, 255})
 	put32(boot[245:], uint32(server))
 	put16(udp[6:], 0)
 	put16(udp[6:], checksum(udp, pseudo(server, 0xffffffff, UDP, len(udp))))
@@ -33,7 +33,7 @@ func TestDHCP(t *testing.T) {
 	mac := MAC{2, 3, 4, 5, 6, 7}
 	s.StartDHCP(w, mac, 123, 1000)
 	d := w.take(t, etherIP)
-	if s.Up() || IP(u32(d[26:])) != 0 || IP(u32(d[30:])) != 0xffffffff || d[42+242] != 1 ||
+	if s.Up() || IP(u32(d[26:])) != 0 || IP(u32(d[30:])) != 0xffffffff || d[42+242] != 1 || !bytes.Contains(d[42+252:], []byte{55, 5, 1, 3, 6, 42, 51, 255}) ||
 		checksum(d[34:], pseudo(0, 0xffffffff, UDP, len(d)-34)) != 0 {
 		t.Fatal("bad discover")
 	}
@@ -65,7 +65,7 @@ func TestDHCP(t *testing.T) {
 		t.Fatal("accepted an unrelated acknowledgement")
 	}
 	s.Input(dhcpReply(request, 5, server, addr))
-	if !s.Up() || s.Address != addr || s.Gateway != server || s.DNS != 0xc0a81435 || s.Mask != 0xffffff00 {
+	if !s.Up() || s.Address != addr || s.Gateway != server || s.DNS != 0xc0a81435 || s.Time != 0xc0a81402 || s.Mask != 0xffffff00 {
 		t.Fatalf("wrong config %+v", s.Config)
 	}
 	socket, err := s.Open(UDP)

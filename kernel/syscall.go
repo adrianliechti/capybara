@@ -276,11 +276,10 @@ func (p *process) call(t *thread) uint64 {
 		if ts == nil {
 			return badAddress
 		}
+		now := system.nanoseconds(counter())
 		if a == 0 { // CLOCK_REALTIME
-			ts[0], ts[1] = p.wall()
-			return 0
+			now += system.wall
 		}
-		now := p.nanoseconds(counter())
 		ts[0], ts[1] = now/1e9, now%1e9
 		return 0
 	case 123: // sched_getaffinity

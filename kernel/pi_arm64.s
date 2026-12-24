@@ -7,7 +7,7 @@
 // in x20 and comes here. The rest of that page says what the file contains:
 //
 //	128 bytes of the kernel    136, 144 network utility: offset, bytes
-//	152, 160 guest: the same   168 kind of guest           176 build time
+//	152, 160 guest: the same   168 kind of guest
 //
 // This runs wherever it was loaded, with the MMU off. It moves everything to
 // the addresses that QEMU's loader would use and then starts the kernel.
@@ -60,8 +60,6 @@ info:
 	MOVW R0, 24(R1) // CPUs
 	MOVD 168(R20), R0
 	MOVW R0, 48(R1) // bootGuestKind
-	MOVD 176(R20), R0
-	MOVD R0, 56(R1) // bootTime
 
 	// These writes went around the caches. Nothing in there may be older.
 	CALL invalidate<>(SB)

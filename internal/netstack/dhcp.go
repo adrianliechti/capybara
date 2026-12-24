@@ -90,8 +90,8 @@ func (s *Stack) sendDHCP() {
 		put32(o[8:], uint32(d.server))
 		o = o[12:]
 	}
-	// Ask for subnet mask, router, DNS and lease duration.
-	copy(o, []byte{55, 4, 1, 3, 6, 51, 255})
+	// Ask for subnet mask, router, DNS, time server and lease duration.
+	copy(o, []byte{55, 5, 1, 3, 6, 42, 51, 255})
 	dst := IP(0xffffffff)
 	if d.state == renewing {
 		dst = d.server
@@ -119,9 +119,9 @@ func (s *Stack) sendDHCP() {
 }
 
 type options struct {
-	kind                      byte
-	server, mask, router, dns IP
-	seconds, t1, t2           uint32
+	kind                            byte
+	server, mask, router, dns, time IP
+	seconds, t1, t2                 uint32
 }
 
 func (o *options) parse(data []byte) bool {
@@ -155,6 +155,8 @@ func (o *options) parse(data []byte) bool {
 			o.router = IP(x)
 		case 6:
 			o.dns = IP(x)
+		case 42:
+			o.time = IP(x)
 		case 51:
 			o.seconds = x
 		case 54:
@@ -214,7 +216,10 @@ func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 	if !unicast(o.dns) {
 		o.dns = 0
 	}
-	s.Config = Config{MAC: s.MAC, Address: ip, Mask: o.mask, Gateway: o.router, DNS: o.dns}
+	if !unicast(o.time) {
+		o.time = 0
+	}
+	s.Config = Config{MAC: s.MAC, Address: ip, Mask: o.mask, Gateway: o.router, DNS: o.dns, Time: o.time}
 	d.state, d.server = bound, o.server
 	duration := uint64(o.seconds) * 1000
 	d.renew, d.rebind, d.expires = s.now+duration/2, s.now+duration*7/8, s.now+duration

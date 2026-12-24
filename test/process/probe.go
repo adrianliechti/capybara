@@ -394,6 +394,78 @@ func crowd(rounds int) error {
 	}
 }
 
+// watch reads the clocks on every CPU until the wall clock has moved against
+// the monotonic one, and a little longer. It must move once.
+func watch() error {
+	n := runtime.GOMAXPROCS(0)
+	start := time.Now()
+	moved := make(chan time.Duration, 64*n)
+	failed := make(chan error, n)
+	var stop atomic.Bool
+	var all sync.WaitGroup
+	for range n {
+		all.Go(func() {
+			// A wall clock without its monotonic part, and what is between them.
+			between := func(t time.Time) time.Duration { return t.Round(0).Sub(start.Round(0)) - t.Sub(start) }
+			last := start
+			for !stop.Load() {
+				now := time.Now()
+				var ts [2]int64
+				if errno := call(syscall.SYS_CLOCK_GETTIME, 0, uintptr(unsafe.Pointer(&ts)), 0, 0, 0, 0); errno != 0 {
+					failed <- errno
+					return
+				}
+				after := time.Now()
+				kernel := time.Unix(ts[0], ts[1])
+				if after.Round(0).After(now.Round(0)) && (kernel.Before(now.Round(0)) || kernel.After(after.Round(0))) {
+					failed <- fmt.Errorf("the kernel has %v between %v and %v", kernel, now, after)
+					return
+				}
+				if passed := now.Sub(last); passed < 0 || passed > 5*time.Second {
+					failed <- fmt.Errorf("monotonic time moved by %v", passed)
+					return
+				}
+				if by := between(now) - between(last); by.Abs() > time.Second {
+					moved <- by
+				}
+				last = now
+			}
+		})
+	}
+	fmt.Println("watching")
+	var first time.Duration
+	var err error
+	for i := range n {
+		select {
+		case by := <-moved:
+			if i == 0 {
+				first = by
+			} else if (by - first).Abs() > time.Second {
+				err = fmt.Errorf("one CPU moved by %v, another by %v", first, by)
+			}
+		case err = <-failed:
+		case <-time.After(60 * time.Second):
+			err = fmt.Errorf("%d of %d CPUs moved", i, n)
+		}
+		if err != nil {
+			break
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	stop.Store(true)
+	all.Wait()
+	select {
+	case by := <-moved:
+		err = fmt.Errorf("moved again, by %v", by)
+	case err = <-failed:
+	default:
+	}
+	if err == nil {
+		fmt.Println("moved by", int64(first.Seconds()), "s on", n, "CPUs")
+	}
+	return err
+}
+
 // eat touches memory until the kernel has no more.
 func eat() {
 	for {
@@ -459,6 +531,10 @@ func main() {
 		case "peek": // must end this program and nothing else
 			addr, _ := strconv.ParseUint(arg, 0, 64)
 			fmt.Println(*(*byte)(unsafe.Pointer(uintptr(addr))))
+		case "clock":
+			if err := watch(); err != nil {
+				fmt.Println("FAIL:", err)
+			}
 		case "eat":
 			eat()
 		case "crowd":

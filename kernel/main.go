@@ -24,6 +24,7 @@ func main() {
 	lock() // exclusive accesses need the MMU
 	initConsole()
 	startRandom()
+	initTime()
 	printText("\nCapybara OS  /  " + archName + "\n")
 	if d, msg := initStorage(); msg != "" {
 		printText(msg)
