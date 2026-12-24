@@ -66,8 +66,6 @@ func TestPiBoot(t *testing.T) {
 		checkPiNetwork(t, m)
 	} else {
 		m.expect("net", "Ethernet unavailable\n")
-		m.expect("remote on", "Ethernet unavailable\n")
-		m.expect("remote", "Remote off. Type remote on to enable.\n")
 	}
 }
 

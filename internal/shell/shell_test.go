@@ -139,57 +139,21 @@ func TestStandaloneNetworkAndRedraw(t *testing.T) {
 	}
 }
 
-func TestRemoteControl(t *testing.T) {
-	var out strings.Builder
-	s := Shell{
-		Standalone: true,
-		Put:        func(c byte) { out.WriteByte(c) },
-		Remote: func(arg []byte) {
-			out.WriteByte('/')
-			out.Write(arg)
-		},
-	}
-	s.execute([]byte("help"))
-	if !strings.Contains(out.String(), "remote [on|off]") || strings.Contains(out.String(), "disconnect") {
-		t.Fatal(out.String())
-	}
-	for _, tc := range []struct{ line, want string }{
-		{"remote", "/"},
-		{"remote on", "/on"},
-		{"remote  off ", "/off"},
-		{"remote test", "usage: remote [on|off]\n"},
-		{"remote on other", "usage: remote [on|off]\n"},
-	} {
-		out.Reset()
-		if s.execute([]byte(tc.line)) != Continue || out.String() != tc.want {
-			t.Fatalf("%q produced %q", tc.line, out.String())
+// A client edits lines like the machine does, and runs them there.
+func TestExec(t *testing.T) {
+	var out, ran strings.Builder
+	s := Shell{Put: func(c byte) { out.WriteByte(c) }, Exec: func(line []byte) Action {
+		ran.Write(line)
+		ran.WriteByte('|')
+		if string(line) == "roomette" {
+			return Attached
 		}
+		return Continue
+	}}
+	for _, c := range []byte("lx\bs\r\n\x1b[A\nrm all\x15\nroomette\n") {
+		s.Feed(c)
 	}
-
-	s.LineMode = true
-	feed := func(line string) Action {
-		out.Reset()
-		var action Action
-		for i := range len(line) {
-			action = s.Feed(line[i])
-		}
-		return action
-	}
-	feed("help\r\n")
-	if got := out.String(); strings.Contains(got, "remote [on|off]") || strings.Contains(got, "Up recalls") ||
-		!strings.Contains(got, "disconnect") || strings.Count(got, "capybara> ") != 1 {
-		t.Fatal(got)
-	}
-	feed("remote off\n")
-	if got := out.String(); got != "unavailable on this console\ncapybara> " {
-		t.Fatal(got)
-	}
-	for _, invalid := range []string{"exit\x00", "exit\x1b[A", "exit\x15exit", "exit" + strings.Repeat(" ", MaxLine)} {
-		if feed(invalid+"\n") != Continue || !strings.HasPrefix(out.String(), "error: ") {
-			t.Fatalf("invalid line executed: %q", out.String())
-		}
-	}
-	if feed("exit\n") != Disconnect || out.Len() != 0 {
-		t.Fatal("line client failed to disconnect")
+	if ran.String() != "ls|ls|roomette|" || !strings.HasSuffix(out.String(), "capybara> roomette\n") {
+		t.Fatalf("%q, %q", ran.String(), out.String())
 	}
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -18,18 +19,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 )
 
 const usage = `usage: capy guests                 list what runs
        capy start NAME             start the guest of NAME.vm
        capy stop NAME              end a guest at once, like a power loss
-       capy console NAME           use its console, Ctrl-T leaves
+       capy console                use Capybara's shell, exit leaves
+       capy console NAME           use the console of a guest, Ctrl-T leaves
        capy logs NAME              show its last output
        capy image NAME FILE        store a program that starts guests
        capy import NAME FILE       copy a raw disk to a new volume
@@ -83,6 +81,11 @@ func verify(cert *x509.Certificate, want []byte) error {
 	return nil
 }
 
+// refused is what the service says when it does not do something.
+type refused string
+
+func (r refused) Error() string { return string(r) }
+
 func (c *client) do(method, path string, body io.Reader, size int64) (*http.Response, error) {
 	req, err := http.NewRequest(method, c.base+path, body)
 	if err != nil {
@@ -103,13 +106,21 @@ func (c *client) send(req *http.Request) (*http.Response, error) {
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, errors.New(strings.TrimSpace(string(text)))
+		return nil, refused(strings.TrimSpace(string(text)))
 	}
 	return resp, nil
 }
 
 func (c *client) text(method, path, body string) (string, error) {
-	resp, err := c.do(method, path, strings.NewReader(body), 0)
+	return c.textContext(context.Background(), method, path, body)
+}
+
+func (c *client) textContext(ctx context.Context, method, path, body string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, strings.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.send(req)
 	if err != nil {
 		return "", err
 	}
@@ -118,17 +129,26 @@ func (c *client) text(method, path, body string) (string, error) {
 	return string(b), err
 }
 
-func (c *client) guests() error {
+type guest struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	CPU    uint64 `json:"cpu_ms"`
+	Memory uint64 `json:"memory_bytes"`
+}
+
+func (c *client) list() ([]guest, error) {
 	text, err := c.text("GET", "/v1/guests", "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var list []struct {
-		Name   string `json:"name"`
-		CPU    uint64 `json:"cpu_ms"`
-		Memory uint64 `json:"memory_bytes"`
-	}
-	if err := json.Unmarshal([]byte(text), &list); err != nil {
+	var list []guest
+	err = json.Unmarshal([]byte(text), &list)
+	return list, err
+}
+
+func (c *client) guests() error {
+	list, err := c.list()
+	if err != nil {
 		return err
 	}
 	fmt.Printf("%-20s %10s %12s\n", "NAME", "CPU", "MEMORY")
@@ -243,94 +263,12 @@ func expand(f *os.File, body io.Reader, size int64) error {
 	return f.Truncate(size)
 }
 
-func stty(args ...string) (string, error) {
-	cmd := exec.Command("stty", args...)
-	cmd.Stdin = os.Stdin
-	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
-}
-
-func (c *client) console(name string, in io.Reader, out io.Writer) error {
-	path := "/v1/guests/" + url.PathEscape(name) + "/console"
-	// Have the connection before both directions want it.
-	if _, err := c.text("GET", "/v1/guests", ""); err != nil {
-		return err
-	}
-	done := make(chan error, 2)
-	go func() {
-		next := "0"
-		for {
-			resp, err := c.do("GET", path+"?from="+next, nil, 0)
-			if err != nil {
-				done <- err
-				return
-			}
-			_, err = io.Copy(out, resp.Body)
-			resp.Body.Close()
-			if err != nil {
-				done <- err
-				return
-			}
-			next = resp.Header.Get("Next")
-		}
-	}()
-	go func() {
-		b := make([]byte, 1024)
-		for {
-			n, err := in.Read(b)
-			text := b[:n]
-			leave := bytes.IndexByte(text, 20) // Ctrl-T
-			if leave >= 0 {
-				text = text[:leave]
-			}
-			if len(text) > 0 {
-				if _, err := c.text("POST", path, string(text)); err != nil {
-					done <- err
-					return
-				}
-			}
-			if leave >= 0 {
-				done <- nil
-				return
-			}
-			if err != nil {
-				if err == io.EOF {
-					time.Sleep(time.Second) // the answer to the last line
-					err = nil
-				}
-				done <- err
-				return
-			}
-		}
-	}()
-	return <-done
-}
-
-func (c *client) terminal(name string) error {
-	if state, err := stty("-g"); err == nil {
-		if _, err := stty("raw", "-echo"); err != nil {
-			return err
-		}
-		defer stty(state)
-		stop := make(chan os.Signal, 1)
-		signal.Notify(stop, syscall.SIGTERM, syscall.SIGHUP)
-		go func() {
-			<-stop
-			stty(state)
-			os.Exit(1)
-		}()
-	}
-	err := c.console(name, os.Stdin, os.Stdout)
-	fmt.Print("\r\n")
-	return err
-}
-
 func run(args []string) error {
 	op := ""
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 ||
+	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	if !valid {
 		return errors.New(usage)
@@ -349,7 +287,7 @@ func run(args []string) error {
 	case "export":
 		return c.exportVolume(args[1], args[2])
 	case "console":
-		return c.terminal(args[1])
+		return c.terminal(args[1:])
 	case "start", "stop":
 		_, err := c.text("POST", "/v1/guests/"+url.PathEscape(args[1])+"/"+op, "")
 		return err

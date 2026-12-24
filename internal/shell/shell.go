@@ -11,7 +11,6 @@ const (
 	PowerOff
 	Reboot
 	Attached // a guest has the console
-	Disconnect
 )
 
 const MaxLine = 1024
@@ -21,10 +20,9 @@ type Shell struct {
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
 	Machine      func(cmd, args []byte) Action // guests, where the kernel has them
-	Remote       func(arg []byte)              // only the local Pi console controls the listener
 	USB          func()
-	Standalone   bool // devices with a local filesystem and no machine actions
-	LineMode     bool // the client handles line editing and echo
+	Standalone   bool                     // devices with a local filesystem and no machine actions
+	Exec         func(line []byte) Action // runs lines elsewhere, see cmd/capy
 	line         [MaxLine]byte
 	n            int
 	last         [MaxLine]byte
@@ -82,32 +80,19 @@ func (s *Shell) Feed(c byte) Action {
 	if c == '\n' && prevCR {
 		return Continue
 	}
-	if s.LineMode && c != '\r' && c != '\n' {
-		// A line client handles its own editing. Reject the whole line
-		// on control bytes rather than interpreting terminal sequences.
-		if c < 32 || c >= 127 || s.n == len(s.line) {
-			s.overflow = true
-		} else {
-			s.line[s.n] = c
-			s.n++
-		}
-		return Continue
-	}
 	switch c {
 	case '\r', '\n':
-		if !s.LineMode {
-			s.Put('\n')
-		}
+		s.Put('\n')
 		action := Continue
-		if s.overflow && s.LineMode {
-			s.text("error: expected up to 1024 printable ASCII bytes\n")
-		} else if s.overflow {
+		if s.overflow {
 			s.text("error: line too long (1024 bytes max)\n")
 		} else if s.n > 0 {
-			if !s.LineMode {
-				s.lastN = copy(s.last[:], s.line[:s.n])
+			s.lastN = copy(s.last[:], s.line[:s.n])
+			if s.Exec != nil {
+				action = s.Exec(s.line[:s.n])
+			} else {
+				action = s.execute(s.line[:s.n])
 			}
-			action = s.execute(s.line[:s.n])
 		}
 		s.n, s.escape, s.overflow = 0, 0, false
 		if action == Continue {
@@ -289,22 +274,6 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.USB()
 		}
-	case "remote":
-		if s.Remote == nil || s.LineMode {
-			s.text("unavailable on this console\n")
-		} else if extra || len(name) != 0 && string(name) != "on" && string(name) != "off" {
-			s.text("usage: remote [on|off]\n")
-		} else {
-			s.Remote(name)
-		}
-	case "exit":
-		if !s.LineMode {
-			s.text("unknown command, try help\n")
-		} else if len(name) != 0 {
-			s.text("usage: exit\n")
-		} else {
-			return Disconnect
-		}
 	case "net", "ping", "nslookup", "wget":
 		dst, more := word(rest)
 		if string(cmd) == "net" && len(name) != 0 || string(cmd) != "net" && len(name) == 0 ||
@@ -341,9 +310,6 @@ func (s *Shell) execute(line []byte) Action {
 			if !s.Standalone || s.Network != nil {
 				s.text(networkHelp)
 			}
-			if s.Remote != nil && !s.LineMode {
-				s.text("  remote [on|off]     show, start or stop the LAN console\n")
-			}
 			if s.USB != nil {
 				s.text("  usb                 show USB and keyboard input status\n")
 			}
@@ -352,11 +318,7 @@ func (s *Shell) execute(line []byte) Action {
 			} else {
 				s.text(machineHelp)
 			}
-			if s.LineMode {
-				s.text("  exit                disconnect\n")
-			} else {
-				s.text(editingHelp)
-			}
+			s.text(editingHelp)
 		case "ls":
 			result = s.list(false)
 		case "df":

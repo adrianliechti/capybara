@@ -33,7 +33,7 @@ else ifeq ($(BOARD),pi5)
 MACHINE := raspi5b,pcie2-preinit=on
 endif
 
-KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go remote.go display.go font.go mmu_arm64.go $(SOC).go)
+KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go display.go font.go mmu_arm64.go $(SOC).go)
 ifneq ($(BOARD),gem)
 KERNEL += $(KERNEL_DIR)/pl011.go
 endif
@@ -80,7 +80,7 @@ image: $(RAW) $(BOARD_DIR)/config.txt $(KERNEL_DIR)/notice.txt
 	$(PIIMAGE) image $(BUILD)
 ifneq ($(USB_IMAGE),)
 	mv $(IMAGE) $(USB_IMAGE)
-	@echo "USB test image (plain LAN console starts after DHCP): $(USB_IMAGE)"
+	@echo "USB test image (prints USB counters by itself): $(USB_IMAGE)"
 else
 	@echo "SD image: $(IMAGE)"
 endif
@@ -103,16 +103,13 @@ endif
 BOOT := $(if $(filter xhci gem,$(BOARD)),$(BUILD)/kernel.elf,$(RAW))
 PI_FLAGS := -M $(MACHINE) -kernel $(BOOT) -display none
 
-ifneq ($(PI_REMOTE_PORT),)
-PI_FORWARD := ,hostfwd=tcp:127.0.0.1:$(PI_REMOTE_PORT)-:2323
-endif
 ifeq ($(BOARD),pi5)
 PI_QEMU := $(PI5_QEMU)
-PI_NET := -nic user,ipv6=off$(PI_FORWARD) -device usb-kbd,bus=usb-bus.0
+PI_NET := -nic user,ipv6=off -device usb-kbd,bus=usb-bus.0
 else ifeq ($(BOARD),gem)
-PI_NET := -nic user,model=cadence_gem,ipv6=off$(PI_FORWARD)
+PI_NET := -nic user,model=cadence_gem,ipv6=off
 else
-PI_NET := -device usb-hub -device usb-kbd,port=1.1 -netdev user,id=eth$(PI_FORWARD) -device usb-net,port=1.2,netdev=eth
+PI_NET := -device usb-hub -device usb-kbd,port=1.1 -netdev user,id=eth -device usb-net,port=1.2,netdev=eth
 endif
 
 run: $(BOOT)

@@ -25,7 +25,7 @@ import (
 //go:embed roots.pem
 var roots []byte
 
-func ping(ip netip.Addr) error {
+func ping(w io.Writer, ip netip.Addr) error {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, syscall.IPPROTO_ICMP)
 	if err != nil {
 		return err
@@ -53,11 +53,11 @@ func ping(ip netip.Addr) error {
 	if n != len(packet) || reply[0] != 0 || string(reply[6:n]) != string(packet[6:]) {
 		return fmt.Errorf("invalid echo reply")
 	}
-	fmt.Printf("%d bytes from %s in %.3f ms\n", n, ip, float64(time.Since(start))/float64(time.Millisecond))
+	fmt.Fprintf(w, "%d bytes from %s in %.3f ms\n", n, ip, float64(time.Since(start))/float64(time.Millisecond))
 	return nil
 }
 
-func wget(ctx context.Context, url string) error {
+func wget(ctx context.Context, w io.Writer, url string) error {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(roots) {
 		return fmt.Errorf("missing root certificates")
@@ -99,15 +99,15 @@ func wget(ctx context.Context, url string) error {
 	if len(data) > fs.MaxSize {
 		return fmt.Errorf("response exceeds %d bytes", fs.MaxSize)
 	}
-	_, err = os.Stdout.Write(data)
+	_, err = w.Write(data)
 	return err
 }
 
-func command(cmd, arg string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func command(ctx context.Context, w io.Writer, cmd, arg string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if cmd == "wget" {
-		return wget(ctx, arg)
+		return wget(ctx, w, arg)
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", arg)
 	if err != nil {
@@ -117,10 +117,10 @@ func command(cmd, arg string) error {
 		return fmt.Errorf("no IPv4 address")
 	}
 	if cmd == "ping" {
-		return ping(ips[0].Unmap())
+		return ping(w, ips[0].Unmap())
 	}
 	for _, ip := range ips {
-		fmt.Println(ip.Unmap())
+		fmt.Fprintln(w, ip.Unmap())
 	}
 	return nil
 }
@@ -129,11 +129,13 @@ func main() {
 	if len(os.Args) != 3 {
 		os.Exit(2)
 	}
-	run := command
+	var err error
 	if os.Args[1] == "serve" {
-		run = func(_, port string) error { return serve(port) }
+		err = serve(os.Args[2])
+	} else {
+		err = command(context.Background(), os.Stdout, os.Args[1], os.Args[2])
 	}
-	if err := run(os.Args[1], os.Args[2]); err != nil {
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}

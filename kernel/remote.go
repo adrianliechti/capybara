@@ -73,7 +73,16 @@ func initRemote() {
 		ended  [16]endedLog
 		next   int
 	})(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: &volume, Put: put, Machine: machineCommand, LineMode: true}
+	remoteShell = shell.Shell{FS: &volume, Put: put, Network: remoteNetwork, Machine: machineCommand}
+}
+
+// remoteNetwork leaves the commands that wait for an answer to the service.
+func remoteNetwork(cmd, _, _ []byte) {
+	if string(cmd) == "net" {
+		printNetwork()
+	} else {
+		printText("unavailable on this console\n")
+	}
 }
 
 func (p *process) control(t *thread) uint64 {

@@ -2,7 +2,7 @@
 
 Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding and remote management. See [Run and manage virtual machines](docs/machines.md).
 
-For the **Raspberry Pi 5**, see the [microSD and HDMI guide](docs/raspberry-pi.md). Run `make pi5` to build a standalone image with the Capybara shell, a RAM filesystem, USB keyboard input and wired Ethernet, or `make run-pi5` to try it in QEMU. For the optional [LAN console](docs/raspberry-pi.md#connect-from-a-mac), type `remote on` at the Pi prompt and run the displayed `nc` command on your Mac. The image still needs testing on a physical Pi 5.
+For the **Raspberry Pi 5**, see the [microSD and HDMI guide](docs/raspberry-pi.md). Run `make pi5` to build a standalone image with the Capybara shell, a RAM filesystem, USB keyboard input and wired Ethernet, or `make run-pi5` to try it in QEMU. The image still needs testing on a physical Pi 5.
 
 ## Run in QEMU
 

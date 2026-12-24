@@ -150,7 +150,7 @@ The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers poste
 
 The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. The QEMU and PC targets have 128 socket slots and the Pi has 16, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
-The Pi targets use DHCP and can start a [single-client TCP console](raspberry-pi.md#connect-from-a-mac) on the local subnet. A listener and its connection use separate socket slots. The kernel polls the remote shell alongside the keyboard and serial port. A user program on the other targets can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
+The Pi targets use DHCP and accept no connections. A user program on the other targets can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages at most one WFS1 file and filters control characters for direct terminal output.
 

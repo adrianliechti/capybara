@@ -15,10 +15,6 @@ func barrier()
 var serialFailed bool
 
 func put(b byte) {
-	if remote.capture {
-		remotePut(b)
-		return
-	}
 	if b == '\n' {
 		put('\r')
 	}
@@ -102,7 +98,7 @@ func main() {
 	printUSB()
 	initNetwork()
 	ink = fg
-	console = shell.Shell{FS: &volume, Put: put, Standalone: true, Network: networkCommand, Remote: remoteCommand, USB: printUSBStatus}
+	console = shell.Shell{FS: &volume, Put: put, Standalone: true, Network: networkCommand, USB: printUSBStatus}
 	if usbDebug == "1" {
 		initUSBTest()
 	}
@@ -153,7 +149,6 @@ func poll(flashes uint32) {
 			if usbDebug == "1" {
 				pollUSBTest(now)
 			}
-			pollRemote()
 		}
 	}
 }

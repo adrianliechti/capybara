@@ -144,6 +144,30 @@ END
 perl /srv/www.pl &
 `, "web-42")
 
+	// Capybara's own shell, and from there the guest's console.
+	out, err := try(env, "net\nping 10.0.2.2\nnslookup 10.0.2.2\nwget http://10.0.2.2:1/\nattach 99\nps\nexit\nrm api.token\n", "console")
+	if err != nil {
+		t.Fatalf("shell: %v, %q", err, out)
+	}
+	for _, want := range []string{"gateway 10.0.2.2", "bytes from 10.0.2.2 in", "\n10.0.2.2\n", "wget: Get ", "no such process"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the shell did not say %q: %q", want, out)
+		}
+	}
+	id := regexp.MustCompile(`(?m)^(\d+) +web `).FindStringSubmatch(out)
+	if id == nil {
+		t.Fatalf("no guest in %q", out)
+	}
+	for i := 0; ; i++ {
+		out, err = try(env, "attach "+id[1]+"\necho shell-$((40+2))\n", "console")
+		if err != nil || i == 10 {
+			t.Fatalf("a guest from the shell: %v, %q", err, out)
+		}
+		if strings.Contains(out, "shell-42") {
+			break
+		}
+	}
+
 	// All connections are open at once. They are made one after another,
 	// because QEMU's user network resets some of those that come together
 	// before Capybara sees them.

@@ -204,9 +204,8 @@ func listen(t *testing.T) *peer {
 	s, w := host(15)
 	p := &peer{t: t, s: s, w: w, fd: open(t, s, TCP), remote: Endpoint{s.Gateway, 45678}, mac: MAC{2, 0, 0, 0, 0, 2}, seq: 0xfffffffe, window: 65535}
 	s.neighbors[0] = neighbor{p.remote.IP, p.mac, 60000}
-	if s.ListenLocal(p.fd) != Invalid || s.Bind(p.fd, Endpoint{Port: 2323}) != 0 ||
-		s.ListenLocal(p.fd) != 0 || s.ListenLocal(p.fd) != Invalid {
-		t.Fatal("listen requires an unused bound TCP socket")
+	if s.Bind(p.fd, Endpoint{Port: 2323}) != 0 || s.Listen(p.fd, 1) != 0 {
+		t.Fatal("listen")
 	}
 	return p
 }
@@ -222,7 +221,7 @@ func (p *peer) knock() {
 	p.ack = u32(b[4:]) + 1
 }
 
-func TestTCPListenLocal(t *testing.T) {
+func TestTCPAccept(t *testing.T) {
 	p := listen(t)
 	s, l := p.s, p.fd
 	p.knock()
@@ -263,12 +262,6 @@ func TestTCPListenLocal(t *testing.T) {
 	if n, _, err := s.Read(fd, buf[:]); err != 0 || string(buf[:n]) != "hello" {
 		t.Fatal("lost first bytes")
 	}
-	p.remote.Port++
-	p.send(syn, nil)
-	p.remote.Port--
-	if _, err := s.Accept(l); err != Again || len(p.w.frames) != 0 {
-		t.Fatal("listener already in use")
-	}
 	if n, err := s.Write(fd, []byte("ok"), Endpoint{}); n != 2 || err != 0 || string(p.take(ack | psh)[20:]) != "ok" {
 		t.Fatal("server reply")
 	}
@@ -277,7 +270,7 @@ func TestTCPListenLocal(t *testing.T) {
 	p.take(fin | ack)
 	s.Close(l)
 	l = open(t, s, TCP)
-	if s.Bind(l, Endpoint{Port: 2323}) != 0 || s.ListenLocal(l) != 0 {
+	if s.Bind(l, Endpoint{Port: 2323}) != 0 || s.Listen(l, 1) != 0 {
 		t.Fatal("cannot restart listener")
 	}
 	old := *p
@@ -298,9 +291,6 @@ func TestTCPListenLocal(t *testing.T) {
 func TestTCPListenRecovery(t *testing.T) {
 	p := listen(t)
 	s := p.s
-	p.remote.IP = 0xc0000201
-	p.send(syn, nil)
-	p.remote.IP = s.Gateway
 	p.send(ack, nil)
 	p.send(syn|fin, nil)
 	if len(p.w.frames) != 0 || s.pendingTCP(2323) >= 0 {
@@ -329,7 +319,7 @@ func TestTCPListenRecovery(t *testing.T) {
 func TestTCPListen(t *testing.T) {
 	s, w := host(15)
 	l := open(t, s, TCP)
-	if s.Bind(l, Endpoint{Port: 80}) != 0 || s.Listen(l, 2) != 0 || s.ListenLocal(l) != Invalid {
+	if s.Bind(l, Endpoint{Port: 80}) != 0 || s.Listen(l, 2) != 0 {
 		t.Fatal("listen")
 	}
 	client := func(i int) *peer {

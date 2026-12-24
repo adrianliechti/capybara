@@ -73,7 +73,7 @@ func TestConsole(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := c.console("web", strings.NewReader("ls\n\x14ignored"), &out); err != nil {
+	if err := c.guestConsole("web", 0, newKeyboard(strings.NewReader("ls\n\x14ignored")), &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-typed; got != "ls\n" {
@@ -122,5 +122,46 @@ func TestVolumes(t *testing.T) {
 		if _, err := os.Stat(out + "2"); err == nil {
 			t.Error("kept an incomplete file")
 		}
+	}
+}
+
+// The shell runs lines on the server, and lends the keyboard to a guest.
+func TestShell(t *testing.T) {
+	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch line := string(b); {
+		case r.URL.Path == "/v1/guests":
+			io.WriteString(w, `[{"id":3,"name":"roomette"},{"id":4,"name":"roomette"}]`)
+		case strings.HasSuffix(r.URL.Path, "/console"):
+			if r.URL.Query().Get("id") != "4" {
+				t.Error("the console of another guest: ", r.URL)
+			}
+			if r.Method == "GET" {
+				<-r.Context().Done()
+			} else if line != "uname\n" {
+				t.Errorf("the guest got %q", line)
+			}
+		case line == "start roomette":
+			io.WriteString(w, "Started process 4.\n")
+		case line == "bad":
+			http.Error(w, "refused", http.StatusBadRequest)
+		default:
+			io.WriteString(w, "ran "+line+"\n")
+		}
+	})
+	c, err := dial(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const input = "ls\nbad\nroomette\nuname\n\x14df\nattach 9\nexit\nrm all\n"
+	const want = "ran ls\nrefused\nStarted process 4.\nCtrl-T returns to this shell.\n\nDetached from process 4.\nran df\nno such process, try ps\n"
+	var out bytes.Buffer
+	if err := c.shell(newKeyboard(strings.NewReader(input)), &out, false); err != nil || out.String() != want {
+		t.Fatalf("%v, %q", err, out.String())
+	}
+	out.Reset()
+	if err := c.shell(newKeyboard(strings.NewReader("lx\bs\r\x1b[A\r\x04rm all\r")), &out, true); err != nil ||
+		out.String() != "capybara> lx\b \bs\r\nran ls\r\ncapybara> ls\r\nran ls\r\ncapybara> " {
+		t.Fatalf("%v, %q", err, out.String())
 	}
 }

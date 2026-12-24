@@ -136,22 +136,11 @@ func (s *Stack) Peer(i int) (Endpoint, int) {
 	return c.peer, 0
 }
 
-// ListenLocal accepts TCP connections from the interface's IPv4 subnet.
-// A listener owns one connection at a time, including the handshake.
-func (s *Stack) ListenLocal(i int) int {
-	c := &s.sockets[i]
-	if c.proto != TCP || c.port == 0 || c.state != 0 || s.Mask == 0 {
-		return Invalid
-	}
-	c.state = listening
-	return 0
-}
-
 // Listen accepts TCP connections from anywhere. Up to backlog of them wait
 // for Accept. All connections of one listener take at most half the sockets.
 func (s *Stack) Listen(i, backlog int) int {
 	c := &s.sockets[i]
-	if c.proto != TCP || c.state != 0 && c.state != listening || c.state == listening && c.backlog == 0 {
+	if c.proto != TCP || c.state != 0 && c.state != listening {
 		return Invalid
 	}
 	if c.port == 0 {

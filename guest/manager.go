@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -105,13 +106,14 @@ func guests() ([]guest, error) {
 	return list, nil
 }
 
-func find(name string) (guest, error) {
+// find returns the process with a name. An id tells those of one name apart.
+func find(name, id string) (guest, error) {
 	list, err := guests()
 	if err != nil {
 		return guest{}, err
 	}
 	for _, g := range list {
-		if g.Name == name {
+		if g.Name == name && (id == "" || strconv.Itoa(g.ID) == id) {
 			return g, nil
 		}
 	}
@@ -169,7 +171,7 @@ func reply(w http.ResponseWriter, v any) {
 }
 
 func readConsole(w http.ResponseWriter, r *http.Request) {
-	g, err := find(r.PathValue("name"))
+	g, err := find(r.PathValue("name"), r.URL.Query().Get("id"))
 	if err != nil {
 		fail(w, http.StatusNotFound, err)
 		return
@@ -192,7 +194,7 @@ func readConsole(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeConsole(w http.ResponseWriter, r *http.Request) {
-	g, err := find(r.PathValue("name"))
+	g, err := find(r.PathValue("name"), r.URL.Query().Get("id"))
 	if err != nil {
 		fail(w, http.StatusNotFound, err)
 		return
@@ -355,6 +357,34 @@ func getVolume(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// networkCommand runs the shell commands that wait for an answer from the
+// network. The kernel's shell would make this service wait for itself.
+func networkCommand(ctx context.Context, line string) ([]byte, bool) {
+	args := strings.Fields(line)
+	if len(args) == 0 || args[0] != "ping" && args[0] != "nslookup" && args[0] != "wget" {
+		return nil, false
+	}
+	if len(args) != 2 {
+		return []byte("usage: ping HOST, nslookup HOST or wget URL, which saves no file on this console\n"), true
+	}
+	var out bytes.Buffer
+	if err := command(ctx, &out, args[0], args[1]); err != nil {
+		fmt.Fprintf(&out, "%s: %v\n", args[0], err)
+	}
+	b := []byte{}
+	for _, ch := range out.Bytes() { // like putRemote in the kernel
+		if ch == '\n' || ch == '\t' || ch >= 32 && ch < 127 {
+			b = append(b, ch)
+		} else if ch != '\r' {
+			b = append(b, '.')
+		}
+	}
+	if len(b) == 0 || b[len(b)-1] != '\n' {
+		b = append(b, '\n')
+	}
+	return b, true
+}
+
 func serve(port string) error {
 	token, err := shell("cat api.token")
 	if err != nil {
@@ -380,7 +410,7 @@ func serve(port string) error {
 		reply(w, list)
 	})
 	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) {
-		if g, err := find(r.PathValue("name")); err == nil {
+		if g, err := find(r.PathValue("name"), ""); err == nil {
 			fail(w, http.StatusConflict, fmt.Errorf("%s runs already", g.Name))
 			return
 		}
@@ -392,7 +422,7 @@ func serve(port string) error {
 		}
 	})
 	mux.HandleFunc("POST /v1/guests/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
-		g, err := find(r.PathValue("name"))
+		g, err := find(r.PathValue("name"), "")
 		if err != nil {
 			fail(w, http.StatusNotFound, err)
 		} else if err := quiet(fmt.Sprintf("kill %d", g.ID)); err != nil {
@@ -408,6 +438,10 @@ func serve(port string) error {
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		if err != nil {
 			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		if out, ok := networkCommand(r.Context(), string(line)); ok {
+			w.Write(out)
 			return
 		}
 		out, err := shell(string(line))

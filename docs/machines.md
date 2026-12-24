@@ -49,13 +49,17 @@ start web
 
 ```sh
 API_PORT=8443 FORWARD=8080 make run
+task build:capy # in another terminal
 export CAPYBARA='https://127.0.0.1:8443#TOKEN.HASH'
-go run ./cmd/capy image debian build/debian.elf
-go run ./cmd/capy run volume create web 8192
-go run ./cmd/capy run write web.vm image=debian disk=web forward=8080:80
-go run ./cmd/capy start web
-go run ./cmd/capy console web
+build/capy image debian build/debian.elf
+build/capy run volume create web 8192
+build/capy run write web.vm image=debian disk=web forward=8080:80
+build/capy start web
+build/capy console web
+build/capy console
 ```
+
+`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `roomette`, `debian` and `attach ID` open the console of a guest, and Ctrl-T returns to the shell. `wget` shows a page but saves no file there.
 
 `import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. `guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
 
@@ -65,12 +69,12 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 | --- | --- |
 | `GET /v1/guests` | List processes |
 | `POST /v1/guests/NAME/start`, `/stop` | Start or end a guest |
-| `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N |
+| `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N. `id=ID` tells guests of one name apart |
 | `POST /v1/guests/NAME/console` | Type the body |
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
 | `PUT /v1/volumes/NAME` | Store a gzip-compressed disk, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME` | Return a volume in the same form |
-| `POST /v1/command` | Run a line in a shell |
+| `POST /v1/command` | Run a line in the shell |
 
 ## Run on a PC
 

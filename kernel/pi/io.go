@@ -131,39 +131,23 @@ func printUSBStatus() {
 	put('\n')
 }
 
-// Only the separately built USB test image opts in to starting the LAN
-// console on the first lease. Losing that lease still closes the listener.
+// Only the separately built USB test image prints the counters by itself.
 var usbDebug string
-var usbRemotePending bool
 var usbCheckAt uint32
 
 func initUSBTest() {
 	text("\nUSB test image. Tap a, b and c separately.\n")
 	usbCheckAt = uint32(millis()) + 5000
-	if network.Up() {
-		remoteCommand([]byte("on"))
-	} else if nic.ethernet != nil {
-		usbRemotePending = true
-		text("Waiting for DHCP to start the plain TCP console.\n")
-	}
 }
 
 func pollUSBTest(now uint32) {
-	start := usbRemotePending && network.Up()
-	check := usbCheckAt != 0 && int32(now-usbCheckAt) >= 0 && devices.Keyboard != nil
-	if !start && !check {
+	if usbCheckAt == 0 || int32(now-usbCheckAt) < 0 || devices.Keyboard == nil {
 		return
 	}
 	cursor(false)
 	put('\n')
-	if check {
-		usbCheckAt = 0
-		printUSBStatus()
-	}
-	if start {
-		usbRemotePending = false
-		remoteCommand([]byte("on"))
-	}
+	usbCheckAt = 0
+	printUSBStatus()
 	console.Redraw()
 	cursor(true)
 }

@@ -11,6 +11,11 @@ tasks:
     cmds:
       - make -s all
 
+  build:capy:
+    desc: Build capy, which manages Capybara from another computer, as build/capy
+    cmds:
+      - go build -trimpath -o build/capy ./cmd/capy
+
   build:pi5:
     desc: Build an experimental Raspberry Pi 5 microSD image
     cmds:

@@ -20,7 +20,7 @@ const (
 type tcp struct {
 	state                                    byte
 	passive, pending                         bool
-	backlog                                  int    // of a listener, zero for ListenLocal
+	backlog                                  int    // of a listener
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
 	txHead, txLen, sent                      int
@@ -156,7 +156,7 @@ func (s *Stack) tickTCP(c *Socket) {
 // full tuple first, even for a closed socket draining its last bytes.
 func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 	var listener *Socket
-	busy, waiting, connections := false, 0, 0
+	waiting, connections := 0, 0
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto != TCP || c.port != port {
@@ -168,17 +168,13 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 		if c.state == listening {
 			listener = c
 		} else {
-			busy = busy || !c.closed
 			connections++
 			if c.pending {
 				waiting++
 			}
 		}
 	}
-	switch {
-	case listener == nil:
-	case listener.backlog == 0 && busy,
-		listener.backlog != 0 && (waiting >= listener.backlog || connections >= len(s.sockets)/2):
+	if listener != nil && (waiting >= listener.backlog || connections >= len(s.sockets)/2) {
 		return nil
 	}
 	return listener
@@ -220,8 +216,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	seq, a, flags := u32(b[4:]), u32(b[8:]), b[13]
 	switch c.state {
 	case listening:
-		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 ||
-			c.backlog == 0 && (src&s.Mask != s.Address&s.Mask || src|s.Mask == 0xffffffff) {
+		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 {
 			return false
 		}
 		i, err := s.Open(TCP)
