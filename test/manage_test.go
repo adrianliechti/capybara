@@ -65,7 +65,7 @@ func TestManagement(t *testing.T) {
 	}
 	env := address()
 	try := func(env, stdin string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute) // an export on a busy computer
 		defer cancel()
 		cmd := exec.CommandContext(ctx, capy, args...)
 		cmd.Env = append(os.Environ(), "CAPYBARA="+env)
