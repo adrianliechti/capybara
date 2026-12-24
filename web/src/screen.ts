@@ -1,8 +1,17 @@
 // Screen follows what a VT100, with the colors and the second screen of an
 // xterm, does with the output of shells, top and vi. It knows nothing of the
-// page, so tests run it alone. terminal.js draws it.
+// page, so tests run it alone. terminal.ts draws it.
 
-const plain = Object.freeze({ fg: -1, bg: -1 });
+type Color = number | string; // -1 for that of the terminal
+
+export type Pen = {
+  fg: Color; bg: Color; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; inverse?: boolean; hidden?: boolean; strike?: boolean;
+};
+// A character of two columns has an empty text in the second one.
+export type Line = { text: string[]; pens: Pen[] };
+type Place = { row: number; column: number; pen: Pen; set: number; origin: boolean; full: boolean; sets: boolean[] };
+
+const plain: Pen = Object.freeze({ fg: -1, bg: -1 });
 const maxHistory = 2000;
 
 // The line-drawing characters of a VT100, from _ to ~.
@@ -12,12 +21,42 @@ const drawing = " ◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├�
 const wide = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f680}-\u{1f6ff}\u{1f900}-\u{1faff}\u{20000}-\u{3fffd}]/u;
 const joined = /[\p{Mn}\p{Me}\p{Cf}]/u;
 
-const blank = (columns, pen) => ({ text: Array(columns).fill(" "), pens: Array(columns).fill(pen) });
+const blank = (columns: number, pen: Pen): Line => ({ text: Array(columns).fill(" "), pens: Array(columns).fill(pen) });
 
 export class Screen {
+  columns: number;
+  rows: number;
+  reply: (text: string) => void;
+  history!: Line[]; // lines that left at the top since somebody took them
+  cleared!: boolean; // and those before are gone
+  lines!: Line[];
+  other!: { lines: Line[]; saved: Place | null } | null; // the main screen while a program has the second one
+  row!: number;
+  column!: number;
+  top!: number;
+  bottom!: number;
+  pen!: Pen;
+  tabs!: boolean[] | null; // every eighth column
+  sets!: boolean[]; // whether G0 and G1 have the line-drawing characters
+  set!: number;
+  full!: boolean; // the next character starts a new line
+  last!: string;
+  wraps!: boolean;
+  inserts!: boolean;
+  origin!: boolean;
+  arrows!: boolean;
+  pastes!: boolean;
+  visible!: boolean;
+  saved!: Place | null;
+  dirty: Set<number> = new Set();
+  state!: (ch: string, code: number) => void;
+  marks = "";
+  values = "";
+  length = 0;
+
   // reply gets what a terminal answers to questions. It is only the position of
   // the cursor or a constant, never something that the output contained.
-  constructor(columns, rows, reply = () => {}) {
+  constructor(columns: number, rows: number, reply: (text: string) => void = () => {}) {
     this.columns = columns;
     this.rows = rows;
     this.reply = reply;
@@ -25,18 +64,18 @@ export class Screen {
   }
 
   reset() {
-    this.history = []; // lines that left at the top since somebody took them
-    this.cleared = true; // and those before are gone
+    this.history = [];
+    this.cleared = true;
     this.lines = Array.from({ length: this.rows }, () => blank(this.columns, plain));
-    this.other = null; // the lines of the main screen while a program has the second one
+    this.other = null;
     this.row = this.column = 0;
     this.top = 0;
     this.bottom = this.rows - 1;
     this.pen = plain;
-    this.tabs = null; // every eighth column
-    this.sets = [false, false]; // whether G0 and G1 have the line-drawing characters
+    this.tabs = null;
+    this.sets = [false, false];
     this.set = 0;
-    this.full = false; // the next character starts a new line
+    this.full = false;
     this.last = "";
     this.wraps = true;
     this.inserts = this.origin = this.arrows = this.pastes = false;
@@ -47,28 +86,27 @@ export class Screen {
   }
 
   changed(from = 0, to = this.rows - 1) {
-    this.dirty ||= new Set();
     for (let i = from; i <= to; i++) this.dirty.add(i);
   }
 
-  write(text) {
-    for (const ch of text) this.state(ch, ch.codePointAt(0));
+  write(text: string) {
+    for (const ch of text) this.state(ch, ch.codePointAt(0)!);
   }
 
-  resize(columns, rows) {
-    const fit = (lines) => {
+  resize(columns: number, rows: number) {
+    const fit = (lines: Line[]) => {
       for (const line of lines) {
         while (line.text.length < columns) { line.text.push(" "); line.pens.push(plain); }
         line.text.length = line.pens.length = columns;
       }
     };
     // Lines below the cursor go first, then those at the top.
-    const cut = (lines, cursor, main) => {
+    const cut = (lines: Line[], cursor: { row: number }, main: boolean) => {
       fit(lines);
       while (lines.length > rows) {
         if (cursor.row < lines.length - 1) lines.pop();
         else {
-          const line = lines.shift();
+          const line = lines.shift()!;
           if (main) this.leave(line);
           cursor.row--;
         }
@@ -84,24 +122,24 @@ export class Screen {
     this.row = Math.max(0, Math.min(this.row, rows - 1));
     this.column = Math.min(this.column, columns - 1);
     this.full = false;
-    this.dirty = null;
+    this.dirty = new Set();
     this.changed();
   }
 
-  leave(line) {
+  leave(line: Line) {
     this.history.push(line);
     if (this.history.length > maxHistory) this.history.shift();
   }
 
   // States: each takes one character and may choose the next state.
 
-  ground(ch, code) {
+  ground(ch: string, code: number): void {
     if (code < 32 || code === 127) this.control(code);
     else if (code >= 0x80 && code < 0xa0) return; // C1, which UTF-8 does not use
     else this.print(ch, code);
   }
 
-  control(code) {
+  control(code: number): void {
     switch (code) {
       case 8:
         if (this.column > 0 && !this.full) this.column--;
@@ -117,7 +155,7 @@ export class Screen {
     }
   }
 
-  escape(ch, code) {
+  escape(ch: string, code: number): void {
     if (code < 32) return this.control(code);
     this.state = this.ground;
     if (this.marks) {
@@ -149,12 +187,12 @@ export class Screen {
 
   // string is for the owner of the terminal, such as a title. Nobody reads it.
   // One without an end would hide the rest of the output.
-  string(ch, code) {
+  string(_: string, code: number): void {
     if (code === 7 || code === 24 || code === 26 || ++this.length > 4096) this.state = this.ground;
     else if (code === 27) this.state = this.escape, this.marks = "";
   }
 
-  sequence(ch, code) {
+  sequence(ch: string, code: number): void {
     if (code < 32) return this.control(code);
     if (code >= 64) {
       this.state = this.ground;
@@ -166,7 +204,7 @@ export class Screen {
 
   // What characters do
 
-  print(ch, code) {
+  print(ch: string, code: number): void {
     if (joined.test(ch)) {
       const at = this.full ? this.column : this.column - 1;
       const line = this.lines[this.row];
@@ -211,7 +249,7 @@ export class Screen {
   }
 
   // scroll moves the lines of the region up, or down for a negative number.
-  scroll(n, top = this.top) {
+  scroll(n: number, top = this.top) {
     const height = this.bottom - top + 1;
     for (let i = Math.min(Math.abs(n), height); i > 0; i--) {
       const empty = blank(this.columns, this.erased());
@@ -232,7 +270,7 @@ export class Screen {
     return this.tabs;
   }
 
-  tab(n) {
+  tab(n: number) {
     const stops = this.stops();
     const step = Math.sign(n);
     for (let i = Math.min(Math.abs(n), this.columns); i > 0; i--) {
@@ -255,16 +293,16 @@ export class Screen {
   }
 
   // The color of the background stays where something was erased.
-  erased() { return this.pen.bg === -1 ? plain : { fg: -1, bg: this.pen.bg }; }
+  erased(): Pen { return this.pen.bg === -1 ? plain : { fg: -1, bg: this.pen.bg }; }
 
-  move(row, column) {
+  move(row: number, column: number) {
     const [top, bottom] = this.origin ? [this.top, this.bottom] : [0, this.rows - 1];
     this.row = Math.max(top, Math.min(row, bottom));
     this.column = Math.max(0, Math.min(column, this.columns - 1));
     this.full = false;
   }
 
-  erase(row, from, to) {
+  erase(row: number, from: number, to: number) {
     const line = this.lines[row];
     const pen = this.erased();
     for (let i = from; i < to; i++) {
@@ -274,7 +312,7 @@ export class Screen {
     this.changed(row, row);
   }
 
-  command(ch, marks, values) {
+  command(ch: string, marks: string, values: string): void {
     const list = values.split(";").map((v) => Math.min(parseInt(v, 10) || 0, 9999));
     const n = Math.max(1, list[0]);
     const { row, column } = this;
@@ -344,7 +382,7 @@ export class Screen {
       case "X": this.erase(row, column, Math.min(column + n, this.columns)); this.full = false; break;
       case "S": this.scroll(n); break;
       case "T": this.scroll(-n); break;
-      case "b": for (let i = Math.min(n, this.columns * this.rows); i > 0 && this.last; i--) this.print(this.last, this.last.codePointAt(0)); break;
+      case "b": for (let i = Math.min(n, this.columns * this.rows); i > 0 && this.last; i--) this.print(this.last, this.last.codePointAt(0)!); break;
       case "g":
         if (list[0] === 3) this.stops().fill(false);
         else if (list[0] === 0) this.stops()[column] = false;
@@ -370,17 +408,17 @@ export class Screen {
     }
   }
 
-  move2(row, column) {
+  move2(row: number, column: number) {
     this.row = row;
     this.column = Math.max(0, Math.min(column, this.columns - 1));
     this.full = false;
   }
 
   // The cursor stops at the end of the region, if it was inside.
-  up(n) { this.move2(Math.max(this.row - n, this.row >= this.top ? this.top : 0), this.column); }
-  down(n) { this.move2(Math.min(this.row + n, this.row <= this.bottom ? this.bottom : this.rows - 1), this.column); }
+  up(n: number) { this.move2(Math.max(this.row - n, this.row >= this.top ? this.top : 0), this.column); }
+  down(n: number) { this.move2(Math.min(this.row + n, this.row <= this.bottom ? this.bottom : this.rows - 1), this.column); }
 
-  mode(mode, on) {
+  mode(mode: number, on: boolean) {
     switch (mode) {
       case 1: this.arrows = on; break;
       case 6: this.origin = on; this.move(on ? this.top : 0, 0); break;
@@ -393,8 +431,8 @@ export class Screen {
           this.other = { lines: this.lines, saved: this.saved };
           this.lines = Array.from({ length: this.rows }, () => blank(this.columns, plain));
         } else {
-          this.lines = this.other.lines;
-          this.saved = this.other.saved;
+          this.lines = this.other!.lines;
+          this.saved = this.other!.saved;
           this.other = null;
           if (mode === 1049) this.restore();
         }
@@ -404,10 +442,10 @@ export class Screen {
     }
   }
 
-  style(values) {
+  style(values: string) {
     const list = values.replace(/:/g, ";").split(";").map((v) => parseInt(v, 10) || 0);
-    let pen = { ...this.pen };
-    const color = (key) => {
+    let pen: Pen = { ...this.pen };
+    const color = (key: "fg" | "bg") => {
       if (list[0] === 5) {
         pen[key] = Math.min(list[1] || 0, 255);
         list.splice(0, 2);
@@ -418,7 +456,7 @@ export class Screen {
       }
     };
     while (list.length) {
-      const n = list.shift();
+      const n = list.shift()!;
       if (n === 0) pen = { ...plain };
       else if (n === 1) pen.bold = true;
       else if (n === 2) pen.dim = true;

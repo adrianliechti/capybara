@@ -1,51 +1,68 @@
 // Terminal draws a Screen and turns keys into what a VT100 sends.
-import { h } from "./lib.js";
-import { Screen } from "./screen.js";
+import { Screen, type Line, type Pen } from "./screen";
+
+// h makes an element. What a guest writes only gets into the page as text.
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, string> = {}, ...children: (Node | string)[]) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
 
 const colors = ["#2e3a40", "#f0867c", "#8fce9b", "#e0bd6b", "#85b5ea", "#cfa1e0", "#7cc7d0", "#d6dde1",
   "#71828c", "#ffa79f", "#abe3b6", "#f3d588", "#a8cdf7", "#e2bdf0", "#9fe0e8", "#ffffff"];
+export const touch = matchMedia("(pointer: coarse)").matches;
 const back = "#171717", front = "#f5f5f5";
 
-function color(value, bold) {
+function color(value: number | string, bold?: boolean): string {
   if (typeof value === "string") return value;
   if (value < 8 && bold) value += 8;
   if (value < 16) return colors[value];
   if (value >= 232) return `rgb(${Array(3).fill(8 + 10 * (value - 232))})`;
-  const level = (n) => (n ? 55 + 40 * n : 0);
+  const level = (n: number) => (n ? 55 + 40 * n : 0);
   value -= 16;
   return `rgb(${level(Math.floor(value / 36))},${level(Math.floor(value / 6) % 6)},${level(value % 6)})`;
 }
 
-const keys = {
+const keys: Record<string, string> = {
   Enter: "\r", Tab: "\t", Escape: "\x1b", Backspace: "\x7f", Insert: "\x1b[2~", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
   F1: "\x1bOP", F2: "\x1bOQ", F3: "\x1bOR", F4: "\x1bOS", F5: "\x1b[15~", F6: "\x1b[17~", F7: "\x1b[18~", F8: "\x1b[19~",
   F9: "\x1b[20~", F10: "\x1b[21~", F11: "\x1b[23~", F12: "\x1b[24~",
 };
-const arrows = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", End: "F", Home: "H" };
+const arrows: Record<string, string> = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", End: "F", Home: "H" };
 const apple = /Mac|iPhone|iPad/.test(navigator.platform);
 
 export class Terminal {
+  send: (text: string) => void;
+  replays = false; // old output, whose questions are answered already
+  control = false; // the next character is one with Ctrl
+  onhold?: (on: boolean) => void;
+  screen: Screen;
+  node: HTMLElement;
+  private input: HTMLTextAreaElement;
+  private view: HTMLElement;
+  private past = h("div");
+  private now = h("div");
+  private decoder = new TextDecoder();
+  private frame = 0;
+  private cursor = -1;
+
   // send gets what somebody types.
-  constructor(label, send) {
+  constructor(label: string, send: (text: string) => void) {
     this.send = send;
-    this.replays = false; // old output, whose questions are answered already
-    this.control = false; // the next character is one with Ctrl
     this.screen = new Screen(80, 24, (text) => { if (!this.replays) send(text); });
     // Phones only tell about Backspace if there is something to remove.
     this.input = h("textarea", {
-      "aria-label": `${label}. Shift and Tab leave it.`, autocapitalize: "off", autocomplete: "off", autocorrect: "off", spellcheck: "false", rows: 1,
+      "aria-label": `${label}. Shift and Tab leave it.`, autocapitalize: "off", autocomplete: "off", autocorrect: "off", spellcheck: "false", rows: "1",
     });
     this.input.value = " ";
-    this.past = h("div");
-    this.now = h("div");
     this.view = h("div", { class: "screen" }, this.past, this.now, this.input);
     this.node = h("div", { class: "terminal", tabindex: "-1" }, this.view);
-    this.decoder = new TextDecoder();
     this.listen();
   }
 
   // write takes bytes, and draws them with the next picture.
-  write(data) {
+  write(data: ArrayBuffer) {
     this.screen.write(this.decoder.decode(data, { stream: true }));
     this.draw();
   }
@@ -71,11 +88,11 @@ export class Terminal {
       screen.cleared = false;
       this.past.append(...screen.history.map((line) => this.line(line)));
       screen.history = [];
-      while (this.past.childNodes.length > 2000) this.past.firstChild.remove();
+      while (this.past.childNodes.length > 2000) this.past.firstChild!.remove();
       this.past.hidden = !!screen.other;
-      while (this.now.childNodes.length > screen.rows) this.now.lastChild.remove();
+      while (this.now.childNodes.length > screen.rows) this.now.lastChild!.remove();
       while (this.now.childNodes.length < screen.rows) this.now.append(h("div"));
-      if (this.cursor !== undefined) screen.dirty.add(this.cursor);
+      if (this.cursor >= 0) screen.dirty.add(this.cursor);
       this.cursor = screen.row;
       screen.dirty.add(this.cursor);
       for (const row of screen.dirty) {
@@ -83,13 +100,13 @@ export class Terminal {
       }
       screen.dirty = new Set();
       // The place of the input is where a phone shows its keyboard's help.
-      this.input.style.top = `${(this.past.hidden ? 0 : this.past.offsetHeight) + this.now.childNodes[screen.row].offsetTop - this.now.offsetTop}px`;
+      this.input.style.top = `${(this.past.hidden ? 0 : this.past.offsetHeight) + (this.now.childNodes[screen.row] as HTMLElement).offsetTop - this.now.offsetTop}px`;
       this.input.style.left = `${Math.min(screen.column, 78)}ch`;
       if (follows) node.scrollTop = node.scrollHeight;
     });
   }
 
-  line({ text, pens }, cursor = -1) {
+  private line({ text, pens }: Line, cursor = -1) {
     const node = h("div", { class: "line" });
     let end = text.length;
     while (end > cursor + 1 && text[end - 1] === " " && pens[end - 1].bg === -1 && !pens[end - 1].inverse) end--;
@@ -107,8 +124,8 @@ export class Terminal {
     return node;
   }
 
-  run(text, pen, cursor) {
-    const names = ["bold", "dim", "italic", "underline", "strike"].filter((name) => pen[name]);
+  private run(text: string, pen: Pen, cursor: boolean) {
+    const names: string[] = (["bold", "dim", "italic", "underline", "strike"] as const).filter((name) => pen[name]);
     if (cursor) names.push("cursor");
     const span = h("span", { class: names.join(" ") }, pen.hidden ? " ".repeat(text.length) : text);
     let fg = pen.fg === -1 ? "" : color(pen.fg, pen.bold), bg = pen.bg === -1 ? "" : color(pen.bg);
@@ -121,7 +138,7 @@ export class Terminal {
 
   // Size
 
-  measure() {
+  private measure() {
     const probe = h("span", { class: "line" }, "0".repeat(100));
     this.now.append(probe);
     const size = parseFloat(getComputedStyle(this.node).fontSize);
@@ -149,24 +166,24 @@ export class Terminal {
   // size, and returns the columns and rows. The guest has to learn them.
   fill() {
     const { width, room, height } = this.measure();
-    const size = matchMedia("(pointer: coarse)").matches ? 12 : 14;
+    const size = touch ? 12 : 14;
     this.resize(Math.floor(room / (size * width)), Math.floor(height / (size * 1.25)));
     return [this.screen.columns, this.screen.rows];
   }
 
-  resize(columns, rows) {
+  resize(columns: number, rows: number) {
     this.screen.resize(Math.min(Math.max(columns, 20), 300), Math.min(Math.max(rows, 5), 120));
     this.scale();
   }
 
   // Input
 
-  key(name) { // of the row of keys, or an arrow
+  key(name: string) { // of the row of keys, or an arrow
     if (arrows[name]) this.send((this.screen.arrows ? "\x1bO" : "\x1b[") + arrows[name]);
     else this.type(keys[name] || name);
   }
 
-  type(text) {
+  type(text: string) {
     if (this.control && text.length === 1) {
       const code = text.toUpperCase().charCodeAt(0);
       if (code >= 63 && code < 96) text = String.fromCharCode(code === 63 ? 127 : code & 31);
@@ -176,12 +193,12 @@ export class Terminal {
     this.send(text);
   }
 
-  hold(on) {
+  hold(on: boolean) {
     this.control = on;
     this.onhold?.(on);
   }
 
-  press(e) {
+  private press(e: KeyboardEvent): boolean {
     const { key } = e;
     if (e.isComposing || key === "Dead" || key === "Process" || key === "Unidentified" || e.metaKey) return false;
     if (key === "Tab" && e.shiftKey) return false; // the way out for a keyboard
@@ -200,7 +217,7 @@ export class Terminal {
       return true;
     }
     if (arrows[key]) {
-      const more = 1 + e.shiftKey + 2 * e.altKey + 4 * e.ctrlKey;
+      const more = 1 + Number(e.shiftKey) + 2 * Number(e.altKey) + 4 * Number(e.ctrlKey);
       if (more === 1) this.key(key);
       else this.send(`\x1b[1;${more}${arrows[key]}`);
       return true;
@@ -211,14 +228,14 @@ export class Terminal {
     return true;
   }
 
-  listen() {
+  private listen() {
     const { node, input } = this;
     const again = () => {
       input.value = " ";
       input.setSelectionRange(1, 1);
     };
     node.addEventListener("keydown", (e) => {
-      const selected = !getSelection().isCollapsed;
+      const selected = !getSelection()?.isCollapsed;
       if (e.target !== input) {
         // Somebody selected text with the mouse. Copying works, and all other
         // keys are for the guest.
@@ -237,19 +254,19 @@ export class Terminal {
       again();
       node.scrollTop = node.scrollHeight;
     };
-    input.addEventListener("input", (e) => { if (!e.isComposing) typed(); });
+    input.addEventListener("input", (e) => { if (!(e as InputEvent).isComposing) typed(); });
     input.addEventListener("compositionend", typed);
     input.addEventListener("focus", again);
     node.addEventListener("paste", (e) => {
       e.preventDefault();
-      this.paste(e.clipboardData.getData("text/plain"));
+      this.paste(e.clipboardData?.getData("text/plain") || "");
     });
-    node.addEventListener("mouseup", () => { if (getSelection().isCollapsed) input.focus({ preventScroll: true }); });
+    node.addEventListener("mouseup", () => { if (getSelection()?.isCollapsed) input.focus({ preventScroll: true }); });
   }
 
   // paste leaves out the character that could end a bracketed paste, so that a
   // copied text cannot type commands behind it.
-  paste(text) {
+  private paste(text: string) {
     text = text.replace(/\r?\n/g, "\r").replace(/\x1b/g, "");
     if (text) this.send(this.screen.pastes ? `\x1b[200~${text}\x1b[201~` : text);
   }

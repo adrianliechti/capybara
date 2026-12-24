@@ -1,16 +1,17 @@
-// go test runs this with node, if there is one. See TestScreen.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Screen } from "./static/screen.js";
+import { Screen } from "../src/screen.ts";
 
-function screen(columns, rows, ...texts) {
-  const s = new Screen(columns, rows, (text) => { s.said = (s.said || "") + text; });
+type Tested = Screen & { said?: string };
+
+function screen(columns: number, rows: number, ...texts: string[]) {
+  const s: Tested = new Screen(columns, rows, (text) => { s.said = (s.said || "") + text; });
   texts.forEach((text) => s.write(text));
   return s;
 }
 
-const shows = (s, ...lines) => assert.deepEqual(s.text().split("\n"), lines);
-const at = (s, row, column) => assert.deepEqual([s.row, s.column], [row, column]);
+const shows = (s: Screen, ...lines: string[]) => assert.deepEqual(s.text().split("\n"), lines);
+const at = (s: Screen, row: number, column: number) => assert.deepEqual([s.row, s.column], [row, column]);
 
 test("lines, history and the end of a line", () => {
   const s = screen(5, 3, "one\r\ntwo\r\nthree");
@@ -137,7 +138,7 @@ test("another size", () => {
 
 test("any bytes at all", () => {
   let seed = 7;
-  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
   const parts = ["\x1b[", "\x1b", "\x1b]", "\x07", ";", "?", "9999", "1", "\n", "\r", "\t", "漢", "\u0301", "x", "\b", "\x9b", "\x1b[?1049h", "\x1b[?1049l"];
   const s = new Screen(30, 10);
   for (let i = 0; i < 100000; i++) {

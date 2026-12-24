@@ -37,6 +37,12 @@ tasks:
 
   # Run
 
+  dev:web:
+    desc: Work on the web interface with invented guests, or on a machine with CAPYBARA=https://ADDRESS:8443
+    interactive: true
+    cmds:
+      - make -s dev-web
+
   run:arm64:
     desc: Boot the shell on ARM64 with a persistent disk
     aliases: [run]

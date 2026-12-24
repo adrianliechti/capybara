@@ -31,7 +31,7 @@ func TestAccess(t *testing.T) {
 		code                        int
 	}{
 		{"", "GET", "/", 200},
-		{"", "GET", "/app.js", 200},
+		{"", "GET", "/icon.svg", 200},
 		{"", "GET", "/index.html", 404},
 		{"", "GET", "/../web.go", 404},
 		{"", "POST", "/", 405},
@@ -199,13 +199,33 @@ func TestLocalName(t *testing.T) {
 
 func TestPages(t *testing.T) {
 	s := start(t, newFake())
+	if _, ok := pages()["/"]; !ok {
+		t.Fatal(`there are no pages, type "make web" first`)
+	}
 	for path, p := range pages() {
-		resp := s.request("", "GET", path, "")
+		want := p.data
+		if p.packed {
+			z, err := gzip.NewReader(bytes.NewReader(p.data))
+			if err != nil {
+				t.Fatal(path, err)
+			}
+			want, _ = io.ReadAll(z)
+		}
+		// The first client unpacks by itself, the second one cannot.
+		for _, header := range [][]string{nil, {"Accept-Encoding", "identity"}} {
+			resp := s.request("", "GET", path, "", header...)
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || p.kind == "" || resp.Header.Get("Content-Type") != p.kind || !bytes.Equal(body, want) {
+				t.Error(path, header, resp.Status, resp.Header)
+			}
+		}
+		resp := s.request("", "GET", path, "", "Accept-Encoding", "gzip")
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		h := resp.Header
-		if resp.StatusCode != 200 || p.kind == "" || h.Get("Content-Type") != p.kind || !bytes.Equal(body, p.data) {
-			t.Error(path, resp.Status, h)
+		if !bytes.Equal(body, p.data) || (h.Get("Content-Encoding") == "gzip") != p.packed {
+			t.Error(path, "comes unpacked", h)
 		}
 		policy := h.Get("Content-Security-Policy")
 		if !strings.HasPrefix(policy, "default-src 'none'; script-src 'self'; ") || !strings.Contains(policy, "frame-ancestors 'none'") ||
@@ -216,15 +236,12 @@ func TestPages(t *testing.T) {
 		if code, body := s.as("", "GET", path, "", "If-None-Match", h.Get("ETag")); code != 304 || body != "" {
 			t.Error(path, "comes twice", code)
 		}
-		// Nothing from elsewhere, nothing that the policy would stop, and no way
-		// for a text to become HTML. The name of a namespace is no request.
-		text := strings.ReplaceAll(string(p.data), "http://www.w3.org/2000/svg", "")
-		for _, bad := range []string{"http://", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "<style", "javascript:", "setAttribute(\"style", "localStorage", "document.cookie"} {
-			if strings.Contains(text, bad) {
-				t.Errorf("%s has %q", path, bad)
-			}
+		// Nothing from elsewhere, and nothing that the policy would stop.
+		text := string(want)
+		if strings.HasSuffix(path, ".js") {
+			continue
 		}
-		if regexp.MustCompile(`(src|href)="?https?:|@import|<script>`).MatchString(text) || strings.HasSuffix(path, ".css") && strings.Contains(text, "url(") {
+		if regexp.MustCompile(`(src|href)="?(https?:|data:)|@import|<script>|<style`).MatchString(text) || strings.HasSuffix(path, ".css") && strings.Contains(text, "url(") {
 			t.Error(path, "loads something")
 		}
 	}
@@ -232,6 +249,27 @@ func TestPages(t *testing.T) {
 	resp.Body.Close()
 	if resp.Header.Get("Cache-Control") != "no-store" {
 		t.Error("answers stay in the browser:", resp.Header)
+	}
+}
+
+// TestSources looks for ways in which a text from a guest could become HTML, and
+// for places that outlive the session. The libraries have some of these words
+// too, so this is about the pages alone, and the policy is about all of it.
+func TestSources(t *testing.T) {
+	files, _ := filepath.Glob("../../web/src/*.ts*")
+	if len(files) < 10 {
+		t.Fatal(files)
+	}
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"http://", "https://", "innerHTML", "InnerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "javascript:", "document.cookie", "localStorage"} {
+			if strings.Contains(string(b), bad) && !(bad == "localStorage" && filepath.Base(name) == "prefs.ts") {
+				t.Errorf("%s has %q", name, bad)
+			}
+		}
 	}
 }
 
@@ -670,21 +708,17 @@ func TestCertificate(t *testing.T) {
 	}
 }
 
-// TestScreen runs the tests of the terminal, which are in JavaScript.
-func TestScreen(t *testing.T) {
+// TestScripts runs the tests of the pages, which are in TypeScript.
+func TestScripts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("no node to run JavaScript")
+		t.Skip("no node to run TypeScript")
 	}
-	scripts, _ := filepath.Glob("static/*.js")
-	for _, name := range scripts {
-		cmd := exec.Command(node, "--input-type=module", "--check")
-		cmd.Stdin, _ = os.Open(name)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("%s: %v\n%s", name, err, out)
-		}
+	tests, _ := filepath.Glob("../../web/tests/*.test.ts")
+	if len(tests) == 0 {
+		t.Fatal("no tests")
 	}
-	if out, err := exec.Command(node, "screen_test.mjs").CombinedOutput(); err != nil {
+	if out, err := exec.Command(node, append([]string{"--test"}, tests...)...).CombinedOutput(); err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
 }

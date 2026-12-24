@@ -64,6 +64,7 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 
 - Go 1.26 or later for Capybara, GNU Make, and QEMU for your target, including user networking. The tested Roomette checkout requires Go 1.27.4 or later.
 - AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. AMD64 Linux images also use `curl`, `ar`, `tar` with xz support, and `sha256sum` or `shasum` for [Debian's static BusyBox](https://packages.debian.org/trixie/amd64/busybox-static/download). The build checks the pinned package hash. Supply `BUSYBOX_DEB` for an offline build.
+- [Node.js](https://nodejs.org/) 22.18 or later with npm builds the pages of the web interface. The first build downloads their packages.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run`, `make roomette` and `make debian`.
 
 The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. One [launcher](guest/main.go) serves both modes and builds directly against the selected checkout. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.

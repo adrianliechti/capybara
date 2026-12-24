@@ -205,9 +205,11 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 
 Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints, and log in with the [password](#choose-the-password) of the machine.
 
-- **Guests** shows what runs, creates a guest with its disk in one step, and changes the settings, which are the file `NAME.vm`. It also has the console of each guest.
+- **Guests** shows what runs and creates a guest with its disk in one step. Each guest is also in the side bar, with its state, and has a page with its console and its settings, which are the file `NAME.vm`.
 - **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `debian.elf`.
 - **Machine** shows the hardware, disks, network, time, the crash log and the versions of Capybara. It can reboot, power off and go to the other version. Only `capy update` installs a new one.
+
+The menu at the bottom of the side bar has the light and dark appearance and the way out. This device remembers the appearance and the width of the side bar, and nothing else.
 
 **The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
 
