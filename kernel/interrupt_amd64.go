@@ -46,7 +46,7 @@ var _ [8]byte = [unsafe.Offsetof(archCPU{}.tss)]byte{}
 
 var (
 	idt   [256][2]uint64
-	tscHz uint64
+	tscHz uint64 = 3e9 // until calibrate measures it
 )
 
 func setKernelGS(base uintptr)
@@ -96,6 +96,9 @@ func initCPUTimer() {
 }
 
 func initSecondary(int) {
+	if onPC() {
+		setMemoryTypes()
+	}
 	initCPUTables()
 	initCPUTimer()
 }
@@ -204,24 +207,31 @@ func routeIRQ(base uintptr, pin, vector uint32) {
 	store32(base+16, vector)
 }
 
+// calibrateMax is more than a second. A timer that stands still ends the wait.
+const calibrateMax = 1 << 33
+
 // calibrate sets tscHz and returns the ticks of the TSC that this took.
 func calibrate() uint64 {
 	if onPC() && acpi.timer != 0 {
 		// Recent PCs may have no PIT, but this timer, of at least 24 bits.
 		first, start := inl(acpi.timer), counter()
 		var ticks uint32
-		for ticks < 35795 {
+		for ticks < 35795 && counter()-start < calibrateMax {
 			ticks = (inl(acpi.timer) - first) & 0xffffff
 		}
-		elapsed := counter() - start
-		tscHz = elapsed * 3579545 / uint64(ticks)
-		return elapsed
+		if elapsed := counter() - start; ticks >= 35795 {
+			tscHz = elapsed * 3579545 / uint64(ticks)
+			return elapsed
+		}
 	}
 	setPIT(65535)
 	start := counter()
 	first := pitCount()
 	var ticks uint16
 	for ticks < 11932 {
+		if counter()-start > calibrateMax {
+			panicText("the machine has no timer that works")
+		}
 		ticks = first - pitCount()
 	}
 	elapsed := counter() - start

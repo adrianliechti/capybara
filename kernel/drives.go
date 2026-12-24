@@ -32,7 +32,7 @@ func driveCommand(args []byte) {
 }
 
 func formatDrive(name, confirm []byte) {
-	if n := guest.USBDisk(name); n != 0 {
+	if n := guest.WholeDisk(name); n != 0 {
 		u := findUnit(n)
 		switch {
 		case u == nil:
@@ -58,7 +58,7 @@ func formatDrive(name, confirm []byte) {
 			printText("error: the disk is in use\n")
 		case label == "card":
 			printText("error: a card also has the boot files, so write an image to it on another computer\n")
-		case mayErase(name, d, confirm) && prepareDrive(d):
+		case mayErase(name, d, confirm) && prepareDrive(d, false):
 			prepared = d
 			printText("This is Capybara's disk from the next start on.\n")
 		}
@@ -85,13 +85,17 @@ func (u *unit) format(name, confirm []byte) {
 		clear(bytesOf(uintptr(unsafe.Pointer(&u.store)), unsafe.Sizeof(u.store)))
 	}
 	u.first = 0
-	if !prepareDrive(u) {
+	// A USB disk replaces a card that is missing, wherever it was prepared.
+	if !prepareDrive(u, volume.Mounted() && u.isSATA()) {
 		return
 	}
 	u.mount()
 	printText("\nThe names of its files and volumes start with ")
 	printBytes(name)
 	printText(":\n")
+	if needsDisk() {
+		printText("From the next start on, it is the main disk and they have their own names.\n")
+	}
 }
 
 // mayErase has a look at what would be lost, unless somebody has seen that
@@ -144,8 +148,8 @@ func mayErase(name []byte, d block.Device, confirm []byte) bool {
 	return false
 }
 
-// prepareDrive makes a drive Capybara's.
-func prepareDrive(d block.Device) bool {
+// prepareDrive makes a drive Capybara's, which may stay next to the main one.
+func prepareDrive(d block.Device, beside bool) bool {
 	type scratch struct {
 		volume fs.Volume
 		store  fs.Store
@@ -159,6 +163,7 @@ func prepareDrive(d block.Device) bool {
 	b := physicalMemory(memory, blockSize)
 	clear(b)
 	s := (*scratch)(unsafe.Pointer(&b[0]))
+	s.volume.Beside = beside
 	err := s.volume.Format(d)
 	if err == fs.OK {
 		err = s.store.Format(d)
@@ -169,6 +174,15 @@ func prepareDrive(d block.Device) bool {
 		return false
 	}
 	return true
+}
+
+func (d *sharedDisk) tellErrors() {
+	if d.errors != 0 {
+		printText(", errors ")
+		printNumber(uint64(d.errors))
+		printText(", the last at sector ")
+		printNumber(d.bad)
+	}
 }
 
 func listDrives() bool {
@@ -192,7 +206,9 @@ func listDrives() bool {
 		printNumber(d.Sectors() >> 11)
 		switch {
 		case d == drives.Device && volume.Mounted():
-			printText(" MiB, Capybara's disk, in use\n")
+			printText(" MiB, Capybara's disk, in use")
+			drives.tellErrors()
+			put('\n')
 		case d == prepared:
 			printText(" MiB, Capybara's disk from the next start on\n")
 		default:
@@ -224,6 +240,11 @@ func listDrives() bool {
 				printText(", Capybara's")
 			default:
 				printText(", not Capybara's")
+			}
+			if u.main {
+				drives.tellErrors()
+			} else {
+				u.tellErrors()
 			}
 		}
 		if p := u.user(); p != nil {

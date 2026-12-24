@@ -33,7 +33,7 @@ func (p *process) describe(what, output, size uint64) uint64 {
 		w.Open("disks", '[')
 		store.describe(&w, nil)
 		for i := range units {
-			if u := findUnit(i + 1); u != nil && u.volume.Mounted() {
+			if u := &units[i]; u.usable() && u.volume.Mounted() {
 				u.store.describe(&w, u.name())
 			}
 		}
@@ -129,7 +129,7 @@ func describeDrives(w *facts.Writer) {
 		}
 		w.Open("", '{')
 		w.Bytes("name", u.name())
-		w.Bytes("model", u.disk.Name[:])
+		w.Bytes("model", u.disk.Model())
 		switch {
 		case u.disk.Gone():
 			w.Text("problem", "it was pulled out")

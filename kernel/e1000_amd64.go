@@ -8,98 +8,176 @@ import (
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
-// Intel's 82574L gigabit controller, which QEMU calls e1000e.
+// Intel's gigabit controllers. The 82574L, which QEMU calls e1000e, is the plain
+// one. Those in chipsets are close to it. The others have several queues with
+// descriptors of their own, of which the first queue is in use, and QEMU has one
+// of them as igb.
 const (
-	e1000ID     = 0x10d38086
-	e1000Frames = 32
-	e1000Buffer = 2048
+	intelPlain      = iota
+	intelChipset    // I217, I218
+	intelNewChipset // I219
+	intelQueues
+	intelNewQueues // I210, I225, I226: buffers that survive a reset
+)
 
+const (
 	e1000Control     = 0x0000
 	e1000Status      = 0x0008
-	e1000Cause       = 0x00c0
+	e1000PHY         = 0x0020
+	e1000Cause       = 0x00c0 // of interrupts
 	e1000Enable      = 0x00d0
 	e1000Disable     = 0x00d8
 	e1000RxControl   = 0x0100
 	e1000TxControl   = 0x0400
 	e1000TxGap       = 0x0410
-	e1000Rx          = 0x2800 // address, length, head and tail of the ring
-	e1000Tx          = 0x3800
-	e1000TxThreshold = 0x3828
+	e1000RxBuffers   = 0x2404
+	e1000TxBuffers   = 0x3404
 	e1000Multicast   = 0x5200
 	e1000Address     = 0x5400
+	e1000Chipset     = 0x5bbc
+	e1000TxThreshold = 0x28 // from the start of a ring's registers
+	e1000RxFormat    = 0x0c
 
 	e1000Done = 1 // descriptor status
+	e1000On   = 1 << 25
 )
 
 type e1000 struct {
-	base     uintptr
-	memory   uint64
-	rx, tx   *[e1000Frames][2]uint64
-	in, out  *[e1000Frames][e1000Buffer]byte
-	rxi, txi uint32
+	nicRings
+	kind   byte
+	queues bool    // of the kinds with several
+	rxAt   uintptr // registers of the rings
+	txAt   uintptr
 }
 
 var intel e1000
 
-func (d *e1000) init() string {
-	pci := pciFind(0, e1000ID, 0)
-	if pci == 0 {
-		return "no supported network controller"
-	}
-	d.base = pci.open(128 << 10)
-	d.memory = frames.Block()
-	if d.base == 0 || d.memory == 0 {
-		d.base = 0
-		return "no memory for the network"
-	}
-	b := physicalMemory(d.memory, blockSize)
-	clear(b)
-	pages := unsafe.Pointer(&b[0])
-	d.rx = (*[e1000Frames][2]uint64)(pages)
-	d.tx = (*[e1000Frames][2]uint64)(unsafe.Add(pages, 0x1000))
-	d.in = (*[e1000Frames][e1000Buffer]byte)(unsafe.Add(pages, 0x10000))
-	d.out = (*[e1000Frames][e1000Buffer]byte)(unsafe.Add(pages, 0x20000))
-
-	store32(d.base+e1000Disable, ^uint32(0))
-	store32(d.base+e1000Control, load32(d.base+e1000Control)|1<<26) // reset
-	delay(20000)
-	store32(d.base+e1000Disable, ^uint32(0))
-	load32(d.base + e1000Cause)
-	store32(d.base+e1000Control, load32(d.base+e1000Control)&^(1<<3|1<<31)|1<<6) // link up
-	for i := range uintptr(128) {
-		store32(d.base+e1000Multicast+4*i, 0)
-	}
+func (d *e1000) mac() netstack.MAC {
 	lo, hi := load32(d.base+e1000Address), load32(d.base+e1000Address+4)
-	mac := netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
+	return netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
+}
+
+func (d *e1000) start(kind byte, base uintptr, memory uint64) string {
+	d.place(base, memory)
+	d.kind, d.queues = kind, kind >= intelQueues
+	d.rxAt, d.txAt = 0x2800, 0x3800
+	if d.queues {
+		d.rxAt, d.txAt = 0xc000, 0xe000
+	}
+	before := d.mac()
+	store32(base+e1000Disable, ^uint32(0))
+	store32(base+e1000RxControl, 0)
+	store32(base+e1000TxControl, 1<<3)
+	load32(base + e1000Status)
+	delay(10000)
+	switch kind {
+	case intelNewChipset:
+		// Without this the next reset can stop it for good.
+		store32(base+e1000Chipset, load32(base+e1000Chipset)|1<<13)
+	case intelNewQueues:
+		// Only a loss of power would undo what another system wrote.
+		store32(base+e1000RxBuffers, 0xa2)
+		store32(base+e1000TxBuffers, 0x04000014)
+	}
+	control := load32(base+e1000Control)&^(1<<31|1<<12|1<<11|1<<3) | 1<<6 // find the speed, link up
+	store32(base+e1000Control, control|1<<26)                             // reset
+	delay(20000)
+	store32(base+e1000Control, control)
+	delay(20000)
+	if d.queues && load32(base+e1000Status)&2 == 0 {
+		store32(base+e1000Control, control|1<<31|1<<26) // the PHY too
+		delay(20000)
+		store32(base+e1000Control, control)
+		delay(20000)
+		// Have the PHY look for a link. Not all of them start by themselves. Its
+		// number is 1, or 0 in the I225 and I226. The wrong one has no effect.
+		for phy := range uint32(2) {
+			store32(base+e1000PHY, 1<<26|phy<<21|1<<12|1<<9)
+			waitBits(base+e1000PHY, 1<<28, 1<<28, 10000)
+		}
+	}
+	if load32(base+e1000Status) == ^uint32(0) {
+		return "it does not answer"
+	}
+	store32(base+e1000Disable, ^uint32(0))
+	load32(base + e1000Cause)
+	for i := range uintptr(128) {
+		store32(base+e1000Multicast+4*i, 0)
+	}
+	mac := d.mac()
+	if !validMAC(mac) {
+		mac = before
+	}
+	if !validMAC(mac) {
+		return "it has no address"
+	}
+	store32(base+e1000Address, uint32(mac[0])|uint32(mac[1])<<8|uint32(mac[2])<<16|uint32(mac[3])<<24)
+	store32(base+e1000Address+4, uint32(mac[4])|uint32(mac[5])<<8|1<<31)
 
 	for i := range d.rx {
-		d.rx[i][0] = d.memory + 0x10000 + uint64(i)*e1000Buffer
+		d.give(i)
 		d.tx[i][1] = e1000Done << 32
 	}
-	d.ring(e1000Rx, d.memory)
-	d.ring(e1000Tx, d.memory+0x1000)
-	store32(d.base+e1000TxThreshold, load32(d.base+e1000TxThreshold)|1<<22)
-	store32(d.base+e1000TxGap, 0x00602008)
-	store32(d.base+e1000TxControl, load32(d.base+e1000TxControl)&^(0x3ff<<12|0xff<<4)|0x40<<12|0x0f<<4|1<<3|1<<1)
-	store32(d.base+e1000RxControl, 1<<26|1<<15|1<<1) // no CRC, broadcast, on
-	barrier()
-	store32(d.base+e1000Rx+0x18, e1000Frames-1)
-	if !pci.interruptAt(networkVector) {
-		return "the network controller has no MSI"
+	if d.queues {
+		store32(base+d.rxAt+e1000TxThreshold, 0)
+		store32(base+d.txAt+e1000TxThreshold, 0)
 	}
-	store32(d.base+e1000Enable, 1<<7|1<<6|1<<4|1<<2)
-
+	d.ring(d.rxAt, memory)
+	d.ring(d.txAt, memory+nicTx)
+	switch {
+	case d.queues:
+		store32(base+d.rxAt+e1000RxFormat, e1000On|nicBuffer>>10)
+		for _, ring := range [...]uintptr{d.rxAt, d.txAt} {
+			at := base + ring + e1000TxThreshold
+			store32(at, load32(at)|e1000On)
+			if !waitBits(at, e1000On, e1000On, 10000) {
+				return "its queues do not start"
+			}
+		}
+	case kind != intelPlain:
+		// The threshold for sending, and to write back each descriptor.
+		at := base + d.txAt + e1000TxThreshold
+		store32(at, load32(at)&^0x3f3f3f|1<<24|1<<22|1<<16|0x1f)
+	default:
+		at := base + d.txAt + e1000TxThreshold
+		store32(at, load32(at)|1<<22)
+	}
+	if !d.queues {
+		store32(base+e1000TxGap, 0x00602008)
+	}
+	store32(base+e1000TxControl, load32(base+e1000TxControl)&^(0x3ff<<12|0xff<<4)|0x40<<12|0x0f<<4|1<<3|1<<1)
+	store32(base+e1000RxControl, 1<<26|1<<15|1<<1) // no CRC, broadcast, on
+	barrier()
+	store32(base+d.rxAt+0x18, nicFrames-1)
 	if msg := attach(d, mac); msg != "" {
-		d.base = 0
 		return msg
 	}
-	findAddresses()
-	waitForAddress(4)
+	store32(base+e1000Enable, 1<<7|1<<6|1<<4|1<<2)
 	return ""
+}
+
+func validMAC(m netstack.MAC) bool { return m != netstack.MAC{} && m[0]&1 == 0 }
+
+// give has the controller fill a buffer. With queues, its answer replaces the
+// address.
+func (d *e1000) give(i int) {
+	d.rx[i] = [2]uint64{d.memory + nicIn + uint64(i)*nicBuffer, 0}
 }
 
 // filter fills the 15 receive addresses. The first stays as it is.
 func (d *e1000) filter() {
+	if d.kind == intelChipset || d.kind == intelNewChipset {
+		// Few of theirs are free, and the firmware can lock them. The switch
+		// drops what is for others.
+		control := load32(d.base+e1000RxControl) &^ (1 << 3)
+		for i := 1; i < netstack.MaxHosts; i++ {
+			if lan.Host(i) != nil {
+				control |= 1 << 3
+			}
+		}
+		store32(d.base+e1000RxControl, control)
+		return
+	}
 	for i := 1; i < netstack.MaxHosts; i++ {
 		lo, hi := uint32(0), uint32(0)
 		if h := lan.Host(i); h != nil {
@@ -120,7 +198,7 @@ var _ [15 - netstack.MaxHosts]byte
 func (d *e1000) ring(reg uintptr, addr uint64) {
 	store32(d.base+reg, uint32(addr))
 	store32(d.base+reg+4, uint32(addr>>32))
-	store32(d.base+reg+8, e1000Frames*16)
+	store32(d.base+reg+8, nicFrames*16)
 	store32(d.base+reg+0x10, 0)
 	store32(d.base+reg+0x18, 0)
 }
@@ -130,8 +208,8 @@ func ringStatus(entry *[2]uint64) uint32 {
 }
 
 func (d *e1000) Send(frame []byte) bool {
-	slot := d.txi % e1000Frames
-	if len(frame) > e1000Buffer {
+	slot := d.txi % nicFrames
+	if len(frame) > nicBuffer {
 		return false
 	}
 	for start := counter(); ringStatus(&d.tx[slot])&e1000Done == 0; {
@@ -139,35 +217,50 @@ func (d *e1000) Send(frame []byte) bool {
 			return false // e.g. without a cable
 		}
 	}
-	const command = 0xb // end of packet, checksum, report the status
 	n := copy(d.out[slot][:], frame)
-	d.tx[slot] = [2]uint64{d.memory + 0x20000 + uint64(slot)*e1000Buffer, uint64(n) | command<<24}
+	command := uint64(n) | 0xb<<24 // end of packet, checksum, report the status
+	if d.queues {
+		command |= 0x23<<20 | uint64(n)<<46
+	}
+	d.tx[slot] = [2]uint64{d.memory + nicOut + uint64(slot)*nicBuffer, command}
 	d.txi++
 	barrier()
-	store32(d.base+e1000Tx+0x18, d.txi%e1000Frames)
+	store32(d.base+d.txAt+0x18, d.txi%nicFrames)
 	return true
 }
 
-func (d *e1000) acknowledge() { load32(d.base + e1000Cause) }
+// acknowledge reads the reasons. Not every controller forgets them with that.
+func (d *e1000) acknowledge() {
+	at := d.base + e1000Cause
+	if cause := load32(at); d.queues {
+		store32(at, cause)
+	}
+}
 
 func (d *e1000) receive() bool {
 	received := false
-	for range e1000Frames {
-		slot := d.rxi % e1000Frames
+	for range nicFrames {
+		slot := d.rxi % nicFrames
 		entry := &d.rx[slot]
 		status := ringStatus(entry)
+		if d.queues { // the two halves have changed places
+			status = load32(uintptr(unsafe.Pointer(entry)) + 8)
+		}
 		if status&e1000Done == 0 {
 			break
 		}
 		barrier()
+		size, bad := uint32(entry[1])&0xffff, status>>8&0xff
+		if d.queues {
+			size, bad = uint32(entry[1]>>32)&0xffff, status>>31
+		}
 		// One buffer has a whole frame. Skip those with errors.
-		size := uint32(entry[1]) & 0xffff
-		if status&2 != 0 && status>>8&0xff == 0 && size <= e1000Buffer {
+		if status&2 != 0 && bad == 0 && size <= nicBuffer {
 			lan.Input(d.in[slot][:size])
 		}
-		entry[1] = 0
+		d.give(int(slot))
 		barrier()
-		store32(d.base+e1000Rx+0x18, slot)
+		store32(d.base+d.rxAt+0x18, slot)
 		d.rxi++
 		received = true
 	}

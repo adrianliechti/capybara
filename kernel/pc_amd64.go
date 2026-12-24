@@ -58,7 +58,9 @@ func mapPC() {
 }
 
 // mapDevice returns where the kernel sees a device's registers, or zero.
-func mapDevice(addr uint64, size uintptr) uintptr {
+func mapDevice(addr uint64, size uintptr) uintptr { return mapMemory(addr, size, uncached) }
+
+func mapMemory(addr uint64, size uintptr, kind uint64) uintptr {
 	offset := uintptr(addr & blockMask)
 	count := (offset + size + blockMask) / blockSize
 	if addr == 0 || windowUsed+count > 512 {
@@ -68,7 +70,7 @@ func mapDevice(addr uint64, size uintptr) uintptr {
 	windowUsed += count
 	for i := range count {
 		pageTable(kernelIO)[at+i] = addr&^blockMask + uint64(i)*blockSize |
-			largePage | uncached | present | writePage | noExec
+			largePage | kind | present | writePage | noExec
 	}
 	publishPage()
 	return deviceWindow + at*blockSize + offset
@@ -122,6 +124,9 @@ func initACPI() {
 			acpi.buses = uint32(load8(table, 55)) + 1
 			acpi.ecam = mapDevice(field64(table, 44), min(uintptr(acpi.buses)<<20, 256<<20))
 		}
+	}
+	if acpi.ecam != 0 {
+		scanPCI()
 	}
 }
 
@@ -205,85 +210,32 @@ func pcPower(function uint32) {
 	}
 }
 
-// PCI configuration space, as the firmware has set it up.
-type pciDevice uintptr
-
-func (d pciDevice) read(reg uintptr) uint32         { return load32(uintptr(d) + reg) }
-func (d pciDevice) write(reg uintptr, value uint32) { store32(uintptr(d)+reg, value) }
-
-// find looks for a device on a bus and those behind it, by its first word or
-// by its class.
-func pciFind(bus, id, class uint32) pciDevice {
-	if acpi.ecam == 0 || bus >= acpi.buses {
-		return 0
-	}
-	for slot := uint32(0); slot < 256; slot++ {
-		d := pciDevice(acpi.ecam + uintptr(bus<<20|slot<<12))
-		if d.read(0)&0xffff == 0xffff {
-			if slot&7 == 0 {
-				slot |= 7 // no device
-			}
-			continue
-		}
-		if id != 0 && d.read(0) == id || class != 0 && d.read(8)>>8 == class {
-			return d
-		}
-		if next := d.read(0x18) >> 8 & 0xff; d.read(8)>>16 == 0x0604 && next > bus {
-			if found := pciFind(next, id, class); found != 0 {
-				return found
-			}
-		}
-		if slot&7 == 0 && d.read(0xc)&(1<<23) == 0 {
-			slot |= 7 // a single function
-		}
-	}
-	return 0
-}
-
-// open lets the device access memory and returns its first registers.
-func (d pciDevice) open(size uintptr) uintptr {
-	bar := uint64(d.read(0x10))
-	if bar&1 != 0 {
-		return 0
-	}
-	if bar&6 == 4 {
-		bar |= uint64(d.read(0x14)) << 32
-	}
-	// Memory and bus master, no legacy interrupt.
-	d.write(4, d.read(4)&0xffff|1<<10|6)
-	return mapDevice(bar&^15, size)
-}
-
-// interruptAt has the device send its interrupts (MSI) to CPU 0.
-func (d pciDevice) interruptAt(vector uint32) bool {
-	for at := uintptr(d.read(0x34) & 0xfc); at != 0; at = uintptr(d.read(at) >> 8 & 0xfc) {
-		head := d.read(at)
-		if head&0xff != 5 {
-			continue
-		}
-		d.write(at+4, 0xfee00000|acpi.apicIDs[0]<<12)
-		data := at + 8
-		if head&(1<<23) != 0 {
-			d.write(at+8, 0)
-			data = at + 12
-		}
-		d.write(data, vector)
-		d.write(at, head&^(7<<20)|1<<16)
-		return true
-	}
-	return false
-}
-
 func initStorage() (block.Device, string) {
 	if !onPC() {
 		return &virtioBlock, virtioBlock.init()
 	}
-	pci := pciFind(0, 0, nvmeClass)
-	if pci == 0 {
-		return &drive, "no NVMe drive"
+	initUnits()
+	problem := "no NVMe or SATA disk"
+	if pci := pciFind(nvmeClass); pci != 0 {
+		if problem = drive.init(pci.open(16<<10), 0); problem == "" {
+			problem = drive.find()
+		}
 	}
-	return &drive, drive.init(pci.open(16<<10), 0)
+	startSATA()
+	if problem == "" {
+		return &drive, ""
+	}
+	if findSATADisk() || findUSBDisk() {
+		return units[mainUnit].Device, ""
+	}
+	if ahci.found() {
+		problem = "no disk is Capybara's, see disk"
+	}
+	return &drive, problem
 }
+
+// needsDisk tells whether a USB or SATA disk of Capybara would be the main one.
+func needsDisk() bool { return !volume.Mounted() }
 
 // flushData has nothing to do. The devices of a PC see its caches.
 func flushData(addr, size uintptr) {}
@@ -292,13 +244,30 @@ func initLink() string {
 	if !onPC() {
 		return nic.init()
 	}
-	return intel.init()
+	startUSB()
+	printUSB()
+	return startNIC()
 }
 
-// Everything else here has an interrupt, and cmd/disk formats the disk.
-func pollDevices(uint64, *uint64) { superviseButton() }
-func pollWaiting()                {}
-func newCard() bool               { return false }
+// pollDevices serves what has no interrupt here, on CPU 0. It may bring the
+// scheduler's next look forward.
+func pollDevices(now uint64, deadline *uint64) {
+	superviseButton()
+	if onPC() {
+		pollConsole(now, deadline)
+		if usbReady {
+			pollUSB(now)
+			*deadline = min(*deadline, now+frequency()/125)
+		}
+		pollSATA(now)
+		if nicPolled && link != nil {
+			*deadline = min(*deadline, now+frequency()/1000)
+		}
+	}
+}
+
+// Cmd/disk formats the disk.
+func newCard() bool { return false }
 
 // startRandom prepares randomBytes.
 func startRandom() {
@@ -325,7 +294,7 @@ func randomBytes(b []byte) bool {
 	return true
 }
 
-func usesNVMe() bool { return onPC() }
+func usesNVMe() bool { return onPC() && mainUnit < 0 }
 
 // fixedDrive returns the name of a drive that is part of the machine. It has no
 // sectors if it is not there.
@@ -343,6 +312,12 @@ func diskName() string {
 	if usesNVMe() {
 		return "NVMe"
 	}
+	if usesSATA() {
+		return "SATA disk"
+	}
+	if usesUSB() {
+		return "USB disk"
+	}
 	return "VirtIO block"
 }
 
@@ -350,7 +325,7 @@ func describeDrive(block.Device) {}
 
 func nicName() string {
 	if onPC() {
-		return "Intel 82574L"
+		return pcNICName
 	}
 	return "VirtIO network"
 }

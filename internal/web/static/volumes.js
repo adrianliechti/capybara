@@ -1,8 +1,8 @@
 // The volumes, which are the disks and images of guests, and their copies.
-import { api, at, authorization, button, bytes, dialog, error, field, h, list, loss, show, tell, watch } from "./lib.js";
+import { api, at, authorization, button, bytes, dialog, diskTitle, error, field, h, list, loss, show, tell, watch } from "./lib.js";
 import { waitingRow } from "./guests.js";
 
-const pattern = "(usb[2-9]?:)?[A-Za-z0-9._\\-]+";
+const pattern = "((usb|sata)[2-9]?:)?[A-Za-z0-9._\\-]+";
 const nameInput = (value = "", more = {}) => h("input", { type: "text", name: "name", required: true, value, maxlength: 37, pattern, autocapitalize: "off", autocomplete: "off", spellcheck: "false", ...more });
 const nameHint = "Up to 32 letters, digits, dots, dashes and underscores.";
 
@@ -25,7 +25,7 @@ export function volumesPage(main) {
 }
 
 function section(d, look) {
-  const title = d.disk ? "USB disk " + d.disk : "Main disk";
+  const title = diskTitle(d.disk);
   const used = d.total - d.free;
   return h("section", { class: "card table" },
     h("div", { class: "head" }, h("h2", {}, title), d.volumes_ready && h("span", {}, `${bytes(d.free)} free of ${bytes(d.total)}`)),
@@ -57,7 +57,7 @@ function owner(v) {
 
 const place = (disks) => {
   const ready = disks.filter((d) => d.volumes_ready);
-  return ready.length > 1 && field("On", h("select", { name: "disk" }, ready.map((d) => h("option", { value: d.disk && d.disk + ":" }, `${d.disk ? "USB disk " + d.disk : "Main disk"}, ${bytes(d.free)} free`))));
+  return ready.length > 1 && field("On", h("select", { name: "disk" }, ready.map((d) => h("option", { value: d.disk && d.disk + ":" }, `${diskTitle(d.disk)}, ${bytes(d.free)} free`))));
 };
 
 function create(disks, look) {

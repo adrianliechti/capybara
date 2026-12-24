@@ -62,11 +62,12 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestUSBDisk(t *testing.T) {
+func TestWholeDisk(t *testing.T) {
 	for name, want := range map[string]int{
 		"usb": 1, "usb2": 2, "usb9": 9, "": 0, "us": 0, "usb1": 0, "usb0": 0, "usb10": 0, "usba": 0, "data": 0, "usb:x": 0,
+		"usb22": 0, "sata": 11, "sata2": 12, "sata9": 19, "sata1": 0, "sat": 0, "2": 0,
 	} {
-		if got := USBDisk([]byte(name)); got != want {
+		if got := WholeDisk([]byte(name)); got != want {
 			t.Errorf("%q is disk %d, not %d", name, want, got)
 		}
 	}

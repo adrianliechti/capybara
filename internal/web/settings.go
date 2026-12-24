@@ -158,11 +158,11 @@ func splitVolume(name string) (disk, volume string) {
 
 func validVolume(name string) error {
 	disk, volume := splitVolume(name)
-	if strings.Contains(name, ":") && guest.USBDisk([]byte(disk)) == 0 {
+	if strings.Contains(name, ":") && guest.WholeDisk([]byte(disk)) == 0 {
 		return refuse(http.StatusBadRequest, "There is no disk %q.", disk)
 	}
-	if disk == "" && guest.USBDisk([]byte(volume)) != 0 {
-		return refuse(http.StatusBadRequest, "%s is the name of a USB disk. Choose another one for the volume.", volume)
+	if disk == "" && guest.WholeDisk([]byte(volume)) != 0 {
+		return refuse(http.StatusBadRequest, "%s is the name of a whole disk. Choose another one for the volume.", volume)
 	}
 	return validName(volume, fs.MaxVolumeName)
 }

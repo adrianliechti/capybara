@@ -17,6 +17,8 @@ func store8(addr uintptr, value byte)
 
 func initConsole() {
 	if onPC() {
+		initDisplay() // for the messages below
+		initSerial()
 		initACPI()
 		if readMSR(0x1b)&(1<<10) != 0 {
 			panicText("the firmware left the APIC in x2APIC mode")
@@ -34,6 +36,9 @@ func initConsole() {
 
 // All bits are set where a PC has no serial port.
 func serialReady() bool {
+	if serialQueue.broken {
+		return false
+	}
 	status := inb(serial + 5)
 	return status&1 != 0 && status != 0xff
 }
@@ -44,6 +49,11 @@ func serialRead() byte { return inb(serial) }
 var serialRoom int
 
 func serialWrite(ch byte) {
+	if onPC() {
+		showText(ch)
+		queueSerial(ch)
+		return
+	}
 	if serialRoom == 0 {
 		for inb(serial+5)&0x20 == 0 {
 		}
@@ -56,6 +66,10 @@ func serialWrite(ch byte) {
 // microvm's ACPI generic event device implements sleep and reset.
 func power(function uint32) {
 	if onPC() {
+		if function == systemOff {
+			parkSATA()
+		}
+		flushConsole()
 		pcPower(function)
 	}
 	if function == systemOff {
@@ -67,15 +81,31 @@ func power(function uint32) {
 	}
 }
 
-func consoleRoom() int { return 1 << 20 }
+// stay ends the machine after a message, which would go with it from a screen.
+func stay() {
+	if pixels.base != 0 {
+		flushConsole()
+		for {
+			waitIRQ()
+		}
+	}
+	power(systemOff)
+}
 
-// stay ends the machine after a message.
-func stay() { power(systemOff) }
+// resetNow is power without anything that could wait or fail.
+func resetNow() {
+	if onPC() {
+		pcPower(systemReset)
+	}
+	power(systemReset)
+}
 
-func resetNow() { power(systemReset) }
-
-// showConsole has nothing to do. Every byte went out already.
-func showConsole() {}
+// showConsole has the output so far arrive, before something takes long.
+func showConsole() {
+	if onPC() {
+		flushConsole()
+	}
+}
 
 func cmos(index byte) byte {
 	outb(0x70, index)

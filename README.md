@@ -132,7 +132,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | All suites below on one architecture |
-| `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests |
+| `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |
 | `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and use their storage, network, keyboard, display and guests |
 | `task test:all` | All of these, except for the Pi 5 |
 

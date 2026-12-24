@@ -171,6 +171,18 @@ func checkKernel(t *testing.T, banner string) {
 }
 
 func onNVMe() bool { return strings.HasPrefix(os.Getenv("TEST_DISK"), "nvme") }
+func onSATA() bool { return os.Getenv("TEST_DISK") == "ide-hd" }
+
+// strangeDisk is what the kernel says of a main disk that is not Capybara's.
+func strangeDisk() string {
+	switch {
+	case onNVMe():
+		return "the NVMe drive is not Capybara's and stays as it is, see disk"
+	case onSATA():
+		return "no disk is Capybara's, see disk"
+	}
+	return "no valid filesystem"
+}
 
 func diskArgs(path string) []string {
 	if os.Getenv("TEST_BOARD") != "" {
@@ -233,8 +245,8 @@ func TestCRUD(t *testing.T) {
 	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
 		t.Fatal(got)
 	}
-	if os.Getenv("TEST_BOARD") != "" {
-		return // QEMU has no cards with write protection
+	if os.Getenv("TEST_BOARD") != "" || onSATA() {
+		return // QEMU has no cards or SATA disks with write protection
 	}
 	m = withDisk(t, path+",readonly=on")
 	m.expect("cat big", "error: file not found\n")
@@ -302,8 +314,8 @@ func TestDirectories(t *testing.T) {
 func TestNoDisk(t *testing.T) {
 	m := boot(t)
 	missing := "no VirtIO block device"
-	if onNVMe() {
-		missing = "no NVMe drive"
+	if onNVMe() || onSATA() {
+		missing = "no NVMe or SATA disk"
 	}
 	if got := m.until(prompt); !strings.Contains(got, missing) {
 		t.Fatal(got)
@@ -321,8 +333,11 @@ func TestUnknownDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := boot(t, diskArgs(path)...)
-	if got := m.until(prompt); !strings.Contains(got, "no valid filesystem") {
+	if got := m.until(prompt); !strings.Contains(got, strangeDisk()) {
 		t.Fatal(got)
+	}
+	if onSATA() {
+		m.appears("SATA disk sata: 8 MiB, QEMU HARDDISK, not Capybara's, see disk\n")
 	}
 	m.expect("write note text", "error: no filesystem mounted\n")
 	m.stop()

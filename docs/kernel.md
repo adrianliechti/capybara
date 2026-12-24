@@ -76,7 +76,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 
 | Device | ARM64 | AMD64 |
 | --- | --- | --- |
-| Console | PL011 at `0x09000000` | COM1 at port `0x3f8` |
+| Console | PL011 at `0x09000000` | COM1 at port `0x3f8`, on a PC also the screen |
 | Time | PL031 at `0x09010000` and virtual counter | RTC ports `0x70–0x71`, TSC and local APIC timer |
 | Interrupts | GIC at `0x08000000` | I/O APICs at `0xfec00000` and `0xfec10000`, local APIC at `0xfee00000` |
 | VirtIO MMIO | `0x0a000000`, 32 slots | `0xfeb00000`, up to 24 slots |
@@ -94,11 +94,21 @@ One lock guards the kernel. A CPU holds it except while it runs user code or sle
 
 The lock is not held while [the disk works for a process](../kernel/disk.go), which can take a tenth of a second on an SD card. The data goes through a buffer of the CPU. Reads, and writes to space that a volume has for itself, may overlap. What changes the volume store takes turns. Whoever closes or clones a volume, discards a range or replaces a shared chunk first waits for the requests on that volume. `make test-processes` has threads do all of this at once and checks that a system call stays fast beside a slow disk. The shell's own files and the loading of a guest's image still hold the lock.
 
-A [USB disk](../kernel/units.go) can take many seconds for a request, or never answer because it was pulled. So nobody ever holds the lock while waiting for one. The [USB driver](../kernel/pi/xhci.go) has a lock of its own, which is also free while a CPU waits. CPU 0 still looks after the keyboard, console and network then. When a disk is gone, all requests fail at once. As soon as the last one has returned, CPU 0 closes its volumes and forgets it. A process that had one open gets errors for that descriptor.
+A [USB or SATA disk](../kernel/units.go) can take many seconds for a request, or never answer because it was pulled or is broken. So nobody ever holds the lock while waiting for one. The [USB driver](../kernel/pi/xhci.go) has a lock of its own, which is also free while a CPU waits. CPU 0 still looks after the keyboard, console and network then. When a disk is gone, all requests fail at once. As soon as the last one has returned, CPU 0 closes its volumes and forgets it. A process that had one open gets errors for that descriptor.
 
 ## PC startup
 
-[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme.go), which a Raspberry Pi 5 shares, and the [Intel 82574L](../kernel/e1000_amd64.go).
+[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables.
+
+**The screen** is a picture in memory, whose address and size `efi.c` gets from UEFI's graphics protocol. [The console](../kernel/display.go) draws characters there, with the code that a Raspberry Pi uses for HDMI. It comes first, so that a problem with anything later is visible. The memory is mapped so that writes combine, or a full screen would take long. Output to COM1 waits in [a queue](../kernel/serial.go), because the line is slow. A PC without the port does without.
+
+[**PCI**](../kernel/pci_amd64.go) is scanned once, on all buses that the ACPI tables name, so it does not matter which bridge a device is behind or whether there are several root buses. The firmware has given out the addresses, also above 4 GiB, and the kernel keeps them. A device without one is left out. Network controllers send message-signaled interrupts (MSI) to CPU 0. The kernel polls one that cannot, and all disks and USB controllers.
+
+**SATA disks** are behind [the AHCI driver](../kernel/ahci_amd64.go), which only moves commands and data. [`internal/sata`](../internal/sata/sata.go) knows how a disk starts, and what to do when a command fails: an error of the link gets a reset and another try, a sector that the disk cannot read does not. After a request without an answer for 30 seconds, a reset and another 10 seconds, all requests to the disk fail at once. The kernel does not reset the controller, which would lose the firmware's settings. Before the power goes, the disks empty their caches and park.
+
+**USB** uses [the driver](../kernel/pi/xhci.go) of the Raspberry Pi for [all controllers](../kernel/usb_amd64.go) of the kind xHCI. The firmware of a PC uses them for its own keyboard and has to let go first.
+
+**Network controllers** are in [one list](../kernel/nic_amd64.go) with the drivers for [Intel](../kernel/e1000_amd64.go) and [Realtek](../kernel/r8169_amd64.go). [The guide](machines.md#run-on-a-pc) tells which of them an emulator has confirmed.
 
 ## Recovery
 
@@ -169,7 +179,7 @@ The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB,
 
 | Sectors | Content |
 | --- | --- |
-| 0, 8 | Two copies of the superblock, which marks the disk as WFS2 |
+| 0, 8 | Two copies of the superblock, which marks the disk as WFS2, and one that was prepared next to a main disk |
 | 16–12,287 | Data of files up to 64 KiB |
 | 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
 
@@ -205,7 +215,7 @@ A user program with Capybara's address can listen on the ports that its configur
 
 The launcher [serves every port](../guest/ports.go) of such a guest with two sockets. The option `IP_TRANSPARENT` makes a socket the one for all ports that have no other. A TCP connection that arrives there gets no answer until the launcher reads from it. It asks the guest first, and closes the connection if the guest refuses, which resets it. A UDP datagram comes with its port in front.
 
-The controller has to accept the MACs of the guests. VirtIO in QEMU filters nothing until a driver asks for it. The 82574L has 15 addresses, and GENET on a Pi 4 has 17. The Cadence GEM on a Pi 5 has four, so Capybara lets it receive everything while such a guest runs, as Linux does.
+The controller has to accept the MACs of the guests. VirtIO in QEMU filters nothing until a driver asks for it. The 82574L has 15 addresses, and GENET on a Pi 4 has 17. The Cadence GEM on a Pi 5 has four, so Capybara lets it receive everything while such a guest runs, as Linux does. It does the same with Realtek's and with those in Intel's chipsets.
 
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages the text of up to 64 KiB and filters control characters for direct terminal output.
 

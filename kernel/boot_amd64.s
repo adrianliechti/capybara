@@ -166,6 +166,13 @@ TEXT ·readMSR(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ AX, ret+8(FP)
 	RET
 
+TEXT ·writeMSR(SB),NOSPLIT|NOFRAME,$0-16
+	MOVL register+0(FP), CX
+	MOVL value+8(FP), AX
+	MOVL value+12(FP), DX
+	WRMSR
+	RET
+
 // RDRAND, which can have to try again.
 TEXT ·hardwareRandom(SB),NOSPLIT|NOFRAME,$0-9
 	MOVB $0, ok+8(FP)

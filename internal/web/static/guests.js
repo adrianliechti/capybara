@@ -1,5 +1,5 @@
 // The guests: what runs, their settings, and a new one.
-import { api, at, busy, button, bytes, check, dialog, error, facts, field, h, list, loss, open, several, show, span, tell, watch } from "./lib.js";
+import { api, at, busy, button, bytes, check, dialog, diskTitle, error, facts, field, h, list, loss, open, several, show, span, tell, watch } from "./lib.js";
 
 export function state(g) {
   const text = { running: "Running", waiting: g.starts_in_s ? `Starts again in ${g.starts_in_s} s` : "Starts again", off: "Off" }[g.state];
@@ -201,7 +201,7 @@ async function deleteGuest(g) {
 async function settingsForm(s, name, disk) {
   const [disks, machine, guests] = await Promise.all([api("GET", "/v1/volumes"), api("GET", "/v1/machine"), api("GET", "/v1/guests")]);
   const volumes = disks.flatMap((d) => d.volumes);
-  const whole = machine.drives.filter((d) => /^usb/.test(d.name) && !d.main && !d.own && !d.problem);
+  const whole = machine.drives.filter((d) => /^(usb|sata)/.test(d.name) && !d.main && !d.own && !d.problem);
   const select = (options, value) => {
     if (value && !options.some(([v]) => v === value)) options.push([value, value + " (does not exist)"]);
     return h("select", {}, options.map(([v, text]) => h("option", { value: v, selected: v === value }, text)));
@@ -220,7 +220,7 @@ async function settingsForm(s, name, disk) {
 
   // Disks
   const rows = h("div", { class: "options" });
-  const choices = [...volumes.filter((v) => !v.image).map((v) => [v.name, `${v.name}, ${bytes(v.size)}`]), ...whole.map((d) => [d.name, `${d.name}, the whole USB disk${d.model ? " " + d.model.trim() : ""}`])];
+  const choices = [...volumes.filter((v) => !v.image).map((v) => [v.name, `${v.name}, ${bytes(v.size)}`]), ...whole.map((d) => [d.name, `${d.name}, the whole disk${d.model ? " " + d.model.trim() : ""}`])];
   const addDisk = button("Add a disk", () => { row(""); rows.lastChild.querySelector("select").focus(); });
   const most = 4 - (disk ? 1 : 0);
   function row(value) {
@@ -306,7 +306,7 @@ async function build(body) {
   // The first disk
   let kind = places.length ? "new" : "none";
   const size = h("input", { type: "number", min: 1, max: 512, step: 1, value: 8, inputmode: "numeric" });
-  const place = h("select", {}, places.map((d) => h("option", { value: d.disk && d.disk + ":" }, `${d.disk ? "USB disk " + d.disk : "Main disk"}, ${bytes(d.free)} free`)));
+  const place = h("select", {}, places.map((d) => h("option", { value: d.disk && d.disk + ":" }, `${diskTitle(d.disk)}, ${bytes(d.free)} free`)));
   const from = h("select", {}, volumes.map((v) => h("option", { value: v.name }, `${v.name}, ${bytes(v.size)}, ${bytes(v.used)} used`)));
   const old = h("select", {}, volumes.map((v) => h("option", { value: v.name, disabled: !!v.user }, `${v.name}, ${bytes(v.size)}${v.user ? ", in use by " + v.user : ""}`)));
   const parts = {

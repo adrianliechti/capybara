@@ -13,12 +13,15 @@ func initStorage() (block.Device, string) {
 	if onPi() {
 		problem := card.init()
 		if problem != "" && findUSBDisk() {
-			return &units[mainUnit].disk, ""
+			return units[mainUnit].Device, ""
 		}
 		return &card, problem
 	}
 	return &virtioBlock, virtioBlock.init()
 }
+
+// needsDisk tells whether a USB disk of Capybara would be the main one.
+func needsDisk() bool { return onPi() && !volume.Mounted() && card.Sectors() == 0 }
 
 // fixedDrive returns the name of a drive that is part of the machine. It has no
 // sectors if it is not there.

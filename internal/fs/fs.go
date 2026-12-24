@@ -80,6 +80,11 @@ type Volume struct {
 		Unlock()
 	}
 
+	// Beside tells that this disk was prepared next to a main one and should
+	// not take its place. Format puts it into the superblocks, where Found and
+	// Mount get it from.
+	Beside bool
+
 	dev      block.Device
 	readOnly bool
 	damaged  bool

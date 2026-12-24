@@ -205,8 +205,8 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 `
 
 const diskHelp = `
-Files and volumes on a USB disk of Capybara have its name before them, as in
-ls usb: or cat usb:dir/name or volume create usb:backup 4096 or df usb:
+Files and volumes on another disk of Capybara have its name before them, as in
+ls usb: or cat usb:dir/name or volume create sata:backup 4096 or df usb:
 `
 
 const editingHelp = `

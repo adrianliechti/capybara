@@ -15,7 +15,7 @@ const (
 	// GPU has its end. The firmware of a Pi 4 waits in the first page, and
 	// that of a Pi 5 must not be touched.
 	uncachedStart = 2 << 20
-	xhciMemory    = 0x01200000 // see xMemory in pi/xhci.go
+	xhciMemory    = 0x01200000 // see xMemory in usb_arm64.go
 	diskMemory    = 0x01400000 // for USB disks, one block that is cached
 	mailMemory    = 0x01800000
 	ringMemory    = 0x01c00000 // Ethernet

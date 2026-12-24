@@ -99,10 +99,13 @@ type rootHub struct {
 	ports byte
 }
 
+// MaxPorts is how many of a controller's ports are in use.
+const MaxPorts = 64
+
 type Bus struct {
-	roots              [2]rootHub
+	roots              [8]rootHub
 	nextScan           uint32
-	devices            [16]Device
+	devices            [32]Device
 	Count, Errors      int
 	Keyboard, Ethernet *Device
 	HID                KeyboardStats
@@ -138,7 +141,7 @@ func (d *Device) clear(ep *Endpoint) bool {
 
 // Scan enumerates the root ports and remembers them for hotplug.
 func (b *Bus) Scan(h Controller, ports byte) {
-	if ports == 0 || ports > 32 {
+	if ports == 0 || ports > MaxPorts {
 		b.Errors++
 		return
 	}

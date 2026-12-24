@@ -85,7 +85,7 @@ var serialRoom int
 
 func serialWrite(ch byte) {
 	if onPi() {
-		screen.Put(ch)
+		showText(ch)
 		queueSerial(ch)
 		return
 	}

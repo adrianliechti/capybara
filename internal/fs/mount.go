@@ -35,11 +35,14 @@ func (v *Volume) Format(d block.Device) Result {
 }
 
 // The first two blocks of the disk each start with a superblock, which tells
-// that this is WFS2. It has a CRC-32 and a magic number.
+// that this is WFS2. It has a CRC-32, a magic number and the mark Beside.
 func (v *Volume) writeSuper(d block.Device, place int) bool {
 	b := v.data[:block.SectorSize]
 	clear(b)
 	put32(b[4:], superMagic)
+	if v.Beside {
+		b[8] = 1
+	}
 	put32(b, checksum(b[4:]))
 	return d.Write(uint64(place*blockSectors), b) && d.Flush()
 }
@@ -51,7 +54,20 @@ func validSuper(b []byte) bool {
 // Found tells whether a device has a volume. It uses the scratch space of one
 // that is not mounted yet.
 func (v *Volume) Found(d block.Device) bool {
-	return v.dev == nil && d.Sectors() >= Sectors && d.Read(0, v.staging[:2*BlockSize]) && Signed(v.staging[:])
+	if v.dev != nil || d.Sectors() < Sectors || !d.Read(0, v.staging[:2*BlockSize]) || !Signed(v.staging[:]) {
+		return false
+	}
+	v.readMark()
+	return true
+}
+
+// readMark takes the mark from a good superblock of the two.
+func (v *Volume) readMark() {
+	b := v.staging[:]
+	if !validSuper(b) {
+		b = b[BlockSize:]
+	}
+	v.Beside = b[8]&1 != 0
 }
 
 // Signed tells the same about the first two blocks of a device.
@@ -82,6 +98,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	if !first && !second {
 		return Corrupt
 	}
+	v.readMark()
 	if !v.readTable(d) {
 		return IOError
 	}

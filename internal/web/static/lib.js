@@ -192,6 +192,9 @@ export function loss(v) {
   return `${bytes(v.used - v.shared)} of data are only in this volume and lost for good. The other ${bytes(v.shared)} are also in other volumes and stay there.`;
 }
 
+// diskTitle has the disk of volumes, which is empty for the main one.
+export const diskTitle = (disk) => (disk ? (disk.startsWith("usb") ? "USB" : "SATA") + " disk " + disk : "Main disk");
+
 export const several = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 export const list = (names) => (names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names.at(-1));

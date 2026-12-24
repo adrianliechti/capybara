@@ -114,6 +114,9 @@ func (k *Disk) Close() {
 // start from the beginning, like one that was plugged in.
 func (k *Disk) Gone() bool { return k.device == nil || k.device.Gone }
 
+// Model returns the name.
+func (k *Disk) Model() []byte { return k.Name[:] }
+
 // Ready tells whether the disk can be used.
 func (k *Disk) Ready() bool { return k.ready && !k.Gone() }
 

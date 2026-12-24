@@ -137,14 +137,19 @@ func (c *Config) Parse(text []byte) string {
 	return ""
 }
 
-// USBDisk returns the number of a USB disk with this name, from one on, or zero.
-// The first is usb and the others usb2, usb3 and so on.
-func USBDisk(name []byte) int {
-	switch {
-	case len(name) == 3 && string(name) == "usb":
-		return 1
-	case len(name) == 4 && string(name[:3]) == "usb" && name[3] >= '2' && name[3] <= '9':
-		return int(name[3] - '0')
+// WholeDisk returns a number for the name of a disk, or zero. The USB disks usb,
+// usb2 and so on have those from 1 on, and the SATA disks sata, sata2 and so on
+// those from 11 on.
+func WholeDisk(name []byte) int {
+	number := 1
+	if n := len(name) - 1; n > 0 && name[n] >= '2' && name[n] <= '9' {
+		name, number = name[:n], int(name[n]-'0')
+	}
+	switch string(name) {
+	case "usb":
+		return number
+	case "sata":
+		return 10 + number
 	}
 	return 0
 }

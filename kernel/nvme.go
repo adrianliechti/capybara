@@ -111,6 +111,25 @@ func (d *nvmeDrive) init(registers uintptr, bus uint64) string {
 	return ""
 }
 
+// find looks for Capybara's disk, which is all of the drive or, if it has the
+// image of an SD card, the partition behind the boot files.
+func (d *nvmeDrive) find() string {
+	var sector [block.SectorSize]byte
+	if !d.Read(0, sector[:]) {
+		d.sectors = 0 // nobody should format it now
+		return "NVMe I/O failed"
+	}
+	if volume.Found(d) {
+		return ""
+	}
+	first := block.CardStart(sector[:])
+	if first == 0 || first >= d.sectors {
+		return "the NVMe drive is not Capybara's and stays as it is, see disk"
+	}
+	d.first, d.sectors = first, d.sectors-first
+	return ""
+}
+
 func (d *nvmeDrive) address(reg uintptr, value uint64) {
 	store32(d.base+reg, uint32(value))
 	store32(d.base+reg+4, uint32(value>>32))

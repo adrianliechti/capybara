@@ -26,8 +26,8 @@ func watchdogFired() bool {
 	if !onPC() {
 		return false
 	}
-	bridge := pciFind(0, 0, 0x060100)
-	if bridge == 0 || bridge.read(0)&0xffff != 0x8086 {
+	bridge := pciFind(pciISA)
+	if bridge == 0 || bridge.vendor() != 0x8086 {
 		return false
 	}
 	// The ports for power management are where ACPI says that they are only

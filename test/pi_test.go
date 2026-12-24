@@ -81,7 +81,7 @@ func controlSocket(t *testing.T) string {
 }
 
 // control returns a function that has QEMU execute a command.
-func control(t *testing.T, path string) func(name string, args map[string]any) {
+func control(t *testing.T, path string) qemuCommand {
 	t.Helper()
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
