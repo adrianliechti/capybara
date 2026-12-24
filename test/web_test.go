@@ -243,7 +243,9 @@ func TestWeb(t *testing.T) {
 	}
 	logIn(token)
 	var update struct{ Version, Problem string }
-	if b.get("/v1/update", &update); update.Version == "" || !strings.Contains(update.Problem, "nothing to update") {
+	// Only the emulated boards start from a disk with two versions here.
+	b.get("/v1/update", &update)
+	if none := strings.Contains(update.Problem, "nothing to update"); update.Version == "" || none != (os.Getenv("TEST_BOARD") == "") {
 		t.Fatalf("%+v", update)
 	}
 	if code, _ := b.try("PUT", "/v1/update", "no kernel"); code != http.StatusForbidden {
