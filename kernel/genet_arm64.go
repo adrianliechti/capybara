@@ -198,6 +198,8 @@ func (d *genet) Send(frame []byte) bool {
 	return true
 }
 
+func (d *genet) printLosses() {}
+
 // filter has the controller compare all addresses with a list, which then also
 // needs the broadcast address and its own. Without guests it knows its own
 // anyway. The highest bit is for the first entry.

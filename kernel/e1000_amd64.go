@@ -164,6 +164,8 @@ func (d *e1000) give(i int) {
 	d.rx[i] = [2]uint64{d.memory + nicIn + uint64(i)*nicBuffer, 0}
 }
 
+func (d *e1000) printLosses() {}
+
 // filter fills the 15 receive addresses. The first stays as it is.
 func (d *e1000) filter() {
 	if d.kind == intelChipset || d.kind == intelNewChipset {

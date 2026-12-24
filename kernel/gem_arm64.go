@@ -23,7 +23,9 @@ const (
 	gemRxStatus = 0x20
 	gemDisable  = 0x2c
 	gemPHY      = 0x34
+	gemPipes    = 0x54
 	gemAddress  = 0x88
+	gemLosses   = 0x184
 
 	gemUsed = 1 << 31
 	gemWrap = 1 << 30
@@ -38,7 +40,11 @@ type gem struct {
 	in        uint32
 	out, sent uint32
 	last      uint64 // when a frame came
+	losses    [len(gemLoss)]uint32
 }
+
+// gemLoss names what the controller counts from gemLosses on.
+var gemLoss = [...]string{"too short", "too long", "jabber", "damaged", "wrong length", "bad symbol", "misaligned", "no buffer", "overrun"}
 
 var pi5NIC gem
 
@@ -97,6 +103,9 @@ func (d *gem) init(base, bus uintptr) string {
 	*empty = gemEntry{address: 3, status: gemUsed | gemWrap}
 	barrier()
 	d.write(gemDMA, 1<<30|(etherBuffer/64)<<16|1<<10|3<<8|16)
+	// Allow eight transfers each way at once, as Linux does, because PCIe
+	// takes a while to answer.
+	d.write(gemPipes, 1<<16|8<<8|8)
 	d.write(gemRxQueue, uint32(bus+gemIn))
 	d.write(gemTxQueue, uint32(bus+gemOut))
 	d.write(0x4d4, uint32((bus+gemIn)>>32))
@@ -186,6 +195,36 @@ func (d *gem) Send(frame []byte) bool {
 }
 
 func (d *gem) acknowledge() {}
+
+// countLosses adds what the controller has counted, which it then forgets.
+func (d *gem) countLosses() {
+	for i := range d.losses {
+		d.losses[i] += d.read(gemLosses + 4*uintptr(i))
+	}
+}
+
+// printLosses tells about received frames that never got to the kernel.
+func (d *gem) printLosses() {
+	d.countLosses()
+	lost := false
+	for i, n := range d.losses {
+		if n == 0 {
+			continue
+		}
+		if lost {
+			printText(", ")
+		} else {
+			printText("lost  ")
+		}
+		lost = true
+		printNumber(uint64(n))
+		put(' ')
+		printText(gemLoss[i])
+	}
+	if lost {
+		put('\n')
+	}
+}
 
 // filter has the controller take all frames as soon as a guest has a MAC of
 // its own, as Linux does. It compares with four addresses at most, and a

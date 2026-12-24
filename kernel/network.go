@@ -32,6 +32,7 @@ type controller interface {
 	acknowledge()  // the interrupt
 	receive() bool // hands frames to lan, and says whether there were any
 	filter()       // has it receive what is for the hosts at lan
+	printLosses()  // of received frames, if it counts them
 }
 
 // link is the network controller, nil without one.
@@ -68,6 +69,8 @@ func (d *virtioNet) init() string {
 }
 
 func (d *virtioNet) filter() {}
+
+func (d *virtioNet) printLosses() {}
 
 func (d *virtioNet) Send(frame []byte) bool {
 	if len(frame) > netBuffer-netHeader || d.tx.base == 0 {
@@ -184,6 +187,7 @@ func printNetwork() {
 	printText("  TCP retransmits ")
 	printNumber(network.Retransmits)
 	put('\n')
+	link.printLosses()
 	printGuestAddresses()
 }
 

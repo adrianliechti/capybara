@@ -133,6 +133,8 @@ func (d *r8169) give(i int) {
 	store32(at, flags)
 }
 
+func (d *r8169) printLosses() {}
+
 // filter knows only one address, so it takes all for guests with their own. The
 // switch drops what is for others.
 func (d *r8169) filter() {

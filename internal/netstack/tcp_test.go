@@ -417,3 +417,55 @@ func TestTCPListen(t *testing.T) {
 		t.Fatalf("%d connections of one listener", accepted)
 	}
 }
+
+// A peer whose window update got lost asks with an empty segment of an old
+// sequence number, as Linux does. Without an answer it would wait forever.
+func TestTCPWindowProbe(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	chunk := make([]byte, 1024)
+	for range 32 {
+		p.send(ack, chunk)
+		p.seq += uint32(len(chunk))
+		p.take(ack)
+	}
+	probe := func() uint16 {
+		t.Helper()
+		p.seq--
+		p.send(ack, nil)
+		p.seq++
+		got := p.take(ack)
+		if u32(got[8:]) != p.seq {
+			t.Fatal("wrong answer to a probe")
+		}
+		return u16(got[14:])
+	}
+	if window := probe(); window != 0 {
+		t.Fatalf("window %d with a full buffer", window)
+	}
+	if n, _, err := p.s.Read(p.fd, make([]byte, 32768)); n != 32768 || err != 0 {
+		t.Fatal("lost data")
+	}
+	p.take(ack) // the update, which does not arrive
+	if window := probe(); window != 32768 {
+		t.Fatalf("window %d with an empty buffer", window)
+	}
+	p.send(ack, nil)
+	if len(p.w.frames) != 0 {
+		t.Fatal("answered an ordinary ACK")
+	}
+}
+
+// The other end may still have a connection of the same ports from before
+// this machine started again. It gives that up when it gets a reset.
+func TestTCPHalfOpen(t *testing.T) {
+	p := dial(t)
+	right := p.ack
+	p.ack += 1000
+	p.send(ack, nil)
+	if got := p.take(rst); u32(got[4:]) != p.ack {
+		t.Fatal("wrong sequence number of the reset")
+	}
+	p.ack = right
+	p.establish()
+}

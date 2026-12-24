@@ -301,7 +301,14 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
 		// The final ACK can carry both data and FIN.
 	case synSent:
-		if flags&ack == 0 || a != c.seq+1 {
+		if flags&ack != 0 && a != c.seq+1 {
+			// The other end still has a connection of the same ports.
+			if flags&rst == 0 {
+				s.refuse(c.port, peer, a)
+			}
+			return false
+		}
+		if flags&ack == 0 {
 			return false
 		}
 		if flags&rst != 0 {
@@ -359,6 +366,10 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 				c.next++
 			}
 		}
+		s.acknowledge(c)
+	} else if seq != c.next {
+		// An empty segment of the past asks whether the window is open again,
+		// or whether this end is still there.
 		s.acknowledge(c)
 	}
 	s.flushTCP(c)
