@@ -57,7 +57,8 @@ func findBoard() {
 		mailbox = 0xfe00b880
 	}
 	piRAM = 2 << 30
-	if revision := [1]uint32{}; property(0x10002, revision[:]) && revision[0]>>23&1 != 0 {
+	revision := [1]uint32{}
+	if property(0x10002, revision[:]) && revision[0]>>23&1 != 0 {
 		piRAM = max(piRAM, 256<<20<<(revision[0]>>20&7))
 	}
 	piLow = gpuMemory
@@ -72,6 +73,9 @@ func findBoard() {
 		return
 	}
 	uart, serialSPI = devices+0x107d001000, 32+121
+	if revision[0]&15 != 0 {
+		serialSPI-- // the chip's later stepping D0, on boards from 1.1 on
+	}
 	gic, gicCPU = devices+0x107fff9000, devices+0x107fffa000
 }
 

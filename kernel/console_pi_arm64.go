@@ -74,6 +74,9 @@ func pollDevices(now uint64, deadline *uint64) {
 	}
 	second := frequency()
 	sendSerial()
+	if load32(uart+0x18)&(1<<4) == 0 {
+		thisCPU().irqs |= irqSerial // should a board have another interrupt for it
+	}
 	card.watch()
 	if devices.Count != 0 || usbReady {
 		pollKeyboard()
