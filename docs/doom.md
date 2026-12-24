@@ -58,7 +58,24 @@ Each command builds a separate 512 MiB SD image in `build/pi/`, named `capybara-
 
 Follow the [board instructions](raspberry-pi.md#choose-and-build-a-card) with a spare SD card and a board with at least 2 GB of RAM. Writing an image erases the destination card. Connect HDMI0 and a wired USB keyboard before power-on. A separate USB boot mouse is optional. The game should take the screen automatically. The Pi build uses the firmware framebuffer and USB input. It has no audio driver yet.
 
-The DOOM card has been tested on emulated Pi 4 and Pi 5 machines. The tests use [a model of the firmware](../test/firmware/) to select the kernel from the SD image. A physical boot, monitor modes, USB compatibility and frame rate still need verification on each board.
+The SD images have passed tests on emulated Pi 4 and Pi 5 machines using [a model of the firmware](../test/firmware/). On a physical 16 GB Pi 5, DOOM started after a network update, opened the local display and ran alongside a Debian guest. A fresh DOOM card boot, HDMI picture, USB controls and frame rate still need checking on hardware.
+
+### Install on an existing Pi
+
+Use a kernel with [local display support](native.md#local-display-and-input). If the Pi needs a [kernel update](machines.md#update-capybara), shut down running guests cleanly first. The update reboots the board. Once you're [logged in with `capy`](machines.md#use-the-command-line), check `build/capy run volume` and `build/capy run ls` for names already in use. For a first install with the names below free, run these commands from the worktree.
+
+```sh
+make pi-doom IWAD=.doom/doom1.wad
+stage=$(mktemp -d build/doom-upload.XXXXXX)
+build/disk export build/pi/capybara-doom1.img game "$stage/game.img"
+build/capy image doom-engine build/doom.elf
+build/capy import doom-data "$stage/game.img"
+build/capy run write doom.vm guest=native image=doom-engine files=doom-data display=on autostart=on
+build/capy start doom
+build/capy logs doom
+```
+
+Look for `DOOM ready on local display` and press Enter on the Pi's keyboard. Set `autostart=off` for manual starts. To update just the engine, upload the new executable under a fresh image name and change `image=` in `doom.vm`. Keep `files=doom-data` to retain your IWAD and saves. The change takes effect the next time you start the game.
 
 ## Save and stop
 
@@ -84,7 +101,7 @@ Click inside the game to capture the mouse. Esc releases it. The first interacti
 
 - `make doom-elf` copies the C sources to the build directory, applies [the porting patch](../guest/doom/linuxdoom.patch) and builds a static executable with the [platform code](../guest/doom/). The original source stays unchanged. See [id Software's license](https://github.com/id-Software/DOOM/blob/a77dfb96cb91780ca334d0d4cfd86957558007e0/LICENSE.TXT).
 - `make doom-image` prepares a local game disk and installs [doom.vm](../guest/doom/doom.vm). `make doom` also boots it.
-- `make test-doom` boots a temporary disk and checks the title, a level, cheat entry, mouse movement and firing, audio when available, saving, return to the shell and shutdown using the local keyboard. Add `ARCH=amd64` for x86-64.
+- `make test-doom` boots a temporary disk and checks the title, a level, cheat entry, mouse movement and firing, audio when available, saving, return to the shell and shutdown using the local keyboard. Add `ARCH=amd64` for x86-64. With a version 1.9 IWAD, add `TEST_DOOM_DEMO=1` to wait for the first demo before opening the menu.
 - `make test-doom-pi4` and `make test-doom-pi5 PI5_QEMU=/path/to/qemu-system-aarch64` test the SD build with HDMI and USB devices. The Pi 5 needs [a QEMU build with the board model](raspberry-pi.md#implementation-and-tests).
 - `make test-doom-web` exercises the optional browser protocol, including saving, rebooting and loading.
 - `make test` checks display ownership, input routing and cleanup with a small [test application](../test/native/display.go). It needs no DOOM source or game data.

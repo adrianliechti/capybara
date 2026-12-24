@@ -91,6 +91,10 @@ func TestDoomLocal(t *testing.T) {
 	wait := func(action string, ready func([]byte) bool) []byte {
 		t.Helper()
 		deadline := time.Now().Add(12 * time.Second)
+		if action == "demo" {
+			// DOOM II shows the title for eleven seconds of game time.
+			deadline = time.Now().Add(35 * time.Second)
+		}
 		for {
 			time.Sleep(100 * time.Millisecond)
 			picture := capture()
@@ -108,23 +112,28 @@ func TestDoomLocal(t *testing.T) {
 		}
 	}
 	wait("title", func(p []byte) bool { return redPixels(p, 0, 0, 640, 480) > 10000 })
+	// Both the DOOM II title and the health field contain red pixels.
+	// Require the status bar to have settled across its entire width,
+	// including the zero percent armor indicator on the right.
+	var bottom []byte
+	statusBar := func(p []byte) bool {
+		bar := p[640*3*454:]
+		stable := bytes.Equal(bottom, bar)
+		bottom = bar
+		return stable && redPixels(p, 98, 411, 200, 451) > 1100 &&
+			redPixels(p, 414, 411, 466, 451) > 500 && redPixels(p, 356, 411, 407, 451) < 50
+	}
+	if os.Getenv("TEST_DOOM_DEMO") == "1" {
+		wait("demo", statusBar)
+		bottom = nil
+	}
 	pressKeys(cmd, "ret", "ret")
 	switch strings.ToLower(os.Getenv("TEST_IWAD")) {
 	case "doom1", "doom", "doomu":
 		pressKeys(cmd, "ret")
 	}
 	pressKeys(cmd, "ret")
-	// Both the DOOM II title and the health field contain red pixels.
-	// Require the status bar to have settled across its entire width,
-	// including the zero percent armor indicator on the right.
-	var bottom []byte
-	wait("status bar", func(p []byte) bool {
-		bar := p[640*3*454:]
-		stable := bytes.Equal(bottom, bar)
-		bottom = bar
-		return stable && redPixels(p, 98, 411, 200, 451) > 1100 &&
-			redPixels(p, 414, 411, 466, 451) > 500 && redPixels(p, 356, 411, 407, 451) < 50
-	})
+	wait("status bar", statusBar)
 	pressKeys(cmd, "grave_accent", "i", "d", "k", "f", "a")
 	wait("cheat prompt", func(p []byte) bool { return redPixels(p, 8, 8, 184, 37) > 800 && redPixels(p, 12, 40, 426, 60) > 600 })
 	pressKeys(cmd, "ret")
