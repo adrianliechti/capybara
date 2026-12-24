@@ -68,9 +68,9 @@ func TestDHCP(t *testing.T) {
 	if !s.Up() || s.Address != addr || s.Gateway != server || s.DNS != 0xc0a81435 || s.Time != 0xc0a81402 || s.Mask != 0xffffff00 {
 		t.Fatalf("wrong config %+v", s.Config)
 	}
-	socket, err := s.Open(UDP)
-	if err != 0 {
-		t.Fatalf("could not open socket: %d", err)
+	socket := open(t, s, UDP)
+	if err := s.Connect(socket, Endpoint{server, 53}); err != 0 {
+		t.Fatalf("could not connect: %d", err)
 	}
 	s.Poll(22000)
 	arp := w.take(t, etherARP)
@@ -91,7 +91,7 @@ func TestDHCP(t *testing.T) {
 	}
 	s.Poll(42000)
 	next := w.take(t, etherIP)
-	if s.Up() || next[42+242] != 1 || s.Address != 0 || s.Valid(socket) {
+	if s.Up() || next[42+242] != 1 || s.Address != 0 || s.Status(socket) != NetDown {
 		t.Fatal("continued using expired address")
 	}
 }
@@ -100,16 +100,14 @@ func TestLostCarrier(t *testing.T) {
 	s, w := new(Stack), new(wire)
 	s.Attach(make([]Socket, MaxSockets))
 	s.Init(w, Config{Address: 0xc0a80102, Mask: 0xffffff00}, 123)
-	i, err := s.Open(UDP)
-	if err != 0 {
-		t.Fatal(err)
-	}
-	s.Write(i, []byte("query"), Endpoint{IP: 0xc0a80101, Port: 53})
+	i := open(t, s, UDP)
+	s.Connect(i, Endpoint{IP: 0xc0a80101, Port: 53})
+	s.Write(i, []byte("query"), Endpoint{})
 	w.take(t, etherARP)
 	s.Init(nil, Config{}, 0)
 	s.Poll(5000)
-	if s.Up() || s.Valid(i) || len(w.frames) != 0 {
-		t.Fatal("retained socket or sent pending ARP after cable removal")
+	if s.Up() || s.Status(i) != NetDown || len(w.frames) != 0 {
+		t.Fatal("retained connection or sent pending ARP after cable removal")
 	}
 }
 

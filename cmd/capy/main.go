@@ -134,6 +134,8 @@ type guest struct {
 	Name   string `json:"name"`
 	CPU    uint64 `json:"cpu_ms"`
 	Memory uint64 `json:"memory_bytes"`
+	// Address is that of a guest with one of its own.
+	Address string `json:"address"`
 }
 
 func (c *client) list() ([]guest, error) {
@@ -151,9 +153,10 @@ func (c *client) guests() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%-20s %10s %12s\n", "NAME", "CPU", "MEMORY")
+	fmt.Printf("%-20s %10s %12s  %s\n", "NAME", "CPU", "MEMORY", "ADDRESS")
 	for _, g := range list {
-		fmt.Printf("%-20s %9.1fs %8d MiB\n", g.Name, float64(g.CPU)/1000, g.Memory>>20)
+		line := fmt.Sprintf("%-20s %9.1fs %8d MiB  %s", g.Name, float64(g.CPU)/1000, g.Memory>>20, g.Address)
+		fmt.Println(strings.TrimRight(line, " "))
 	}
 	return nil
 }

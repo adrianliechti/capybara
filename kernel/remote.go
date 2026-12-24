@@ -29,6 +29,7 @@ const (
 
 type guestRecord struct {
 	id, ran, used, logged uint64 // ran in ms, used and logged in bytes
+	address               uint64 // of its own, or zero
 	name                  [48]byte
 }
 
@@ -146,7 +147,10 @@ func (p *process) listGuests(addr, size uint64) uint64 {
 			return badAddress
 		}
 		r := (*guestRecord)(unsafe.Pointer(&words[0]))
-		*r = guestRecord{uint64(i + 1), q.ran / (q.hz / 1000), q.used, q.logged, q.name}
+		*r = guestRecord{uint64(i + 1), q.ran / (q.hz / 1000), q.used, q.logged, 0, q.name}
+		if q.network != &network {
+			r.address = uint64(q.network.Address)
+		}
 		n += record
 	}
 	return n

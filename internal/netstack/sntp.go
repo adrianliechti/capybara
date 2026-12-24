@@ -12,7 +12,6 @@ type TimeClient struct {
 	state  byte
 	tries  byte // without a good answer
 	socket int
-	port   uint16
 	nonce  uint64
 	sent   uint64
 	name   [253]byte
@@ -48,7 +47,7 @@ func (c *TimeClient) Busy() bool { return c.state != 0 }
 // does not help, a public server. The nonce is a random number. A request that
 // still waits for its answer ends.
 func (c *TimeClient) Start(s *Stack, server []byte, nonce, now uint64) {
-	if c.owns(s) {
+	if c.state != 0 {
 		s.Close(c.socket)
 	}
 	c.state = 0
@@ -135,7 +134,7 @@ func (c *TimeClient) send(s *Stack, state byte, to Endpoint, data []byte, now ui
 		c.fail("the network does not reach it", now)
 		return
 	}
-	c.state, c.socket, c.port, c.sent = state, i, s.Local(i).Port, now
+	c.state, c.socket, c.sent = state, i, now
 }
 
 func (c *TimeClient) fail(problem string, now uint64) {
@@ -144,25 +143,18 @@ func (c *TimeClient) fail(problem string, now uint64) {
 	c.tries++
 }
 
-// owns says whether the socket is still there. A lost address closes all of
-// them, and another program may have the number since.
-func (c *TimeClient) owns(s *Stack) bool {
-	return c.state != 0 && s.Up() && s.sockets[c.socket].proto == UDP && s.sockets[c.socket].port == c.port
-}
-
 // Poll looks for the answer. It returns true if there is a good one, and the
 // nanoseconds from 1970 to when now was zero.
 func (c *TimeClient) Poll(s *Stack, now uint64) (start uint64, ok bool) {
 	if c.state == 0 {
 		return 0, false
 	}
-	if !c.owns(s) {
-		c.fail("the network went away", now)
-		return 0, false
-	}
 	var b [512]byte
 	n, _, err := s.Read(c.socket, b[:])
 	switch {
+	case err != 0 && err != Again:
+		s.Close(c.socket)
+		c.fail("the network went away", now)
 	case err != 0:
 		if now-c.sent >= timeout {
 			s.Close(c.socket)

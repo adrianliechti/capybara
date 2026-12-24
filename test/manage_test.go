@@ -213,6 +213,20 @@ perl /srv/www.pl &
 		t.Fatal("stopped a guest twice")
 	}
 
+	// The service stays at its address while a guest has another one.
+	do("run", "write own.vm image=debian address=10.0.2.99/24,10.0.2.2")
+	do("start", "own")
+	for i := 0; ; i++ {
+		out := do("guests")
+		if regexp.MustCompile(`(?m)^own .* 10\.0\.2\.99$`).MatchString(out) {
+			break
+		} else if i == 100 {
+			t.Fatalf("no address in %q", out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	do("stop", "own")
+
 	// A volume leaves and comes back under another name. The chunks that it
 	// gets held other data before, which must not show up in its holes.
 	raw, junk, back := filepath.Join(dir, "raw"), filepath.Join(dir, "junk"), filepath.Join(dir, "back")

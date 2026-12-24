@@ -3,8 +3,6 @@
 package main
 
 import (
-	"unsafe"
-
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
@@ -36,8 +34,6 @@ type mac interface {
 // ethernet follows the cable.
 type ethernet struct {
 	mac
-	link    netstack.Link // the same
-	address netstack.MAC
 	up      bool
 	checked uint64
 }
@@ -60,10 +56,10 @@ func boardMAC() (address netstack.MAC, ok bool) {
 	return address, address != netstack.MAC{} && address[0]&1 == 0
 }
 
-// start waits a moment for the cable and an address. Both may come later.
-func (e *ethernet) start(hardware mac, link netstack.Link, address netstack.MAC) string {
+// start prepares the PHY. The cable and an address may come later.
+func (e *ethernet) start(hardware mac) string {
 	flushData(direct(bufferMemory), blockSize)
-	e.mac, e.link, e.address = hardware, link, address
+	e.mac = hardware
 	if id, ok := e.mdio(false, 2, 0); !ok || id == 0 || id == 0xffff {
 		return "the Ethernet PHY does not answer"
 	}
@@ -107,13 +103,6 @@ func (e *ethernet) setPHY() {
 	}
 }
 
-func (e *ethernet) waitForAddress() {
-	for start := counter(); !network.Up() && counter()-start < 5*frequency(); {
-		link.acknowledge() // interrupts are not served yet
-		serviceNetwork()
-	}
-}
-
 // watch looks at the cable twice a second. A short interruption keeps the
 // address and the connections. DHCP itself notices another network.
 func (e *ethernet) watch() {
@@ -140,11 +129,7 @@ func (e *ethernet) watch() {
 	default:
 		e.setSpeed(10, ability&0x40 != 0)
 	}
-	if !network.Up() {
-		seed := uint32(now)
-		randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
-		network.StartDHCP(e.link, e.address, seed, milliseconds())
-	}
+	findAddresses()
 }
 
 // outgoing copies a frame to its buffer, behind a header, and has the

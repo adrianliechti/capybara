@@ -36,6 +36,7 @@ type Endpoint struct {
 // Socket is the state of a socket, with its buffers.
 type Socket struct {
 	proto      byte
+	rest       bool // gets what no other socket takes, see TakeRest
 	port       uint16
 	peer       Endpoint
 	err        int
@@ -63,7 +64,8 @@ func (c *Socket) pop(dst []byte, n int) {
 }
 
 func (s *Stack) Open(proto byte) (int, int) {
-	if !s.Up() {
+	// Without an address, a program can already listen.
+	if s.link == nil {
 		return -1, NetDown
 	}
 	if proto != UDP && proto != TCP && proto != ICMP {
@@ -73,7 +75,7 @@ func (s *Stack) Open(proto byte) (int, int) {
 		if s.sockets[i].proto == 0 {
 			// The buffers keep what they had, which no one reads.
 			c := &s.sockets[i]
-			c.proto, c.port, c.peer, c.err = proto, 0, Endpoint{}, 0
+			c.proto, c.port, c.peer, c.err, c.rest = proto, 0, Endpoint{}, 0, false
 			c.head, c.used, c.tcp = 0, 0, tcp{}
 			s.top = max(s.top, i+1)
 			return i, 0
@@ -90,6 +92,9 @@ func (s *Stack) Bind(i int, local Endpoint) int {
 	c := &s.sockets[i]
 	if c.port != 0 {
 		return Invalid
+	}
+	if c.rest {
+		return 0
 	}
 	if local.IP != 0 && local.IP != s.Address {
 		return AddrNotAvailable
@@ -108,6 +113,32 @@ func (s *Stack) Bind(i int, local Endpoint) int {
 			return AddrInUse
 		}
 	}
+}
+
+// TakeRest has a new socket get everything that is for a port without one of
+// its own. A TCP socket then listens to all these ports. A connection that
+// Accept returns is not open yet. The first Read or Write opens it, and Close
+// refuses it. A UDP socket receives the port, as two bytes, in front of the
+// data. To answer, open a socket at the port.
+func (s *Stack) TakeRest(i int) int {
+	c := &s.sockets[i]
+	if c.port != 0 || c.proto == ICMP {
+		return Invalid
+	}
+	if s.takesRest(c.proto) != nil {
+		return AddrInUse
+	}
+	c.rest = true
+	return 0
+}
+
+func (s *Stack) takesRest(proto byte) *Socket {
+	for i := range s.sockets[:s.top] {
+		if c := &s.sockets[i]; c.proto == proto && c.rest && !c.passive {
+			return c
+		}
+	}
+	return nil
 }
 
 func (s *Stack) find(proto byte, port uint16) *Socket {
@@ -130,7 +161,7 @@ func (s *Stack) Local(i int) Endpoint {
 
 func (s *Stack) Peer(i int) (Endpoint, int) {
 	c := &s.sockets[i]
-	if c.peer.IP == 0 || c.err != 0 || c.proto == TCP && c.state != established {
+	if c.peer.IP == 0 || c.err != 0 || c.proto == TCP && c.state != established && !c.passive {
 		return Endpoint{}, NotConnected
 	}
 	return c.peer, 0
@@ -150,18 +181,25 @@ func (s *Stack) Listen(i, backlog int) int {
 	return 0
 }
 
-// pendingTCP prefers a connection that Accept can return.
-func (s *Stack) pendingTCP(port uint16) int {
-	found := -1
+// from says whether a connection came to a listener.
+func (c *Socket) from(l *Socket) bool {
+	return c.proto == TCP && c.passive && c.rest == l.rest && (l.rest || c.port == l.port)
+}
+
+// pendingTCP returns a connection that waits for Accept, and whether that can
+// return it. It prefers one of these.
+func (s *Stack) pendingTCP(l *Socket) (found int, ready bool) {
+	found = -1
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
-		if c.proto == TCP && c.port == port && c.pending {
-			if found = i; c.state == established && c.err == 0 {
-				break
+		if c.pending && c.from(l) {
+			found = i
+			if c.err == 0 && (c.state == established || c.state == knocking) {
+				return i, true
 			}
 		}
 	}
-	return found
+	return found, false
 }
 
 func (s *Stack) Accept(i int) (int, int) {
@@ -169,8 +207,8 @@ func (s *Stack) Accept(i int) (int, int) {
 	if c.proto != TCP || c.state != listening {
 		return -1, Invalid
 	}
-	j := s.pendingTCP(c.port)
-	if j < 0 || s.sockets[j].state != established || s.sockets[j].err != 0 {
+	j, ready := s.pendingTCP(c)
+	if !ready {
 		return -1, Again
 	}
 	s.sockets[j].pending = false
@@ -179,6 +217,9 @@ func (s *Stack) Accept(i int) (int, int) {
 
 func (s *Stack) Connect(i int, remote Endpoint) int {
 	c := &s.sockets[i]
+	if !s.Up() {
+		return NetDown
+	}
 	if !unicast(remote.IP) || remote.IP == s.Address || remote.Port == 0 && c.proto != ICMP {
 		return Unreachable
 	}
@@ -216,8 +257,7 @@ func (s *Stack) Events(i int) uint32 {
 		return flags | Writable
 	}
 	if c.state == listening {
-		j := s.pendingTCP(c.port)
-		if j >= 0 && s.sockets[j].state == established && s.sockets[j].err == 0 {
+		if _, ready := s.pendingTCP(c); ready {
 			return Readable
 		}
 		return 0
@@ -245,6 +285,7 @@ func (s *Stack) Read(i int, dst []byte) (int, Endpoint, int) {
 		if c.eof || c.proto == TCP && len(dst) == 0 {
 			return 0, c.peer, 0
 		}
+		s.answer(c)
 		return 0, Endpoint{}, Again
 	}
 	if c.proto == TCP {
@@ -271,6 +312,9 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 	}
 	if c.proto == TCP {
 		return s.writeTCP(c, data)
+	}
+	if !s.Up() {
+		return 0, NetDown
 	}
 	if dst.IP == 0 {
 		dst = c.peer
@@ -321,15 +365,18 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 	return len(data), 0
 }
 
-func (c *Socket) datagram(from Endpoint, data []byte) bool {
-	if c.peer.IP != 0 && c.peer != from || len(data)+8 > len(c.rx)-c.used {
+// datagram queues what has arrived. Something else can go in front of it.
+func (c *Socket) datagram(from Endpoint, front, data []byte) bool {
+	size := len(front) + len(data)
+	if c.peer.IP != 0 && c.peer != from || size+8 > len(c.rx)-c.used {
 		return false
 	}
 	var h [8]byte
 	put32(h[:], uint32(from.IP))
 	put16(h[4:], from.Port)
-	put16(h[6:], uint16(len(data)))
+	put16(h[6:], uint16(size))
 	c.push(h[:])
+	c.push(front)
 	c.push(data)
 	return true
 }
@@ -339,8 +386,12 @@ func (s *Stack) inputUDP(src IP, data []byte) bool {
 		u16(data[6:]) != 0 && checksum(data, pseudo(src, s.Address, UDP, len(data))) != 0 {
 		return false
 	}
-	c := s.find(UDP, u16(data[2:]))
-	return c != nil && c.datagram(Endpoint{src, u16(data)}, data[8:])
+	from := Endpoint{src, u16(data)}
+	if c := s.find(UDP, u16(data[2:])); c != nil {
+		return c.datagram(from, nil, data[8:])
+	}
+	c := s.takesRest(UDP)
+	return c != nil && c.datagram(from, data[2:4], data[8:])
 }
 
 func (s *Stack) inputICMP(src IP, data []byte) bool {
@@ -357,14 +408,14 @@ func (s *Stack) inputICMP(src IP, data []byte) bool {
 		return s.output(src, ICMP, len(p))
 	case 0: // echo reply, demultiplex by kernel-assigned identifier
 		c := s.find(ICMP, u16(data[4:]))
-		return c != nil && c.datagram(Endpoint{IP: src}, data)
+		return c != nil && c.datagram(Endpoint{IP: src}, nil, data)
 	}
 	return false
 }
 
 func (s *Stack) Shutdown(i int) int {
 	c := &s.sockets[i]
-	if c.proto != TCP || c.state != established || c.err != 0 {
+	if c.proto != TCP || c.state != established && (c.state != synReceived || c.pending) || c.err != 0 {
 		return NotConnected
 	}
 	c.shutdown = true
@@ -375,9 +426,12 @@ func (s *Stack) Shutdown(i int) int {
 func (s *Stack) Close(i int) {
 	c := &s.sockets[i]
 	if c.proto == TCP && c.state == listening {
-		for j := s.pendingTCP(c.port); j >= 0; j = s.pendingTCP(c.port) {
+		for j, _ := s.pendingTCP(c); j >= 0; j, _ = s.pendingTCP(c) {
 			s.sockets[j].proto = 0
 		}
+	}
+	if c.proto == TCP && c.state == knocking && c.err == 0 {
+		s.segment(c, rst|ack, 0, 0, 0) // refused
 	}
 	if s.Shutdown(i) == 0 && !(c.eof && c.finAcked) {
 		// The FD is no longer usable but queued bytes still need to be
@@ -388,11 +442,11 @@ func (s *Stack) Close(i int) {
 	}
 }
 
-// Reset releases all sockets.
+// Reset releases all sockets, and tells the other ends of connections.
 func (s *Stack) Reset() {
 	for i := range s.sockets[:s.top] {
-		if s.Valid(i) {
-			s.Close(i)
+		if c := &s.sockets[i]; c.proto == TCP && c.err == 0 && (c.state == established || c.state == synReceived) {
+			s.segment(c, rst|ack, c.txNext(), 0, 0)
 		}
 		s.sockets[i].proto = 0
 	}

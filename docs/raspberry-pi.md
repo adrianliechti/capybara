@@ -151,6 +151,8 @@ For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 
 3. **`reboot` works several times**, also after disconnecting the power without `poweroff`. The firmware has to find the card again.
 4. **On a Pi 4, note the last number of `disk`.** It ends in `10` on the first chips, whose DMA reaches only 1 GiB, and in `20` or more on later ones.
 
+For [guests with their own address](machines.md#give-a-guest-its-own-address), QEMU's Pi 4 accepts frames for every MAC. Only a board can show that the list of addresses in GENET works. DHCP does not show it, as its answers are broadcasts. If such a guest on a Pi 4 has an address but nobody reaches it, or Capybara itself is out of reach while the guest runs, suspect this list.
+
 ### The earlier shell
 
 `make pi5-shell` builds a small shell for the Pi 5 only, with files in RAM, no guests and no `wget`. If USB fails on a board, `make pi5-usb` builds a variant that keeps printing the USB counters on the screen. Both run on one CPU and share the USB, Ethernet and shell code with the main kernel.

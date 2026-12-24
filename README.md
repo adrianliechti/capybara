@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding and remote management. See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and remote management. See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on emulated boards and still need testing on physical ones.
 
@@ -80,7 +80,7 @@ cat index.html
 
 `wget URL` prints a text response of up to 64 KiB. Adding a filename saves the original bytes, up to the size of the disk. A failed request, invalid certificate or interruption leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
 
-QEMU provides outbound IPv4 through NAT. Capybara uses `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`. Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. QEMU forwards no inbound ports unless you set `API_PORT` or `FORWARD`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
+QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`, and the next addresses to [guests with their own](docs/machines.md#give-a-guest-its-own-address). Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. QEMU forwards no inbound ports unless you set `API_PORT` or `FORWARD`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
 Capybara [sets its clock](docs/machines.md#set-the-clock) from a time server. `date` shows the time and where it is from.
 
@@ -132,7 +132,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | All suites below on one architecture |
-| `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage and management tests |
+| `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests |
 | `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and use their storage, network, keyboard, display and guests |
 | `task test:all` | All of these, except for the Pi 5 |
 
@@ -143,6 +143,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine |
 | `make test-management` | Install and use a guest over the network only |
+| `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |
 | `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, and correct the clock under running programs |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
 | `MMU=shadow task bench` | Count the instructions and device accesses behind system calls, page faults, context switches and process creation in QEMU |

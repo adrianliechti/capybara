@@ -7,6 +7,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/netstack"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -44,6 +45,7 @@ type process struct {
 	slot, cpu    int      // cpu is its home
 	cpus         uint32   // one bit for each
 	name         [48]byte // of the configuration, padded with zeros
+	network      *netstack.Stack
 	config       guest.Config
 	text         [guest.MaxConfig]byte // what config refers to
 	textSize     int
@@ -132,15 +134,16 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 			at += copy(b[at:], s) + 1
 		}
 	}
-	link := "CAPYBARA_NETWORK=off"
-	if network.Up() {
-		link = "CAPYBARA_NETWORK=on"
+	// Without an address yet, a guest gets on the network later.
+	networking := "CAPYBARA_NETWORK=off"
+	if link != nil {
+		networking = "CAPYBARA_NETWORK=on"
 	}
 	words[5] = base + uint64(at)
 	at += copy(b[at:], guest.ConfigVariable+"=")
 	at += copy(b[at:], p.text[:p.textSize]) + 1
 	for i, arg := range [...]string{
-		link, goProcs[min(p.cpuTotal(), maxCPUs)],
+		networking, goProcs[min(p.cpuTotal(), maxCPUs)],
 		"GODEBUG=asyncpreemptoff=1,containermaxprocs=0,updatemaxprocs=0",
 	} {
 		words[i+6] = base + uint64(at)
@@ -206,6 +209,7 @@ func newProcess(name, config, cmd, arg []byte) *process {
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
+	p.network = &network
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
 	p.hz, p.started = frequency(), counter()
@@ -265,6 +269,9 @@ func (p *process) prepare(cmd, arg []byte) string {
 	if size > limit || !p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) {
 		return "Invalid user program."
 	}
+	if msg := p.joinNetwork(); msg != "" {
+		return msg
+	}
 	p.activate()
 	if !p.mapVDSO() || !p.initialStack(cmd, arg) {
 		return "Unable to initialize user stack or VirtIO RNG."
@@ -272,18 +279,23 @@ func (p *process) prepare(cmd, arg []byte) string {
 	return ""
 }
 
+// title is the name without its padding.
+func (p *process) title() []byte {
+	n := 0
+	for n < len(p.name) && p.name[n] != 0 {
+		n++
+	}
+	return p.name[:n]
+}
+
 // remove releases everything that a process has.
 func (p *process) remove() {
 	if !p.tool {
 		p.bury()
 	}
-	for i := range p.sockets {
-		if id := p.sockets[i].socket - 1; id >= 0 {
-			p.closeSocket(uint64(socketBase+i), id)
-		}
-	}
 	p.deactivate()
 	p.evacuate()
+	p.leaveNetwork() // now that no thread can open another socket
 	for i := range p.volumes {
 		if f := &p.volumes[i]; f.chunks != 0 {
 			p.freeBlock(f.chunks)
@@ -420,6 +432,7 @@ func (p *process) run() {
 		reason := t.trap()
 		if reason == trapSyscall {
 			t.result(p.call(t))
+			passFrames()
 			continue
 		}
 		if reason != 0 && (p.fault(t.far, reason) || t.pageAbort() && p.resolved(t.far, reason)) {

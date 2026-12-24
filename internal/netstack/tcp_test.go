@@ -293,7 +293,7 @@ func TestTCPListenRecovery(t *testing.T) {
 	s := p.s
 	p.send(ack, nil)
 	p.send(syn|fin, nil)
-	if len(p.w.frames) != 0 || s.pendingTCP(2323) >= 0 {
+	if _, ready := s.pendingTCP(&s.sockets[p.fd]); len(p.w.frames) != 0 || ready {
 		t.Fatal("accepted unexpected traffic")
 	}
 	p.knock()

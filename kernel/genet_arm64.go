@@ -2,7 +2,11 @@
 
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/netstack"
+)
 
 // The Ethernet controller of the Raspberry Pi 4, Broadcom's GENET v5. Its
 // descriptors are among its registers. Only the default ring, 16, is in use.
@@ -26,6 +30,8 @@ const (
 	genetTxFlush  = 0x0b34
 	genetCounters = 0x0d80
 	genetMDIO     = 0x0e14
+	genetFilter   = 0x0e50 // which of the addresses behind it count
+	genetFilters  = 17
 
 	// Each direction has 256 descriptors of 12 bytes, 17 rings of 64 bytes
 	// and then the registers for all of them.
@@ -107,17 +113,16 @@ func (d *genet) init() string {
 	genetWrite(genetTx+genetRing+0x0c, d.out)
 	genetWrite(genetTx+genetRing+0x28, 0)
 
-	if msg := cable.start(d, d, address); msg != "" {
+	if msg := cable.start(d); msg != "" {
 		return msg
 	}
-	if !attachSockets() {
-		return "no memory for the network"
+	if msg := attach(d, address); msg != "" {
+		return msg
 	}
-	link = d
 	networkSPI = genetSPI
 	enableSPI(genetSPI)
 	genetWrite(genetUnmask, genetReceived)
-	cable.waitForAddress()
+	waitForAddress(5)
 	return ""
 }
 
@@ -193,6 +198,28 @@ func (d *genet) Send(frame []byte) bool {
 	return true
 }
 
+// filter has the controller compare all addresses with a list, which then also
+// needs the broadcast address and its own. Without guests it knows its own
+// anyway. The highest bit is for the first entry.
+func (d *genet) filter() {
+	enabled := uint32(0)
+	add := func(i int, mac netstack.MAC) {
+		at := genetFilter + 4 + uintptr(i)*8
+		genetWrite(at, uint32(mac[0])<<8|uint32(mac[1]))
+		genetWrite(at+4, uint32(mac[2])<<24|uint32(mac[3])<<16|uint32(mac[4])<<8|uint32(mac[5]))
+		enabled |= 1 << uint(genetFilters-1-i)
+	}
+	if lan.Hosts() > 1 {
+		add(0, netstack.MAC{255, 255, 255, 255, 255, 255})
+		for i := range netstack.MaxHosts {
+			if h := lan.Host(i); h != nil {
+				add(i+1, h.MAC)
+			}
+		}
+	}
+	genetWrite(genetFilter, enabled)
+}
+
 func (d *genet) acknowledge() {
 	genetWrite(genetClear, genetReceived)
 	d.pending = true
@@ -217,7 +244,7 @@ func (d *genet) receive() bool {
 		size := uintptr(status >> 16 & 0xfff)
 		if status&0x601f == 0x6000 && size > genetHeader+2 && size <= genetHeader+2+etherLargest {
 			flushData(at+genetHeader, size-genetHeader)
-			network.Input(bytesOf(at+genetHeader+2, size-genetHeader-2))
+			lan.Input(bytesOf(at+genetHeader+2, size-genetHeader-2))
 		}
 		d.in++
 	}

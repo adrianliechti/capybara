@@ -10,6 +10,7 @@ const (
 	established = 2
 	listening   = 3
 	synReceived = 4
+	knocking    = 5 // a SYN that nobody has answered, see TakeRest
 	fin         = 1
 	syn         = 2
 	rst         = 4
@@ -34,6 +35,14 @@ func (s *Stack) startTCP(c *Socket, flags byte) {
 	c.seq = s.sequence + uint32(s.now)*250
 	c.rto, c.timer = 500, s.now+500
 	s.segment(c, flags, c.seq, 0, 0)
+}
+
+// answer opens a connection whose listener wanted to decide on it.
+func (s *Stack) answer(c *Socket) {
+	if c.proto == TCP && c.state == knocking {
+		c.state = synReceived
+		s.startTCP(c, syn|ack)
+	}
 }
 
 func (c *Socket) txNext() uint32 {
@@ -76,6 +85,10 @@ func (s *Stack) acknowledge(c *Socket) {
 }
 
 func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
+	if c.state == knocking || c.state == synReceived {
+		s.answer(c)
+		return 0, Again
+	}
 	if c.state != established {
 		return 0, NotConnected
 	}
@@ -122,8 +135,8 @@ func (s *Stack) tickTCP(c *Socket) {
 	if c.err != 0 || c.timer == 0 || s.now < c.timer {
 		return
 	}
-	if c.state == synReceived && c.retries >= 3 {
-		c.proto = 0 // release the listener after an incomplete handshake
+	if c.state == knocking || c.state == synReceived && c.retries >= 3 {
+		s.giveUp(c, TimedOut) // release the listener after an incomplete handshake
 		return
 	}
 	if c.retries >= 6 {
@@ -152,29 +165,45 @@ func (s *Stack) tickTCP(c *Socket) {
 	}
 }
 
+// giveUp ends a connection that never opened. Only a program that has it
+// needs to know why.
+func (s *Stack) giveUp(c *Socket, err int) {
+	if c.pending {
+		c.proto = 0
+	} else {
+		c.err = err
+	}
+}
+
 // A listener shares its port with the accepted socket. Always match the
 // full tuple first, even for a closed socket draining its last bytes.
 func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 	var listener *Socket
-	waiting, connections := 0, 0
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
-		if c.proto != TCP || c.port != port {
+		if c.proto != TCP {
 			continue
 		}
-		if c.peer == peer {
+		if c.port == port && c.peer == peer {
 			return c
 		}
-		if c.state == listening {
+		if c.state == listening && (c.port == port || c.rest && listener == nil) {
 			listener = c
-		} else {
+		}
+	}
+	if listener == nil {
+		return nil
+	}
+	waiting, connections := 0, 0
+	for i := range s.sockets[:s.top] {
+		if c := &s.sockets[i]; c.from(listener) {
 			connections++
 			if c.pending {
 				waiting++
 			}
 		}
 	}
-	if listener != nil && (waiting >= listener.backlog || connections >= len(s.sockets)/2) {
+	if waiting >= listener.backlog || connections >= len(s.sockets)/2 {
 		return nil
 	}
 	return listener
@@ -224,15 +253,22 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			return false
 		}
 		child := &s.sockets[i]
-		child.port, child.peer = c.port, peer
-		child.state, child.passive, child.pending = synReceived, true, true
+		child.port, child.peer, child.rest = u16(b[2:]), peer, c.rest
+		child.state, child.passive, child.pending = knocking, true, true
 		child.next, child.mss = seq+1, peerMSS(b[20:h])
-		s.startTCP(child, syn|ack)
+		if child.timer = s.now + 30000; !child.rest {
+			s.answer(child)
+		}
+		return true
+	case knocking: // The other end repeats its SYN.
+		if flags&rst != 0 && seq == c.next {
+			s.giveUp(c, ResetByPeer)
+		}
 		return true
 	case synReceived:
 		if flags&rst != 0 {
 			if seq == c.next {
-				c.proto = 0
+				s.giveUp(c, ResetByPeer)
 			}
 			return true
 		}

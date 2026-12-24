@@ -14,7 +14,16 @@ func TestParse(t *testing.T) {
 		!c.HasDisk([]byte("logs")) || c.HasDisk([]byte("log")) || c.ForwardCount != 1 || c.Forwards[0] != (Forward{8080, 80}) {
 		t.Fatalf("%+v", c)
 	}
-	if err := c.Parse(nil); err != "" || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse([]byte("network=own")); err != "" || c.Network != (Network{Own: true}) {
+		t.Fatal(err, c.Network)
+	}
+	if err := c.Parse([]byte("address=192.168.1.50/20,192.168.0.1")); err != "" || c.Network != (Network{true, 0xc0a80132, 0xfffff000, 0xc0a80001}) {
+		t.Fatal(err, c.Network)
+	}
+	if err := c.Parse([]byte("address=10.1.2.3/8")); err != "" || c.Network != (Network{true, 0x0a010203, 0xff000000, 0}) {
+		t.Fatal(err, c.Network)
+	}
+	if err := c.Parse(nil); err != "" || c.Own || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -32,6 +41,17 @@ func TestParse(t *testing.T) {
 		"guest=windows":                      "guest",
 		"color=red":                          "unknown",
 		"autostart=yes":                      "autostart",
+		"network=mine":                       "network must be own or shared",
+		"address=10.0.0.5":                   "address must be",
+		"address=10.0.0.5/":                  "address must be",
+		"address=10.0.0.5/31":                "address must be",
+		"address=10.0.0.256/24":              "address must be",
+		"address=10.0.0.0/24":                "address must be",
+		"address=10.0.0.255/24":              "address must be",
+		"address=10.0.0.5/24,":               "address must be",
+		"address=10.0.0.5/24,10.0.1.1":       "address must be",
+		"address=10.0.0.5/24,10.0.0.5":       "address must be",
+		"address=127.0.0.5/8":                "address must be",
 		"image=\xff":                         "ASCII",
 		strings.Repeat(" ", MaxConfig+1):     "long",
 	} {

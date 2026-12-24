@@ -10,8 +10,8 @@ import (
 )
 
 // Linux nonblocking socket ABI used by Go's net package. IPv6, raw sockets
-// and arbitrary socket options are unsupported. A process may only listen on
-// the ports that its configuration forwards.
+// and arbitrary socket options are unsupported. A process with Capybara's
+// address may only listen on the ports that its configuration forwards.
 const (
 	socketBase  = 10
 	socketFiles = 128 // of one process
@@ -57,7 +57,7 @@ func (p *process) closeSocket(fd uint64, id int) {
 			return
 		}
 	}
-	network.Close(id)
+	p.network.Close(id)
 }
 
 func (p *process) openSocket(family, kind, proto uint64) uint64 {
@@ -80,13 +80,13 @@ func (p *process) openSocket(family, kind, proto uint64) uint64 {
 	default:
 		return noProtocol
 	}
-	i, err := network.Open(byte(proto))
+	i, err := p.network.Open(byte(proto))
 	if err != 0 {
 		return -uint64(err)
 	}
 	fd := p.newFD(i, 0)
 	if int64(fd) < 0 {
-		network.Close(i)
+		p.network.Close(i)
 	}
 	return fd
 }
@@ -147,13 +147,13 @@ func (p *process) socketIO(i int, write bool, data, count, addr, length uint64) 
 		if src == nil && count != 0 {
 			return badAddress
 		}
-		n, errno = network.Write(i, src, ep)
+		n, errno = p.network.Write(i, src, ep)
 	} else {
 		dst := p.user(data, count, vm.Write)
 		if dst == nil && count != 0 {
 			return badAddress
 		}
-		n, ep, errno = network.Read(i, dst)
+		n, ep, errno = p.network.Read(i, dst)
 		if errno == 0 && addr != 0 {
 			if err := p.putEndpoint(addr, length, ep); err != 0 {
 				return err
@@ -173,7 +173,7 @@ func (p *process) settle(i int) {
 	for k := range p.sockets[:p.top] {
 		f := &p.sockets[k]
 		if f.socket == i+1 {
-			f.watch.reported &= network.Events(i)
+			f.watch.reported &= p.network.Events(i)
 		}
 	}
 }
@@ -181,6 +181,9 @@ func (p *process) settle(i int) {
 func (p *process) mayListen(port uint16) bool {
 	if p.admin {
 		return port == apiPort
+	}
+	if p.network != &network {
+		return true
 	}
 	for _, f := range p.config.Forwards[:p.config.ForwardCount] {
 		if f.Host == port {
@@ -191,18 +194,18 @@ func (p *process) mayListen(port uint16) bool {
 }
 
 func (p *process) accept(i int, addr, length uint64) uint64 {
-	id, err := network.Accept(i)
+	id, err := p.network.Accept(i)
 	p.settle(i)
 	if err != 0 {
 		return -uint64(err)
 	}
 	fd := p.newFD(id, 0)
 	if int64(fd) < 0 {
-		network.Close(id)
+		p.network.Close(id)
 		return fd
 	}
 	if addr != 0 {
-		ep, _ := network.Peer(id)
+		ep, _ := p.network.Peer(id)
 		if err := p.putEndpoint(addr, length, ep); err != 0 {
 			p.closeSocket(fd, id)
 			return err
@@ -228,20 +231,20 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 			return err
 		}
 		if n == 200 {
-			return -uint64(network.Bind(i, ep))
+			return -uint64(p.network.Bind(i, ep))
 		}
-		return -uint64(network.Connect(i, ep))
+		return -uint64(p.network.Connect(i, ep))
 	case 201: // listen
-		if !p.mayListen(network.Local(i).Port) {
+		if !p.mayListen(p.network.Local(i).Port) {
 			return ^uint64(12) // EACCES
 		}
-		return -uint64(network.Listen(i, int(min(a, 16))))
+		return -uint64(p.network.Listen(i, int(min(a, 16))))
 	case 202, 242: // accept, accept4
 		return p.accept(i, a, b)
 	case 204: // getsockname
-		return p.putEndpoint(a, b, network.Local(i))
+		return p.putEndpoint(a, b, p.network.Local(i))
 	case 205: // getpeername
-		ep, err := network.Peer(i)
+		ep, err := p.network.Peer(i)
 		if err != 0 {
 			return -uint64(err)
 		}
@@ -258,17 +261,22 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 		if a == netstack.TCP && b == 1 { // TCP_NODELAY: already sent immediately
 			return 0
 		}
+		// Linux has this for proxies, which also take what is for others. A
+		// guest gets everything that is for its address and no other socket.
+		if a == 0 && b == 19 && p.network != &network { // IP_TRANSPARENT
+			return -uint64(p.network.TakeRest(i))
+		}
 		return noOption
 	case 209: // getsockopt
 		if a == 1 && b == 3 { // SO_TYPE
 			v := [4]byte{sockDgram}
-			if network.Protocol(i) == netstack.TCP {
+			if p.network.Protocol(i) == netstack.TCP {
 				v[0] = sockStream
 			}
 			return p.socketResult(c, d, v[:])
 		}
 		if a == 1 && b == 4 { // SOL_SOCKET, SO_ERROR
-			v := [4]byte{byte(network.Status(i))}
+			v := [4]byte{byte(p.network.Status(i))}
 			return p.socketResult(c, d, v[:])
 		}
 		return noOption
@@ -276,7 +284,7 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 		if a != 1 && a != 2 {
 			return invalid
 		}
-		return -uint64(network.Shutdown(i))
+		return -uint64(p.network.Shutdown(i))
 	}
 	return unsupported
 }

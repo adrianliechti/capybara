@@ -467,6 +467,63 @@ func watch() error {
 }
 
 // eat touches memory until the kernel has no more.
+// hostileSockets tries to get at what belongs to other addresses. The other
+// is one of them, and own says whether this program has one for itself. It
+// ends with every socket in use.
+func hostileSockets(other string, own bool) error {
+	var foreign [4]byte
+	if _, err := fmt.Sscanf(other, "%d.%d.%d.%d", &foreign[0], &foreign[1], &foreign[2], &foreign[3]); err != nil {
+		return err
+	}
+	open := func(kind int) (int, error) {
+		return syscall.Socket(syscall.AF_INET, kind|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0)
+	}
+	takeAll := func(fd int) error {
+		return syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TRANSPARENT, 1)
+	}
+	for _, kind := range []int{syscall.SOCK_STREAM, syscall.SOCK_DGRAM} {
+		fd, err := open(kind)
+		if err != nil {
+			return err
+		}
+		for _, port := range []int{0, 80, 8443} {
+			if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: foreign}); err != syscall.EADDRNOTAVAIL {
+				return fmt.Errorf("bind to %s, port %d: %v", other, port, err)
+			}
+		}
+		if err := takeAll(fd); own != (err == nil) {
+			return fmt.Errorf("take all ports: %v", err)
+		}
+		again, err := open(kind)
+		if err != nil {
+			return err
+		}
+		if err := takeAll(again); err == nil {
+			return fmt.Errorf("two sockets have all ports")
+		}
+		if kind == syscall.SOCK_STREAM {
+			if err := syscall.Bind(again, &syscall.SockaddrInet4{Port: 8443}); err != nil && own {
+				return fmt.Errorf("a port that is in use at another address: %v", err)
+			}
+			if err := syscall.Listen(again, 1); own != (err == nil) {
+				return fmt.Errorf("listen: %v", err)
+			}
+		}
+	}
+	n := 4
+	for ; ; n++ {
+		if _, err := open(syscall.SOCK_DGRAM); err == syscall.EMFILE {
+			break
+		} else if err != nil {
+			return err
+		}
+	}
+	if own && n != 127 {
+		return fmt.Errorf("%d sockets", n)
+	}
+	return nil
+}
+
 func eat() {
 	for {
 		b, err := syscall.Mmap(-1, 0, 64<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
@@ -501,6 +558,13 @@ func main() {
 				fmt.Println("FAIL:", err)
 			} else {
 				fmt.Println("disk survived")
+			}
+		case "sockets":
+			other, own, _ := strings.Cut(arg, " ")
+			if err := hostileSockets(other, own == "own"); err != nil {
+				fmt.Println("FAIL:", err)
+			} else {
+				fmt.Println("sockets survived")
 			}
 		case "race":
 			names := strings.Fields(arg)

@@ -163,7 +163,7 @@ run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestGuestAddresses
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -204,8 +204,9 @@ test-pi5-shell:
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/vm -o $@ $(VM)
 
-$(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $<
+GUEST := $(filter-out %_test.go,$(wildcard internal/guest/*.go))
+$(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
+	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $(GUEST)
 
 $(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
 
@@ -271,7 +272,7 @@ ROOMETTE_GO := $(TARGET) go -C "$(ROOMETTE)" build -mod=readonly -trimpath
 BUILD_GUEST := $(ROOMETTE_GO) -ldflags="-s -w"
 
 GUEST_DIR := $(BUILD_ABS)/.guest
-GUEST_SOURCES := "$(GUEST_DIR)/main.go"
+GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/ports.go"
 # Roomette ships ARM64 BusyBox. Use Debian's static AMD64 binary for
 # the x86 shell. The hash comes from trixie's signed package index.
 ifeq ($(ARCH),amd64)
@@ -290,7 +291,7 @@ endif
 .PHONY: guest guest-debian roomette debian hello launcher distro
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
-	cp guest/main.go "$(GUEST_DIR)/"
+	cp guest/main.go guest/ports.go "$(GUEST_DIR)/"
 ifeq ($(ARCH),amd64)
 	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
 		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
@@ -326,7 +327,7 @@ debian: guest-debian
 roomette debian: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
-.PHONY: test test-roomette test-debian test-storage test-management
+.PHONY: test test-roomette test-debian test-storage test-management test-addresses
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
@@ -350,17 +351,22 @@ test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestManagement$$ -count=1 -v ./test
 
+# Guests with addresses of their own in QEMU's network.
+test-addresses: guest all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/roomette.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run ^TestGuestAddresses$$ -count=1 -v ./test
+
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc
 test-pc:
-	$(MAKE) PLATFORM=pc test test-storage test-management
+	$(MAKE) PLATFORM=pc test test-storage test-management test-addresses
 
 # Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestHostileNetwork|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest)$$' -count=1 -v ./test
 

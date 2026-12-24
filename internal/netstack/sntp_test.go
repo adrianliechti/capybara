@@ -221,7 +221,6 @@ func TestTimeWithoutServer(t *testing.T) {
 	}
 }
 
-// Losing the address closes all sockets. Another program may get the number.
 func TestTimeAfterNetworkLoss(t *testing.T) {
 	s, w, c := timeHost()
 	c.Start(s, []byte("10.0.2.2"), 7, 0)
@@ -229,11 +228,9 @@ func TestTimeAfterNetworkLoss(t *testing.T) {
 	cfg := s.Config
 	s.dropAddress()
 	s.Config = cfg
-	i := open(t, s, UDP)
-	s.Bind(i, Endpoint{Port: 1234})
 	c.Poll(s, second)
-	if c.Busy() || c.Problem != "the network went away" || !s.Valid(i) {
-		t.Fatalf("%q, socket %v", c.Problem, s.Valid(i))
+	if c.Busy() || c.Problem != "the network went away" || s.Valid(0) {
+		t.Fatalf("%q, socket %v", c.Problem, s.Valid(0))
 	}
 }
 
