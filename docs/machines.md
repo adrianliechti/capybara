@@ -14,6 +14,8 @@ volume create web 8192      a disk of 8 GiB, which takes space as it fills
 volume rm web               refused while a guest uses it
 ```
 
+`disk` shows the drive, and `disk test` measures its speed with a temporary volume.
+
 With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 
 ```sh

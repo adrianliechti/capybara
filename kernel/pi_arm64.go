@@ -163,6 +163,16 @@ func properties(message []uint32) bool {
 	if mailbox == 0 || len(message) > 1024 {
 		return false
 	}
+	if mailbox < directMap {
+		return exchange(message) // on the only CPU, before there are locks
+	}
+	acquire(&mailTurn)
+	ok := exchange(message)
+	releaseLock(&mailTurn)
+	return ok
+}
+
+func exchange(message []uint32) bool {
 	bus := uint32(mailMemory)
 	if board == pi4 {
 		bus |= 0xc0000000 // past the GPU's cache
@@ -200,8 +210,11 @@ func properties(message []uint32) bool {
 
 // expander sets one of the lines that the firmware of a Pi 4 has for the
 // CPUs.
-func expander(line uint32, on uint32) {
-	values := [2]uint32{128 + line, on}
+func expander(line uint32, on bool) {
+	values := [2]uint32{128 + line}
+	if on {
+		values[1] = 1
+	}
 	property(0x38041, values[:])
 }
 
@@ -246,6 +259,22 @@ func initPiPins() {
 	store32(gpio+0x10, load32(gpio+0x10)&^(7<<6)|1<<6) // the green light
 }
 
+// setAlwaysOn sets a pin of the Pi 5's always-on bank, whatever other CPUs do
+// with the others.
+func setAlwaysOn(pin uint32, on bool) {
+	const data, direction = directMap + 0x107d517c04, directMap + 0x107d517c08
+	acquire(&pinTurn)
+	value := load32(data) &^ (1 << pin)
+	if on {
+		value |= 1 << pin
+	}
+	store32(data, value)
+	store32(direction, load32(direction)&^(1<<pin))
+	releaseLock(&pinTurn)
+}
+
+var mailTurn, pinTurn struct{ next, serving uint32 }
+
 // setLight blinks while the kernel runs.
 func setLight(on bool) {
 	if on == lit {
@@ -253,12 +282,7 @@ func setLight(on bool) {
 	}
 	lit = on
 	if board == pi5 {
-		const data = directMap + 0x107d517c04
-		if on {
-			store32(data, load32(data)&^(1<<9))
-		} else {
-			store32(data, load32(data)|1<<9)
-		}
+		setAlwaysOn(9, !on)
 	} else if on {
 		store32(directMap+0xfe200020, 1<<10)
 	} else {

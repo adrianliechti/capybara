@@ -85,6 +85,32 @@ func TestBoardBase(t *testing.T) {
 	m.stop()
 }
 
+// QEMU's cards stay at 3.3 V, and only its Pi 5 has DMA for them. The rest of
+// the driver needs a real board.
+func TestBoardDisk(t *testing.T) {
+	m, _ := bootCard(t, "base")
+	mode := map[string]string{
+		"pi4": "SD card  /  High Speed, 50 MHz, no DMA (the host has none)\n",
+		"pi5": "SD card  /  High Speed, 50 MHz, DMA, not faster: the card offers no 1.8 V\n",
+	}[os.Getenv("TEST_BOARD")]
+	speed := regexp.MustCompile(`write 8 MiB, \d+ MB/s\nread  8 MiB, \d+ MB/s\n`)
+	for range 2 {
+		m.send("disk")
+		if got := m.until(prompt); !strings.Contains(got, mode) {
+			t.Fatalf("no %q in %s", mode, got)
+		}
+		m.send("disk test 8")
+		if got := m.until(prompt); !speed.MatchString(got) || strings.Contains(strings.ToLower(got), "error") {
+			t.Fatal(got)
+		}
+		m.expect("volume", "free   3822 of 3822 MiB\n")
+	}
+	m.expect("volume create disk.test 1", "")
+	m.expect("disk test 8", "the test needs the name disk.test, see volume rm\n")
+	m.expect("disk test 1025", "usage: disk or disk test [MIB], up to 1024\n")
+	m.stop()
+}
+
 // The card boots into the shell, which knows the guest that it came with.
 func TestBoardGuests(t *testing.T) {
 	for _, tc := range []struct{ name, other, prompt string }{

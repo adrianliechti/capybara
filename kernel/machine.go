@@ -141,6 +141,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		startGuest(arg, false)
 	case "volume":
 		volumeCommand(args)
+	case "disk":
+		diskCommand(args)
 	case "ps":
 		listProcesses()
 	case "mem":

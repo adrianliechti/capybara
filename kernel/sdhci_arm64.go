@@ -2,11 +2,14 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/sdhci"
+)
 
-// The SD card slot of a Raspberry Pi, a standard SDHCI host. The CPU moves
-// the data, because the DMA of early Pi 4 reaches only the first GiB. The
-// hosts only take accesses of 32 bits.
+// The SD card slot of a Raspberry Pi, a standard SDHCI host. This is what
+// every card can do: 50 MHz at 3.3 V, with the CPU moving the data. The faster
+// ways are in sdfast_arm64.go. The hosts only take accesses of 32 bits.
 const (
 	sdBlock    = 0x04 // size and count
 	sdArgument = 0x08
@@ -33,8 +36,12 @@ const (
 	sdBare   = 2 << 16 // without a checksum
 	sdBusy   = 3<<16 | 1<<19 | 1<<20
 	sdData   = 1 << 21
+	sdAbort  = 3 << 22
 	sdRead   = 1 << 4
-	sdMany   = 1<<5 | 1<<1 | 1<<2 // blocks, counted, then CMD12
+	sdDMA    = 1 << 0
+	sdCount  = 1 << 1 // blocks
+	sdStop   = 1 << 2 // with CMD12
+	sdMany   = 1 << 5
 	sdSector = block.SectorSize
 )
 
@@ -43,10 +50,12 @@ type sdCard struct {
 	clock    uint32 // of the host
 	mode     uint32 // of sdControl
 	address  uint32
-	sectors  uint64
-	bytes    bool // an old card that counts bytes
+	size     uint64 // of the card, in sectors
+	bytes    bool   // an old card that counts bytes
 	readOnly bool
 	first    uint64 // of the partition for Capybara, behind the boot files
+	sectors  uint64 // of the partition
+	sdSpeed
 }
 
 var card sdCard
@@ -62,47 +71,39 @@ func delayMicros(n uint64) {
 	}
 }
 
-func (d *sdCard) reg(at uintptr) uint32        { return load32(d.base + at) }
-func (d *sdCard) set(at uintptr, value uint32) { store32(d.base+at, value) }
+func (d *sdCard) reg(at uintptr) uint32 { return load32(d.base + at) }
+
+// set writes a register. The Pi 4's host may lose the second of two writes to
+// the same one within two periods of the card's clock, which are long only
+// while the card is identified.
+func (d *sdCard) set(at uintptr, value uint32) {
+	store32(d.base+at, value)
+	if d.hz <= 400000 {
+		delayMicros(10)
+	}
+}
 
 // init finds a card and Capybara's partition on it.
 func (d *sdCard) init() string {
 	const devices = directMap
 	if board == pi5 {
-		// The firmware may have left the card at 1.8 V, which ends only
-		// without power. Its lines are in the always-on GPIO bank.
-		const gpio, power, low = devices + 0x107d517c00, 1 << 4, 1 << 3
-		store32(gpio+8, load32(gpio+8)&^(power|low))
-		store32(gpio+4, load32(gpio+4)&^(power|low))
-		delayMicros(20000)
-		store32(gpio+4, load32(gpio+4)|power)
-		delayMicros(10000)
-		// Ignore the line that detects a card, and use the general mode
-		// of the bus rather than the one that is limited to 50 MHz.
-		const config = devices + 0x1000fff400
-		store32(config, load32(config)&^(1<<30)|1<<31)
-		store32(config+0x1ac, load32(config+0x1ac)&^1|1<<31)
-		store32(config+0x44, load32(config+0x44)&^3|2) // pins for SD, not eMMC
 		if !d.find(devices+0x1000fff000, 200000000) {
 			return "no SD card"
 		}
-	} else {
-		expander(6, 0)
-		expander(4, 0)
-		delayMicros(20000)
-		expander(6, 1)
-		delayMicros(10000)
-		// QEMU has the card at the host that a real board uses for Wi-Fi.
-		if !d.find(devices+0xfe340000, clockRate(clockSD, 200000000)) && !d.find(devices+0xfe300000, 200000000) {
-			return "no SD card"
-		}
+	} else if !d.find(devices+0xfe340000, clockRate(clockSD, 200000000)) && !d.find(devices+0xfe300000, 200000000) {
+		// QEMU has the card at the second one, which a real board uses for
+		// Wi-Fi.
+		return "no SD card"
 	}
+	d.startDMA()
 	return d.partition()
 }
 
 func (d *sdCard) find(base uintptr, clock uint32) bool {
 	*d = sdCard{base: base, clock: clock}
-	return d.identify()
+	slowCard.low = ""
+	d.gone = !d.start()
+	return !d.gone
 }
 
 func (d *sdCard) wait(at uintptr, mask, want uint32, milliseconds uint64) bool {
@@ -117,8 +118,8 @@ func (d *sdCard) wait(at uintptr, mask, want uint32, milliseconds uint64) bool {
 // setClock takes the fastest that is not above hz.
 func (d *sdCard) setClock(hz uint32) bool {
 	d.set(sdClock, d.reg(sdClock)&^0xffff)
-	divider := (d.clock + 2*hz - 1) / (2 * hz)
-	divider = min(divider, 0x3ff)
+	divider := sdhci.Divider(d.clock, hz)
+	d.hz = sdhci.Divided(d.clock, divider)
 	d.set(sdClock, 14<<16|(divider&0xff)<<8|(divider>>8)<<6|1)
 	if !d.wait(sdClock, 2, 2, 100) {
 		return false
@@ -129,11 +130,20 @@ func (d *sdCard) setClock(hz uint32) bool {
 }
 
 func (d *sdCard) identify() bool {
+	d.kind, d.hz, d.tuned = sdhci.Default, 0, false
 	d.set(sdClock, 1<<24)
 	if !d.wait(sdClock, 7<<24, 0, 100) {
 		return false
 	}
-	d.mode = 0xf << 8 // 3.3 V
+	if board == pi5 {
+		// Ignore the line that detects a card, and use the general mode
+		// of the bus rather than the one that is limited to 50 MHz.
+		const config = directMap + 0x1000fff400
+		store32(config, load32(config)&^(1<<30)|1<<31)
+		store32(config+0x1ac, load32(config+0x1ac)&^1|1<<31)
+		store32(config+0x44, load32(config+0x44)&^3|2) // pins for SD, not eMMC
+	}
+	d.mode = d.reg(sdControl)&^0xffff | 0xf<<8 // 3.3 V
 	d.set(sdControl, d.mode)
 	d.set(sdEnable, 0xffffffff)
 	d.set(sdSignals, 0)
@@ -147,6 +157,9 @@ func (d *sdCard) identify() bool {
 	if d.command(8, 0x1aa, sdShort) && d.reg(sdResponse)&0xfff == 0x1aa {
 		capacity = 1 << 30
 	}
+	if d.modes() != 0 {
+		capacity |= 1 << 24
+	}
 	for start := counter(); ; delayMicros(5000) {
 		if !d.command(55, 0, sdShort) || !d.command(41, capacity|0xff8000, sdBare) || counter()-start > 2*frequency() {
 			return false
@@ -155,8 +168,27 @@ func (d *sdCard) identify() bool {
 			break
 		}
 	}
-	d.bytes = d.reg(sdResponse)>>30&1 == 0
-	if !d.command(2, 0, sdLong) || !d.command(3, 0, sdShort) {
+	answer := d.reg(sdResponse)
+	d.bytes = answer>>30&1 == 0
+	if capacity&answer>>24&1 != 0 {
+		if !d.lower() {
+			return false
+		}
+	} else if capacity>>24&1 != 0 {
+		slowCard.low = "the card offers no 1.8 V"
+	}
+	if !d.command(2, 0, sdLong) {
+		return false
+	}
+	var id [4]uint32
+	for i := range id {
+		id[i] = d.reg(sdResponse + uintptr(i)*4)
+	}
+	if d.known && id != d.id {
+		return false // another card
+	}
+	d.id, d.known = id, true
+	if !d.command(3, 0, sdShort) {
 		return false
 	}
 	d.address = d.reg(sdResponse) &^ 0xffff
@@ -167,9 +199,9 @@ func (d *sdCard) identify() bool {
 	r1, r2, r3 := d.reg(sdResponse+4), d.reg(sdResponse+8), d.reg(sdResponse+12)
 	if r3>>22&3 == 0 {
 		size := (r2&3)<<10 | r1>>22
-		d.sectors = uint64(size+1) << (r1>>7&7 + 2) << (r2 >> 8 & 15) >> 9
+		d.size = uint64(size+1) << (r1>>7&7 + 2) << (r2 >> 8 & 15) >> 9
 	} else {
-		d.sectors = (uint64(r1>>8&0x3fffff) + 1) << 10
+		d.size = (uint64(r1>>8&0x3fffff) + 1) << 10
 	}
 	if !d.command(7, d.address, sdBusy) || !d.command(16, sdSector, sdShort) {
 		return false
@@ -178,20 +210,28 @@ func (d *sdCard) identify() bool {
 		d.mode |= 1 << 1 // four lines
 		d.set(sdControl, d.mode)
 	}
-	hz := uint32(25000000)
-	if d.highSpeed() {
-		hz = 50000000
+	if d.low {
+		return d.speedUp()
+	}
+	// Every card above 2 GB has this.
+	var status [64]byte
+	if d.function(sdhci.HighSpeed, &status) && status[16]&15 == 1 {
+		d.kind = sdhci.HighSpeed
 		d.mode |= 1 << 2
 		d.set(sdControl, d.mode)
 	}
-	return d.setClock(hz)
+	return d.setClock(d.kind.Hz())
 }
 
-// highSpeed asks for the faster timing, which every card above 2 GB has.
-func (d *sdCard) highSpeed() bool {
-	var status [64]byte
+// function asks the card to run in a mode. With Default it only answers which
+// ones there are.
+func (d *sdCard) function(kind sdhci.Mode, status *[64]byte) bool {
+	argument := 0x00fffff0 | uint32(kind)
+	if kind != sdhci.Default {
+		argument |= 1 << 31
+	}
 	d.set(sdBlock, 1<<16|64)
-	if !d.command(6, 0x80fffff1, sdShort|sdData|sdRead) || !d.wait(sdStatus, sdReadable, sdReadable, 200) {
+	if !d.command(6, argument, sdShort|sdData|sdRead) || !d.wait(sdStatus, sdReadable, sdReadable, 200) {
 		d.recover()
 		return false
 	}
@@ -200,7 +240,7 @@ func (d *sdCard) highSpeed() bool {
 		d.recover()
 		return false
 	}
-	return status[16]&15 == 1
+	return true
 }
 
 // command waits for the response, and with sdBusy until the card is ready.
@@ -243,14 +283,32 @@ func (d *sdCard) recover() {
 	d.set(sdStatus, 0xffffffff)
 }
 
+// stop ends a transfer that failed. The card may still wait for the rest.
+func (d *sdCard) stop() {
+	d.recover()
+	d.command(12, 0, sdBusy|sdAbort)
+}
+
 func (d *sdCard) transfer(sector uint64, data []byte, write bool) bool {
-	for range 3 {
-		if d.attempt(sector, data, write) {
-			return true
+	for !d.gone {
+		for range 3 {
+			if d.drifted() && !d.tune() {
+				break
+			}
+			if d.attempt(sector, data, write) {
+				return true
+			}
+			d.errors++
+			d.stop()
+			// Checksums find most errors, but not all. So there may not be
+			// many of them.
+			if d.low && d.errors > sdPatience || d.tuned && !d.tune() {
+				break
+			}
 		}
-		// The card may still wait for the rest.
-		d.recover()
-		d.command(12, 0, sdBusy)
+		if !d.fallBack() {
+			return false
+		}
 	}
 	return false
 }
@@ -269,11 +327,34 @@ func (d *sdCard) attempt(sector uint64, data []byte, write bool) bool {
 	}
 	if count > 1 {
 		index++
-		flags |= sdMany
+		flags |= sdMany | sdCount
+		if d.kind != sdhci.SDR104 {
+			flags |= sdStop
+		} else if !d.command(23, count, sdShort) {
+			return false // too fast to stop in time, the card has to know the end
+		}
 	}
+	dma := uint32(0)
+	if d.dma {
+		dma = d.prepareDMA(data, write)
+		flags |= sdDMA | sdCount
+	}
+	d.set(sdControl, d.mode|dma)
 	d.set(sdBlock, count<<16|sdSector)
 	if !d.command(index, at, flags) {
 		return false
+	}
+	if d.dma {
+		if !d.moved(5) {
+			return false
+		}
+		if write {
+			return d.ready()
+		}
+		barrier()
+		flushData(d.memory, uintptr(len(data))) // what the CPU read ahead
+		copy(data, bytesOf(d.memory, uintptr(len(data))))
+		return true
 	}
 	for i := 0; i < len(data); i += sdSector {
 		for start := counter(); ; {
@@ -292,9 +373,14 @@ func (d *sdCard) attempt(sector uint64, data []byte, write bool) bool {
 			readPort(d.base+sdPort, &data[i], sdSector/4)
 		}
 	}
+	return d.moved(2) && (!write || d.ready())
+}
+
+// moved waits for the end of a transfer.
+func (d *sdCard) moved(seconds uint64) bool {
 	for start := counter(); ; {
 		status := d.reg(sdStatus)
-		if status&sdErrors != 0 || counter()-start > 2*frequency() {
+		if status&sdErrors != 0 || counter()-start > seconds*frequency() {
 			return false
 		}
 		if status&sdMoved != 0 {
@@ -302,7 +388,7 @@ func (d *sdCard) attempt(sector uint64, data []byte, write bool) bool {
 		}
 	}
 	d.set(sdStatus, sdMoved|sdDone)
-	return !write || d.ready()
+	return true
 }
 
 // ready waits until the card has stored what it got.
@@ -312,7 +398,7 @@ func (d *sdCard) ready() bool {
 			return false
 		}
 		if status := d.reg(sdResponse); status&(1<<8|15<<9) == 1<<8|4<<9 {
-			return status&0xfdf90000 == 0
+			return status&sdFailed == 0
 		}
 	}
 	return false
@@ -324,10 +410,10 @@ func (d *sdCard) partition() string {
 		return "SD card I/O failed"
 	}
 	d.first = block.CardStart(sector[:])
-	if d.first == 0 || d.first >= d.sectors {
+	if d.first == 0 || d.first >= d.size {
 		return "SD card without a partition for Capybara"
 	}
-	d.sectors -= d.first
+	d.sectors = d.size - d.first
 	return ""
 }
 

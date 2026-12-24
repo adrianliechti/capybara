@@ -43,15 +43,19 @@ Go through these steps in order. If one fails, the output up to there says the m
 2. **The banner is complete.** Each line reports its part on its own: SD card, USB, Ethernet.
 3. **Files stay.** Type `write note hello`, then `reboot`, then `cat note`. The second start must not say `first start`.
 4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`.
-5. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
-6. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
-7. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
+5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
+6. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
+7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
+8. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
 
 | What you see | What to try |
 | --- | --- |
 | No picture and no blinking light | The firmware did not start the kernel. Write the card again. On a Pi 5, update its [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration). |
 | No picture, blinking light | Connect the monitor to HDMI0 before the power. The serial line has the same output. |
 | `no SD card`, `SD card I/O failed` | Try another card. |
+| `SD card: ... not faster: errors at 1.8 V` | The card went back to 50 MHz by itself and goes on. Note both lines of `disk`. |
+| `SD card: the card does not answer` | Nothing is written any more. Disconnect the power, then try another card. |
+| `ERROR: the disk returned other data than it got` | Stop using the card, and report both lines of `disk`. |
 | `SD card without a partition for Capybara` | Write the image to the card. Copied files alone are not enough. |
 | `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
@@ -66,7 +70,18 @@ There is no Wi-Fi, Bluetooth, audio, USB storage, NVMe or clock with a battery. 
 - The kernel asks the firmware for the fastest clock at startup. The firmware still slows down a board that gets too hot, so use a cooler.
 - While the card is busy with one guest, the others and the shell go on. Only the program that reads or writes waits.
 - Output for the screen and the serial line waits in a buffer. A guest that prints more than the line carries is slowed down, and nothing is lost.
-- The CPUs move the data to and from the card themselves, at 50 MHz on four lines. This limits the card to less than 25 MB/s. Faster modes and DMA would come next. QEMU's Pi 4 has no DMA for the card, so they need a real board.
+- `disk` shows how the card runs, and `disk test` writes 64 MiB to a temporary volume, reads them back, compares them and prints the speed. `disk test 512` does it with 512 MiB. The shell and the network wait meanwhile.
+
+| | Raspberry Pi 4 | Raspberry Pi 5 |
+| --- | --- | --- |
+| `disk` with a UHS card | `DDR50, 50 MHz, DMA` | `SDR104, 200 MHz, DMA` |
+| Limit of the lines | 50 MB/s | 100 MB/s |
+| `disk` with an older card | `High Speed, 50 MHz, DMA` | `High Speed, 50 MHz, DMA` |
+| Limit of the lines | 25 MB/s | 25 MB/s |
+
+These are the limits of the lines, not measurements. Requests have at most 64 KiB, so expect less, above all when writing.
+
+**The faster modes are optional.** They need 1.8 V, and the host has to find the right moment to sample the data. If a step fails, or errors come up later, Capybara takes the card's power away for a moment, goes on at 50 MHz with 3.3 V and says so. `disk` shows the reason. It uses DMA only after a test at startup in which DMA and the CPU read the same data. Before a `reboot` or `poweroff`, the card goes back to 3.3 V for the firmware.
 
 ## Run and test without a board
 
@@ -100,6 +115,13 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
 
 The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. These are the most likely places for surprises on a board.
+
+For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 V. The [faster ways](../kernel/sdfast_arm64.go) are therefore the part to watch on a board:
+
+1. **`disk` shows the mode from the table above**, and no `errors`. If not, its reason and the second line, with the host's registers, tell where it stopped.
+2. **`disk test 512` prints no error**, and `disk` still shows the same mode after it. Repeat it when the board is warm.
+3. **`reboot` works several times**, also after disconnecting the power without `poweroff`. The firmware has to find the card again.
+4. **On a Pi 4, note the last number of `disk`.** It ends in `10` on the first chips, whose DMA reaches only 1 GiB, and in `20` or more on later ones.
 
 ### The earlier shell
 

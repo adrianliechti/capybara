@@ -53,6 +53,17 @@ func diskName() string {
 	return "VirtIO block"
 }
 
+func printDisk() {
+	printText(diskName())
+	if onPi() {
+		printText("  /  ")
+		card.describe()
+		card.details()
+		return
+	}
+	put('\n')
+}
+
 func nicName() string {
 	if onPi() {
 		return "Ethernet"

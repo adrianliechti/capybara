@@ -74,6 +74,7 @@ func pollDevices(now uint64, deadline *uint64) {
 	}
 	second := frequency()
 	sendSerial()
+	card.watch()
 	if devices.Count != 0 || usbReady {
 		pollKeyboard()
 		*deadline = min(*deadline, now+second/125)
