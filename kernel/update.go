@@ -106,11 +106,13 @@ func shareOf(d block.Device) *sharedDisk {
 func startedFrom() int { return int(load32(bootSlot)) }
 
 // openUpdates finds the disk that the machine started from: the one that has
-// this version where it should be. It returns a problem or nothing.
+// this version where it should be. A Raspberry Pi that got it over USB can
+// install one on its card. It returns a problem or nothing.
 func openUpdates() string {
-	u := &updates
-	if startedFrom() == 0 {
-		return "this machine did not start from a disk with two versions, so there is nothing to update"
+	const alien = "this machine did not start from a disk with two versions, so there is nothing to update"
+	u, elsewhere := &updates, startedFrom() == 0
+	if elsewhere && updateMachine != "pi" {
+		return alien
 	}
 	if u.dev.wholeDisk != nil {
 		return ""
@@ -127,15 +129,21 @@ func openUpdates() string {
 		if u.dev.wholeDisk, u.dev.share = bootCandidate(i); u.dev.wholeDisk == nil {
 			continue
 		}
-		if update.Boots(&u.dev, startedFrom(), load32(bootSum), u.memory) {
+		if elsewhere && update.Takes(&u.dev, u.memory) || update.Boots(&u.dev, startedFrom(), load32(bootSum), u.memory) {
 			if found.wholeDisk != nil {
 				u.dev = bootDisk{}
+				if elsewhere {
+					return "two disks could have a new version. Remove one of them"
+				}
 				return "two disks have the version that runs, and nobody knows which one the machine started from"
 			}
 			found = u.dev
 		}
 	}
 	u.dev = found
+	if found.wholeDisk == nil && elsewhere {
+		return alien
+	}
 	if found.wholeDisk == nil {
 		return "the disk that the machine started from is not there"
 	}
@@ -294,6 +302,10 @@ func updateCommand(args []byte) {
 		put('\n')
 		return
 	}
+	if startedFrom() == 0 {
+		printText(", not from the disk, which starts ")
+		printBytes(d.Slots[d.Running].Version())
+	}
 	printText(", in slot ")
 	put(slotName(d.Running))
 	if d.Tried() {
@@ -396,6 +408,9 @@ func (p *process) describeUpdate(addr, size uint64) uint64 {
 	}
 	r, d := (*updateRecord)(unsafe.Pointer(&words[0])), &updates.disk
 	*r = updateRecord{slot: uint32(startedFrom())}
+	if problem == "" {
+		r.slot = uint32(d.Running)
+	}
 	copy(r.version[:], version)
 	copy(r.problem[:], problem)
 	if problem != "" {

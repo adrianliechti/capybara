@@ -40,6 +40,7 @@ type updated struct {
 	run     int
 	socket  string
 	tryboot bool // the kernel has asked the firmware for it
+	usb     bool // the next start is over USB
 }
 
 func newUpdated(t *testing.T) *updated {
@@ -97,6 +98,10 @@ func (u *updated) power(kept string) {
 		}
 		if choice.Config["kernel_address"] != "0x80000" || choice.Config["arm_64bit"] != "1" {
 			u.t.Fatalf("config.txt says %v", choice.Config)
+		}
+		if u.usb {
+			clear(choice.Kernel[176:184]) // where it finds its slot, see cmd/piimage
+			u.usb = false
 		}
 		kernel := filepath.Join(u.dir, "kernel8.img")
 		if err := os.WriteFile(kernel, choice.Kernel, 0o600); err != nil {
@@ -468,6 +473,22 @@ func TestUpdateFromCard(t *testing.T) {
 	u.good(u.release("two", nil), two, "B")
 	u.bad(u.release("crash", map[string][]byte{"main.superviseUpdate": {0, 0, 0, 0}}), u.pad("crash"), two, "B", "it crashed. Kernel exception ")
 	u.drives("card    3839 MiB, not in use")
+}
+
+// A board that got its version over USB installs another one on its card, next
+// to the one that is there.
+func TestUpdateOverUSB(t *testing.T) {
+	u := newUpdated(t)
+	if u.board == "" {
+		t.Skip("only for a Raspberry Pi")
+	}
+	u.usb = true
+	u.start()
+	u.status("version  "+u.version+", not from the disk, which starts "+u.version+", in slot A\n", "other    none\n")
+	u.fill()
+	two := u.pad("two")
+	u.good(u.release("two", nil), two, "B")
+	u.status("other    " + u.version + ", update switch goes there\n")
 }
 
 // What does not work gives way to the version before, which says why.

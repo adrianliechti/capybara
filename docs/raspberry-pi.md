@@ -79,6 +79,16 @@ There is no Wi-Fi, Bluetooth or audio. Keyboards can have the US, UK, German or 
 
 The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
 
+### Start a Pi 5 over USB
+
+A Pi 5 can get Capybara from a computer, without a change to its card. This helps if the version on the card does not reach the network.
+
+1. Build [`rpiboot`](https://github.com/raspberrypi/usbboot), and make a directory `start` with its `mass-storage-gadget64/bootfiles.bin` and a file `config.txt` that contains `boot_ramdisk=1`.
+2. Run `go run ./cmd/usbimage build/pi/capybara-base start/boot.img`, then `rpiboot -d start`, which waits for the board.
+3. Disconnect the Pi's power. Hold its power button, connect its USB-C port to the computer, and let go.
+
+The files and volumes on the card are there as usual. `capy update` then [installs a version](machines.md#update-capybara) on the card, next to the one that starts from it.
+
 ## Power, heat and the fan
 
 **The button of a Pi 5** switches it off like the command `poweroff`: press it briefly and let go. This also works while a guest or a download has the console. A `disk test` ends first. Guests get no time to shut down, just like with `poweroff`, so end them first if they write to their disks. Another press starts the board again. Capybara ignores the button while it starts and for three seconds after that. If you hold the button for longer than about seven seconds, the board cuts the power without asking Capybara. Use that only if nothing else works.

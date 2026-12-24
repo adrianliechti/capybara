@@ -25,16 +25,25 @@ type Disk struct {
 	got  uint64
 }
 
+// Takes tells whether a disk has room for two versions. The buffer has room for
+// a sector.
+func Takes(dev block.Device, buffer []byte) bool {
+	sector := buffer[:block.SectorSize]
+	return dev.Sectors() > DataStart && dev.Read(0, sector) && block.CardStart(sector) == DataStart
+}
+
 // Boots tells whether a disk is the one that has a version with this checksum
-// in a slot. The buffer has room for a sector.
+// in a slot.
 func Boots(dev block.Device, slot int, sum uint32, buffer []byte) bool {
 	sector := buffer[:block.SectorSize]
 	var h Header
-	return (slot == A || slot == B) && dev.Sectors() > DataStart && dev.Read(0, sector) && block.CardStart(sector) == DataStart &&
+	return (slot == A || slot == B) && Takes(dev, buffer) &&
 		dev.Read(start(slot)+HeaderSector, sector) && h.Read(sector) && h.Sum == sum
 }
 
 // Open has a look at the disk, and returns what is wrong with it or nothing.
+// Without a slot, the version that runs is not on the disk. The one that starts
+// from there by itself then has the part of the one that runs.
 func (d *Disk) Open(dev block.Device, machine string, running int, memory []byte) string {
 	*d = Disk{Running: running, dev: dev, machine: machine, buffer: memory[:block.MaxTransfer], head: memory[block.MaxTransfer:Memory]}
 	sector := d.buffer[:block.SectorSize]
@@ -55,6 +64,12 @@ func (d *Disk) Open(dev block.Device, machine string, running int, memory []byte
 		return ioError
 	}
 	d.State.Decode(sector)
+	if running == 0 {
+		d.Running, d.State.Trial = d.State.Start, 0
+		if d.Running == 0 {
+			return "the disk does not tell which version starts"
+		}
+	}
 	for slot := A; slot <= B; slot++ {
 		if !dev.Read(start(slot)+HeaderSector, sector) {
 			return ioError
