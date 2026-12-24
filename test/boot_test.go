@@ -73,7 +73,8 @@ func (m *machine) until(end string) string {
 	// A machine that says nothing for this long hangs. Give a test that
 	// waits for it an answer before its deadline.
 	quiet := 60 * time.Second
-	if os.Getenv("TEST_BENCH") != "" {
+	if os.Getenv("TEST_BENCH") != "" || os.Getenv("TEST_BOARD") != "" {
+		// An emulated board takes long to read a guest's image from its card.
 		quiet = 2 * time.Minute
 	}
 	stall := time.AfterFunc(quiet, func() { m.cmd.Process.Kill() })
