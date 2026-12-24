@@ -318,19 +318,41 @@ func getVolume(w http.ResponseWriter, r *http.Request) {
 	size := info.Size()
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Volume-Size", strconv.FormatInt(size, 10))
-	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	b := make([]byte, 256<<10)
+	// The parts of a gzip file can be compressed on their own. Most of a volume
+	// is empty, so zeros are compressed only once.
+	var hole bytes.Buffer
+	z, _ := gzip.NewWriterLevel(&hole, gzip.BestSpeed)
+	z.Write(zeros[:])
+	z.Close()
+	open := false // z has a part that is not complete
+	b := make([]byte, len(zeros))
 	for at := int64(0); at < size; {
 		n := min(size-at, int64(len(b)))
 		if _, err = f.ReadAt(b[:(n+511)&^511], at); err == nil {
-			_, err = z.Write(b[:n])
+			if n == int64(len(b)) && bytes.Equal(b, zeros[:]) {
+				if open {
+					err = z.Close()
+					open = false
+				}
+				if err == nil {
+					_, err = w.Write(hole.Bytes())
+				}
+			} else {
+				if !open {
+					z.Reset(w)
+					open = true
+				}
+				_, err = z.Write(b[:n])
+			}
 		}
 		if err != nil {
 			panic(http.ErrAbortHandler) // the client sees that it is incomplete
 		}
 		at += n
 	}
-	z.Close()
+	if open {
+		z.Close()
+	}
 }
 
 func serve(port string) error {
