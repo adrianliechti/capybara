@@ -17,6 +17,7 @@ func frequency() uint64
 func power(function uint32) {
 	if onPi() {
 		flushConsole()
+		card.park()
 		piPower(function)
 	}
 	callFirmware(uintptr(function), 0, 0, 0)

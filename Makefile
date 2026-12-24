@@ -210,7 +210,10 @@ $(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 $(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
 
 ifeq ($(ARCH),arm64)
-$(BUILD)/kernel.elf: $(LIB)/usb.a $(LIB)/piboot.a $(LIB)/terminal.a
+$(BUILD)/kernel.elf: $(LIB)/usb.a $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a
+
+$(LIB)/sdhci.a: internal/sdhci/sdhci.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/sdhci -o $@ $<
 
 PIBOOT := $(filter-out %_test.go,$(wildcard internal/piboot/*.go))
 $(LIB)/piboot.a: $(PIBOOT) $(LIB)/fs.a

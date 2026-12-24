@@ -328,6 +328,11 @@ func diskName() string {
 	return "VirtIO block"
 }
 
+func printDisk() {
+	printText(diskName())
+	put('\n')
+}
+
 func nicName() string {
 	if onPC() {
 		return "Intel 82574L"

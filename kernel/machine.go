@@ -145,6 +145,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		volumeCommand(args)
 	case "nvme":
 		nvmeCommand(args)
+	case "disk":
+		diskCommand(args)
 	case "ps":
 		listProcesses()
 	case "mem":

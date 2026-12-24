@@ -79,6 +79,7 @@ func TestBoardNVMe(t *testing.T) {
 	m.expect("write note drive", "")
 	m.expect("volume create web 500", "")
 	m.expect("nvme", "1024 MiB, in use\n")
+	m.expect("disk", "NVMe\n") // and nothing about the card, which nobody set up
 	m.expect("nvme format", "error: the drive is in use\n")
 	restart()
 	m.expect("cat note", "drive\n")

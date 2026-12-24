@@ -60,6 +60,17 @@ func diskName() string {
 	return "VirtIO block"
 }
 
+func printDisk() {
+	printText(diskName())
+	if onPi() && !usesNVMe() { // which leaves the card alone
+		printText("  /  ")
+		card.describe()
+		card.details()
+		return
+	}
+	put('\n')
+}
+
 func nicName() string {
 	if onPi() {
 		return "Ethernet"
