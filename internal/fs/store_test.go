@@ -294,6 +294,8 @@ func audit(t *testing.T, s *Store) {
 	if want := s.Total() - uint64(len(held))*ChunkSize; s.Free() != want {
 		t.Fatalf("%d MiB are free, want %d", s.Free()>>20, want>>20)
 	}
+	var alone [MaxVolumes]uint64
+	s.Alone(&alone)
 	for i := range MaxVolumes {
 		common := uint64(0)
 		for _, o := range held {
@@ -301,8 +303,8 @@ func audit(t *testing.T, s *Store) {
 				common += ChunkSize
 			}
 		}
-		if name, _, _, _ := s.Volume(i); name != nil && s.Common(i) != common {
-			t.Fatalf("%s has %d in common, want %d", name, s.Common(i), common)
+		if name, _, _, used := s.Volume(i); name != nil && (s.Common(i) != common || used-alone[i] != common) {
+			t.Fatalf("%s has %d and %d in common, want %d", name, s.Common(i), used-alone[i], common)
 		}
 	}
 }

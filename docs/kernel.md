@@ -195,7 +195,7 @@ Discarding a part of a shared chunk would need space for a copy. `fallocate` the
 
 The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. The kernel's lock serializes all calls into [the Go network stack](../internal/netstack).
 
-All targets get their address by DHCP. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. The kernel has 128 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
+All targets get their address by DHCP. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. A segment for a connection that does not exist gets a reset. So a browser or program with a connection from before a restart opens a new one at once, and does not wait until the old one times out. A SYN to a closed port gets no answer. The kernel has 128 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
 A user program with Capybara's address can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
@@ -208,6 +208,21 @@ The controller has to accept the MACs of the guests. VirtIO in QEMU filters noth
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages the text of up to 64 KiB and filters control characters for direct terminal output.
 
 The machine's own clock is read once, at boot. After that the kernel [asks a time server](../kernel/time.go), without a user program, so this also works on an image without the network utility. [The client](../internal/netstack/sntp.go) speaks SNTP. Its request has a random number in place of the time, and only an answer from the same address with the same number counts. It turns down servers that refuse to answer, that have no source or an error of over 5 seconds themselves, and times from before the build. NTP's 32-bit seconds start again in 2036. The client reads them as a time from 1970 to 2104. The scheduler looks for the answer on CPU 0, so nothing waits for it, and a boot without a network takes no longer. The kernel sets the clock and does not adjust the rate of the counter.
+
+## Management service
+
+[The service](../guest/manager.go) is a Go program that runs as a process on CPU 0. HTTP and TLS are its business alone. It reaches the kernel through one private system call, which other processes cannot use: list the processes, run a line of the shell, read and write a console, and describe the machine or the volumes. [The kernel writes these descriptions](../kernel/state.go) as JSON into a static buffer of 64 KiB, without a heap. So nobody has to take apart text that is meant for people.
+
+[The package web](../internal/web) has the pages and their requests, and knows the kernel only through four functions, so its tests run on the host. To work on the pages without a machine, type `WEB_DEMO=127.0.0.1:9443 go test -run TestDemo -timeout 0 ./internal/web`, which serves them with invented guests. They are plain files without a build step or library. [The terminal](../internal/web/static/screen.js) understands what shells, `vi`, `top` and `less` send to a VT100 or xterm. `go test` runs its tests if the computer has Node.js.
+
+The page controls the whole machine, and it shows text that comes from guests. These rules keep others out:
+
+- **The session is in a header, not in a cookie.** A cookie belongs to an address with all its ports, so a browser would also send it to a guest behind a forwarded port. No other site can make a browser send this header, so there are no forged requests. The browser keeps the session for the address with its port, and only until the window closes.
+- **Text never becomes HTML.** The pages make elements one by one, and the browser enforces this: the policy requires trusted types and allows none. It also allows no script, style or request from elsewhere, and no script in the HTML. The terminal answers a guest only with the position of its cursor or a constant, so no output can type a command.
+- **No other page can hold these in a frame**, and none under a public name works, which defeats DNS rebinding.
+- **There is no HSTS**, because it would also apply to all guests at the same address, and forbid to go past the warning about the certificate.
+
+One process serves everybody. All pages together ask the kernel at most twice a second for each description, unless somebody just changed something, and a page that nobody sees asks for nothing. At most 32 requests can wait for a console. A client that sends or takes nothing for a minute loses its request. A download holds one of the four volumes that a process can have open, so a fifth copy gets an error and not a place in a queue.
 
 ## Roomette
 

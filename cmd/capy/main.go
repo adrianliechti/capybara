@@ -32,6 +32,8 @@ const usage = `usage: capy guests                 list what runs
        capy image NAME FILE        store a program that starts guests
        capy import NAME FILE       copy a raw disk to a new volume
        capy export NAME FILE       copy a volume that no guest uses to a new file
+       capy web                    show the address for a browser, and the fingerprint
+                                   of the certificate that it should show
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
                                    write web.vm image=debian disk=web forward=8080:80
@@ -130,10 +132,12 @@ func (c *client) textContext(ctx context.Context, method, path, body string) (st
 }
 
 type guest struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	CPU    uint64 `json:"cpu_ms"`
-	Memory uint64 `json:"memory_bytes"`
+	ID       int    `json:"id"` // zero if it does not run
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	StartsIn int    `json:"starts_in_s"`
+	CPU      uint64 `json:"cpu_ms"`
+	Memory   uint64 `json:"memory_bytes"`
 	// Address is that of a guest with one of its own.
 	Address string `json:"address"`
 }
@@ -156,8 +160,27 @@ func (c *client) guests() error {
 	fmt.Printf("%-20s %10s %12s  %s\n", "NAME", "CPU", "MEMORY", "ADDRESS")
 	for _, g := range list {
 		line := fmt.Sprintf("%-20s %9.1fs %8d MiB  %s", g.Name, float64(g.CPU)/1000, g.Memory>>20, g.Address)
+		switch g.State {
+		case "off":
+			line = fmt.Sprintf("%-20s %10s", g.Name, "off")
+		case "waiting":
+			line = fmt.Sprintf("%-20s %10s", g.Name, fmt.Sprintf("in %d s", g.StartsIn))
+		}
 		fmt.Println(strings.TrimRight(line, " "))
 	}
+	return nil
+}
+
+// web prints what a browser needs, except for the token. The server has shown
+// that it has the right key, so its certificate is the one to compare with.
+func (c *client) web() error {
+	resp, err := c.do("GET", "/v1/session", nil, 0)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	sum := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
+	fmt.Printf("%s\nSHA-256 fingerprint of the certificate: % X\n", c.base, sum)
 	return nil
 }
 
@@ -271,7 +294,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "console" && len(args) == 1 ||
+	valid := (op == "guests" || op == "web") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	if !valid {
 		return errors.New(usage)
@@ -283,6 +306,8 @@ func run(args []string) error {
 	switch op {
 	case "guests":
 		return c.guests()
+	case "web":
+		return c.web()
 	case "image":
 		return c.image(args[1], args[2])
 	case "import":

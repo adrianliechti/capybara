@@ -21,10 +21,12 @@ const (
 	controlRun   = 1 // line, length, output, size -> bytes
 	controlRead  = 2 // process, position, data, size -> bytes, position
 	controlWrite = 3 // process, data, size -> bytes
+	controlState = 4 // what, output, size -> bytes of JSON, see state.go
 
 	apiOn    = "api.on"    // the service runs, also after a reboot
 	apiToken = "api.token" // what its clients present
 	apiPin   = "api.pin"   // the hash of its key, for clients to compare
+	apiPrint = "api.print" // the hash of its certificate, as browsers show it
 )
 
 type guestRecord struct {
@@ -96,6 +98,8 @@ func (p *process) control(t *thread) uint64 {
 		return p.listGuests(x[1], x[2])
 	case controlRun:
 		return p.runCommand(x[1], x[2], x[3], x[4])
+	case controlState:
+		return p.describe(x[1], x[2], x[3])
 	case controlRead, controlWrite:
 		if x[1] < 1 || x[1] > maxProcesses || processes[x[1]-1] == nil {
 			return ^uint64(2) // ESRCH
@@ -177,7 +181,12 @@ func (p *process) runCommand(line, length, output, size uint64) uint64 {
 		powerWanted, powerAt = action, counter()+frequency()/2
 	}
 	capture.active, caller = false, nil
-	// The command may have started or ended other processes.
+	return p.answer(output, size)
+}
+
+// answer copies what was captured. Other processes may have started or ended
+// meanwhile.
+func (p *process) answer(output, size uint64) uint64 {
 	p.activate()
 	count := min(uint64(capture.size), size)
 	dst := p.user(output, count, vm.Write)
@@ -325,5 +334,15 @@ func apiCommand(args []byte) {
 	put('.')
 	pin, _ := volume.Read([]byte(apiPin))
 	printBytes(pin)
+	printText("\nIn a browser: https://")
+	printIP(network.Address)
+	printText(":8443, with the 32 characters after the # as the token.\nIts certificate has the SHA-256 fingerprint\n")
+	hash, _ := volume.Read([]byte(apiPrint))
+	for i, ch := range hash {
+		if i == len(hash)/2+1 {
+			put('\n')
+		}
+		put(ch)
+	}
 	put('\n')
 }

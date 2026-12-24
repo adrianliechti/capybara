@@ -6,33 +6,29 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/web"
 )
 
 const (
@@ -41,6 +37,7 @@ const (
 	controlRun   = 1
 	controlRead  = 2
 	controlWrite = 3
+	controlState = 4
 )
 
 func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) {
@@ -62,6 +59,8 @@ func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) 
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, b, uintptr(qp), uintptr(len(q)), 0)
 	case controlWrite:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(pp), uintptr(len(p)), 0, 0)
+	case controlState:
+		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(qp), uintptr(len(q)), 0, 0)
 	}
 	if errno != 0 {
 		return 0, 0, errno
@@ -85,13 +84,8 @@ func quiet(line string) error {
 }
 
 type guest struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	CPU    uint64 `json:"cpu_ms"`
-	Memory uint64 `json:"memory_bytes"`
-	Output uint64 `json:"output_bytes"`
-	// Address is there if the guest has one of its own in the network.
-	Address string `json:"address,omitempty"`
+	ID   int
+	Name string
 }
 
 func guests() ([]guest, error) {
@@ -104,11 +98,7 @@ func guests() ([]guest, error) {
 	list := []guest{}
 	for b = b[:n]; len(b) >= size; b = b[size:] {
 		u := func(i int) uint64 { return binary.LittleEndian.Uint64(b[i*8:]) }
-		g := guest{ID: int(u(0)), Name: strings.TrimRight(string(b[40:size]), "\x00"), CPU: u(1), Memory: u(2), Output: u(3)}
-		if ip := uint32(u(4)); ip != 0 {
-			g.Address = netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, ip))).String()
-		}
-		list = append(list, g)
+		list = append(list, guest{int(u(0)), strings.TrimRight(string(b[40:size]), "\x00")})
 	}
 	return list, nil
 }
@@ -150,16 +140,22 @@ func identity() (tls.Certificate, string, error) {
 			return tls.Certificate{}, "", err
 		}
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "Capybara"},
-		NotBefore:    time.Now().Add(-24 * time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	cert, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	old, err := shell("cat api.cert")
 	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	der, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(old))
+	cert, err := web.Certificate(key, der, time.Now())
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	if !bytes.Equal(cert, der) {
+		if err := quiet("write api.cert " + base64.StdEncoding.EncodeToString(cert)); err != nil {
+			return tls.Certificate{}, "", err
+		}
+	}
+	// For somebody to compare with what the browser shows.
+	if err := quiet("write api.print " + web.Fingerprint(cert)); err != nil {
 		return tls.Certificate{}, "", err
 	}
 	parsed, err := x509.ParseCertificate(cert)
@@ -171,11 +167,6 @@ func identity() (tls.Certificate, string, error) {
 }
 
 func fail(w http.ResponseWriter, code int, err error) { http.Error(w, err.Error(), code) }
-
-func reply(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
-}
 
 func readConsole(w http.ResponseWriter, r *http.Request) {
 	g, err := find(r.PathValue("name"), r.URL.Query().Get("id"))
@@ -274,94 +265,30 @@ func store(name string, body io.Reader, size int64) error {
 
 var zeros [256 << 10]byte
 
-// putVolume stores a compressed disk under a new name. Volume-Size has its
-// size, which grows to whole MiB.
-func putVolume(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	size, err := strconv.ParseInt(r.Header.Get("Volume-Size"), 10, 64)
-	if strings.ContainsAny(name, " /") || err != nil || size <= 0 || size > 1<<40 || r.Header.Get("Content-Encoding") != "gzip" {
-		fail(w, http.StatusBadRequest, errors.New("expected a volume name, Volume-Size and gzip"))
-		return
-	}
-	data, err := gzip.NewReader(r.Body)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := quiet(fmt.Sprintf("volume create %s %d", name, (size+1<<20-1)>>20)); err != nil {
-		fail(w, http.StatusConflict, err)
-		return
-	}
-	err = store(name, data, size)
-	if err == nil {
-		// The checksum is after the last byte.
-		if n, end := data.Read(make([]byte, 1)); n != 0 || end != io.EOF {
-			err = fmt.Errorf("the data does not end where it should: %v", end)
-		}
-	}
-	if err != nil {
-		quiet("volume rm " + name)
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
+func state(what int) ([]byte, error) {
+	b := make([]byte, 64<<10)
+	n, _, err := control(controlState, uintptr(what), nil, 0, b)
+	return b[:n], err
 }
 
-func getVolume(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+type disk struct {
+	*os.File
+	size int64
+}
+
+func (d disk) Size() int64 { return d.size }
+
+func openVolume(name string) (web.Disk, error) {
 	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
-	switch {
-	case errors.Is(err, syscall.EBUSY):
-		fail(w, http.StatusConflict, fmt.Errorf("volume %s is in use, export a clone of it", name))
-		return
-	case err != nil:
-		fail(w, http.StatusNotFound, fmt.Errorf("no volume %s", name))
-		return
+	if err != nil {
+		return nil, err
 	}
-	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
+		f.Close()
+		return nil, err
 	}
-	size := info.Size()
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Volume-Size", strconv.FormatInt(size, 10))
-	// The parts of a gzip file can be compressed on their own. Most of a volume
-	// is empty, so zeros are compressed only once.
-	var hole bytes.Buffer
-	z, _ := gzip.NewWriterLevel(&hole, gzip.BestSpeed)
-	z.Write(zeros[:])
-	z.Close()
-	open := false // z has a part that is not complete
-	b := make([]byte, len(zeros))
-	for at := int64(0); at < size; {
-		n := min(size-at, int64(len(b)))
-		if _, err = f.ReadAt(b[:(n+511)&^511], at); err == nil {
-			if n == int64(len(b)) && bytes.Equal(b, zeros[:]) {
-				if open {
-					err = z.Close()
-					open = false
-				}
-				if err == nil {
-					_, err = w.Write(hole.Bytes())
-				}
-			} else {
-				if !open {
-					z.Reset(w)
-					open = true
-				}
-				_, err = z.Write(b[:n])
-			}
-		}
-		if err != nil {
-			panic(http.ErrAbortHandler) // the client sees that it is incomplete
-		}
-		at += n
-	}
-	if open {
-		z.Close()
-	}
+	return disk{f, info.Size()}, nil
 }
 
 // networkCommand runs the shell commands that wait for an answer from the
@@ -407,15 +334,8 @@ func serve(port string) error {
 	if err := quiet("write api.pin " + pin); err != nil {
 		return err
 	}
+	site := web.New(web.System{State: state, Run: shell, Store: store, Open: openVolume})
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/guests", func(w http.ResponseWriter, r *http.Request) {
-		list, err := guests()
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err)
-			return
-		}
-		reply(w, list)
-	})
 	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) {
 		if g, err := find(r.PathValue("name"), ""); err == nil {
 			fail(w, http.StatusConflict, fmt.Errorf("%s runs already", g.Name))
@@ -440,11 +360,9 @@ func serve(port string) error {
 			fail(w, http.StatusNotFound, err)
 		}
 	})
-	mux.HandleFunc("GET /v1/guests/{name}/console", readConsole)
+	mux.HandleFunc("GET /v1/guests/{name}/console", site.Console(readConsole))
 	mux.HandleFunc("POST /v1/guests/{name}/console", writeConsole)
 	mux.HandleFunc("PUT /v1/images/{name}", putImage)
-	mux.HandleFunc("PUT /v1/volumes/{name}", putVolume)
-	mux.HandleFunc("GET /v1/volumes/{name}", getVolume)
 	mux.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		if err != nil {
@@ -462,21 +380,13 @@ func serve(port string) error {
 		}
 		io.WriteString(w, out)
 	})
-	want := sha256.Sum256([]byte("Bearer " + token))
 	server := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-			if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-				time.Sleep(200 * time.Millisecond)
-				http.Error(w, "wrong token", http.StatusUnauthorized)
-				return
-			}
-			mux.ServeHTTP(w, r)
-		}),
+		Handler:           site.Handler(token, mux),
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    16 << 10,
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: 64, SendPingTimeout: time.Minute, WriteByteTimeout: time.Minute},
 	}
 	ln, err := net.Listen("tcp4", ":"+port)
 	if err != nil {

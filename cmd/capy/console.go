@@ -253,7 +253,7 @@ func (c *client) attach(id string, keys *keyboard, out io.Writer, say func(strin
 		return err
 	}
 	for _, g := range list {
-		if strconv.Itoa(g.ID) != id {
+		if g.ID == 0 || strconv.Itoa(g.ID) != id {
 			continue
 		}
 		say("Ctrl-T returns to this shell.\n")

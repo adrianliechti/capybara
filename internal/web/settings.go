@@ -1,0 +1,168 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
+)
+
+// Settings are the words of a file NAME.vm, see internal/guest.
+type Settings struct {
+	Image     string   `json:"image"` // a volume, or empty for the guest that came with the machine
+	Guest     string   `json:"guest"`
+	Memory    int      `json:"memory"` // MiB
+	CPUs      int      `json:"cpus"`
+	Disks     []string `json:"disks"`
+	Ports     []Port   `json:"ports"`
+	Network   string   `json:"network"` // shared or own
+	Address   string   `json:"address"` // a fixed one of its own
+	Autostart bool     `json:"autostart"`
+	Restart   bool     `json:"restart"`
+	Other     []string `json:"other,omitempty"` // words that the form does not know
+}
+
+// Port is one of Capybara's that leads to one of the guest's.
+type Port struct {
+	Host  int `json:"host"`
+	Guest int `json:"guest"`
+}
+
+// readSettings also takes a text with mistakes, for somebody to correct it.
+func readSettings(text string) Settings {
+	s := Settings{Memory: 256, CPUs: 1, Network: "shared", Disks: []string{}, Ports: []Port{}}
+	for _, word := range strings.Fields(text) {
+		key, value, _ := strings.Cut(word, "=")
+		n, err := strconv.Atoi(value)
+		switch {
+		case key == "image":
+			s.Image = value
+		case key == "guest":
+			s.Guest = value
+		case key == "memory" && err == nil:
+			s.Memory = n
+		case key == "cpus" && err == nil:
+			s.CPUs = n
+		case key == "disk":
+			s.Disks = append(s.Disks, value)
+		case key == "forward":
+			host, to, _ := strings.Cut(value, ":")
+			var p Port
+			p.Host, _ = strconv.Atoi(host)
+			p.Guest, _ = strconv.Atoi(to)
+			s.Ports = append(s.Ports, p)
+		case key == "network":
+			s.Network = value
+		case key == "address":
+			s.Network, s.Address = "own", value
+		case key == "autostart":
+			s.Autostart = value == "on"
+		case key == "restart":
+			s.Restart = value == "on"
+		default:
+			s.Other = append(s.Other, word)
+		}
+	}
+	return s
+}
+
+// text returns what goes to the file, or the first mistake.
+func (s *Settings) text() (string, error) {
+	var words []string
+	add := func(key, value string) {
+		if value != "" {
+			words = append(words, key+"="+value)
+		}
+	}
+	add("image", s.Image)
+	add("guest", s.Guest)
+	add("memory", strconv.Itoa(s.Memory))
+	add("cpus", strconv.Itoa(s.CPUs))
+	for _, disk := range s.Disks {
+		add("disk", disk)
+	}
+	for i, p := range s.Ports {
+		if p.Host == servicePort {
+			return "", refuse(http.StatusBadRequest, "Port %d is the one of this page. Choose another for the guest.", servicePort)
+		}
+		if slices.ContainsFunc(s.Ports[:i], func(q Port) bool { return q.Host == p.Host }) {
+			return "", refuse(http.StatusBadRequest, "Port %d is there twice.", p.Host)
+		}
+		add("forward", fmt.Sprintf("%d:%d", p.Host, p.Guest))
+	}
+	switch {
+	case s.Network == "own" && s.Address != "":
+		add("address", s.Address)
+	case s.Network != "shared":
+		add("network", s.Network)
+	}
+	if s.Autostart {
+		add("autostart", "on")
+	}
+	if s.Restart {
+		add("restart", "on")
+	}
+	words = append(words, s.Other...)
+	text := strings.Join(words, " ")
+	for _, word := range words {
+		for _, ch := range []byte(word) {
+			if ch <= ' ' || ch >= 127 {
+				return "", refuse(http.StatusBadRequest, "%q has a space, or a character that the settings cannot have.", word)
+			}
+		}
+	}
+	var c guest.Config
+	if mistake := c.Parse([]byte(text)); mistake != "" {
+		return "", refuse(http.StatusBadRequest, "The settings are not valid: %s.", mistake)
+	}
+	return text, nil
+}
+
+// validName checks the name of a guest or volume.
+func validName(name string, most int) error {
+	good := name != "" && len(name) <= most && name != "." && name != ".."
+	for _, ch := range []byte(name) {
+		good = good && (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_')
+	}
+	if !good {
+		return refuse(http.StatusBadRequest, "A name has 1 to %d letters, digits, dots, dashes or underscores, and no spaces.", most)
+	}
+	return nil
+}
+
+// validGuest also refuses names that the shell takes for something else.
+func validGuest(name string) error {
+	if err := validName(name, fs.MaxName-len(guest.Suffix)); err != nil {
+		return err
+	}
+	if _, err := strconv.Atoi(name); err == nil {
+		return refuse(http.StatusBadRequest, "The name of a guest cannot be a number.")
+	}
+	if name == "api" {
+		return refuse(http.StatusBadRequest, "The management service has the name api. Choose another one.")
+	}
+	return nil
+}
+
+// splitVolume returns the disk of a volume, which is empty for the main one.
+func splitVolume(name string) (disk, volume string) {
+	if disk, volume, ok := strings.Cut(name, ":"); ok {
+		return disk, volume
+	}
+	return "", name
+}
+
+func validVolume(name string) error {
+	disk, volume := splitVolume(name)
+	if strings.Contains(name, ":") && guest.USBDisk([]byte(disk)) == 0 {
+		return refuse(http.StatusBadRequest, "There is no disk %q.", disk)
+	}
+	if disk == "" && guest.USBDisk([]byte(volume)) != 0 {
+		return refuse(http.StatusBadRequest, "%s is the name of a USB disk. Choose another one for the volume.", volume)
+	}
+	return validName(volume, fs.MaxVolumeName)
+}
