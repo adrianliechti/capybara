@@ -35,6 +35,7 @@ type sdSpeed struct {
 	low    bool // the card is at 1.8 V, until it loses its power
 	slow   bool // it has to stay at 3.3 V
 	tuned  bool
+	missed bool   // tuning has failed once
 	at     uint64 // of the last tuning
 	period uint64
 
@@ -192,8 +193,13 @@ func (d *sdCard) speedUp() bool {
 		d.tuned = d.tune() // not every card can, and few need it
 	case kind == sdhci.SDR104 || can>>13&1 != 0:
 		if d.tuned = d.tune(); !d.tuned {
+			if !d.missed {
+				d.missed = true // another start of the card may do
+				return false
+			}
 			return d.noUHS("tuning failed")
 		}
+		d.missed = false
 	}
 	d.period = sdhci.RetunePeriod(can) * frequency()
 	return true
