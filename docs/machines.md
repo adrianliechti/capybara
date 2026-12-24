@@ -57,7 +57,7 @@ go run ./cmd/capy start web
 go run ./cmd/capy console web
 ```
 
-`guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
+`import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. `guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
 
 The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token and key, type `api off`, remove `api.token`, `api.key` and `api.pin`, and type `api on`.
 
@@ -68,6 +68,8 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 | `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N |
 | `POST /v1/guests/NAME/console` | Type the body |
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
+| `PUT /v1/volumes/NAME` | Store a gzip-compressed disk, whose size is in the header `Volume-Size` |
+| `GET /v1/volumes/NAME` | Return a volume in the same form |
 | `POST /v1/command` | Run a line in a shell |
 
 ## Run on a PC

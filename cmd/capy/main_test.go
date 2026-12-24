@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -75,5 +78,49 @@ func TestConsole(t *testing.T) {
 	}
 	if got := <-typed; got != "ls\n" {
 		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestVolumes(t *testing.T) {
+	want := make([]byte, 1<<20+77)
+	copy(want[600<<10:], "data")
+	var stored []byte
+	cut := 0
+	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" {
+			stored, _ = io.ReadAll(r.Body)
+			return
+		}
+		w.Header().Set("Volume-Size", strconv.Itoa(len(want)))
+		w.Write(stored[:len(stored)-cut])
+	})
+	c, err := dial(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := os.WriteFile(in, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.importVolume("v", in); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.exportVolume("v", out); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); !bytes.Equal(got, want) {
+		t.Fatal("the copy differs")
+	}
+	if c.exportVolume("v", out) == nil {
+		t.Error("replaced a file")
+	}
+	for _, cut = range []int{1, 8, len(stored) / 2} { // in the checksum, before it, in the data
+		if c.exportVolume("v", out+"2") == nil {
+			t.Errorf("accepted an export without its last %d bytes", cut)
+		}
+		if _, err := os.Stat(out + "2"); err == nil {
+			t.Error("kept an incomplete file")
+		}
 	}
 }

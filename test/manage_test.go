@@ -3,6 +3,7 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -177,6 +178,9 @@ perl /srv/www.pl &
 	if out := do("guests"); !strings.Contains(out, "web ") || !strings.Contains(out, "api ") {
 		t.Fatal(out)
 	}
+	if out, err := try(env, "", "export", "web", filepath.Join(dir, "busy")); err == nil || !strings.Contains(out, "in use") {
+		t.Fatalf("exported a volume in use: %v %q", err, out)
+	}
 	do("stop", "web")
 	if out := do("logs", "web"); !strings.Contains(out, "web-42") {
 		t.Fatalf("log of an ended guest: %q", out)
@@ -184,6 +188,32 @@ perl /srv/www.pl &
 	if _, err := try(env, "", "stop", "web"); err == nil {
 		t.Fatal("stopped a guest twice")
 	}
+
+	// A volume leaves and comes back under another name. The chunks that it
+	// gets held other data before, which must not show up in its holes.
+	raw, junk, back := filepath.Join(dir, "raw"), filepath.Join(dir, "junk"), filepath.Join(dir, "back")
+	want := make([]byte, 40<<20)
+	for i := 0; i < len(want); i += 3 << 20 {
+		copy(want[i+5000:], fmt.Sprintf("block %d", i))
+	}
+	for name, data := range map[string][]byte{raw: want, junk: bytes.Repeat([]byte("junk"), 10<<20)} {
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do("import", "junk", junk)
+	do("run", "volume rm junk")
+	do("import", "copy", raw)
+	do("export", "copy", back)
+	if got, err := os.ReadFile(back); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the copy of a volume differs: %v, %d bytes", err, len(got))
+	}
+	if out, err := try(env, "", "import", "copy", raw); err == nil {
+		t.Fatalf("replaced a volume: %s", out)
+	}
+	begin = time.Now()
+	do("export", "web", filepath.Join(dir, "web"))
+	t.Logf("export of Debian's volume of 6 GiB took %v", time.Since(begin))
 
 	// The service comes back with the same identity.
 	do("run", "reboot")

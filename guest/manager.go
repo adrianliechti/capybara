@@ -5,6 +5,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -250,12 +252,85 @@ func store(name string, body io.Reader, size int64) error {
 			return err
 		}
 		clear(b[n:])
-		if _, err := f.WriteAt(b[:(n+511)&^511], at); err != nil {
-			return err
+		// A new volume reads as zeros, so those take no space.
+		if !bytes.Equal(b[:n], zeros[:n]) {
+			if _, err := f.WriteAt(b[:(n+511)&^511], at); err != nil {
+				return err
+			}
 		}
 		at += int64(n)
 	}
 	return syscall.Fdatasync(int(f.Fd()))
+}
+
+var zeros [256 << 10]byte
+
+// putVolume stores a compressed disk under a new name. Volume-Size has its
+// size, which grows to whole MiB.
+func putVolume(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	size, err := strconv.ParseInt(r.Header.Get("Volume-Size"), 10, 64)
+	if strings.ContainsAny(name, " /") || err != nil || size <= 0 || size > 1<<40 || r.Header.Get("Content-Encoding") != "gzip" {
+		fail(w, http.StatusBadRequest, errors.New("expected a volume name, Volume-Size and gzip"))
+		return
+	}
+	data, err := gzip.NewReader(r.Body)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := quiet(fmt.Sprintf("volume create %s %d", name, (size+1<<20-1)>>20)); err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
+	err = store(name, data, size)
+	if err == nil {
+		// The checksum is after the last byte.
+		if n, end := data.Read(make([]byte, 1)); n != 0 || end != io.EOF {
+			err = fmt.Errorf("the data does not end where it should: %v", end)
+		}
+	}
+	if err != nil {
+		quiet("volume rm " + name)
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func getVolume(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
+	switch {
+	case errors.Is(err, syscall.EBUSY):
+		fail(w, http.StatusConflict, fmt.Errorf("volume %s is in use", name))
+		return
+	case err != nil:
+		fail(w, http.StatusNotFound, fmt.Errorf("no volume %s", name))
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	size := info.Size()
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Volume-Size", strconv.FormatInt(size, 10))
+	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	b := make([]byte, 256<<10)
+	for at := int64(0); at < size; {
+		n := min(size-at, int64(len(b)))
+		if _, err = f.ReadAt(b[:(n+511)&^511], at); err == nil {
+			_, err = z.Write(b[:n])
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler) // the client sees that it is incomplete
+		}
+		at += n
+	}
+	z.Close()
 }
 
 func serve(port string) error {
@@ -305,6 +380,8 @@ func serve(port string) error {
 	mux.HandleFunc("GET /v1/guests/{name}/console", readConsole)
 	mux.HandleFunc("POST /v1/guests/{name}/console", writeConsole)
 	mux.HandleFunc("PUT /v1/images/{name}", putImage)
+	mux.HandleFunc("PUT /v1/volumes/{name}", putVolume)
+	mux.HandleFunc("GET /v1/volumes/{name}", getVolume)
 	mux.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		if err != nil {

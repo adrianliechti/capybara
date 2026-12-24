@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +32,8 @@ const usage = `usage: capy guests                 list what runs
        capy console NAME           use its console, Ctrl-T leaves
        capy logs NAME              show its last output
        capy image NAME FILE        store a program that starts guests
+       capy import NAME FILE       copy a raw disk to a new volume
+       capy export NAME FILE       copy a volume that no guest uses to a new file
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
                                    write web.vm image=debian disk=web forward=8080:80
@@ -87,6 +91,10 @@ func (c *client) do(method, path string, body io.Reader, size int64) (*http.Resp
 	if size > 0 {
 		req.ContentLength = size
 	}
+	return c.send(req)
+}
+
+func (c *client) send(req *http.Request) (*http.Response, error) {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -145,6 +153,94 @@ func (c *client) image(name, path string) error {
 		return err
 	}
 	return resp.Body.Close()
+}
+
+func (c *client) importVolume(name, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		_, err := io.CopyN(z, f, info.Size())
+		if err == nil {
+			err = z.Close()
+		}
+		w.CloseWithError(err)
+	}()
+	req, err := http.NewRequest("PUT", c.base+"/v1/volumes/"+url.PathEscape(name), r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("Volume-Size", strconv.FormatInt(info.Size(), 10))
+	resp, err := c.send(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func (c *client) exportVolume(name, path string) error {
+	resp, err := c.do("GET", "/v1/volumes/"+url.PathEscape(name), nil, 0)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	size, err := strconv.ParseInt(resp.Header.Get("Volume-Size"), 10, 64)
+	if err != nil {
+		return errors.New("the server does not know volumes")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	err = expand(f, resp.Body, size)
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
+// expand leaves holes for zeros, and checks the size and the checksum.
+func expand(f *os.File, body io.Reader, size int64) error {
+	z, err := gzip.NewReader(body)
+	if err != nil {
+		return err
+	}
+	b := make([]byte, 256<<10)
+	zeros := make([]byte, len(b))
+	at := int64(0)
+	for {
+		n, err := io.ReadFull(z, b)
+		if n > 0 && !bytes.Equal(b[:n], zeros[:n]) {
+			if _, err := f.WriteAt(b[:n], at); err != nil {
+				return err
+			}
+		}
+		at += int64(n)
+		if err == io.EOF || err == io.ErrUnexpectedEOF && at == size {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// ReadFull hides whether the end was a proper one.
+	if _, err := z.Read(b); err != io.EOF || at != size {
+		return fmt.Errorf("received %d of %d bytes: %v", at, size, err)
+	}
+	return f.Truncate(size)
 }
 
 func stty(args ...string) (string, error) {
@@ -234,7 +330,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := op == "guests" && len(args) == 1 || op == "image" && len(args) == 3 || op == "run" && len(args) > 1 ||
+	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	if !valid {
 		return errors.New(usage)
@@ -248,6 +344,10 @@ func run(args []string) error {
 		return c.guests()
 	case "image":
 		return c.image(args[1], args[2])
+	case "import":
+		return c.importVolume(args[1], args[2])
+	case "export":
+		return c.exportVolume(args[1], args[2])
 	case "console":
 		return c.terminal(args[1])
 	case "start", "stop":
