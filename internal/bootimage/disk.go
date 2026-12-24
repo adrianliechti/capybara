@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
@@ -76,6 +79,19 @@ func Partition(entry []byte, kind byte, first, sectors int) {
 	entry[4] = kind
 	binary.LittleEndian.PutUint32(entry[8:], uint32(first))
 	binary.LittleEndian.PutUint32(entry[12:], uint32(sectors))
+}
+
+// Guests returns the bits for a list such as mola,timmy, which bootGuests in
+// kernel/memory.go has.
+func Guests(list string) (mask uint32, err error) {
+	for name := range strings.SplitSeq(list, ",") {
+		i := slices.Index([]string{"mola", "timmy"}, name)
+		if i < 0 {
+			return 0, fmt.Errorf("unknown guest %q", name)
+		}
+		mask |= 1 << i
+	}
+	return mask, nil
 }
 
 type memory []byte

@@ -36,10 +36,10 @@ func TestImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := build(code, []byte("no kernel"), nil); err == nil {
+	if _, err := build(code, []byte("no kernel"), nil, nil, 0); err == nil {
 		t.Error("accepted a file that is not a kernel")
 	}
-	if _, err := build(program, program, nil); err == nil {
+	if _, err := build(program, program, nil, nil, 0); err == nil {
 		t.Error("accepted a program as the loader")
 	}
 	linked, err := link(code)
@@ -51,7 +51,7 @@ func TestImage(t *testing.T) {
 	if bytes.Count(linked, mark[:]) != 1 {
 		t.Fatal("no unique marker")
 	}
-	image, err := build(code, program, []byte("tool"))
+	image, err := build(code, program, []byte("tool"), []byte("guests"), 3)
 	if err != nil {
 		t.Skipf("the test program does not fit a kernel's place: %v", err)
 	}
@@ -64,10 +64,13 @@ func TestImage(t *testing.T) {
 		len(f.Sections) != 2 || int(h.SizeOfImage) != len(image) {
 		t.Fatalf("%+v", h)
 	}
-	// The field leads to the payload, whose tool is at its end.
+	// The payload has the tool and the guests at its end.
 	data, _ := f.Section(".data").Data()
-	at := binary.LittleEndian.Uint64(data[8:])
-	if string(data[at:at+4]) != "tool" || binary.LittleEndian.Uint64(data[16:]) != 4 {
+	field := func(i int) uint64 { return binary.LittleEndian.Uint64(data[8*i:]) }
+	if at := field(1); string(data[at:at+field(2)]) != "tool" {
 		t.Fatal("no tool")
+	}
+	if at := field(4); string(data[at:at+field(5)]) != "guests" || field(6) != 3 {
+		t.Fatal("no guests")
 	}
 }

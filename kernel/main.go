@@ -81,7 +81,11 @@ func main() {
 	if len(units) != 0 {
 		console.Find = volumeOf
 	}
-	console.Guest = bundledGuest()
+	for i, name := range guestNames {
+		if load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0 {
+			console.Guests[i] = name
+		}
+	}
 	working()
 	startCPUs()
 	if crashRow < recovery.MaxRow {

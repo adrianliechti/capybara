@@ -106,14 +106,14 @@ func TestPowerButton(t *testing.T) {
 		return
 	}
 	path := filepath.Join(t.TempDir(), "card.img")
-	card(t, "roomette", path)
+	card(t, "default", path)
 	if err := os.Truncate(path, 4<<30); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-roomette/", 1))
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-default/", 1))
 	m, press = start([]string{"-drive", "if=sd,format=raw,file=" + path})
-	m.send("roomette")
-	m.until("linux# ")
+	m.send("mola")
+	m.until(linux)
 	time.Sleep(4 * time.Second)
 	press()
 	off(m)

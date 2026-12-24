@@ -24,19 +24,21 @@ func guestURL(server *httptest.Server) string {
 	return strings.Replace(server.URL, "127.0.0.1", "10.0.2.2", 1)
 }
 
-func checkGuestNetwork(t *testing.T, kind string, check func(string, string)) {
-	t.Helper()
+// newHostPage returns the URL of a page that says "served by the host".
+func newHostPage(t *testing.T) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "served by the host")
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return guestURL(server)
+}
+
+func checkGuestNetwork(t *testing.T, check func(string, string)) {
+	t.Helper()
+	page := newHostPage(t)
 	check("cat /etc/resolv.conf", "nameserver 192.168.127.1")
-	if kind == "roomette" {
-		check("ping -c 1 -W 3 10.0.2.2", "1 packets received")
-		check("wget -qO- "+guestURL(server), "\nserved by the host\n")
-	} else {
-		check("curl -fsS --max-time 10 "+guestURL(server), "\nserved by the host\n")
-	}
+	check("/run/kw-lower/bin/ping -c 1 -W 3 10.0.2.2", "1 packets received")
+	check("curl -fsS --max-time 10 "+page, "\nserved by the host\n")
 }
 
 // Exercise the real NIC, QEMU NAT, user-mode Go client and WFS2 commit. The

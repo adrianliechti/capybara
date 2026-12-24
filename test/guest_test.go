@@ -16,7 +16,7 @@ import (
 func TestGuest(t *testing.T) {
 	kind := os.Getenv("TEST_GUEST")
 	if kind == "" {
-		t.Skip("optional Linux boot, run make test-roomette or test-debian")
+		t.Skip("optional Linux boot, run make test-mola")
 	}
 	path := filepath.Join(t.TempDir(), "capybara.img")
 	image(t, "create", path)
@@ -36,48 +36,29 @@ func TestGuest(t *testing.T) {
 		return
 	}
 
-	machine := "aarch64" // Mola's Debian distribution is ARM64.
-	if kind == "roomette" && os.Getenv("TEST_ARCH") == "amd64" {
-		machine = "x86_64"
-	}
-	guestPrompt := "linux# "
-	if kind == "debian" {
-		guestPrompt = "debian# "
-	}
-	banner := m.until(guestPrompt)
+	const machine = "aarch64" // Mola's Debian is for ARM64.
+	banner := m.until(linux)
 	checkKernel(t, banner)
 	if !strings.Contains(banner, "WFS2 mounted") ||
 		!strings.Contains(banner, "Linux ") || !strings.Contains(banner, machine) {
 		t.Fatal(banner)
 	}
-
-	readShell := func() string {
-		// Bash toggles bracketed paste around every prompt.
-		out := m.until(guestPrompt)
-		out = strings.ReplaceAll(out, "\x1b[?2004l", "")
-		return strings.ReplaceAll(out, "\x1b[?2004h", "")
-	}
 	check := func(cmd, want string) {
 		t.Helper()
-		m.send(cmd)
-		if got := readShell(); !strings.Contains(got, want) {
-			t.Fatalf("%s returned %q, want %q", cmd, got, want)
-		}
+		m.ask(linux, cmd, want)
 	}
 	check("uname -srm", machine)
 	check("tty", "/dev/hvc0")
 	check("echo abc >/tmp/file && cat /tmp/file", "\nabc\n")
-	if kind == "debian" {
-		check("cat /etc/os-release", "Debian GNU/Linux")
-		check("echo \"$BASH_VERSION\"", "release")
-	}
+	check("cat /etc/os-release", "Debian GNU/Linux")
+	check("echo \"$BASH_VERSION\"", "release")
 	if os.Getenv("NETWORK") == "on" {
-		checkGuestNetwork(t, kind, check)
+		checkGuestNetwork(t, check)
 	} else {
 		check("test ! -d /sys/class/net/eth0 && echo offline", "\noffline\n")
 	}
 	m.send("date -u +%s")
-	log := readShell()
+	log := m.until(linux)
 	valid := false
 	for _, line := range strings.Split(log, "\n") {
 		if ts, err := strconv.ParseInt(line, 10, 64); err == nil && time.Since(time.Unix(ts, 0)).Abs() < time.Minute {
@@ -96,19 +77,14 @@ func TestGuest(t *testing.T) {
 		t.Fatal(exit)
 	}
 	// A boot can succeed through translation even if the requested
-	// backend never ran. Mola's plain Debian image only runs ARM64.
-	arch := os.Getenv("TEST_ARCH")
-	if kind != "debian" || arch == "arm64" {
-		if strings.Contains(exit, arch+" shadow MMU: runs=") != (os.Getenv("TEST_MMU") == "shadow") {
-			t.Fatalf("unexpected guest execution path: %s", exit)
-		}
+	// backend never ran.
+	if strings.Contains(exit, "arm64 shadow MMU: runs=") != (os.Getenv("TEST_ARCH") == "arm64" && os.Getenv("TEST_MMU") == "shadow") {
+		t.Fatalf("unexpected guest execution path: %s", exit)
 	}
 
 	m.expect("write host persistent", "")
-	other := map[string]string{"roomette": "debian", "debian": "roomette"}[kind]
-	m.expect(other, "This image has no guest of that name. See help.\n")
-	m.send(kind)
-	if banner := m.until(guestPrompt); !strings.Contains(banner, machine) {
+	m.send("mola")
+	if banner := m.until(linux); !strings.Contains(banner, machine) {
 		t.Fatalf("restarted guest: %s", banner)
 	}
 	check("test ! -e /tmp/file && echo fresh", "\nfresh\n")

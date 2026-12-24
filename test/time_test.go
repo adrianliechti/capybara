@@ -257,7 +257,6 @@ func TestTimeInProcess(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
 		t.Skip("run make test-processes")
 	}
-	const probe = "probe> "
 	server := newClock(t)
 	m := boot(t, diskArgs(server.disk())...)
 	checkKernel(t, m.until(probe))
@@ -306,10 +305,9 @@ func TestTimeInProcess(t *testing.T) {
 
 // Linux in a guest that runs already gets the time as well.
 func TestTimeInGuest(t *testing.T) {
-	if os.Getenv("TEST_GUEST") != "roomette" {
+	if os.Getenv("TEST_GUEST") != "mola" {
 		t.Skip("run make test-processes")
 	}
-	const linux = "linux# "
 	server := newClock(t)
 	m := boot(t, diskArgs(server.disk())...)
 	checkKernel(t, m.until(linux))

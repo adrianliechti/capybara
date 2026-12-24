@@ -57,7 +57,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 			a.addBytes(arg)
 		}
 	default:
-		a.add("roomette")
+		a.addBytes(p.programPath[:p.programLen])
 		a.add("-memory")
 		a.add("128")
 	}

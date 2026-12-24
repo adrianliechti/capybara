@@ -22,7 +22,7 @@ type Shell struct {
 	Network      func(cmd, arg, file []byte)
 	Machine      func(cmd, args []byte) Action // guests, where the kernel has them
 	USB          func()
-	Guest        string                   // the one that came with the kernel
+	Guests       [2]string                // those that came with the kernel, or nothing
 	Standalone   bool                     // devices with a local filesystem and no machine actions
 	Exec         func(line []byte) Action // runs lines elsewhere, see cmd/capy
 	line         [MaxLine]byte
@@ -328,7 +328,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "date", "update", "password", "keyboard":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "date", "update", "password", "keyboard":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -361,7 +361,7 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "temp", "volume", "disk", "api", "date", "update", "password", "keyboard":
+	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "temp", "volume", "disk", "api", "date", "update", "password", "keyboard":
 		free := string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
@@ -407,13 +407,20 @@ func (s *Shell) execute(line []byte) Action {
 			if s.Standalone {
 				s.text("  clear, help\n")
 			} else {
-				if s.Guest != "" {
+				for _, name := range s.Guests {
+					if name == "" {
+						continue
+					}
 					s.text("  ")
-					s.text(s.Guest)
-					for range 20 - len(s.Guest) {
+					s.text(name)
+					for range 20 - len(name) {
 						s.Put(' ')
 					}
-					s.text("start this guest and use its console (Ctrl-T detaches)\n")
+					if name == "mola" {
+						s.text("start Debian and use its console (Ctrl-T detaches)\n")
+					} else {
+						s.text("start Alpine as a container and use its console\n")
+					}
 				}
 				s.text(machineHelp)
 			}

@@ -6,21 +6,25 @@ For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-
 
 ## Run in QEMU
 
-The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose a shell.
+The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose an image.
 
-| Command | First prompt | Required checkout |
+| Command | Shell | Required checkout |
 | --- | --- | --- |
-| `task run:arm64` | `capybara>` | Capybara only |
-| `task run:arm64:roomette` | `linux#` · BusyBox | `../roomette` |
-| `task run:arm64:debian` | `debian#` · Bash | `../roomette` and `../mola` |
+| `task run:arm64` | `capybara>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
+| `task run:arm64:base` | `capybara>` alone | Capybara only |
 
 `run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
 
-For a quick Linux check, run `task run:arm64:roomette`, then type `uname -srm` and `tty`. **Type `exit` in Linux to return to Capybara, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. From `capybara>`, run `roomette` or `debian` to start a fresh guest. `help` shows which of them the image has. A reboot repeats the original boot mode.
+At `capybara>`, `mola` starts Debian and `timmy` a container of Alpine. Type `uname -srm` and `tty` there for a quick check. **Type `exit` in Linux to return to Capybara, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. [Other containers](docs/machines.md#run-a-container) come from a registry. After `FORWARD=8080 task run:arm64`, this one answers at `http://localhost:8080`:
+
+```text
+write web.vm run=nginx forward=8080:80
+start web
+```
 
 **With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
 
-**Capybara files persist in `data.img`. Changes in these Linux guests are temporary.** A guest with a [volume](docs/machines.md) keeps them. The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
+**Capybara files persist in `data.img`. Changes in a guest without a volume are temporary.** A guest with a [volume](docs/machines.md) keeps them. The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
 
 ## Run a native application
 
@@ -36,34 +40,34 @@ From the Capybara checkout, check the executable, import it to a new disk and bo
 go run ./cmd/disk check-image /tmp/app.elf arm64
 go run ./cmd/disk create apps.img 256
 go run ./cmd/disk import-image apps.img program /tmp/app.elf
-make run ARCH=arm64 DISK=apps.img
+make run-base ARCH=arm64 DISK=apps.img
 ```
 
 At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
 
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers fixed executables and static PIEs, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
 
-For an interactive [Python demo](docs/native.md#python), run `make python-demo`, then `make run DISK=build/python-demo.img` and enter `attach python`. This downloads a checksum-verified static CPython build. With the optional static builds, `make duckdb-demo` prepares a [persistent SQL console](docs/native.md#duckdb), `make WITH_DUCKDB=1 python-demo` lets [Python query DuckDB](docs/native.md#use-duckdb-from-python) and `make bun-demo` prepares a [TypeScript HTTP server](docs/native.md#serve-a-typescript-file).
+For an interactive [Python demo](docs/native.md#python), run `make python-demo`, then `make run-base DISK=build/python-demo.img` and enter `attach python`. This downloads a checksum-verified static CPython build. With the optional static builds, `make duckdb-demo` prepares a [persistent SQL console](docs/native.md#duckdb), `make WITH_DUCKDB=1 python-demo` lets [Python query DuckDB](docs/native.md#use-duckdb-from-python) and `make bun-demo` prepares a [TypeScript HTTP server](docs/native.md#serve-a-typescript-file).
 
 ## Choose a CPU and execution mode
 
 ARM64 is the default. Set `ARCH=amd64` before any build, run or test command for x86-64.
 
 ```sh
-task run:arm64:roomette
-task run:amd64:roomette
-MMU=shadow task run:arm64:roomette
-MMU=shadow task run:amd64:roomette
+task run:arm64
+task run:amd64
+MMU=shadow task run:arm64
+MMU=shadow task run:amd64
 ```
 
-| Capybara target | QEMU machine | Default accelerator | BusyBox `uname -m` |
+| Capybara target | QEMU machine | Default accelerator | `uname -m` in Timmy |
 | --- | --- | --- | --- |
 | `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB, 4 CPUs | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
 | `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | TCG | `x86_64` |
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).
 
-**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64:roomette`. On Apple Silicon, AMD64 runs in software.
+**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64`. On Apple Silicon, AMD64 runs in software.
 
 **`MMU` selects how Roomette runs Linux applications.** These modes work independently of `ACCEL`.
 
@@ -72,25 +76,25 @@ Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` sel
 | `MMU=software` (default) | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
 | `MMU=shadow` (experimental) | Capybara runs matching applications directly on its virtual CPU using separate page tables. On ARM64 with HVF, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
 
-For example, on Apple Silicon, `MMU=shadow task run:amd64:roomette` runs x86-64 BusyBox directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. On ARM64 with HVF they appear only if a program computed for a while, as Roomette translates the others.
+For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. On ARM64 with HVF they appear only if a program computed for a while, as Roomette translates the others.
 
 ## How it fits together
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara>` shell.
 3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
-4. Roomette runs a WebAssembly Linux kernel. BusyBox and Debian run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
+4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
 
 ### Requirements
 
 - Go 1.26 or later for Capybara, GNU Make, and QEMU for your target, including user networking. The tested Roomette checkout requires Go 1.27.4 or later.
-- AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. AMD64 Linux images also use `curl`, `ar`, `tar` with xz support, and `sha256sum` or `shasum` for [Debian's static BusyBox](https://packages.debian.org/trixie/amd64/busybox-static/download). The build checks the pinned package hash. Supply `BUSYBOX_DEB` for an offline build.
+- AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. The tests of Timmy and `make test-busybox` download a static BusyBox and check its pinned hash.
 - [Node.js](https://nodejs.org/) 22.18 or later with npm builds the pages of the web interface. The first build downloads their packages.
-- [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run`, `make roomette` and `make debian`.
+- [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run` and `make run-base`.
 
-The kernel and disk utility have no external Go dependencies. Optional guests build with `-mod=readonly` in the sibling Roomette module. The first build may download dependencies. The Debian build reads `../mola/shell/assets/debian.erofs.zst`. Override the checkout paths with `ROOMETTE` and `MOLA`. One [launcher](guest/main.go) serves both modes and builds directly against the selected checkout. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
+The kernel and disk utility have no external Go dependencies. The guests build with `-mod=readonly` in the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
 
 ## Try the network
 
@@ -110,7 +114,7 @@ QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.
 
 Capybara [sets its clock](docs/machines.md#set-the-clock) from a time server. `date` shows the time and where it is from.
 
-In BusyBox try `wget -qO- http://example.com`. In Debian try `curl -fsS https://example.com`. Use `NETWORK=off task run` or the same prefix on a Linux boot command to omit the network device.
+In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit the network device.
 
 ## Try the Capybara filesystem
 
@@ -153,7 +157,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 
 | Command | Coverage |
 | --- | --- |
-| `task build:arm64`, `build:amd64` | Build the kernel, the network utility and the images with BusyBox and Debian |
+| `task build:arm64`, `build:amd64` | Build the kernel, the network utility, Mola and Timmy |
 | `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5 |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
@@ -174,7 +178,8 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-duckdb` (optional) | Test the [static DuckDB CLI](docs/native.md#duckdb), transactions, Parquet, CSV and interactive SQL across reboots |
 | `make test-bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
-| `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
+| `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
+| `make test-timmy` | Run containers from a registry on this computer: the first start, later ones without the registry, damaged downloads, users, ports and volumes |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |

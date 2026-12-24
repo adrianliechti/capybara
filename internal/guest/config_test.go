@@ -7,10 +7,10 @@ import (
 
 func TestParse(t *testing.T) {
 	var c Config
-	if err := c.Parse([]byte("image=debian memory=512\ncpus=2  disk=web disk=logs\nforward=8080:80 autostart=on restart=on\n")); err != "" {
+	if err := c.Parse([]byte("image=mola memory=512\ncpus=2  disk=web disk=logs\nforward=8080:80 autostart=on restart=on\n")); err != "" {
 		t.Fatal(err)
 	}
-	if string(c.Image) != "debian" || c.Memory != 512 || c.CPUs != 2 || !c.Autostart || !c.Restart || c.DiskCount != 2 ||
+	if string(c.Image) != "mola" || c.Memory != 512 || c.CPUs != 2 || !c.Autostart || !c.Restart || c.DiskCount != 2 ||
 		!c.HasDisk([]byte("logs")) || c.HasDisk([]byte("log")) || c.ForwardCount != 1 || c.Forwards[0] != (Forward{8080, 80}) {
 		t.Fatalf("%+v", c)
 	}
@@ -28,11 +28,14 @@ func TestParse(t *testing.T) {
 		c.EnvCount != 2 || !c.HasEnv([]byte("PORT")) || c.HasEnv([]byte("POR")) || string(c.Env[1]) != "EMPTY=" {
 		t.Fatal(err, c)
 	}
+	if err := c.Parse([]byte("run=ghcr.io/a/b:1@sha256:0 arg=-v env=A=1")); err != "" || string(c.Run) != "ghcr.io/a/b:1@sha256:0" || c.ArgCount != 1 || c.EnvCount != 1 {
+		t.Fatal(err, c)
+	}
 	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
-		"debian":                             "key=value",
+		"mola":                               "key=value",
 		"image=":                             "key=value",
 		"memory=1":                           "memory",
 		"memory=99999999999999999999":        "memory",
@@ -46,7 +49,12 @@ func TestParse(t *testing.T) {
 		"files=one files=two":                "one volume",
 		"files=usb":                          "one volume",
 		"files=home":                         "guest=native",
-		"guest=roomette arg=one":             "guest=native",
+		"guest=mola arg=one":                 "guest=native",
+		"image=timmy env=A=1":                "require run",
+		"guest=mola run=nginx":               "guest=timmy",
+		"guest=native run=nginx":             "guest=timmy",
+		"run=nginx run=redis":                "twice",
+		"run=nginx files=home":               "guest=native",
 		"env=1BAD=1":                         "NAME=value",
 		"env=BAD":                            "NAME=value",
 		"env==bad":                           "NAME=value",

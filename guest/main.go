@@ -1,7 +1,8 @@
 //go:build ignore
 
-// Built from the sibling Roomette module as a static Linux process.
-// Capybara runs this program in user mode, with no Linux host or helper process.
+// The launcher of the guests is a static Linux process, which Capybara runs in
+// user mode, with no Linux host or helper process. It is built with mola.go,
+// timmy.go or both, in the module that has the packages for them.
 package main
 
 import (
@@ -17,53 +18,16 @@ import (
 	"github.com/adrianliechti/roomette/zdisk"
 )
 
-// Each launcher includes only the assets selected at build time.
-var (
-	busyboxOverride []byte // AMD64 replaces the bundled ARM64 BusyBox
-	debianRoot      string // Mola's compressed EROFS image
-)
-
-const busyboxInit = `#!/bin/busybox sh
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/ TERM=vt100
-/bin/busybox mount -t devtmpfs devtmpfs /dev
-/bin/busybox mount -t proc proc /proc
-/bin/busybox mount -t sysfs sysfs /sys
-/bin/busybox ip link set lo up
-if [ -e /sys/class/net/eth0 ]; then
-    /bin/busybox ip link set eth0 up
-    /bin/busybox ip addr replace ` + roomette.GuestIP + `/24 dev eth0
-    /bin/busybox ip route replace default via ` + roomette.GatewayIP + `
-    /bin/busybox mkdir -p /etc
-    echo 'nameserver ` + roomette.GatewayIP + `' >/etc/resolv.conf
-fi
-/bin/busybox uname -srm
-export PS1='linux# '
-/bin/busybox setsid -c /bin/busybox sh -i </dev/hvc0 >/dev/hvc0 2>&1
-exec /bin/busybox poweroff -f
-`
-
-const debianSetup = `#!/bin/sh
-/usr/lib/kw/rc
-if [ -e /sys/class/net/eth0 ]; then
-    echo 'nameserver ` + roomette.GatewayIP + `' >/etc/resolv.conf
-fi
-export TERM=vt100 HOME=/root PS1='debian# '
-cd /root
-uname -srm
-printf 'Debian GNU/Linux '
-cat /etc/debian_version
-`
-
-const debianShell = `
-/run/kw-lower/bin/busybox setsid -c /bin/bash --noprofile --norc -i </dev/hvc0 >/dev/hvc0 2>&1
-/usr/lib/kw/shutdown
-exec /run/kw-lower/bin/busybox poweroff -f
-`
+// products has the guests that this launcher was built with.
+var products = map[string]func(options, roomette.Config) error{}
 
 // options come from the text that describes the guest to Capybara. See
 // internal/guest in its source. The kernel has checked it.
 type options struct {
-	debian  bool
+	guest   string
+	run     string // the image of a container
+	args    []string
+	env     []string
 	memory  int64
 	cpus    int
 	volumes []string
@@ -72,13 +36,19 @@ type options struct {
 }
 
 func parse(text string) (options, error) {
-	o := options{debian: debianRoot != "", memory: 256, cpus: 1}
+	o := options{memory: 256, cpus: 1}
 	for _, word := range strings.Fields(text) {
 		key, value, _ := strings.Cut(word, "=")
 		var err error
 		switch key {
 		case "guest":
-			o.debian = value == "debian"
+			o.guest = value
+		case "run":
+			o.run = value
+		case "arg":
+			o.args = append(o.args, value)
+		case "env":
+			o.env = append(o.env, value)
 		case "memory":
 			o.memory, err = strconv.ParseInt(value, 10, 32)
 		case "cpus":
@@ -97,6 +67,13 @@ func parse(text string) (options, error) {
 			return o, fmt.Errorf("%s: %w", word, err)
 		}
 	}
+	switch {
+	case o.guest != "":
+	case o.run != "" || products["mola"] == nil:
+		o.guest = "timmy"
+	default:
+		o.guest = "mola"
+	}
 	return o, nil
 }
 
@@ -105,16 +82,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	start := products[o.guest]
+	if start == nil {
+		return fmt.Errorf("this image has no %s", o.guest)
+	}
 	cfg := roomette.Config{
 		Kernel:       roomette.Bundle,
 		Memory:       o.memory << 20,
 		CPUs:         o.cpus,
 		Console:      os.Stdout,
 		ConsoleInput: os.Stdin,
-		InitFiles:    map[string][]byte{"init": []byte(busyboxInit)},
-	}
-	if busyboxOverride != nil {
-		cfg.InitFiles["bin/busybox"] = busyboxOverride
 	}
 	if os.Getenv("CAPYBARA_NETWORK") == "on" {
 		network, err := roomette.NewNetwork(context.Background())
@@ -138,26 +115,7 @@ func run() error {
 			}
 		}
 	}
-	if o.debian {
-		if err := configureDebian(&cfg); err != nil {
-			return err
-		}
-	}
-	data := o.debian
-	for _, name := range o.volumes {
-		// Debian keeps the changes to its root on the first volume. A whole
-		// disk, such as usb or sata2, stays as it is.
-		kind := strings.TrimRight(name, "23456789")
-		whole := kind == "usb" || kind == "sata"
-		disk, err := openVolume(name, data && !whole)
-		data = data && whole
-		if err != nil {
-			return fmt.Errorf("volume %s: %w", name, err)
-		}
-		defer disk.File.Close()
-		cfg.Disks = append(cfg.Disks, disk)
-	}
-	return roomette.Run(context.Background(), cfg)
+	return start(o, cfg)
 }
 
 func openVolume(name string, data bool) (roomette.Disk, error) {
@@ -173,7 +131,7 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 	if err != nil {
 		return roomette.Disk{}, err
 	}
-	if data {
+	if data { // the guest keeps the changes to its root there
 		var head [4096]byte
 		if _, err := f.ReadAt(head[:], 0); err != nil {
 			return roomette.Disk{}, err
@@ -184,25 +142,23 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 				return roomette.Disk{}, err
 			}
 			if err := roomette.Seed(f, template); err != nil {
-				return roomette.Disk{}, fmt.Errorf("Debian needs a volume of at least 4096 MiB: %w", err)
+				return roomette.Disk{}, fmt.Errorf("the guest needs one of at least 4096 MiB: %w", err)
 			}
 		}
 	}
 	return roomette.Disk{File: f, Size: info.Size(), ReadOnly: protected}, nil
 }
 
-func configureDebian(cfg *roomette.Config) error {
-	if debianRoot == "" {
-		return errors.New("this image has no Debian")
-	}
-	image, err := zdisk.Open(strings.NewReader(debianRoot), int64(len(debianRoot)))
+// boot has Linux start from a compressed EROFS image and run init there.
+func boot(cfg *roomette.Config, image, init string) error {
+	root, err := zdisk.Open(strings.NewReader(image), int64(len(image)))
 	if err != nil {
 		return err
 	}
-	cfg.Disks = []roomette.Disk{{Image: image, Size: image.Size()}}
+	cfg.Disks = []roomette.Disk{{Image: root, Size: root.Size()}}
 	cfg.InitFiles = map[string][]byte{
 		"kw/layer/usr/local/sbin/":        nil,
-		"kw/layer/usr/local/sbin/kw-init": []byte(debianSetup + debianShell),
+		"kw/layer/usr/local/sbin/kw-init": []byte(init),
 		"etc/inittab":                     []byte("::sysinit:/bin/sh /rescue\n"),
 		"rescue":                          []byte("cat /run/kw-base /run/kw-overlay.msg 2>/dev/null\nexec /bin/busybox halt -f\n"),
 	}

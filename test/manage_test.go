@@ -35,7 +35,6 @@ func TestManagement(t *testing.T) {
 	if elf == "" || os.Getenv("NETWORK") != "on" {
 		t.Skip("run make test-management")
 	}
-	const debian = "debian# "
 	dir := t.TempDir()
 	path := filepath.Join(dir, "disk.img")
 	image(t, "create", path, "16384")
@@ -80,17 +79,17 @@ func TestManagement(t *testing.T) {
 	}
 
 	begin := time.Now()
-	do("image", "debian", elf)
+	do("image", "mola", elf)
 	t.Logf("image upload took %v", time.Since(begin))
 	do("run", "volume create web 6144")
-	do("run", "write web.vm image=debian disk=web forward=8080:80 restart=on")
+	do("run", "write web.vm image=mola disk=web forward=8080:80 restart=on")
 	if out, err := try("", "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
 		t.Fatalf("%v: %q", err, out)
 	}
 	if out := do("run", "temp"); !strings.Contains(out, "no sensor") && !strings.Contains(out, " C\n") {
 		t.Fatal(out)
 	}
-	if out := do("run", "roomette"); !strings.Contains(out, "unavailable on this console") {
+	if out := do("run", "mola"); !strings.Contains(out, "unavailable on this console") {
 		t.Fatal(out)
 	}
 	do("start", "web")
@@ -113,7 +112,7 @@ func TestManagement(t *testing.T) {
 		}
 		t.Fatalf("no %q on the console: %q", want, out)
 	}
-	console("", debian)
+	console("", linux)
 	// Debian's smallest Perl has sockets, and its busybox has no httpd.
 	console(`cat >/srv/www.pl <<'END'
 use IO::Socket::INET;
@@ -207,7 +206,7 @@ perl /srv/www.pl &
 	}
 
 	// The service stays at its address while a guest has another one.
-	do("run", "write own.vm image=debian address=10.0.2.99/24,10.0.2.2")
+	do("run", "write own.vm image=mola address=10.0.2.99/24,10.0.2.2")
 	do("start", "own")
 	for i := 0; ; i++ {
 		out := do("guests")

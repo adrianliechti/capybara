@@ -13,12 +13,14 @@ const words = (text: string) => text.split(/\s+/).filter(Boolean);
 const without = <T,>(list: T[], i: number) => list.filter((_, j) => j !== i);
 const instead = <T,>(list: T[], i: number, value: T) => list.map((old, j) => (j === i ? value : old));
 
+const titles: Record<string, string> = { mola: "Mola, with Debian", timmy: "Timmy, a container" };
+
 // What it runs, as one word. Without an image it is a guest that came with the
 // machine.
 function programs(machine: Machine, disks: Disk[], now: string) {
   const options = disks.flatMap((d) => d.volumes).filter((v) => v.image).map((v) => ({ value: `image ${v.name}`, label: `${v.name}, an uploaded image` }));
-  if (machine.bundled_guest) options.unshift({ value: `guest ${machine.bundled_guest}`, label: `${machine.bundled_guest}, built in` });
-  return known(options, now);
+  const names = (machine.bundled_guests || []).map((name) => ({ value: `guest ${name}`, label: titles[name] || name }));
+  return known([...names, ...options], now);
 }
 
 // known keeps a value that does not exist any more in the list, with a word about it.
@@ -55,11 +57,12 @@ export function SettingsForm({
   onChange?: () => void;
   submit: (settings: Settings) => Promise<unknown>;
 }) {
-  const saved = settings.image ? `image ${settings.image}` : settings.guest ? `guest ${settings.guest}` : "";
+  const saved = settings.image ? `image ${settings.image}` : settings.guest ? `guest ${settings.guest}` : settings.run ? "guest timmy" : "";
   const [draft, setDraft] = useState(() => ({
     ...settings,
     runs: saved || programs(machine, disks, "")[0]?.value || "",
-    native: settings.guest === "native",
+    kind: settings.guest === "native" ? "native" : settings.guest === "timmy" || settings.run ? "timmy" : "",
+    run: settings.run || "",
     files: settings.files || "",
     args: (settings.args || []).join(" "),
     env: (settings.env || []).join(" "),
@@ -76,7 +79,9 @@ export function SettingsForm({
   const images = programs(machine, disks, saved);
   const volumes = disks.flatMap((d) => d.volumes).filter((v) => !v.image);
   const image = draft.runs.startsWith("image ");
-  const native = image && draft.native;
+  const native = image && draft.kind === "native";
+  const container = draft.runs === "guest timmy" || (image && draft.kind === "timmy");
+  const room = container ? more - maxDisks + 1 : more;
   // The files of a program are on the main disk, in 8 MiB to 4 GiB.
   const homes = known(
     [
@@ -106,8 +111,10 @@ export function SettingsForm({
       const [kind, program] = [draft.runs.slice(0, 5), draft.runs.slice(6)];
       await submit({
         image: kind === "image" ? program : "",
-        guest: native ? "native" : kind === "guest" ? program : "",
-        ...(native && { files: draft.files, args: words(draft.args), env: words(draft.env) }),
+        guest: kind === "image" ? draft.kind : program,
+        ...(native && { files: draft.files }),
+        ...(container && { run: draft.run.trim() }),
+        ...((native || container) && { args: words(draft.args), env: words(draft.env) }),
         memory: Number(draft.memory),
         cpus: Number(draft.cpus),
         disks: draft.disks,
@@ -138,25 +145,42 @@ export function SettingsForm({
             }
           />
         ) : (
-          <Problem error="This machine has no image that could run. Upload one under Volumes, such as debian.elf, which make guest-debian builds." />
+          <Problem error="This machine has no image that could run. Upload one under Volumes, such as mola.elf, which make guest-mola builds." />
         )}
         {image && (
-          <Checkbox
-            label="It is a Linux program that runs without Linux"
-            hint="Such as a static one in Go or Rust for the CPU of this machine."
-            checked={draft.native}
-            onChange={(e) => change({ native: e.target.checked })}
+          <Segmented
+            label="It is"
+            value={draft.kind}
+            onChange={(kind) => change({ kind })}
+            options={[
+              { value: "", label: "Mola" },
+              { value: "timmy", label: "Timmy" },
+              { value: "native", label: "A program without Linux" },
+            ]}
+          />
+        )}
+        {container && (
+          <Input
+            label="Container image"
+            hint="From Docker Hub or another public registry. The first start downloads it."
+            placeholder="nginx"
+            required
+            value={draft.run}
+            onChange={(e) => change({ run: e.target.value })}
+            {...exact}
           />
         )}
         {native && (
+          <Select
+            label="Its files"
+            value={draft.files}
+            onChange={(files) => change({ files })}
+            options={homes}
+            hint="A volume of the main disk with up to 4 GiB, which is empty or has the files of such a program."
+          />
+        )}
+        {(native || container) && (
           <>
-            <Select
-              label="Its files"
-              value={draft.files}
-              onChange={(files) => change({ files })}
-              options={homes}
-              hint="A volume of the main disk with up to 4 GiB, which is empty or has the files of such a program."
-            />
             <Input label="Arguments" hint="With spaces between them. Quotes mean nothing." value={draft.args} onChange={(e) => change({ args: e.target.value })} {...exact} />
             <Input
               label="Environment"
@@ -191,7 +215,7 @@ export function SettingsForm({
             onChange={(e) => change({ cpus: e.target.value })}
           />
         </div>
-        {(choices.length > 0 || !first) && (!native || draft.disks.length > 0) && (
+        {(choices.length > 0 || !first) && ((!native && room > 0) || draft.disks.length > 0) && (
           <Field
             label={first ? "More disks" : "Disks"}
             hint={!first && !draft.disks.length ? "Without a disk, the guest forgets everything when it ends." : undefined}
@@ -204,7 +228,7 @@ export function SettingsForm({
                 </button>
               </div>
             ))}
-            {draft.disks.length < more && choices.length > 0 && (
+            {draft.disks.length < room && choices.length > 0 && (
               <div>
                 <Button small icon={Plus} onClick={() => change({ disks: [...draft.disks, ""] })}>
                   Add a disk
@@ -395,7 +419,7 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
               <div className="pair">
                 <Input
                   label="Size in GiB"
-                  hint="It only takes the space that the guest fills. Debian needs 4 GiB or more."
+                  hint="It only takes the space that the guest fills. Mola and Timmy need 4 GiB or more."
                   type="number"
                   inputMode="numeric"
                   min={1}

@@ -9,8 +9,8 @@ Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The k
 ```mermaid
 flowchart TD
     subgraph guest["Optional Linux guest"]
-        apps["BusyBox or Debian Bash"]
-        linux["WebAssembly Linux kernel · temporary filesystem"]
+        apps["Debian Bash or a container"]
+        linux["WebAssembly Linux kernel · files in memory or on a volume"]
         apps --> linux
     end
     subgraph user["Capybara user mode · EL0 or ring 3"]
@@ -71,7 +71,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | `0x40800000` | State of every page of RAM |
 | `0x41000000` | Optional network utility ELF |
 | `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`pc_amd64.go`](../kernel/pc_amd64.go) |
-| `0x42000000` | Optional Roomette ELF, up to 288 MiB |
+| `0x42000000` | Optional launcher of the guests, Mola and Timmy, up to 288 MiB |
 | All other RAM | Processes, their pages and translation tables, stacks of other CPUs |
 
 | Device | ARM64 | AMD64 |
@@ -276,7 +276,9 @@ One process serves everybody. All pages together ask the kernel at most twice a 
 
 ## Roomette
 
-The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots either its BusyBox initramfs or the compressed Debian root from Mola.
+The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots the compressed Debian root from Mola, or the Alpine root with `crun` from Timmy.
+
+One launcher holds [Mola](../guest/mola.go) and [Timmy](../guest/timmy.go), which share Roomette and its Linux kernel. The boot parameters say which of them it has, and the kernel passes the choice of a guest on with its settings. Timmy's launcher downloads the layers of an image itself, checks their digests and streams them over vsock into `tar` in its Linux. A file that it writes last marks the container on the volume as complete, so an interrupted download starts over.
 
 Capybara implements a small subset of the Linux syscall ABI for its processes. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 128 threads for each process, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, eventfds and independent epoll sets, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
 

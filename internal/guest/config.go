@@ -27,6 +27,7 @@ type Forward struct{ Host, Guest uint16 }
 // Image and Kind stand for what the boot loader supplied.
 type Config struct {
 	Image, Kind  []byte
+	Run          []byte // the image of a container, for Timmy
 	Files        []byte // private WFS2 volume for a native application
 	Args         [MaxArgs][]byte
 	ArgCount     int
@@ -117,10 +118,15 @@ func (c *Config) Parse(text []byte) string {
 			c.Env[c.EnvCount] = value
 			c.EnvCount++
 		case "guest":
-			if string(value) != "roomette" && string(value) != "debian" && string(value) != "native" {
-				return "guest must be roomette, debian or native"
+			if string(value) != "mola" && string(value) != "timmy" && string(value) != "native" {
+				return "guest must be mola, timmy or native"
 			}
 			c.Kind = value
+		case "run":
+			if c.Run != nil {
+				return "run is there twice"
+			}
+			c.Run = value
 		case "memory":
 			var ok bool
 			if c.Memory, ok = number(value, MinMemory, MaxMemory); !ok {
@@ -178,14 +184,20 @@ func (c *Config) Parse(text []byte) string {
 				return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 			}
 		default:
-			return "unknown key, expected image, guest, files, arg, env, memory, cpus, disk, forward, network, address, autostart or restart"
+			return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, forward, network, address, autostart or restart"
 		}
 	}
 	if c.Files != nil && c.HasDisk(c.Files) {
 		return "a volume cannot be both files and disk"
 	}
-	if (c.Files != nil || c.ArgCount != 0 || c.EnvCount != 0) && string(c.Kind) != "native" {
-		return "files, arg and env require guest=native"
+	if c.Run != nil && c.Kind != nil && string(c.Kind) != "timmy" {
+		return "run requires guest=timmy"
+	}
+	if c.Files != nil && string(c.Kind) != "native" {
+		return "files requires guest=native"
+	}
+	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
+		return "arg and env require run or guest=native"
 	}
 	return ""
 }

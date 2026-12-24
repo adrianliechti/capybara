@@ -91,7 +91,7 @@ func (f *fake) state(what int) ([]byte, error) {
 		logs = append(logs, name)
 	}
 	return json.Marshal(map[string]any{
-		"name": "QEMU virt", "arch": "arm64", "built": 1766500000, "uptime": 4100, "cpus": 4, "memory": uint64(4 << 30), "memory_free": uint64(3 << 30), "bundled": "debian",
+		"name": "QEMU virt", "arch": "arm64", "built": 1766500000, "uptime": 4100, "cpus": 4, "memory": uint64(4 << 30), "memory_free": uint64(3 << 30), "bundled": []string{"mola", "timmy"},
 		"clock":     map[string]any{"time": time.Now().Unix(), "synced": true, "synced_ago": 100, "server": "time.cloudflare.com"},
 		"network":   map[string]any{"name": "VirtIO network", "mac": 0x525400123456, "address": 0x0a00020f, "mask": 0xffffff00, "gateway": 0x0a000202, "dns": 0x0a000203, "received": 1000, "sent": 900, "dropped": 0},
 		"recovery":  map[string]any{"row": 0, "held": f.held, "watchdog": false, "log": len(f.files["crash.log"])},
@@ -297,13 +297,13 @@ func TestDemo(t *testing.T) {
 		t.Skip("for a browser only")
 	}
 	f := newFake()
-	f.files["web.vm"] = "image=debian disk=web memory=512 forward=8080:80 autostart=on restart=on"
-	f.files["database.vm"] = "image=debian disk=database memory=1024 cpus=2 network=own"
-	f.files["test.vm"] = "image=debian disk=test"
+	f.files["web.vm"] = "image=mola disk=web memory=512 forward=8080:80 autostart=on restart=on"
+	f.files["database.vm"] = "image=mola disk=database memory=1024 cpus=2 network=own"
+	f.files["test.vm"] = "image=mola disk=test"
 	f.files["crash.log"] = "=== The kernel crashed on 2026-12-20 10:11:12 UTC, 300 s after its start. The console before:\nKernel panic: test\n"
-	f.volumes = []*fakeVolume{{"debian", true, make([]byte, 58<<20), ""}, {"web", false, make([]byte, 64<<20), "web"}, {"test", false, make([]byte, 48<<20), ""}, {"database", false, make([]byte, 32<<20), "database"}}
+	f.volumes = []*fakeVolume{{"mola", true, make([]byte, 58<<20), ""}, {"web", false, make([]byte, 64<<20), "web"}, {"test", false, make([]byte, 48<<20), ""}, {"database", false, make([]byte, 32<<20), "database"}}
 	f.running["web"], f.running["database"] = 2, 3
-	f.logs["web"] = "Debian GNU/Linux 13\r\ndebian# "
+	f.logs["web"] = "Debian GNU/Linux 13\r\nmola# "
 	f.logs["test"] = "the end\r\n"
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	cert, err := Certificate(key, nil, time.Now())
@@ -330,7 +330,7 @@ func TestDemo(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.logs[r.PathValue("name")] += strings.ReplaceAll(string(b), "\r", "\r\ndebian# ")
+		f.logs[r.PathValue("name")] += strings.ReplaceAll(string(b), "\r", "\r\nmola# ")
 	})
 	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) { f.run("start " + r.PathValue("name")) })
 	mux.HandleFunc("POST /v1/guests/{name}/stop", func(w http.ResponseWriter, r *http.Request) {

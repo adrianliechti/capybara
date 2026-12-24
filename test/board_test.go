@@ -72,10 +72,10 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 func TestBoardBase(t *testing.T) {
 	m, _ := bootCard(t, "base")
 	m.send("help")
-	if got := m.until(prompt); strings.Contains(got, "roomette") || strings.Contains(got, "debian") {
+	if got := m.until(prompt); strings.Contains(got, "mola") || strings.Contains(got, "timmy") {
 		t.Fatal(got)
 	}
-	m.expect("roomette", "This image has no guest of that name. See help.\n")
+	m.expect("mola", "This image has no guest of that name. See help.\n")
 	m.expect("write note kept", "")
 	m.expect("volume create disk 1000", "")
 	m.send("reboot")
@@ -116,59 +116,57 @@ func TestBoardDisk(t *testing.T) {
 	m.stop()
 }
 
-// The card boots into the shell, which knows the guest that it came with.
+// The default card boots into the shell too, which knows the guests on it.
 func TestBoardGuests(t *testing.T) {
-	for _, tc := range []struct{ name, other, prompt string }{
-		{"roomette", "debian", "linux# "}, {"debian", "roomette", "debian# "},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, _ := bootCard(t, tc.name)
-			m.send("help")
-			if got := m.until(prompt); !strings.Contains(got, "\n  "+tc.name+" ") || strings.Contains(got, tc.other) {
-				t.Fatal(got)
-			}
-			m.expect(tc.other, "This image has no guest of that name. See help.\n")
-			m.expect("volume create data 2000", "")
-			m.expect("write big.vm guest="+tc.name+" cpus=4 memory=512", "")
-			free := m.free()
-			m.send("start big")
-			m.until(prompt)
-			m.send(tc.name)
-			m.until(tc.prompt)
-			check := func(cmd, want string) { t.Helper(); m.ask(tc.prompt, cmd, want) }
-			check("uname -srm", "aarch64")
-			checkGuestNetwork(t, tc.name, func(cmd, want string) {
-				t.Helper()
-				m.send(cmd)
-				if got := m.until(tc.prompt); !strings.Contains(got, want) {
-					t.Fatalf("%s: %q", cmd, got)
-				}
-			})
-			// More than the serial line of a real board carries in a second.
-			// The end must arrive, and nothing may be missing.
-			m.send("i=0; while [ $i -lt 5000 ]; do echo line$i of many; i=$((i+1)); done")
-			out := m.until("line4999 of many\n" + tc.prompt)
-			for i := range 5000 {
-				if !strings.Contains(out, fmt.Sprintf("line%d of many\n", i)) {
-					t.Fatalf("line %d is missing", i)
-				}
-			}
-			m.detach()
-			m.attach(1, tc.prompt)
-			check("nproc", "\n4\n")
-			m.detach()
-			m.send("ps")
-			if got := m.until(prompt); !regexp.MustCompile(`(?m)^1 +big .* [0-3],[0-3],[0-3],[0-3]$`).MatchString(got) {
-				t.Fatal(got)
-			}
-			m.expect("kill 1", "")
-			m.expect("kill 2", "")
-			if got := m.free(); got != free {
-				t.Errorf("%d KiB are free, %d before", got, free)
-			}
-			m.stop()
-		})
+	m, _ := bootCard(t, "default")
+	m.send("help")
+	if got := m.until(prompt); !strings.Contains(got, "\n  mola ") || !strings.Contains(got, "\n  timmy ") {
+		t.Fatal(got)
 	}
+	m.expect("volume create data 2000", "")
+	m.expect("write big.vm guest=mola cpus=4 memory=512", "")
+	free := m.free()
+	m.send("start big")
+	m.until(prompt)
+	m.send("mola")
+	m.until(linux)
+	check := func(cmd, want string) { t.Helper(); m.ask(linux, cmd, want) }
+	check("uname -srm", "aarch64")
+	checkGuestNetwork(t, check)
+	// More than the serial line of a real board carries in a second.
+	// The end must arrive, and nothing may be missing.
+	m.send("i=0; while [ $i -lt 5000 ]; do echo line$i of many; i=$((i+1)); done")
+	out := m.until("line4999 of many\n" + linux)
+	for i := range 5000 {
+		if !strings.Contains(out, fmt.Sprintf("line%d of many\n", i)) {
+			t.Fatalf("line %d is missing", i)
+		}
+	}
+	m.detach()
+	m.attach(1, linux)
+	check("nproc", "\n4\n")
+	m.detach()
+	m.send("ps")
+	if got := m.until(prompt); !regexp.MustCompile(`(?m)^1 +big .* [0-3],[0-3],[0-3],[0-3]$`).MatchString(got) {
+		t.Fatal(got)
+	}
+	m.expect("kill 1", "")
+	m.expect("kill 2", "")
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+
+	hub := newRegistry(t)
+	m.expect("write box.vm run="+hub.at+"box", "")
+	m.send("start box")
+	m.until(prompt)
+	m.send("attach 1")
+	m.until(box)
+	m.ask(box, "uname -m; cat /etc/motd", "\naarch64\nsecond\n")
+	checkContainerNetwork(t, m)
+	m.send("exit")
+	m.until("Roomette exited with status 0\n" + prompt)
+	m.stop()
 }
 
 type qemuCommand func(name string, args map[string]any)

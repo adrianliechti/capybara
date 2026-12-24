@@ -68,11 +68,11 @@ function PowerButton({ guest: g, small, onStart }: { guest: Guest; small?: boole
                   <strong>This guest has no disk, so all its changes are lost.</strong>
                 </p>
               )}
-              {g.settings?.guest === "native" ? (
+              {g.settings?.guest === "native" || g.settings?.run ? (
                 <p className="muted">Many programs end in order with Ctrl-C in the console.</p>
               ) : (
                 <p className="muted">
-                  To shut it down in order, type <code>poweroff</code> in its console (<code>poweroff -f</code> with BusyBox).
+                  To shut it down in order, type <code>exit</code> in its console.
                 </p>
               )}
             </>
@@ -295,7 +295,7 @@ function Overview({ guest: g }: { guest: Guest }) {
         {s ? (
           <Facts
             rows={[
-              ["Runs", s.image || s.guest || "The guest that came with the machine", s.guest === "native" && "A program that runs without Linux"],
+              ["Runs", s.run || s.image || s.guest || "The guest that came with the machine", s.run ? "A container" : s.guest === "native" && "A program that runs without Linux"],
               s.guest === "native" && ["Files", s.files ? <a href="#/volumes">{s.files}</a> : "Temporary", !s.files && "It forgets them when it ends"],
               s.guest !== "native" && ["Disks", s.disks.length ? <a href="#/volumes">{list(s.disks)}</a> : "None", !s.disks.length && "It forgets everything when it ends"],
               ["Hardware", `${several(s.cpus, "CPU")}, ${bytes(s.memory * 2 ** 20)} of memory`],

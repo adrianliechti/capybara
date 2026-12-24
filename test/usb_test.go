@@ -97,7 +97,6 @@ func partitioned(t *testing.T, path string, size int64) func() {
 }
 
 const (
-	linux    = "linux# "
 	mounted  = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free "
 	stranger = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n"
 	fromCard = "card    3839 MiB, Capybara's disk, in use"
@@ -203,14 +202,15 @@ func TestBoardUSBDisk(t *testing.T) {
 func TestBoardUSBVolume(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stick.img")
 	usbImage(t, path, "1024")
-	m, _ := bootCard(t, "roomette", usbStick(path)...)
+	m, _ := bootCard(t, "default", usbStick(path)...)
 	m.appears(mounted + "1014\n")
 	free := m.free()
+	m.expect("volume create root 4096", "") // the first is for Debian
 	m.expect("volume create data 50", "")
 	m.expect("volume create usb:data 50", "")
-	m.expect("write both.vm guest=roomette cpus=2 disk=data disk=usb:data autostart=on", "")
-	m.expect("write other.vm guest=roomette disk=usb:data", "")
-	m.expect("write none.vm guest=roomette disk=usb2:data", "")
+	m.expect("write both.vm guest=mola cpus=2 disk=root disk=data disk=usb:data autostart=on", "")
+	m.expect("write other.vm guest=mola disk=usb:data", "")
+	m.expect("write none.vm guest=mola disk=usb2:data", "")
 	run := func(start string) {
 		t.Helper()
 		m.send(start)
@@ -220,11 +220,11 @@ func TestBoardUSBVolume(t *testing.T) {
 		m.attach(1, linux)
 	}
 	run("start both")
-	m.ask(linux, "cat /sys/block/vda/size /sys/block/vdb/size", "102400\n102400\n")
-	m.ask(linux, "echo on-card | dd of=/dev/vda conv=fsync 2>/dev/null; echo on-stick | dd of=/dev/vdb conv=fsync 2>/dev/null", "")
+	m.ask(linux, "cat /sys/block/vdc/size /sys/block/vdd/size", "102400\n102400\n")
+	m.ask(linux, "echo on-card | dd of=/dev/vdc conv=fsync 2>/dev/null; echo on-stick | dd of=/dev/vdd conv=fsync 2>/dev/null", "")
 	// Much at once, with requests of several sizes.
-	m.ask(linux, "dd if=/dev/urandom of=/tmp/noise bs=1M count=20 2>/dev/null; dd if=/tmp/noise of=/dev/vdb bs=1M seek=5 conv=fsync 2>/dev/null; echo done", "\ndone\n")
-	m.ask(linux, "echo 3 >/proc/sys/vm/drop_caches; dd if=/dev/vdb bs=1M skip=5 count=20 2>/dev/null | cmp - /tmp/noise && echo same", "\nsame\n")
+	m.ask(linux, "dd if=/dev/urandom of=/tmp/noise bs=1M count=20 2>/dev/null; dd if=/tmp/noise of=/dev/vdd bs=1M seek=5 conv=fsync 2>/dev/null; echo done", "\ndone\n")
+	m.ask(linux, "echo 3 >/proc/sys/vm/drop_caches; dd if=/dev/vdd bs=1M skip=5 count=20 2>/dev/null | cmp - /tmp/noise && echo same", "\nsame\n")
 	m.detach()
 	m.expect("volume rm usb:data", "error: volume is in use\n")
 	m.expect("disk format usb erase", "error: a guest uses the disk\n")
@@ -239,8 +239,8 @@ func TestBoardUSBVolume(t *testing.T) {
 
 	// The disk needs a moment after the start, and the guest waits for it.
 	run("reboot")
-	m.ask(linux, "head -c 8 /dev/vda; echo; head -c 9 /dev/vdb; echo", "\non-card\n\non-stick\n")
-	m.ask(linux, "echo synced | dd of=/dev/vdb bs=1M seek=40 conv=fsync 2>/dev/null", "")
+	m.ask(linux, "head -c 8 /dev/vdc; echo; head -c 9 /dev/vdd; echo", "\non-card\n\non-stick\n")
+	m.ask(linux, "echo synced | dd of=/dev/vdd bs=1M seek=40 conv=fsync 2>/dev/null", "")
 	if err := m.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestBoardUSBWhole(t *testing.T) {
 	path, locked := filepath.Join(t.TempDir(), "stick.img"), filepath.Join(t.TempDir(), "locked.img")
 	unchanged := partitioned(t, path, 1<<30)
 	partitioned(t, locked, 64<<20)
-	m, _ := bootCard(t, "roomette", twoSticks(path, locked, ",read-only=on")...)
+	m, _ := bootCard(t, "default", twoSticks(path, locked, ",read-only=on")...)
 	m.appears("not Capybara's, see disk\n")
 	m.send("disk")
 	list := m.until(prompt)
@@ -274,14 +274,14 @@ func TestBoardUSBWhole(t *testing.T) {
 	if strings.Contains(list, "usb     64 MiB") {
 		first, second = second, first
 	}
-	m.expect("write whole.vm guest=roomette disk="+first+" disk="+second, "")
-	m.expect("write thief.vm guest=roomette disk="+first, "")
-	m.expect("write volume.vm guest=roomette disk="+first+":data", "")
+	m.expect("write whole.vm guest=mola disk="+first+" disk="+second, "")
+	m.expect("write thief.vm guest=mola disk="+first, "")
+	m.expect("write volume.vm guest=mola disk="+first+":data", "")
 	m.send("start whole")
 	m.until("Started process 1.\n" + prompt)
 	m.attach(1, linux)
-	m.ask(linux, "cat /sys/block/vda/size /sys/block/vda/vda1/start /sys/block/vdb/ro", "\n2097152\n2048\n1\n")
-	m.ask(linux, "head -c 7 /dev/vda1; echo; head -c 7 /dev/vdb1; echo", "\nkeep me\nkeep me\n")
+	m.ask(linux, "cat /sys/block/vdb/size /sys/block/vdb/vdb1/start /sys/block/vdc/ro", "\n2097152\n2048\n1\n")
+	m.ask(linux, "head -c 7 /dev/vdb1; echo; head -c 7 /dev/vdc1; echo", "\nkeep me\nkeep me\n")
 	m.detach()
 	unchanged()
 	m.expect("start thief", "A disk of the configuration is in use.\n")
@@ -292,8 +292,8 @@ func TestBoardUSBWhole(t *testing.T) {
 		t.Fatal(got)
 	}
 	m.attach(1, linux)
-	m.ask(linux, "echo changed | dd of=/dev/vda1 bs=1M seek=1022 conv=fsync 2>/dev/null; echo changed | dd of=/dev/vda1 seek=1 conv=fsync,notrunc 2>/dev/null", "")
-	m.ask(linux, "echo changed 2>/dev/null >/dev/vdb1 || echo refused", "refused")
+	m.ask(linux, "echo changed | dd of=/dev/vdb1 bs=1M seek=1022 conv=fsync 2>/dev/null; echo changed | dd of=/dev/vdb1 seek=1 conv=fsync,notrunc 2>/dev/null", "")
+	m.ask(linux, "echo changed 2>/dev/null >/dev/vdc1 || echo refused", "refused")
 	m.send("exit")
 	m.until(prompt)
 	m.expect("disk format "+second+" erase", "error: the disk is write-protected\n")
@@ -322,14 +322,15 @@ func TestBoardUSBPull(t *testing.T) {
 		stick = map[string]any{"driver": "usb-storage", "id": "stick", "bus": bus, "port": port, "drive": "stick-data"}
 	}
 	plug(ports[0] + ".2")
-	m, _ := bootCard(t, "roomette", opts...)
+	m, _ := bootCard(t, "default", opts...)
 	command := control(t, socket)
 	command("device_add", stick)
 	m.appears(mounted + "1014\n")
 	free := m.free()
 	m.expect("volume create usb:data 500", "")
 	m.expect("write usb:note kept", "")
-	m.expect("write web.vm guest=roomette disk=usb:data", "")
+	m.expect("volume create root 4096", "")
+	m.expect("write web.vm guest=mola disk=root disk=usb:data", "")
 	typed := func() {
 		t.Helper()
 		for _, key := range []string{"m", "e", "m", "ret"} {
@@ -345,10 +346,10 @@ func TestBoardUSBPull(t *testing.T) {
 		m.until("Started process 1.\n" + prompt)
 		m.attach(1, linux)
 		if round != 0 {
-			m.ask(linux, "head -c 6 /dev/vda; echo", "\nsynced\n")
+			m.ask(linux, "head -c 6 /dev/vdc; echo", "\nsynced\n")
 		}
-		m.ask(linux, "echo synced | dd of=/dev/vda conv=fsync 2>/dev/null", "")
-		m.ask(linux, "(while dd if=/dev/zero of=/dev/vda bs=1M seek=1 count=400 conv=fsync 2>/dev/null; do :; done; echo failed >/tmp/end) &", "")
+		m.ask(linux, "echo synced | dd of=/dev/vdc conv=fsync 2>/dev/null", "")
+		m.ask(linux, "(while dd if=/dev/zero of=/dev/vdc bs=1M seek=1 count=400 conv=fsync 2>/dev/null; do :; done; echo failed >/tmp/end) &", "")
 		m.detach()
 		// The keyboard and the shell work while the disk is busy.
 		typed()
@@ -364,7 +365,7 @@ func TestBoardUSBPull(t *testing.T) {
 		m.drives(fromCard)
 		m.attach(1, linux)
 		m.ask(linux, "until [ -e /tmp/end ]; do sleep 1; done; cat /tmp/end", "\nfailed\n")
-		m.ask(linux, "dd if=/dev/vda of=/dev/null bs=1M skip=450 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
+		m.ask(linux, "dd if=/dev/vdc of=/dev/null bs=1M skip=450 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
 		m.detach()
 		time.Sleep(500 * time.Millisecond) // QEMU is done with the old one
 		plug(ports[1])
@@ -373,7 +374,7 @@ func TestBoardUSBPull(t *testing.T) {
 		m.expect("cat usb:note", "kept\n")
 		// The guest from before does not get the disk back.
 		m.attach(1, linux)
-		m.ask(linux, "dd if=/dev/vda of=/dev/null bs=1M skip=460 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
+		m.ask(linux, "dd if=/dev/vdc of=/dev/null bs=1M skip=460 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
 		m.detach()
 		m.expect("kill 1", "")
 	}

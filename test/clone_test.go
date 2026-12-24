@@ -76,11 +76,10 @@ func TestClones(t *testing.T) {
 	if elf == "" || os.Getenv("NETWORK") != "on" {
 		t.Skip("run make test-storage")
 	}
-	const debian = "debian# "
 	dir := t.TempDir()
 	path := filepath.Join(dir, "disk.img")
 	image(t, "create", path, "16384")
-	image(t, "import-image", path, "debian", elf)
+	image(t, "import-image", path, "mola", elf)
 	port := freePort(t)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1))
 	m := boot(t, diskArgs(path)...)
@@ -96,13 +95,13 @@ func TestClones(t *testing.T) {
 		}
 		id, _ := strconv.Atoi(got[1])
 		m.send(fmt.Sprint("attach ", id))
-		m.until(debian)
+		m.until(linux)
 		return id
 	}
 	ask := func(cmd string) string { // of less than a line, which Bash would redraw
 		t.Helper()
 		m.send(cmd)
-		got := strings.TrimSuffix(m.until(debian), debian)
+		got := strings.TrimSuffix(m.until(linux), linux)
 		return strings.TrimSpace(got[strings.Index(got, "\n")+1:])
 	}
 	lines := func() int {
@@ -123,7 +122,7 @@ func TestClones(t *testing.T) {
 	}
 
 	m.expect("volume create web 4096", "")
-	m.expect("write web.vm image=debian disk=web memory=200", "")
+	m.expect("write web.vm image=mola disk=web memory=200", "")
 	web := start("web")
 	ask("echo 'i=0; while :; do i=$((i+1)); echo $i >>/srv/log' >/srv/loop")
 	ask("echo 'sync /srv/log; done' >>/srv/loop; sync")
@@ -151,7 +150,7 @@ func TestClones(t *testing.T) {
 	begin = time.Now()
 	do("export", "backup", exported)
 	t.Logf("the export of 4 GiB took %v", time.Since(begin))
-	m.attach(web, debian)
+	m.attach(web, linux)
 	after := lines()
 	if after <= before {
 		t.Fatalf("the guest stood still, %d and %d", before, after)
@@ -165,7 +164,7 @@ func TestClones(t *testing.T) {
 
 	// The clone has all that the guest flushed before, and an order of writes
 	// that the guest once had.
-	m.expect("write copy.vm image=debian disk=backup memory=200", "")
+	m.expect("write copy.vm image=mola disk=backup memory=200", "")
 	copied := start("copy")
 	if got := ask("sha256sum -c /srv/sum 2>&1"); !strings.Contains(got, "/srv/big: OK") {
 		t.Fatal(got)
@@ -181,7 +180,7 @@ func TestClones(t *testing.T) {
 
 	// Another generation, while both run. The one between goes away.
 	do("run", "volume clone backup second")
-	m.attach(web, debian)
+	m.attach(web, linux)
 	if got := ask("ls /srv"); strings.Contains(got, "who") {
 		t.Fatal(got)
 	}
@@ -190,7 +189,7 @@ func TestClones(t *testing.T) {
 		m.expect(fmt.Sprint("kill ", id), "")
 	}
 	m.expect("volume rm backup", "")
-	m.expect("write copy.vm image=debian disk=second memory=200", "")
+	m.expect("write copy.vm image=mola disk=second memory=200", "")
 	copied = start("copy")
 	if got := ask("cat /srv/who; sha256sum -c /srv/sum"); got != "copy\n/srv/big: OK" {
 		t.Fatal(got)
@@ -231,7 +230,6 @@ func TestCloneInUse(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
 		t.Skip("run make test-processes")
 	}
-	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "1024")
 	m := boot(t, diskArgs(path)...)
@@ -320,17 +318,20 @@ func TestCloneInUse(t *testing.T) {
 // A guest gets an I/O error for a write that needs space when there is none.
 // Nothing else happens to it or to the clone.
 func TestCloneOnFullDisk(t *testing.T) {
-	if os.Getenv("TEST_GUEST") != "roomette" {
+	if os.Getenv("TEST_GUEST") != "mola" {
 		t.Skip("run make test-processes")
 	}
-	const linux = "linux# "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "64") // 55 chunks, one for the map of the files
+	raw := filepath.Join(t.TempDir(), "raw")
+	if err := os.WriteFile(raw, bytes.Repeat([]byte("raw"), 32<<20/3+1)[:32<<20], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "import", path, "v", raw) // Debian leaves alone what is not empty
 	m := boot(t, diskArgs(path)...)
 	checkKernel(t, m.until(linux))
 	m.key(stopKey)
 	m.until(prompt)
-	m.expect("volume create v 32", "")
 	m.expect("write v.vm disk=v", "")
 	m.expect("write w.vm disk=w", "")
 	run := func(name string, commands ...string) string {
@@ -340,7 +341,7 @@ func TestCloneOnFullDisk(t *testing.T) {
 		m.send("attach 1")
 		m.until(linux)
 		got := ""
-		for _, cmd := range commands {
+		for _, cmd := range commands { // of less than a line, which Bash would redraw
 			m.send(cmd)
 			got += m.until(linux)
 		}
@@ -349,13 +350,13 @@ func TestCloneOnFullDisk(t *testing.T) {
 		return got
 	}
 	hash := regexp.MustCompile(`[0-9a-f]{64}`)
-	const sum = "sha256sum /dev/vda"
-	old := hash.FindString(run("v", "dd if=/dev/urandom of=/dev/vda bs=1M count=32 conv=fsync", sum))
+	const sum = "sha256sum /dev/vdb"
+	old := hash.FindString(run("v", "dd if=/dev/urandom of=/dev/vdb bs=1M count=32 conv=fsync", sum))
 	if old == "" || m.space() != 54-33 {
 		t.Fatal(old, m.space())
 	}
 	m.expect("volume clone v w", "")
-	got := run("v", "dd if=/dev/urandom of=/dev/vda bs=1M count=32 oflag=direct; echo status $?", "dd if=/dev/vda of=/dev/null bs=1M && echo readable")
+	got := run("v", "dd </dev/urandom of=/dev/vdb bs=1M count=32 oflag=direct; echo status $?", "dd if=/dev/vdb of=/dev/null bs=1M && echo readable")
 	if !strings.Contains(got, "status 1") || !strings.Contains(got, "I/O error") || !strings.Contains(got, "\nreadable") {
 		t.Fatal(got)
 	}
@@ -367,7 +368,7 @@ func TestCloneOnFullDisk(t *testing.T) {
 		t.Fatalf("the clone changed from %s to %s", old, got)
 	}
 	m.expect("volume rm w", "")
-	if got := run("v", "dd if=/dev/urandom of=/dev/vda bs=1M count=32 oflag=direct; echo status $?"); !strings.Contains(got, "status 0") {
+	if got := run("v", "dd </dev/urandom of=/dev/vdb bs=1M count=32 oflag=direct; echo status $?"); !strings.Contains(got, "status 0") {
 		t.Fatal(got)
 	}
 	if n := m.space(); n != 54-33 {

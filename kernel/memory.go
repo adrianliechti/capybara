@@ -20,13 +20,10 @@ const (
 	bootShadowMMU  = bootInfo + 16
 	bootRAMSize    = bootInfo + 20 // MiB
 	bootCPUs       = bootInfo + 24
-	bootGuestKind  = bootInfo + 48 // like bootMode, but the shell comes first
-
-	bootBusyBox = 1
-	bootDebian  = 2
+	bootGuests     = bootInfo + 48 // the guests that the launcher has, as bits
 
 	elfBase  = 0x42000000 // -device loader,force-raw=on
-	elfLimit = 0x54000000 // at most 288 MiB for a bundled guest
+	elfLimit = 0x54000000 // at most 288 MiB for the launcher of the guests
 )
 
 func switchRoot(addr uintptr)

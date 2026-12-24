@@ -11,22 +11,21 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 ## Choose and build a card
 
-`task build:pi` builds three images. It needs Go 1.26 or later and GNU Make, and downloads the Pi 4's firmware once. The guests need the checkouts `../roomette` and `../mola`.
+`task build:pi` builds two images. It needs Go 1.26 or later and GNU Make, and downloads the Pi 4's firmware once. The guests need the checkouts `../roomette`, `../mola` and `../timmy`.
 
 | Image | Content |
 | --- | --- |
 | `build/pi/capybara-base.img` | The shell. `capy image` can add guests later |
-| `build/pi/capybara-roomette.img` | Also Linux with BusyBox, as the command `roomette` |
-| `build/pi/capybara-debian.img` | Also Linux with Debian, as the command `debian` |
+| `build/pi/capybara-default.img` | Also Mola, which is Debian, and Timmy, which [runs containers](machines.md#run-a-container), as the commands `mola` and `timmy` |
 
-`make pi-base` builds only the first and needs neither checkout.
+`make pi-base` builds only the first and needs none of them.
 
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 
 You need a board with at least 2 GB of RAM. The models with 1 GB show nothing, because the kernel is above the first GiB. The first start turns the rest of the card into space for volumes.
 
-**To update a Pi and keep its files and volumes**, send it the file next to the image, such as `build/pi/capybara-debian.update`, [over the network](machines.md#update-capybara). Do not copy files to the card. A computer shows drives called `CAPYBARA` and `CAPYBOOT`, and may offer to format the partition for the second version, which is empty at first. Decline that.
+**To update a Pi and keep its files and volumes**, send it the file next to the image, such as `build/pi/capybara-default.update`, [over the network](machines.md#update-capybara). Do not copy files to the card. A computer shows drives called `CAPYBARA` and `CAPYBOOT`, and may offer to format the partition for the second version, which is empty at first. Decline that.
 
 ## First start on a board
 
@@ -56,8 +55,8 @@ Go through these steps in order. If one fails, the output up to there says the m
 3. **Files stay.** Type `write note hello`, then `reboot`, then `cat note`. The second start must not say `first start`.
 4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`. `date` shows the right time and `a time server`.
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
-6. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
-7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
+6. **A guest runs.** Type `mola` with the default card. Ctrl-T returns to the shell.
+7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=mola cpus=4` starts one with four.
 8. **You can manage it from your computer.** Open the address that `api` shows [in a browser](machines.md#use-the-web-interface), or [log in with `capy`](machines.md#use-the-command-line).
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
@@ -154,7 +153,7 @@ volume create usb:backup 4096
 write usb:notes/today hello       after mkdir usb:notes
 ls usb:
 df usb:
-write web.vm guest=debian disk=web disk=usb:backup
+write web.vm guest=mola disk=web disk=usb:backup
 ```
 
 `mv` does not move files from one disk to another. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
@@ -177,7 +176,7 @@ Sticks from a Mac, Windows or a camera have exFAT or FAT. The kernel of the Debi
 
 ```text
 volume create data 4096
-write files.vm guest=debian memory=1024 disk=data disk=usb
+write files.vm guest=mola memory=1024 disk=data disk=usb
 start files
 attach 1
 ```
@@ -216,7 +215,7 @@ These are the limits of the lines, not measurements. Requests have at most 64 Ki
 
 ## Run and test without a board
 
-`task run:pi4` boots the base card on QEMU's `raspi4b`, and `task run:pi4:debian` the one with Debian. Each keeps a copy of its card next to the image, for example `build/pi/capybara-base-run.img`. Delete the copy to start with a new card. `poweroff` ends QEMU.
+`task run:pi4` boots the default card on QEMU's `raspi4b`, and `task run:pi4:base` the other one. Each keeps a copy of its card next to the image, for example `build/pi/capybara-base-run.img`. Delete the copy to start with a new card. `poweroff` ends QEMU.
 
 QEMU has no Pi 5. `task run:pi5` and `task test:pi5` need a modified one, whose path is in `PI5_QEMU`. It can be built from these third-party sources (GPL-2.0-or-later):
 
@@ -245,7 +244,7 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan. [Updates](#updates) that work, crash, hang, are damaged or lose power |
+| `task test:pi4`, `task test:pi5` | Both cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, a container, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan. [Updates](#updates) that work, crash, hang, are damaged or lose power |
 | `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card. `PI_DISK=usb` uses a USB disk, on both boards |
 | `go test ./...` | Image layout, updates with a loss of power at every write, presses and bounces of the button, steps of the fan, warnings, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |

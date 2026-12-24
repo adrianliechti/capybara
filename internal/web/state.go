@@ -56,12 +56,13 @@ type endState struct {
 }
 
 type machineState struct {
-	Name, Arch, Bundled string
-	Built, Uptime       uint64
-	CPUs                int
-	Memory              uint64
-	MemoryFree          uint64 `json:"memory_free"`
-	Clock               struct {
+	Name, Arch    string
+	Bundled       []string
+	Built, Uptime uint64
+	CPUs          int
+	Memory        uint64
+	MemoryFree    uint64 `json:"memory_free"`
+	Clock         struct {
 		Time          int64
 		Synced        bool
 		SyncedAgo     uint64 `json:"synced_ago"`
