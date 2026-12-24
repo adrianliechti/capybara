@@ -309,9 +309,9 @@ test-pc:
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestParallelProcesses)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
 # binaries out of the interactive BusyBox, Debian and Wingman images.

@@ -106,7 +106,7 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 			}
 		}
 		t.status, t.futex, t.deadline = waiting, addr, deadline
-		p.yield = true
+		thisCPU().yield = true
 		return 0
 	case 1: // FUTEX_WAKE
 		woken := uint64(0)
@@ -114,6 +114,7 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 			w := &p.threads[i]
 			if w.status == waiting && w.futex == addr && woken < val {
 				w.status = runnable
+				p.share()
 				woken++
 			}
 		}
@@ -131,6 +132,7 @@ func (p *process) clone(t *thread, sp uint64) uint64 {
 			child.sp = sp
 			child.cloneTLS()
 			child.result(0)
+			p.share()
 			return child.tid
 		}
 	}
@@ -234,7 +236,7 @@ func (p *process) call(t *thread) uint64 {
 		return badFD
 	case 93:
 		t.status = unused
-		p.yield = true
+		thisCPU().yield = true
 		return 0
 	case 94: // exit_group
 		p.exitCode, p.exited = a, true
@@ -247,7 +249,7 @@ func (p *process) call(t *thread) uint64 {
 			return invalid
 		}
 		t.status = sleeping
-		p.yield = true
+		thisCPU().yield = true
 		return 0
 	case 113: // clock_gettime
 		ts := p.words(b, 2, vm.Write)
@@ -266,10 +268,10 @@ func (p *process) call(t *thread) uint64 {
 		if dst == nil || b < 8 {
 			return invalid
 		}
-		dst[0] = 1
+		dst[0] = 1<<uint(p.cpuTotal()&63) - 1
 		return 8
 	case 124:
-		p.yield = true
+		thisCPU().yield = true
 		return 0
 	case 132: // sigaltstack
 		return p.resetSignalState(b, 3)

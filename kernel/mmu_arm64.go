@@ -82,6 +82,9 @@ func isBlock(entry uint64) bool  { return entry&3 == 1 }
 func toBlock(page uint64) uint64 { return page &^ 2 }
 func toPage(block uint64) uint64 { return block | 2 }
 func writable(entry uint64) bool { return entry&readOnly == 0 }
+func permits(entry, access uint64) bool {
+	return (access != vm.Write || writable(entry)) && (access != vm.Exec || entry&uxn == 0)
+}
 
 func permissions(prot uint64) uint64 {
 	flags := uint64(normal | nonGlobal | pxn | 3)

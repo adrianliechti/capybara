@@ -63,6 +63,7 @@ type shadowMMU struct {
 	asid        uintptr               // of the process
 	spaces      [shadowSpaces]shadowSpace
 	next        [shadowPages]uint16
+	running     bool   // a CPU is in runShadow
 	free, fresh uint16 // released pages, and the first that was never used
 
 	clock, clockAt uint64 // Linux's clock and the CPU's counter at the last entry
@@ -431,7 +432,7 @@ func (p *process) shadowCall(t *thread) uint64 {
 	case shadowProbe:
 		return shadowVersion
 	case shadowOpen:
-		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
+		if p.shadow.running || !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid
 		}
 		if !p.openShadow(x[1], x[2]) {
@@ -451,6 +452,9 @@ func (p *process) shadowCall(t *thread) uint64 {
 func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint64) (uint64, uint64) {
 	const frameSize = uint64(unsafe.Sizeof(guestFrame{}))
 	s := &p.shadow
+	if s.running {
+		return invalid, 0 // it has one set of registers
+	}
 	s.clock, s.clockAt = clock, counter()
 	size := s.guest.RAMSize // zero before shadowOpen
 	if size < frameSize || cpuOffset > size-64 || frameOffset > size-frameSize || (cpuOffset|frameOffset)&7 != 0 ||
@@ -465,7 +469,8 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 			return badAddress, 0
 		}
 		for i := range int(count) {
-			p.flushShadow((*shadowFlush)(unsafe.Pointer(&words[4*i])))
+			flush := shadowFlush{words[4*i], words[4*i+1], words[4*i+2], words[4*i+3]}
+			p.flushShadow(&flush)
 		}
 	}
 	// The first two words of kw_cpu locate the active page tables.
@@ -474,16 +479,22 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 	if cpu == nil || frameBytes == nil {
 		return badAddress, 0
 	}
-	if s.guest.PhysicalBase != cpu[0] {
+	if base := cpu[0]; s.guest.PhysicalBase != base {
 		s.clearAll()
-		s.guest.PhysicalBase = cpu[0]
+		s.guest.PhysicalBase = base
 	}
 	s.guest.PageTableRoot = cpu[1]
 	frame, r := (*guestFrame)(unsafe.Pointer(&frameBytes[0])), s.registers()
 	if !frame.load(r) {
 		return unsupported, 0
 	}
+	s.running = true
 	event := p.runShadow(s.slot(), r)
+	s.running = false
+	// Another thread may have taken the frame away.
+	if p.user(s.ramBase+frameOffset, frameSize, vm.Write) == nil {
+		return badAddress, 0
+	}
 	frame.save(r)
 	return event, r.far
 }
@@ -508,7 +519,7 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 			if early(deadline) {
 				continue
 			}
-			p.yield = true
+			thisCPU().yield = true
 			s.timerExits++
 			event = exitTimer
 			break

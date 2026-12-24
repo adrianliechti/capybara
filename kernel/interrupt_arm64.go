@@ -137,8 +137,11 @@ func finishIRQ() {
 // idle sleeps until an interrupt. They stay masked at EL1, so WFI returns
 // without an exception and leaves the interrupt pending.
 func idle() {
+	c := thisCPU()
+	c.asleep = true
 	unlock()
 	waitIRQ()
 	lock()
+	c.asleep = false
 	finishIRQ()
 }

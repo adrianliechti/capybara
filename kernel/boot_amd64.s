@@ -215,8 +215,8 @@ TEXT ·invalidate(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, CR3
 	RET
 
-TEXT ·invalidatePage(SB),NOSPLIT|NOFRAME,$0-16
-	MOVQ va+8(FP), AX
+TEXT ·invalidateLocal(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ va+0(FP), AX
 	INVLPG (AX)
 	RET
 

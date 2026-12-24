@@ -4,12 +4,11 @@ package main
 
 import "unsafe"
 
-// Every process belongs to one CPU from its start to its end. Only that CPU
-// uses its address space, so no translation ever has to be invalidated
-// elsewhere. One lock guards the whole kernel, and a CPU holds it except
-// while it runs a user program or sleeps. CPU 0 also has the devices'
-// interrupts, the shell and the management service. It alone starts and
-// stops processes.
+// A process has as many CPUs as its configuration asks for, from its start to
+// its end. One of them, its home, wakes blocked threads and removes the
+// process. One lock guards the whole kernel, and a CPU holds it except while
+// it runs a user program or sleeps. CPU 0 also has the devices' interrupts,
+// the shell and the management service. It alone starts and stops processes.
 const (
 	maxCPUs   = 8
 	firstCPU  = 0x40600000 // stack of CPU 0, see _start
@@ -30,6 +29,12 @@ type processor struct {
 	turn      int      // slot that ran last
 	nextTimer uint64   // when the scheduler looks at blocked threads again
 	timerAt   uint64   // when the one-shot timer fires, or zero
+	yield     bool     // the thread that runs has to stop
+	asleep    bool     // in idle, without a kick on its way
+
+	// For another CPU that takes memory away from a process (mmu_amd64.go).
+	inUser uint32
+	flush  bool
 }
 
 var (
@@ -53,13 +58,23 @@ func acquire(lock *struct{ next, serving uint32 })
 //go:noescape
 func releaseLock(lock *struct{ next, serving uint32 })
 
-func lock()   { acquire(&big) }
+func lock() {
+	acquire(&big)
+	if c := thisCPU(); c.flush {
+		c.flush = false
+		invalidate()
+	}
+}
+
 func unlock() { releaseLock(&big) }
 
 // resume runs a user program, without the lock, until its next exception.
 func resume(r *registers) {
+	in := uintptr(unsafe.Pointer(&thisCPU().inUser))
+	store32(in, 1)
 	unlock()
 	enter(r)
+	store32(in, 0)
 	lock()
 }
 
@@ -107,40 +122,83 @@ func secondaryMain() {
 	}
 }
 
-// kick has the CPU of a process look at it again.
+// kick has the home of a process look at it again.
 func (p *process) kick() {
 	if p.cpu != int(thisCPU().index) {
 		sendKick(p.cpu)
 	}
 }
 
-// chooseCPU returns the CPU with the fewest guests. The shell counts as one.
-func chooseCPU() int {
+func (p *process) uses(cpu uint32) bool { return p.cpus>>(cpu&31)&1 != 0 }
+
+// share wakes a CPU of the process that sleeps, for a thread that can run.
+func (p *process) share() {
+	for i, c := range cpus[:cpuCount] {
+		if p.uses(uint32(i)) && c.asleep && c != thisCPU() {
+			c.asleep = false
+			sendKick(i)
+			return
+		}
+	}
+}
+
+// chooseCPUs assigns the CPUs with the fewest guests. The shell counts as one.
+func (p *process) chooseCPUs(n int) {
 	var load [maxCPUs]int
 	load[0] = 1
-	for _, p := range processes {
-		if p != nil && !p.tool && !p.admin {
-			load[p.cpu]++
+	for _, q := range processes {
+		for i := range load {
+			if q != nil && q != p && !q.tool && !q.admin && q.uses(uint32(i)) {
+				load[i]++
+			}
 		}
 	}
-	best := 0
-	for i := range load[:cpuCount] {
-		if load[i] < load[best] {
-			best = i
+	p.cpus = 0
+	for range min(n, cpuCount) {
+		best := -1
+		for i := range load[:cpuCount] {
+			if !p.uses(uint32(i)) && (best < 0 || load[i] < load[best]) {
+				best = i
+			}
+		}
+		if p.cpus == 0 {
+			p.cpu = best
+		}
+		p.cpus |= 1 << (uint(best) & 31)
+	}
+}
+
+// leave has this CPU let go of a process that ended.
+func (c *processor) leave() {
+	if p := c.active; p != nil && p.exited {
+		p.deactivate()
+	}
+}
+
+// evacuate waits until no other CPU uses the address space. This CPU has let
+// go of its own, so that two of them never wait for each other.
+func (p *process) evacuate() {
+	for i, c := range cpus[:cpuCount] {
+		for c != nil && c != thisCPU() && c.active == p {
+			sendKick(i)
+			unlock()
+			pause()
+			lock()
 		}
 	}
-	return best
 }
 
 // end removes a process at once, without a message.
 func (p *process) end() {
 	if p.cpu == int(thisCPU().index) {
+		p.exited = true
 		p.remove()
 		return
 	}
 	// Its CPU may be running it, and must be the one that lets go of it.
 	slot := p.slot
 	p.exited, p.silent = true, true
+	thisCPU().leave()
 	p.kick()
 	for processes[slot] == p {
 		unlock()

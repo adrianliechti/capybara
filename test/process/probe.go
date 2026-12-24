@@ -8,8 +8,11 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -189,6 +192,105 @@ func scribble(name string) error {
 	}
 }
 
+// crowd has threads on all CPUs share memory while it comes and goes.
+func crowd(rounds int) error {
+	const pages = 64
+	n := runtime.GOMAXPROCS(0)
+	failed := make(chan error, 4*n)
+	var all sync.WaitGroup
+	// Everybody touches the same new pages at once, and nobody's write is
+	// lost. Then they go away, and so must every CPU's translation.
+	for round := range rounds {
+		m, err := syscall.Mmap(-1, 0, pages*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+		if err != nil {
+			return err
+		}
+		var ready sync.WaitGroup
+		start := make(chan bool)
+		for id := range n {
+			ready.Add(1)
+			all.Go(func() {
+				ready.Done()
+				<-start
+				for page := range pages {
+					atomic.AddUint32((*uint32)(unsafe.Pointer(&m[page*4096])), 1)
+					m[page*4096+64+id] = byte(round)
+				}
+			})
+		}
+		ready.Wait()
+		close(start)
+		all.Wait()
+		for page := range pages {
+			if got := *(*uint32)(unsafe.Pointer(&m[page*4096])); got != uint32(n) {
+				return fmt.Errorf("round %d: page %d has %d of %d writes", round, page, got, n)
+			}
+		}
+		if err := syscall.Munmap(m); err != nil {
+			return err
+		}
+	}
+	// One thread replaces a page again and again. After it has done so, no
+	// other thread may still see or change what was there.
+	page, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	word := (*uint32)(unsafe.Pointer(&page[0]))
+	var generation, stop atomic.Uint32
+	for range max(n-1, 1) {
+		all.Go(func() {
+			for stop.Load() == 0 {
+				before := generation.Load()
+				got := atomic.LoadUint32(word)
+				if after := generation.Load(); before&1 == 0 && after == before && got != before {
+					select {
+					case failed <- fmt.Errorf("generation %d: stale value %d", before, got):
+					default:
+					}
+					return
+				}
+			}
+		})
+	}
+	for g := uint32(2); g < uint32(rounds)*20; g += 2 {
+		generation.Store(g - 1) // odd while it changes
+		if errno := call(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(word)), 4096, syscall.MADV_DONTNEED, 0, 0, 0); errno != 0 {
+			return errno
+		}
+		if got := atomic.LoadUint32(word); got != 0 {
+			return fmt.Errorf("a discarded page has %d", got)
+		}
+		atomic.StoreUint32(word, g)
+		generation.Store(g)
+	}
+	stop.Store(1)
+	all.Wait()
+	// Threads wake each other in turn.
+	a, b := make(chan int), make(chan int)
+	all.Go(func() {
+		for v := range a {
+			b <- v + 1
+		}
+	})
+	v := 0
+	for range rounds * 20 {
+		a <- v
+		v = <-b
+	}
+	close(a)
+	all.Wait()
+	if v != rounds*20 {
+		return fmt.Errorf("counted to %d", v)
+	}
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
+}
+
 // eat touches memory until the kernel has no more.
 func eat() {
 	for {
@@ -202,6 +304,8 @@ func eat() {
 		}
 	}
 }
+
+var total uint32
 
 func main() {
 	secret := make([]byte, 1<<20)
@@ -245,6 +349,36 @@ func main() {
 			fmt.Println(*(*byte)(unsafe.Pointer(uintptr(addr))))
 		case "eat":
 			eat()
+		case "crowd":
+			rounds, _ := strconv.Atoi(arg)
+			if err := crowd(rounds); err != nil {
+				fmt.Println("FAIL:", err)
+			} else {
+				fmt.Println("crowd agrees on", runtime.GOMAXPROCS(0))
+			}
+		case "all": // the work below on every CPU
+			var all sync.WaitGroup
+			for range runtime.GOMAXPROCS(0) {
+				all.Go(func() {
+					sum := uint32(1)
+					for range 1 << 30 {
+						sum = sum*1664525 + 1013904223
+					}
+					atomic.AddUint32(&total, sum)
+				})
+			}
+			all.Wait()
+			fmt.Println("worked", total)
+		case "spinall":
+			for range runtime.GOMAXPROCS(0) - 1 {
+				go func() {
+					for {
+					}
+				}()
+			}
+			fmt.Println("spinning")
+			for {
+			}
 		case "work": // a fixed amount, in memory and registers only
 			sum := uint32(1)
 			for range 1 << 30 {

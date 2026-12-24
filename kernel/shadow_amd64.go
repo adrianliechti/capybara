@@ -32,9 +32,10 @@ type guestFrame struct {
 const guestFlags = 0xcd5
 
 func (f *guestFrame) load(r *registers) bool {
+	mxcsr := f.mxcsr // another thread can change the frame meanwhile
 	if f.rip >= vm.Limit || f.fsBase >= vm.Limit || f.gsBase >= vm.Limit ||
 		f.gpr[4] >= vm.Limit || f.compat != 0 || f.interruptShadow != 0 || f.flags&0x100 != 0 ||
-		f.mxcsr&^uint32(0xffff) != 0 {
+		mxcsr&^uint32(0xffff) != 0 {
 		return false
 	}
 	g, x := &f.gpr, &r.x
@@ -49,7 +50,7 @@ func (f *guestFrame) load(r *registers) bool {
 	fx := r.fx()
 	image := (*fxImage)(unsafe.Pointer(fx))
 	image.cw, image.sw, image.op = f.cw, f.sw, f.op&0x7ff
-	image.ip, image.dp, image.mxcsr = f.ip, f.dp, f.mxcsr
+	image.ip, image.dp, image.mxcsr = f.ip, f.dp, mxcsr
 	image.tags = 0
 	if f.tw == 0xffff && f.sw>>11&7 == 0 {
 		image.st = f.st // no x87 code ran, the usual case

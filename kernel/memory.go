@@ -299,6 +299,12 @@ func (m *memory) fault(va, access uint64) bool {
 	return true
 }
 
+// resolved says that another CPU has mapped the page since this one faulted.
+func (m *memory) resolved(va, access uint64) bool {
+	entry, _ := m.leaf(va, false)
+	return entry != nil && *entry&userAccess != 0 && permits(*entry, access)
+}
+
 // user checks every page before the kernel touches memory on a syscall's
 // behalf, including crossing an unmapped hole or a permission boundary.
 func (m *memory) user(va, size, access uint64) []byte {

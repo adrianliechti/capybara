@@ -87,7 +87,7 @@ User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or
 
 [The page allocator](../internal/vm/frames.go) hands out all free RAM in pages, 2 MiB blocks and runs of blocks. It records the state of each page, so a double release stops the machine instead of corrupting it. Every process has a limit, its own page tables, a console with a 16 KiB log, sockets and volumes. All of that returns when the process ends.
 
-[Each process belongs to one CPU](../kernel/cpu.go) from start to end. The kernel places a new guest on the CPU with the fewest. Only that CPU uses the process's address space, so removing a mapping never has to interrupt another CPU. Different guests run in parallel. The threads of one guest take turns, so **a single guest never gets more than one CPU's worth of time**.
+[A process has as many CPUs](../kernel/cpu.go) as its configuration asks for, from start to end. The kernel picks those with the fewest guests. Threads of one process run in parallel on them. One of these CPUs is the home of the process: it wakes blocked threads and removes the process, after all others have left its address space. When a mapping goes away, ARM64 invalidates it on every CPU with one instruction. AMD64 interrupts the CPUs that run the same process and waits until they have entered the kernel.
 
 One lock guards the kernel. A CPU holds it except while it runs user code or sleeps. CPU 0 receives the device interrupts and runs the shell, network utility and management service. It wakes another CPU with an interrupt when input or network data arrives for one of its processes. Disk requests are synchronous and hold the lock, so heavy disk traffic of one guest delays system calls of the others.
 

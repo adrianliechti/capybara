@@ -36,7 +36,7 @@ start web
 | `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
 | `guest` | `roomette` or `debian`, for a program that QEMU's loader supplied |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
-| `cpus` | Virtual CPUs that Linux sees, 1 by default. They share one real CPU |
+| `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
 | `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts |
 | `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
 | `autostart` | `on` starts the guest with the machine |

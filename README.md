@@ -52,7 +52,7 @@ For example, on Apple Silicon, `ARCH=amd64 MMU=shadow task run:roomette` runs x8
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara>` shell.
-3. Capybara runs up to 12 user processes, each on one of the CPUs. The network utility provides DNS, ping, HTTP(S) and the management service. The others are Roomette guests.
+3. Capybara runs up to 12 user processes on its CPUs. The network utility provides DNS, ping, HTTP(S) and the management service. The others are Roomette guests.
 4. Roomette runs a WebAssembly Linux kernel. BusyBox, Debian and the optional `wingman` CLI run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.

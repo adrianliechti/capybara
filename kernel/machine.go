@@ -167,7 +167,16 @@ func listProcesses() {
 		printText("  ")
 		printNumber(p.used >> 10)
 		printText("  ")
-		printNumber(uint64(p.cpu))
+		first := true
+		for i := range uint32(maxCPUs) {
+			if p.uses(i) {
+				if !first {
+					put(',')
+				}
+				first = false
+				printNumber(uint64(i))
+			}
+		}
 		put('\n')
 	}
 }

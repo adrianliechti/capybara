@@ -326,7 +326,7 @@ TEXT ·switchAddressSpace(SB),NOSPLIT|NOFRAME,$0-8
 TEXT ·invalidateSpace(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD asid+0(FP), R0
 	DSB $15
-	TLBI ASIDE1, R0
+	TLBI ASIDE1IS, R0 // on every CPU
 	DSB $15
 	ISB $15
 	RET
@@ -337,7 +337,7 @@ TEXT ·invalidatePage(SB),NOSPLIT|NOFRAME,$0-16
 	UBFX $12, R1, $36, R1
 	ORR R1, R0
 	DSB $15
-	TLBI VAE1, R0
+	TLBI VAE1IS, R0
 	DSB $15
 	ISB $15
 	RET

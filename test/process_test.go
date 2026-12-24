@@ -311,3 +311,92 @@ func TestHostileVolumes(t *testing.T) {
 		t.Fatal("another volume changed")
 	}
 }
+
+// One process uses several CPUs, for the threads that share its memory.
+func TestProcessOnSeveralCPUs(t *testing.T) {
+	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
+	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
+		t.Skip("run task test:processes with CPUS=2 or more")
+	}
+	const probe = "probe> "
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path)
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(probe))
+	m.key(stopKey)
+	m.until(prompt)
+	free := m.free()
+	m.expect("write one.vm cpus=1", "")
+	m.expect(fmt.Sprint("write all.vm cpus=", cpus), "")
+	took := map[string]time.Duration{}
+	for _, name := range []string{"one", "all"} {
+		m.send("start " + name)
+		m.until(prompt)
+		m.attach(1, probe)
+		m.ask(probe, "crowd 200", "crowd agrees on "+map[string]string{"one": "1", "all": strconv.Itoa(cpus)}[name]+"\n")
+		m.ask(probe, "hostile", "survived")
+		begin := time.Now()
+		m.ask(probe, "all", "worked")
+		took[name] = time.Since(begin)
+		m.detach()
+		m.expect("kill 1", "")
+	}
+	speedup := float64(cpus) * took["one"].Seconds() / took["all"].Seconds()
+	t.Logf("%v on one CPU, %d times the work on %d CPUs: %v, speedup %.2f", took["one"], cpus, cpus, took["all"], speedup)
+	if os.Getenv("TEST_ARCH") == runtime.GOARCH && speedup < float64(cpus)/2 {
+		t.Errorf("speedup %.2f with %d CPUs", speedup, cpus)
+	}
+	// Two such processes at a time end on all CPUs at once.
+	for i := range 20 {
+		for id := range 2 {
+			m.send("start all")
+			m.until(prompt)
+			m.send(fmt.Sprint("attach ", id+1))
+			m.send(map[bool]string{true: "spinall", false: "crowd 100000"}[(i+id)%2 == 0])
+			m.detach()
+		}
+		time.Sleep(time.Duration(i*5) * time.Millisecond)
+		m.expect("kill 1", "")
+		m.expect("kill 2", "")
+		if got := m.free(); got != free {
+			t.Fatalf("round %d: %d KiB are free, %d before", i, got, free)
+		}
+	}
+	m.stop()
+}
+
+// Linux with several CPUs runs its programs in parallel.
+func TestGuestOnSeveralCPUs(t *testing.T) {
+	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
+	if os.Getenv("TEST_GUEST") != "roomette" || cpus < 2 {
+		t.Skip("run task test:processes with CPUS=2 or more")
+	}
+	const linux = "linux# "
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path)
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(linux))
+	m.key(stopKey)
+	m.until(prompt)
+	free := m.free()
+	m.expect(fmt.Sprint("write smp.vm cpus=", cpus), "")
+	m.send("start smp")
+	m.until(prompt)
+	m.attach(1, linux)
+	m.ask(linux, "grep -c ^processor /proc/cpuinfo", fmt.Sprintf("\n%d\n", cpus))
+	m.ask(linux, "w() { i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done; }", "")
+	m.ask(linux, "w; echo warm", "\nwarm\n")
+	begin := time.Now()
+	m.ask(linux, "w; echo one", "\none\n")
+	one := time.Since(begin)
+	begin = time.Now()
+	m.ask(linux, strings.Repeat("w & ", cpus)+"wait; echo all", "\nall\n")
+	all := time.Since(begin)
+	t.Logf("%v for one program, %v for %d at once, speedup %.2f", one, all, cpus, float64(cpus)*one.Seconds()/all.Seconds())
+	m.detach()
+	m.expect("kill 1", "")
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}

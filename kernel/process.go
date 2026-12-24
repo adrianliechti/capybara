@@ -23,7 +23,8 @@ const (
 
 type thread struct {
 	registers
-	status               int
+	status               int32
+	running              bool // on some CPU
 	tid, deadline, futex uint64
 }
 
@@ -40,25 +41,26 @@ type process struct {
 	poller
 	processInfo
 	memory
-	slot, cpu     int
-	name          [48]byte // of the configuration, padded with zeros
-	config        guest.Config
-	text          [guest.MaxConfig]byte // what config refers to
-	textSize      int
-	truncated     bool
-	image         *guestImage // nil if the boot loader supplied it
-	volumes       [guest.MaxDisks]volumeFile
-	threads       [32]thread
-	tid           uint64
-	current       int
-	yield, exited bool
-	tool          bool // the shell waits for it
-	admin         bool // the management service
-	silent        bool // ends without a message
-	output        int
-	exitCode      uint64
-	hz            uint64
-	started, ran  uint64 // counter
+	slot, cpu    int      // cpu is its home
+	cpus         uint32   // one bit for each
+	name         [48]byte // of the configuration, padded with zeros
+	config       guest.Config
+	text         [guest.MaxConfig]byte // what config refers to
+	textSize     int
+	truncated    bool
+	image        *guestImage // nil if the boot loader supplied it
+	volumes      [guest.MaxDisks]volumeFile
+	threads      [32]thread
+	tid          uint64
+	current      int // thread that ran last
+	exited       bool
+	tool         bool // the shell waits for it
+	admin        bool // the management service
+	silent       bool // ends without a message
+	output       int
+	exitCode     uint64
+	hz           uint64
+	started, ran uint64 // counter
 	clock
 	input        [consoleInput]byte
 	head, tail   uint64
@@ -84,6 +86,21 @@ func (p *process) activate() {
 func (p *process) deactivate() {
 	thisCPU().active = nil
 	switchAddressSpace(rootTable)
+}
+
+var goProcs = [maxCPUs + 1]string{
+	1: "GOMAXPROCS=1", 2: "GOMAXPROCS=2", 3: "GOMAXPROCS=3", 4: "GOMAXPROCS=4",
+	5: "GOMAXPROCS=5", 6: "GOMAXPROCS=6", 7: "GOMAXPROCS=7", 8: "GOMAXPROCS=8",
+}
+
+func (p *process) cpuTotal() int {
+	n := 0
+	for i := range uint32(maxCPUs) {
+		if p.uses(i) {
+			n++
+		}
+	}
+	return n
 }
 
 func (p *process) initialStack(cmd, arg []byte) bool {
@@ -123,7 +140,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 	at += copy(b[at:], guest.ConfigVariable+"=")
 	at += copy(b[at:], p.text[:p.textSize]) + 1
 	for i, arg := range [...]string{
-		link, "GOMAXPROCS=1",
+		link, goProcs[min(p.cpuTotal(), maxCPUs)],
 		"GODEBUG=asyncpreemptoff=1,containermaxprocs=0,updatemaxprocs=0",
 	} {
 		words[i+6] = base + uint64(at)
@@ -180,9 +197,7 @@ func launch(name, config, cmd, arg []byte) *process {
 	}
 	p.slot, p.admin = slot, string(cmd) == "serve"
 	p.tool = len(cmd) != 0 && !p.admin
-	if !p.tool && !p.admin {
-		p.cpu = chooseCPU()
-	}
+	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
@@ -211,6 +226,9 @@ func (p *process) prepare(cmd, arg []byte) string {
 	}
 	if p.truncated {
 		return "configuration too long"
+	}
+	if !p.tool && !p.admin {
+		p.chooseCPUs(p.config.CPUs)
 	}
 	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
 	switch {
@@ -259,6 +277,7 @@ func (p *process) remove() {
 		}
 	}
 	p.deactivate()
+	p.evacuate()
 	for i := range p.volumes {
 		if f := &p.volumes[i]; f.chunks != 0 {
 			p.freeBlock(f.chunks)
@@ -283,6 +302,7 @@ func (p *process) remove() {
 func step() {
 	c := thisCPU()
 	c.irqs &^= irqKick
+	c.leave()
 	serviceNetwork()
 	if c.index == 0 {
 		superviseAPI()
@@ -293,7 +313,15 @@ func step() {
 	var next *process
 	for i := 1; i <= maxProcesses; i++ {
 		p := processes[(c.turn+i)%maxProcesses]
-		if p == nil || p.cpu != int(c.index) {
+		if p == nil || !p.uses(c.index) {
+			continue
+		}
+		if p.cpu != int(c.index) {
+			if !p.exited && next == nil {
+				if id := p.pick(); id >= 0 {
+					next, p.current = p, id
+				}
+			}
 			continue
 		}
 		if p.exited {
@@ -325,11 +353,10 @@ func step() {
 // ready wakes blocked threads and picks the next one, or returns -1. Every
 // process gets its turn, whatever the number of its threads.
 func (p *process) ready(now uint64, deadline *uint64) int {
-	ready := -1
-	for i := 1; i <= len(p.threads); i++ {
-		id := (p.current + i) % len(p.threads)
-		t := &p.threads[id]
-		if t.status == unused {
+	woken := 0
+	for i := range p.threads {
+		t := &p.threads[i]
+		if t.status == unused || t.status == runnable {
 			continue
 		}
 		p.wakePoll(t)
@@ -347,22 +374,37 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 				*deadline = min(*deadline, t.deadline)
 			}
 		}
-		if t.status == runnable && ready < 0 {
-			ready = id
+		if t.status == runnable {
+			woken++
 		}
 	}
-	return ready
+	for ; woken > 1; woken-- {
+		p.share() // this CPU takes one of them
+	}
+	return p.pick()
+}
+
+// pick returns the next thread that can run and does not already.
+func (p *process) pick() int {
+	for i := 1; i <= len(p.threads); i++ {
+		id := (p.current + i) % len(p.threads)
+		if t := &p.threads[id]; t.status == runnable && !t.running {
+			return id
+		}
+	}
+	return -1
 }
 
 // run lets the current thread go on until it blocks or its slice ends.
 func (p *process) run() {
 	p.activate()
-	t := &p.threads[p.current]
-	for p.yield = false; !p.yield && !p.exited; {
+	c, t := thisCPU(), &p.threads[p.current]
+	t.running = true
+	for c.yield = false; !c.yield && !p.exited; {
 		resume(&t.registers)
 		if t.irq != 0 {
 			finishIRQ()
-			p.yield = !early(thisCPU().nextTimer)
+			c.yield = !early(c.nextTimer)
 			continue
 		}
 		reason := t.trap()
@@ -370,10 +412,18 @@ func (p *process) run() {
 			t.result(p.call(t))
 			continue
 		}
-		if reason != 0 && p.fault(t.far, reason) {
+		if reason != 0 && (p.fault(t.far, reason) || t.pageAbort() && p.resolved(t.far, reason)) {
 			continue
 		}
 		p.crash(t)
+	}
+	t.running = false
+	if p.cpu == int(c.index) {
+		return
+	}
+	// The home sees that the process ended, or when to wake the thread.
+	if p.exited || t.status != runnable && t.deadline != 0 && t.deadline < cpus[p.cpu].nextTimer {
+		p.kick()
 	}
 }
 
@@ -429,7 +479,7 @@ func (p *process) readConsole(t *thread, addr, count uint64) uint64 {
 	}
 	if p.head == p.tail {
 		t.status, t.deadline = reading, 0
-		p.yield = true
+		thisCPU().yield = true
 		return 0
 	}
 	n := min(count, p.tail-p.head)

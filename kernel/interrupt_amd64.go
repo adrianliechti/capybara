@@ -256,9 +256,12 @@ func timerFired() {
 
 // idle sleeps until an interrupt. Its handler runs inside waitIRQ.
 func idle() {
+	c := thisCPU()
+	c.asleep = true
 	unlock()
 	waitIRQ()
 	lock()
+	c.asleep = false
 	timerFired()
 }
 

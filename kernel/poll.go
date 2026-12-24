@@ -77,7 +77,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 				t.deadline = counter() + uint64(int32(last))*p.hz/1000
 			}
 			t.status = polling
-			p.yield = true
+			thisCPU().yield = true
 		}
 		return 0
 	}
@@ -145,6 +145,7 @@ func (p *process) wakePoll(t *thread) {
 		if count := p.deliver(t.x[1], t.x[2]); count != 0 {
 			t.result(count)
 			t.status = runnable
+			p.share()
 		}
 	}
 }

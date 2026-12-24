@@ -2,7 +2,11 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/vm"
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/vm"
+)
 
 const (
 	present    = 1
@@ -101,6 +105,9 @@ func isBlock(entry uint64) bool  { return entry&(present|largePage) == present|l
 func toBlock(page uint64) uint64 { return page | largePage }
 func toPage(block uint64) uint64 { return block &^ largePage }
 func writable(entry uint64) bool { return entry&writePage != 0 }
+func permits(entry, access uint64) bool {
+	return (access != vm.Write || writable(entry)) && (access != vm.Exec || entry&noExec == 0)
+}
 
 func permissions(prot uint64) uint64 {
 	flags := uint64(present)
@@ -120,5 +127,32 @@ func permissions(prot uint64) uint64 {
 // that the running application only gained needs no invalidation at all.
 func processASID(slot int) uintptr    { return 0 }
 func switchAddressSpace(root uintptr) { switchRoot(root) }
-func invalidateSpace(asid uintptr)    { invalidate() }
-func invalidatePage(asid uintptr, va uint64)
+func invalidateSpace(asid uintptr) {
+	invalidate()
+	invalidateOthers()
+}
+func invalidatePage(asid uintptr, va uint64) {
+	invalidateLocal(va)
+	invalidateOthers()
+}
+func invalidateLocal(va uint64)
+
+// invalidateOthers returns when no other CPU has old translations of the
+// process that this one works for. A CPU in the kernel drops them once it
+// gets the lock, see lock. One in user mode has to enter the kernel first.
+func invalidateOthers() {
+	self := thisCPU()
+	for i, c := range cpus[:cpuCount] {
+		if c == self || c.active == nil || c.active != self.active {
+			continue
+		}
+		c.flush = true
+		in := uintptr(unsafe.Pointer(&c.inUser))
+		if load32(in) != 0 {
+			sendKick(i)
+			for load32(in) != 0 {
+				pause()
+			}
+		}
+	}
+}
