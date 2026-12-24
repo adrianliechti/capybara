@@ -68,6 +68,9 @@ func (v *Volume) Create(path []byte, appendTo bool) Result {
 		}
 	} else {
 		n[0] = fileNode
+		if v.UnixNames {
+			n[1] = unixRecord
+		}
 		n.setName(dir, name)
 	}
 	w.active = true
@@ -148,7 +151,7 @@ func (v *Volume) grow(want int) Result {
 		w.end.first += count
 		return OK
 	}
-	if w.end.opens() {
+	if w.end.opens(n) {
 		slot := v.freeSlot()
 		if slot < 0 {
 			return Full
@@ -156,7 +159,7 @@ func (v *Volume) grow(want int) Result {
 		m := v.node(slot)
 		clear(m)
 		m[0] = moreNode
-		if w.end.index == inline {
+		if w.end.index == n.inlineCount() {
 			put16(n[20:], slot+1)
 		} else {
 			put16(v.node(w.last.more)[20:], slot+1)
@@ -214,7 +217,7 @@ func (v *Volume) publish() Result {
 	// The old size hides what is new in the slots with more extents. Each
 	// write needs its flush, because two of them may be in one sector, and
 	// one of its copies has to be good at any time.
-	c := cursor{index: inline, more: n.next()}
+	c := cursor{index: n.inlineCount(), more: n.next()}
 	for ; c.index < w.end.index; c.index += chained {
 		if c.index+chained >= w.keptIndex {
 			if err := v.writeNode(c.more); err != OK {
@@ -250,7 +253,7 @@ func (v *Volume) discard() {
 	w := &v.draft
 	n := node(w.node[:])
 	v.drop(n, w.kept, w.blocks, w.keptIndex)
-	if w.keptIndex > inline {
+	if w.keptIndex > n.inlineCount() {
 		// The last extent of the old contents may have become longer.
 		var c cursor
 		for c.index < w.keptIndex-1 {

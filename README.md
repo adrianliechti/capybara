@@ -40,7 +40,9 @@ make run ARCH=arm64 DISK=apps.img
 
 At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 use `amd64` in both commands that choose a CPU.
 
-The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. See [native applications](docs/native.md) for Rust with musl, an optional static Bun build, arguments, persistent files, networking and the limits of compatibility.
+The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers fixed executables and static PIEs, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
+
+For an interactive [Python demo](docs/native.md#python), run `make python-demo`, then `make run DISK=build/python-demo.img` and enter `attach python`. This downloads a checksum-verified static CPython build. The [DuckDB demo](docs/native.md#duckdb) uses the database project's published static libraries.
 
 ## Choose a CPU and execution mode
 
@@ -154,7 +156,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5 |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
-| `task test:arm64`, `test:amd64` | All suites below on one architecture |
+| `task test:arm64`, `test:amd64` | The standard suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |
 | `task test:updates` | Update an emulated PC over the network, with versions that crash or hang, damaged ones and losses of power. `TEST_LONG=1` adds one that nobody can reach, which takes six minutes |
 | `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and use their storage, network, keyboard, display and guests |
@@ -165,8 +167,12 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | Command | Coverage |
 | --- | --- |
 | `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, sockets and HTTP/2 |
-| `make test-rust` (optional) | Run a Rust standard library application directly. Requires rustc with the matching musl target |
+| `make test-rust` (optional) | Run a Rust application and launch a Go helper. Requires rustc with the matching musl target |
+| `make test-busybox` (optional) | Download a verified static BusyBox and run a shell script with pipes and background processes |
+| `make test-python` (optional) | Run [CPython](docs/native.md#python), asyncio, subprocesses and persistent SQLite |
+| `make test-duckdb` (optional) | Test the [static DuckDB CLI](docs/native.md#duckdb), transactions, Parquet and CSV across a reboot |
 | `make test-bun BUN_ELF=/path/to/bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
+| `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |

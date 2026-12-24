@@ -182,6 +182,17 @@ func (p *process) events(f *description) uint32 {
 		return p.network.Events(f.id)
 	case pipeFile:
 		return f.pipe.events(f)
+	case consoleFile:
+		var flags uint32
+		if term := p.terminal(); term.head != term.tail {
+			flags = netstack.Readable
+		}
+		if f.flags&3 != 0 {
+			flags |= netstack.Writable
+		}
+		return flags
+	default:
+		return netstack.Readable | netstack.Writable
 	}
 	return 0
 }
@@ -190,8 +201,12 @@ func (p *process) pendingEvents(w *interest) uint32 {
 	ready := p.events(w.file)
 	flags := ready & w.mask
 	if w.mask&edgeTriggered != 0 {
-		flags &^= w.reported
+		// A new edge queues the descriptor. Delivery then samples all
+		// its current events, including other bits that stayed ready.
 		w.reported &= ready
+		if flags&^w.reported == 0 {
+			return 0
+		}
 	}
 	return flags
 }
@@ -232,9 +247,9 @@ func (p *process) wanted() bool {
 	if p.exited || p.execing || p.app == nil {
 		return false
 	}
-	for i := range p.threads {
+	for i := range p.threads[:p.threadEnd] {
 		t := &p.threads[i]
-		if t.status == selecting || t.status == descriptorWait && p.events(t.blocked)&(uint32(t.ioSize)|netstack.Error|netstack.Hangup) != 0 {
+		if t.status == pollList || t.status == selecting || t.status == descriptorWait && p.events(t.blocked)&(uint32(t.ioSize)|netstack.Error|netstack.Hangup) != 0 {
 			return true
 		}
 		if t.status == polling && p.events(t.blocked) != 0 {
@@ -246,6 +261,12 @@ func (p *process) wanted() bool {
 
 func (p *process) wakePoll(t *thread) {
 	if t.status == selecting {
+		if n, done := p.selectReady(t); done {
+			t.status = runnable
+			t.result(n)
+		}
+	}
+	if t.status == pollList {
 		if n := p.pollDescriptors(t.ioAddr, t.ioSize); n != 0 {
 			t.status = runnable
 			t.result(n)
@@ -265,7 +286,10 @@ func (p *process) wakePoll(t *thread) {
 // An operation may drain and refill a buffer between poll calls. Record
 // falling edges immediately, including for duplicates held by a child.
 func (p *process) settle(f *description) {
-	ready := p.events(f)
+	p.retainEvents(f, p.events(f))
+}
+
+func (p *process) retainEvents(f *description, ready uint32) {
 	for i := range p.app.epolls {
 		s := &p.app.epolls[i]
 		for j := range s.watches[:s.count] {
@@ -292,7 +316,10 @@ func (p *process) event(f *description, addr, size uint64, write bool) uint64 {
 			return again
 		}
 		f.pos += src[0]
-		for i := range p.threads {
+		// Linux wakes readers on each eventfd write. An edge-triggered
+		// loop may rely on a new notification without draining it.
+		p.retainEvents(f, p.events(f)&^netstack.Readable)
+		for i := range p.threads[:p.threadEnd] {
 			p.wakePoll(&p.threads[i])
 		}
 	} else {
@@ -308,7 +335,7 @@ func (p *process) event(f *description, addr, size uint64, write bool) uint64 {
 		} else {
 			dst[0], f.pos = f.pos, 0
 		}
-		p.settle(f)
+		p.retainEvents(f, p.events(f)&^netstack.Writable)
 	}
 	return 8
 }
@@ -330,23 +357,10 @@ func (p *process) pollDescriptors(addr, count uint64) uint64 {
 		requested := uint32(uint16(item>>32)) | netstack.Hangup | netstack.Error
 		var events uint32
 		if fd >= 0 {
-			f := p.file(uint64(fd))
-			switch {
-			case f == nil:
+			if f := p.file(uint64(fd)); f == nil {
 				events = 0x20 // POLLNVAL
-			case f.kind == consoleFile:
-				term := p.terminal()
-				if term.head != term.tail {
-					events = netstack.Readable
-				}
-				if f.flags&3 != 0 {
-					events |= netstack.Writable
-				}
-				events &= requested
-			case f.kind == socketFile || f.kind == eventFile || f.kind == pipeFile || f.kind == epollFile:
+			} else {
 				events = p.events(f) & requested
-			default:
-				events = (netstack.Readable | netstack.Writable) & requested
 			}
 		}
 		list[i] = item&0xffffffffffff | uint64(events)<<48
@@ -379,7 +393,107 @@ func (p *process) pollMany(t *thread, addr, count, timeout, mask, size uint64, m
 	if n := p.pollDescriptors(addr, count); n != 0 || when != 0 && when <= counter() {
 		return n
 	}
-	t.status, t.ioAddr, t.ioSize, t.deadline = selecting, addr, count, when
+	t.status, t.ioAddr, t.ioSize, t.deadline = pollList, addr, count, when
 	thisCPU().yield = true
 	return 0
+}
+
+// Linux select takes a timeval. pselect6 takes a timespec and a pointer
+// to a pair holding the signal mask address and size.
+func (t *thread) legacySelect() bool {
+	return elfMachine == vm.MachineAMD64 && t.syscall == 23
+}
+
+func (p *process) selectFiles(t *thread) uint64 {
+	if int32(t.arg) < 0 {
+		return invalid
+	}
+	t.ioSize = min(uint64(uint32(t.arg)), volumeBase)
+	t.deadline = 0
+	if t.x[4] != 0 {
+		ts := p.words(t.x[4], 2, vm.Read)
+		if ts == nil {
+			return badAddress
+		}
+		units := uint64(1e9)
+		if t.legacySelect() {
+			units = 1e6
+		}
+		ticks, ok := p.ticks(ts[0], ts[1], units)
+		if !ok {
+			return invalid
+		}
+		t.deadline = counter() + ticks
+	}
+	if !t.legacySelect() && t.x[5] != 0 {
+		set := p.words(t.x[5], 2, vm.Read)
+		if set == nil {
+			return badAddress
+		}
+		if err := p.waitMask(t, set[0], set[1]); err != 0 {
+			return err
+		}
+	}
+	serviceNetwork()
+	if n, done := p.selectReady(t); done {
+		return n
+	}
+	t.status = selecting
+	thisCPU().yield = true
+	return 0
+}
+
+func (p *process) selectRemaining(t *thread) {
+	if t.x[4] == 0 {
+		return
+	}
+	if ts := p.words(t.x[4], 2, vm.Write); ts != nil {
+		left := system.nanoseconds(t.deadline - min(counter(), t.deadline))
+		ts[0], ts[1] = left/1e9, left%1e9
+		if t.legacySelect() {
+			ts[1] /= 1000
+		}
+	}
+}
+
+// Revalidate each fd_set after a sleep. They are both input and output,
+// so only overwrite them when returning to the caller, including timeout.
+func (p *process) selectReady(t *thread) (uint64, bool) {
+	p.activate()
+	var sets [3][]uint64
+	var result [3][(volumeBase + 63) / 64]uint64
+	var ready uint64
+	words := (t.ioSize + 63) / 64
+	for i, mask := range [3]uint32{netstack.Readable | netstack.Hangup | netstack.Error, netstack.Writable | netstack.Error, 2} {
+		if t.x[1+i] == 0 || words == 0 {
+			continue
+		}
+		bits := p.words(t.x[1+i], words, vm.Write)
+		if bits == nil {
+			return badAddress, true
+		}
+		sets[i] = bits
+		for fd := uint64(0); fd < t.ioSize; fd++ {
+			bit := uint64(1) << (fd & 63)
+			if bits[fd/64]&bit == 0 {
+				continue
+			}
+			f := p.file(fd)
+			if f == nil {
+				return badFD, true
+			}
+			if p.events(f)&mask != 0 {
+				result[i][fd/64] |= bit
+				ready++
+			}
+		}
+	}
+	if ready == 0 && (t.deadline == 0 || counter() < t.deadline) {
+		return 0, false
+	}
+	for i, bits := range sets {
+		copy(bits, result[i][:])
+	}
+	p.selectRemaining(t)
+	return ready, true
 }

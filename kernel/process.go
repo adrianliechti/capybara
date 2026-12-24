@@ -24,7 +24,9 @@ const (
 	childWait
 	signalWait
 	suspending
+	pollList
 	selecting
+	lockWait
 	reading
 	descriptorWait
 )
@@ -41,6 +43,7 @@ type thread struct {
 	threadSignals
 	threadClock
 	waitSet, clearTID uint64
+	lock              fs.RecordLock
 }
 
 // maxProcesses bounds the address space identifiers in mmu_arm64.go.
@@ -76,7 +79,8 @@ type process struct {
 	truncated    bool
 	image        *guestImage // nil if the boot loader supplied it
 	volumes      [guest.MaxDisks]volumeFile
-	threads      [32]thread
+	threads      [128]thread
+	threadEnd    int // bound scheduler scans by the highest occupied slot
 	current      int // thread that ran last
 	exited       bool
 	tool         bool // the shell waits for it
@@ -371,7 +375,7 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 		}
 	}
 	woken := 0
-	for i := range p.threads {
+	for i := range p.threads[:p.threadEnd] {
 		t := &p.threads[i]
 		if t.running || t.status == unused || t.status == runnable || t.status == forkWait {
 			continue
@@ -397,6 +401,9 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 		}
 		if t.status == descriptorWait {
 			p.wakeIO(t, now)
+		}
+		if t.status == lockWait {
+			p.wakeLock(t)
 		}
 		if term := p.terminal(); t.status == reading && term.head != term.tail {
 			t.status = runnable
@@ -430,8 +437,10 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 
 // pick returns the next thread that can run and does not already.
 func (p *process) pick() int {
-	for i := 1; i <= len(p.threads); i++ {
-		id := (p.current + i) % len(p.threads)
+	for i, id := 0, p.current+1; i < p.threadEnd; i, id = i+1, id+1 {
+		if id >= p.threadEnd {
+			id = 0
+		}
 		if t := &p.threads[id]; t.status == runnable && !t.running {
 			return id
 		}

@@ -243,11 +243,15 @@ func printGuestAddresses() {
 // Even without an Ethernet controller, an application can talk to its own
 // servers. No MAC, routing table or DHCP client is needed for that.
 func initLoopback() {
-	memory := frames.Block()
-	if memory != 0 {
-		b := physicalMemory(memory, blockSize)
-		clear(b)
-		sockets := unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), blockSize/unsafe.Sizeof(netstack.Socket{}))
-		network.Attach(sockets)
+	const count = 32
+	const size = uint64(unsafe.Sizeof(netstack.Socket{}))
+	for blocks := int((count*size + blockSize - 1) / blockSize); blocks > 0; blocks-- {
+		if memory := frames.Run(blocks); memory != 0 {
+			n := min(count, uint64(blocks)*blockSize/size)
+			b := physicalMemory(memory, n*size)
+			clear(b)
+			network.Attach(unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), n))
+			return
+		}
 	}
 }

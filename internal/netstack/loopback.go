@@ -2,26 +2,6 @@ package netstack
 
 const Loopback IP = 0x7f000001
 
-// SocketPair joins two stream buffers directly, without allocating a port
-// or publishing a listener. Both ends stay invisible to network traffic.
-func (s *Stack) SocketPair(scope uint32) (int, int, int) {
-	a, err := s.OpenIn(TCP, scope)
-	if err != 0 {
-		return -1, -1, err
-	}
-	b, err := s.OpenIn(TCP, scope)
-	if err != 0 {
-		s.Close(a)
-		return -1, -1, err
-	}
-	for _, i := range [2]int{a, b} {
-		c := &s.sockets[i]
-		c.bound, c.state, c.passive = Loopback, established, true
-	}
-	s.sockets[a].pair, s.sockets[b].pair = b+1, a+1
-	return a, b, 0
-}
-
 // Loopback never uses the Ethernet transmit buffer. The receiving TCP
 // socket's ring is the send window. A read makes room for the writer again.
 func (s *Stack) localSocket(proto byte, scope uint32, port uint16) *Socket {
@@ -71,7 +51,7 @@ func (s *Stack) disconnectLocal(c *Socket) {
 	if c.pair != 0 {
 		peer := &s.sockets[c.pair-1]
 		peer.pair, peer.eof = 0, true
-		if c.pending || c.used != 0 {
+		if c.pending || c.used != 0 || c.abort {
 			peer.err = ResetByPeer
 		}
 		c.pair = 0
@@ -86,7 +66,16 @@ func (s *Stack) writeLocal(c *Socket, data []byte) (int, int) {
 		return 0, BrokenPipe
 	}
 	d := &s.sockets[c.pair-1]
+	if c.unix == UnixPacket {
+		if d.readClosed {
+			return 0, BrokenPipe
+		}
+		return d.queueMessage(nil, data)
+	}
 	if d.readClosed {
+		if c.unix != 0 {
+			return 0, BrokenPipe
+		}
 		return len(data), 0
 	}
 	n := min(len(data), len(d.rx)-d.used)
@@ -105,7 +94,7 @@ func (s *Stack) sendLocal(i int, dst Endpoint, data []byte) (int, int) {
 	if dst.Port == 0 {
 		return 0, Invalid
 	}
-	if len(data) > len(c.rx)-8 {
+	if len(data) > 65507 || len(data) > len(c.rx)-8 {
 		return 0, TooLarge
 	}
 	if c.port == 0 {

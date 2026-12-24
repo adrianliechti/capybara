@@ -207,7 +207,8 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	// syscall.ForkExec requests CLONE_VM|CLONE_VFORK|SIGCHLD. Suspend
 	// the caller until exec or exit, using a private snapshot so a failed
 	// launch cannot scribble on another goroutine's stack.
-	if flags != 17 && flags != 0x4111 && flags != 0x4011 || sp >= vm.Limit {
+	mode := flags &^ cloneStores
+	if mode != 17 && mode != 0x4111 && mode != 0x4011 || sp >= vm.Limit {
 		return invalid
 	}
 	if !p.canFork() {
@@ -265,6 +266,20 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	syncGuestCode()
 	invalidateSpace(q.asid)
 	q.fileMappings.inherit(&p.fileMappings)
+	// libc fork uses CLONE_CHILD_SETTID and CLONE_CHILD_CLEARTID.
+	// Only store the IDs after the snapshot, in their respective address
+	// spaces. Nothing is visible to the scheduler until setup succeeds.
+	ok := true
+	if flags&childSetTID != 0 {
+		q.activate()
+		ok = q.putInt(t.childTID(), q.pid)
+		p.activate()
+	}
+	if !ok || flags&parentSetTID != 0 && !p.putInt(t.x[2], q.pid) {
+		q.release()
+		releaseRun(block, 1)
+		return badAddress
+	}
 	q.processInfo = p.processInfo
 	q.actions = p.actions
 	q.image = p.image
@@ -278,11 +293,17 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 			d.file.refs++
 		}
 	}
+	q.threadEnd = 1
 	first := &q.threads[0]
 	first.registers = t.registers
-	first.frames, first.depth = t.frames, t.depth
 	first.mask, first.alt, first.altSize = t.mask, t.alt, t.altSize
 	first.tid, first.status = q.pid, runnable
+	if flags&childClearTID != 0 {
+		first.clearTID = t.childTID()
+	}
+	if flags&cloneSetTLS != 0 {
+		first.cloneTLS()
+	}
 	if sp != 0 {
 		first.sp = sp
 	}
@@ -304,7 +325,7 @@ type childStatus struct {
 
 func (p *process) releaseParent() {
 	if parent := byPID(p.parent); parent != nil {
-		for i := range parent.threads {
+		for i := range parent.threads[:parent.threadEnd] {
 			t := &parent.threads[i]
 			if t.status == forkWait && t.futex == p.pid {
 				t.status = runnable

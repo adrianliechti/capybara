@@ -2,6 +2,7 @@
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Barrier};
 use std::{env, fs, process, thread, time::Duration};
 
@@ -82,5 +83,22 @@ fn main() {
         .unwrap();
     assert_eq!(child.status.code(), Some(23));
     assert_eq!(child.stdout, b"child process\n");
+    // A separately imported Go executable, found through PATH.
+    if let Some(helper) = env::args().nth(1) {
+        let name = "/tmp/rust.sock";
+        let listener = UnixListener::bind(name).unwrap();
+        let mut child = process::Command::new(helper)
+            .args(["dial", name])
+            .spawn()
+            .unwrap();
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.write_all(b"ping").unwrap();
+        let mut reply = [0; 4];
+        conn.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"pong");
+        assert!(child.wait().unwrap().success());
+        fs::remove_file(name).unwrap();
+        println!("Go helper ok");
+    }
     println!("rust ok");
 }

@@ -71,7 +71,7 @@ func files() {
 	check(syscall.Statfs("..", &byPath))
 	check(syscall.Fstatfs(int(f.Fd()), &byFD))
 	require(byPath == byFD && byPath.Bsize == 4096 && byPath.Bavail > 0 && byPath.Blocks >= byPath.Bavail &&
-		byPath.Ffree > 0 && byPath.Ffree <= byPath.Files && byPath.Namelen == 48, "filesystem statistics")
+		byPath.Ffree > 0 && byPath.Ffree <= byPath.Files && byPath.Namelen == 127, "filesystem statistics")
 	var left, right = []byte("hello"), []byte("there")
 	iov := [2]syscall.Iovec{{Base: &left[0], Len: 5}, {Base: &right[0], Len: 5}}
 	call := func(n uintptr) {
@@ -201,6 +201,20 @@ func links() {
 	require(string(got) == "New", "unlinked file changed")
 	check(f.Close())
 	check(os.RemoveAll(dir))
+	check(os.Mkdir(dir, 0755))
+	old, err := os.Open(dir)
+	check(err)
+	check(os.Remove(dir))
+	check(os.Mkdir(dir, 0755))
+	removed, err := old.Stat()
+	check(err)
+	replacement, err := os.Stat(dir)
+	check(err)
+	require(!os.SameFile(removed, replacement), "reused an open directory")
+	_, err = syscall.Openat(int(old.Fd()), "new", syscall.O_CREAT|syscall.O_WRONLY, 0600)
+	require(errors.Is(err, syscall.ENOENT), "created file in a removed directory")
+	check(old.Close())
+	check(os.Remove(dir))
 	fmt.Println("paths ok")
 }
 
@@ -239,6 +253,59 @@ func mappings() {
 	fmt.Println("mappings ok")
 }
 
+func fileLocks() {
+	const getOFD, setOFD = 36, 37
+	a, err := syscall.Open("/tmp/locked", syscall.O_CREAT|syscall.O_RDWR, 0600)
+	check(err)
+	defer syscall.Unlink("/tmp/locked")
+	b, err := syscall.Open("/tmp/locked", syscall.O_RDWR, 0)
+	check(err)
+	defer syscall.Close(b)
+	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Start: 24, Len: -8}
+	check(syscall.FcntlFlock(uintptr(a), syscall.F_SETLK, &lock))
+	query := syscall.Flock_t{Type: syscall.F_RDLCK}
+	check(syscall.FcntlFlock(uintptr(b), getOFD, &query))
+	require(query.Type == syscall.F_WRLCK && query.Start == 16 && query.Len == 8 && int(query.Pid) == os.Getpid(), "record lock range")
+	dup, err := syscall.Dup(a)
+	check(err)
+	check(syscall.Close(dup)) // any close drops the process lock
+	check(syscall.FcntlFlock(uintptr(a), setOFD, &lock))
+	check(syscall.Flock(a, syscall.LOCK_EX))
+	dup, err = syscall.Dup(a)
+	check(err)
+	check(syscall.Close(a)) // both locks follow the open description
+	query = syscall.Flock_t{Type: syscall.F_WRLCK}
+	check(syscall.FcntlFlock(uintptr(b), syscall.F_GETLK, &query))
+	require(query.Pid == -1 && query.Type == syscall.F_WRLCK, "OFD lock owner")
+	require(syscall.FcntlFlock(uintptr(b), setOFD, &lock) == syscall.EAGAIN, "OFD conflict")
+	require(syscall.Flock(b, syscall.LOCK_EX|syscall.LOCK_NB) == syscall.EAGAIN, "flock conflict")
+	check(syscall.Close(dup))
+	check(syscall.FcntlFlock(uintptr(b), setOFD, &lock))
+	check(syscall.Flock(b, syscall.LOCK_EX|syscall.LOCK_NB))
+}
+
+func selectPair(rd, wr int) {
+	// Select uses the legacy timeval on AMD64 and pselect6 on ARM64.
+	bit := int64(1) << (rd % 64)
+	var read, write, except syscall.FdSet
+	read.Bits[rd/64] = bit
+	timeout := syscall.Timeval{Usec: 1000}
+	n, err := syscall.Select(rd+1, &read, nil, nil, &timeout)
+	check(err)
+	require(n == 0 && read.Bits[rd/64] == 0, "select timeout")
+	read.Bits[rd/64], write.Bits[rd/64], except.Bits[rd/64] = bit, bit, bit
+	_, err = syscall.Write(wr, []byte("z"))
+	check(err)
+	timeout = syscall.Timeval{}
+	n, err = syscall.Select(rd+1, &read, &write, &except, &timeout)
+	check(err)
+	require(n == 2 && read.Bits[rd/64] == bit && write.Bits[rd/64] == bit && except.Bits[rd/64] == 0, "select ready sets")
+	var data [1]byte
+	_, err = syscall.Read(rd, data[:])
+	check(err)
+	require(data[0] == 'z', "select lost data")
+}
+
 func eventSets() {
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	check(err)
@@ -250,13 +317,27 @@ func eventSets() {
 	domain, err := syscall.GetsockoptInt(wr, syscall.SOL_SOCKET, syscall.SO_DOMAIN)
 	check(err)
 	require(domain == syscall.AF_UNIX, "socket pair domain")
+	selectPair(rd, wr)
 	a, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	check(err)
 	defer syscall.Close(a)
 	b, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	check(err)
 	defer syscall.Close(b)
-	event := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLONESHOT, Fd: 42}
+	event := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLOUT | 1<<31, Fd: 42}
+	check(syscall.EpollCtl(a, syscall.EPOLL_CTL_ADD, rd, &event))
+	for _, want := range []uint32{syscall.EPOLLOUT, syscall.EPOLLIN | syscall.EPOLLOUT} {
+		if want&syscall.EPOLLIN != 0 {
+			_, err = syscall.Write(wr, []byte("x"))
+			check(err)
+		}
+		var events [1]syscall.EpollEvent
+		n, err := syscall.EpollWait(a, events[:], 0)
+		check(err)
+		require(n == 1 && events[0].Events == want, "epoll edge readiness")
+	}
+	check(syscall.EpollCtl(a, syscall.EPOLL_CTL_DEL, rd, nil))
+	event.Events = syscall.EPOLLIN | syscall.EPOLLONESHOT
 	for _, ep := range []int{a, b} {
 		check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, rd, &event))
 	}
@@ -266,8 +347,6 @@ func eventSets() {
 		check(err)
 		require(n == want && (n == 0 || events[0].Fd == 42 && events[0].Events&syscall.EPOLLIN != 0), "epoll delivery")
 	}
-	_, err = syscall.Write(wr, []byte("x"))
-	check(err)
 	wait(a, 1)
 	wait(a, 0)
 	check(syscall.EpollCtl(a, syscall.EPOLL_CTL_MOD, rd, &event))
@@ -311,6 +390,14 @@ func eventSets() {
 		require(n == 8 && binary.LittleEndian.Uint64(buf[:]) == 1, "eventfd semaphore")
 	}
 	check(<-done)
+	event.Events = syscall.EPOLLIN | 1<<31
+	check(syscall.EpollCtl(a, syscall.EPOLL_CTL_ADD, int(fd), &event))
+	for range 3 {
+		_, err = syscall.Write(int(fd), []byte{1, 0, 0, 0, 0, 0, 0, 0})
+		check(err)
+		wait(a, 1)
+		wait(a, 0)
+	}
 }
 
 func pipes() {
@@ -420,6 +507,62 @@ func https() {
 	fmt.Println("https ok")
 }
 
+func unixSockets() {
+	const name = "/tmp/server.sock"
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: name, Net: "unix"})
+	check(err)
+	ln.SetUnlinkOnClose(false)
+	fi, err := os.Stat(name)
+	check(err)
+	require(fi.Mode()&os.ModeSocket != 0, "Unix socket mode")
+	_, err = os.Open(name)
+	require(errors.Is(err, syscall.ENXIO), "read a socket as a file")
+	check(os.Rename(name, name+".moved"))
+	check(os.Symlink(name+".moved", name))
+	child := exec.Command("/proc/self/exe", "dial", name)
+	check(child.Start())
+	check(ln.SetDeadline(time.Now().Add(5 * time.Second)))
+	conn, err := ln.AcceptUnix()
+	check(err)
+	raw, err := conn.SyscallConn()
+	check(err)
+	check(raw.Control(func(fd uintptr) {
+		cred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		check(err)
+		require(int(cred.Pid) == child.Process.Pid, "Unix peer credentials")
+	}))
+	check(os.Remove(name))
+	check(os.Remove(name + ".moved"))
+	next, err := net.Listen("unix", name)
+	check(err)
+	check(ln.Close())
+	check(next.Close())
+	_, err = conn.Write([]byte("ping"))
+	check(err)
+	got, err := io.ReadAll(conn)
+	check(err)
+	require(string(got) == "pong", "connection lost after unlink")
+	check(conn.Close())
+	check(child.Wait())
+
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
+	check(err)
+	defer syscall.Close(pair[0])
+	defer syscall.Close(pair[1])
+	for _, msg := range []string{"first", "two"} {
+		_, err = syscall.Write(pair[0], []byte(msg))
+		check(err)
+	}
+	var b [3]byte
+	n, _, flags, _, err := syscall.Recvmsg(pair[1], b[:], nil, syscall.MSG_TRUNC)
+	check(err)
+	require(n == 5 && flags&syscall.MSG_TRUNC != 0 && string(b[:]) == "fir", "Unix MSG_TRUNC")
+	n, err = syscall.Read(pair[1], b[:])
+	check(err)
+	require(n == 3 && string(b[:]) == "two", "Unix message boundary")
+	fmt.Println("Unix sockets ok")
+}
+
 func sockets() {
 	ln, err := net.Listen("tcp4", "localhost:0")
 	check(err)
@@ -492,8 +635,21 @@ func fork() {
 	fd := f.Fd()
 	data := [5]byte{'h', 'e', 'l', 'l', 'o'}
 	ptr := uintptr(unsafe.Pointer(&data[0]))
-	pid, _, errNo := syscall.RawSyscall(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0)
+	var parent, child uint32
+	childPtr := uintptr(unsafe.Pointer(&child))
+	var fourth, fifth uintptr
+	if runtime.GOARCH == "amd64" {
+		fourth = childPtr
+	} else {
+		fifth = childPtr
+	}
+	const flags = uintptr(syscall.SIGCHLD) | syscall.CLONE_PARENT_SETTID | syscall.CLONE_CHILD_SETTID | syscall.CLONE_CHILD_CLEARTID
+	pid, _, errNo := syscall.RawSyscall6(syscall.SYS_CLONE, flags, 0, uintptr(unsafe.Pointer(&parent)), fourth, fifth, 0)
 	if pid == 0 {
+		tid, _, _ := syscall.RawSyscall(syscall.SYS_GETTID, 0, 0, 0)
+		if parent != 0 || uintptr(child) != tid {
+			syscall.RawSyscall(syscall.SYS_EXIT, 24, 0, 0)
+		}
 		data[0] = 'H'
 		syscall.RawSyscall(syscall.SYS_WRITE, fd, ptr, uintptr(len(data)))
 		syscall.RawSyscall(syscall.SYS_EXIT, 23, 0, 0)
@@ -506,6 +662,7 @@ func fork() {
 	var status syscall.WaitStatus
 	n, err := syscall.Wait4(int(pid), &status, 0, nil)
 	check(err)
+	require(uintptr(parent) == pid && child == 0, "fork TID stores")
 	require(n == int(pid) && status.ExitStatus() == 23 && string(data[:]) == "hello", "fork exit or memory")
 	offset, err := f.Seek(0, io.SeekCurrent)
 	check(err)
@@ -799,11 +956,17 @@ func profile() {
 // distinct PID namespaces for signal delivery and distinct loopback sockets.
 func isolation(hold bool) {
 	const address = "127.0.0.1:34321"
+	const abstract = "@capybara-scope"
 	if !hold {
 		conn, err := net.DialTimeout("tcp4", address, time.Second)
 		require(conn == nil && errors.Is(err, syscall.ECONNREFUSED), "found another app's listener")
 		require(syscall.Kill(-1, 0) == syscall.ESRCH, "found another app's processes")
+		conn, err = net.DialTimeout("unix", abstract, time.Second)
+		require(conn == nil && errors.Is(err, syscall.ECONNREFUSED), "found another app's abstract socket")
 	}
+	unix, err := net.Listen("unix", abstract)
+	check(err)
+	defer unix.Close()
 	ln, err := net.Listen("tcp4", address)
 	check(err)
 	defer ln.Close()
@@ -879,6 +1042,18 @@ func main() {
 		serveChild()
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "dial" {
+		conn, err := net.Dial("unix", os.Args[2])
+		check(err)
+		var b [4]byte
+		_, err = io.ReadFull(conn, b[:])
+		check(err)
+		require(string(b[:]) == "ping", "Unix child request")
+		_, err = conn.Write([]byte("pong"))
+		check(err)
+		check(conn.Close())
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "signal" {
 		signalChild()
 	}
@@ -889,6 +1064,7 @@ func main() {
 	files()
 	links()
 	mappings()
+	fileLocks()
 	fork()
 	eventSets()
 	pipes()
@@ -896,6 +1072,7 @@ func main() {
 	signals()
 	preempt()
 	profile()
+	unixSockets()
 	sockets()
 	https()
 	fmt.Println("native ok")

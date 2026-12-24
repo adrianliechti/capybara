@@ -1,0 +1,2 @@
+guest=native image=program files=database cpus=2 memory=512
+arg=/data.db env=TERM=dumb autostart=on

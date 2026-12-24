@@ -65,7 +65,7 @@ func (r *registers) pageAbort() bool {
 	return fsc >= 4 && fsc <= 15 && r.far>>48 == 0
 }
 func (r *registers) cloneTLS() {
-	if r.x[0]&0x80000 != 0 {
+	if r.x[0]&cloneSetTLS != 0 {
 		r.tls = r.x[3]
 	}
 }

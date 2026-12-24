@@ -164,7 +164,7 @@ func (p *process) timerCall(t *thread, n, a, b, c, d uint64) uint64 {
 		*(*uint32)(unsafe.Pointer(&out[0])) = uint32(t.id)
 		return 0
 	case 108, 110, 111: // timer_gettime, timer_settime, timer_delete
-		for i := range p.threads {
+		for i := range p.threads[:p.threadEnd] {
 			thr := &p.threads[i]
 			if a == 0 || thr.id != a || thr.status == unused {
 				continue

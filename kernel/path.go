@@ -103,6 +103,12 @@ func (p *process) pathAt(dir, path uint64, out []byte, follow, mkdir bool) ([]by
 	if err != 0 {
 		return nil, err
 	}
+	return p.walkPath(dir, raw[:], n, out, follow, mkdir)
+}
+
+// A socket pathname has an explicit length and can lack a trailing NUL.
+// Both forms of input need MaxPath bytes of scratch space for symlinks.
+func (p *process) walkPath(dir uint64, raw []byte, n int, out []byte, follow, mkdir bool) ([]byte, uint64) {
 	if n == 0 {
 		return nil, noEntry
 	}
@@ -115,6 +121,9 @@ func (p *process) pathAt(dir, path uint64, out []byte, follow, mkdir bool) ([]by
 			return nil, e
 		}
 		if id != 0 {
+			if p.app.disk.orphan[id] {
+				return nil, noEntry
+			}
 			s, why := p.app.disk.Path(id, out)
 			if why != fs.OK {
 				return nil, fileError(why)
@@ -152,10 +161,13 @@ func (p *process) pathAt(dir, path uint64, out []byte, follow, mkdir bool) ([]by
 			out[end] = '/'
 			end++
 		}
-		if len(part) > fs.MaxName || end+len(part) > len(out) {
+		if len(part) > fs.UnixMaxName || end+len(part) > len(out) {
 			return nil, longName
 		}
 		end += copy(out[end:], part)
+		if p.app.disk == nil && string(out[:end]) == "/dev/fd" && !p.mountFiles() {
+			return nil, noMemory
+		}
 		if len(b) == 0 && !follow {
 			break
 		}
@@ -176,11 +188,14 @@ func (p *process) pathAt(dir, path uint64, out []byte, follow, mkdir bool) ([]by
 			if fd.kind != directoryFile {
 				return nil, notDir
 			}
+			if link[0] != '/' {
+				return nil, noEntry
+			}
 			end = copy(out, link)
 			continue
 		}
 		var f description
-		err = p.fileAtPath(out[:end], &f)
+		err := p.fileAtPath(out[:end], &f)
 		if err != 0 {
 			if err == noEntry {
 				if mkdir {
@@ -249,6 +264,8 @@ func (p *process) fileAtPath(path []byte, f *description) uint64 {
 		f.kind = directoryFile
 	} else if p.app.disk.SymlinkAt(e.Number) {
 		f.kind = linkFile
+	} else if p.app.disk.SocketAt(e.Number) {
+		f.kind = socketNode
 	}
 	return 0
 }
@@ -279,15 +296,16 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 			return invalid
 		}
 		d := p.app.disk
-		if why := d.Touch(path); why != fs.OK {
+		if why := d.CreateFile(path, mode&^p.umask, fileTime(), true); why != fs.OK {
+			return fileError(why)
+		}
+		if why := d.Commit(); why != fs.OK {
 			return fileError(why)
 		}
 		if err = p.fileAtPath(path, &value); err != 0 {
 			return err
 		}
-		if why := d.SetAttributes(value.id, mode&^p.umask, fileTime()); why != fs.OK {
-			return fileError(why)
-		}
+		flags &^= truncateFile
 	} else if err != 0 {
 		return err
 	}
@@ -296,6 +314,9 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 	}
 	if flags&directoryOnly != 0 && value.kind != directoryFile {
 		return notDir
+	}
+	if value.kind == socketNode && flags&pathOnly == 0 {
+		return ^uint64(5) // ENXIO
 	}
 	if flags&(3|truncateFile) != 0 {
 		switch value.kind {
@@ -392,12 +413,15 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		out[0], out[1] = 0x32534657, fs.BlockSize // WFS2
 		out[2], out[3] = v.Sectors()*512/fs.BlockSize, v.FreeBytes()/fs.BlockSize
 		out[4], out[5], out[6] = out[3], fs.MaxFiles, uint64(v.FreeSlots())
-		out[7], out[8], out[9] = uint64(p.app.scope), fs.MaxName, fs.BlockSize
+		out[7], out[8], out[9] = uint64(p.app.scope), fs.UnixMaxName, fs.BlockSize
 		return 0
 	case 17: // getcwd
 		path := buf[:1]
 		path[0] = '/'
 		if p.cwd != 0 {
+			if p.app.disk.orphan[p.cwd] {
+				return noEntry
+			}
 			var why fs.Result
 			path, why = p.app.disk.Path(p.cwd, buf[:])
 			if why != fs.OK {
@@ -551,10 +575,10 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		if f.kind != directoryFile {
 			return notDir
 		}
-		p.cwd = f.id
+		p.chdir(f.id)
 		return 0
 	}
-	if f.kind != regularFile && f.kind != directoryFile && f.kind != linkFile || f.id == 0 {
+	if !f.diskEntry() {
 		return readOnlyFS
 	}
 	switch n {
@@ -612,12 +636,12 @@ func (p *process) attributeOp(f *description, n, arg uint64) uint64 {
 		if f.kind == linkFile {
 			return noOperation
 		}
-		if f.kind != regularFile && f.kind != directoryFile || f.id == 0 {
+		if !f.diskEntry() {
 			return readOnlyFS
 		}
 		v := p.app.disk
-		_, modified := v.Attributes(f.id)
-		return fileError(v.SetAttributes(f.id, arg, modified))
+		accessed, modified, _ := v.Times(f.id)
+		return fileError(v.SetMetadata(f.id, arg, accessed, modified, fileTime()))
 	}
 	return unsupported
 }
@@ -633,13 +657,15 @@ func (p *process) putLink(target []byte, addr, size uint64) uint64 {
 	return uint64(copy(out, target))
 }
 
-// WFS2 keeps one modification timestamp. The stat ABI also reports it
-// for the access and change timestamps.
+// Explicit timestamps are independent. Reads use noatime semantics so
+// reporting file contents never requires a disk write.
 func (p *process) utimens(f *description, times uint64) uint64 {
-	if f.id == 0 || f.kind != regularFile && f.kind != directoryFile && f.kind != linkFile {
+	if !f.diskEntry() {
 		return readOnlyFS
 	}
+	v := p.app.disk
 	now := fileTime()
+	values := [2]uint64{now, now}
 	if times != 0 {
 		ts := p.words(times, 4, vm.Read)
 		if ts == nil {
@@ -647,22 +673,28 @@ func (p *process) utimens(f *description, times uint64) uint64 {
 		}
 		const nowFlag = 1<<30 - 1
 		const omitFlag = nowFlag - 1
-		for _, i := range [...]int{1, 3} {
-			if ns := ts[i]; ns >= 1e9 && ns != nowFlag && ns != omitFlag {
-				return invalid
-			}
-		}
-		switch ts[3] {
-		case omitFlag:
+		if ts[1] == omitFlag && ts[3] == omitFlag {
 			return 0
-		case nowFlag:
-		default:
-			if int64(ts[2]) < -9223372036 || int64(ts[2]) > 9223372036 || int64(ts[2]) == 9223372036 && ts[3] > 854775807 {
-				return ^uint64(74) // EOVERFLOW
+		}
+		atime, mtime, _ := v.Times(f.id)
+		for i, old := range [2]uint64{atime, mtime} {
+			sec, nsec := int64(ts[2*i]), ts[2*i+1]
+			switch nsec {
+			case omitFlag:
+				values[i] = old
+			case nowFlag:
+			default:
+				if nsec >= 1e9 {
+					return invalid
+				}
+				if sec < -9223372037 || sec == -9223372037 && nsec < 145224192 ||
+					sec > 9223372036 || sec == 9223372036 && nsec > 854775807 {
+					return ^uint64(74) // EOVERFLOW
+				}
+				values[i] = uint64(sec)*1e9 + nsec
 			}
-			now = ts[2]*1e9 + ts[3]
 		}
 	}
-	mode, _ := p.app.disk.Attributes(f.id)
-	return fileError(p.app.disk.SetAttributes(f.id, mode, now))
+	mode, _ := v.Attributes(f.id)
+	return fileError(v.SetMetadata(f.id, mode, values[0], values[1], now))
 }

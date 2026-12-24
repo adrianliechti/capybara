@@ -7,7 +7,7 @@ import (
 
 func TestSocketPair(t *testing.T) {
 	s, w := host(15)
-	a, b, err := s.SocketPair(3)
+	a, b, err := s.SocketPair(3, UnixStream)
 	if err != 0 || s.localSocket(TCP, 3, 0) != nil || s.Events(a) != Writable || s.Events(b) != Writable {
 		t.Fatal("pair creation", a, b, err)
 	}
@@ -31,7 +31,7 @@ func TestSocketPair(t *testing.T) {
 	s.Close(a)
 	s.sockets = s.sockets[:1]
 	s.top = 0
-	if _, _, err := s.SocketPair(3); err == 0 || s.Valid(0) {
+	if _, _, err := s.SocketPair(3, UnixStream); err == 0 || s.Valid(0) {
 		t.Fatal("partial allocation leaked")
 	}
 }
@@ -134,5 +134,39 @@ func TestLoopbackUDPWithoutLink(t *testing.T) {
 	}
 	if n, err := s.Write(l, []byte("x"), Endpoint{0x08080808, 53}); n != 0 || err != Unreachable {
 		t.Fatal("loopback datagram escaped")
+	}
+}
+
+func TestAbortiveClose(t *testing.T) {
+	s, _ := host(15)
+	l, _ := s.Open(TCP)
+	c, _ := s.Open(TCP)
+	if s.Bind(l, Endpoint{Loopback, 1234}) != 0 || s.Listen(l, 1) != 0 || s.Connect(c, s.Local(l)) != 0 {
+		t.Fatal("connect")
+	}
+	d, err := s.Accept(l)
+	if err != 0 {
+		t.Fatal(err)
+	}
+	s.SetAbortive(d, true)
+	s.Close(d)
+	if _, _, err := s.Read(c, make([]byte, 1)); err != ResetByPeer || s.Events(c)&Error == 0 {
+		t.Fatal("expected reset", err)
+	}
+}
+
+func TestLocalUDPSize(t *testing.T) {
+	s, _ := host(15)
+	r, _ := s.Open(UDP)
+	w, _ := s.Open(UDP)
+	if err := s.Bind(r, Endpoint{Loopback, 1234}); err != 0 {
+		t.Fatal(err)
+	}
+	data := make([]byte, 65536)
+	if _, err := s.Write(w, data, s.Local(r)); err != TooLarge || s.Available(r) != 0 {
+		t.Fatal("oversize datagram", err)
+	}
+	if n, err := s.Write(w, data[:65507], s.Local(r)); err != 0 || n != 65507 || s.Available(r) != n {
+		t.Fatal("maximum UDP datagram", n, err)
 	}
 }

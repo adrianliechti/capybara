@@ -63,7 +63,7 @@ func TestBun(t *testing.T) {
 	}
 	var exe vm.Image
 	if !exe.ParseMachine(data, cpu) {
-		t.Fatal("Bun needs to be a static ET_EXEC for the selected CPU and fit the user address windows")
+		t.Fatal("Bun needs a static Linux ELF for the selected CPU that fits the user address windows")
 	}
 	path := filepath.Join(t.TempDir(), "bun.img")
 	image(t, "create", path, "512")
@@ -133,10 +133,15 @@ func TestRust(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rust.img")
 	image(t, "create", path, "128")
 	image(t, "import-image", path, "program", elf)
+	tools := filepath.Join(t.TempDir(), "tools.img")
+	image(t, "create", tools, "32")
+	image(t, "--native", "mkdir", tools, "bin")
+	image(t, "--native", "put", tools, os.Getenv("TEST_NATIVE"), "bin/helper")
+	image(t, "import", path, "tools", tools)
 	m := boot(t, diskArgs(path)...)
 	checkKernel(t, m.until(prompt))
 	free := m.free()
-	m.expect("write rust.vm image=program guest=native cpus=4", "")
+	m.expect("write rust.vm image=program guest=native cpus=4 files=tools arg=helper", "")
 	m.send("start rust")
 	if got := m.until(prompt); !strings.Contains(got, "Started process") {
 		t.Fatal(got)
@@ -144,7 +149,7 @@ func TestRust(t *testing.T) {
 	exit := m.until(prompt)
 	m.send("log rust")
 	log := m.until(prompt)
-	if !strings.Contains(exit, "rust exited with status 0") || !strings.Contains(log, "rust ok\n") {
+	if !strings.Contains(exit, "rust exited with status 0") || !strings.Contains(log, "Go helper ok\nrust ok\n") {
 		t.Fatalf("Rust exit %s\nlog %s", exit, log)
 	}
 	if got := m.free(); got != free {
@@ -243,7 +248,7 @@ func TestNative(t *testing.T) {
 		exit := m.until(prompt)
 		m.send("log app")
 		log := m.until(prompt)
-		if !strings.Contains(exit, "app exited with status 0") || !strings.Contains(log, "abi ok\n"+want+" disk\nfiles ok\npaths ok\nmappings ok\npipes ok\nexec ok\nsignals ok\npreemption ok\nprofile ok\nnetwork ok\nhttps ok\nnative ok") {
+		if !strings.Contains(exit, "app exited with status 0") || !strings.Contains(log, "abi ok\n"+want+" disk\nfiles ok\npaths ok\nmappings ok\npipes ok\nexec ok\nsignals ok\npreemption ok\nprofile ok\nUnix sockets ok\nnetwork ok\nhttps ok\nnative ok") {
 			t.Fatalf("native exit %s\nlog %s", exit, log)
 		}
 		if got := m.free(); got != free {
@@ -258,10 +263,52 @@ func TestNative(t *testing.T) {
 	run("existing")
 	m.expect("cat private", "hidden\n")
 	m.stop()
+	home := filepath.Join(t.TempDir(), "home.img")
+	image(t, "export", path, "home", home)
+	image(t, "--native", "check", home)
+	if data := image(t, "--native", "cat", home, "persistent"); data != "first" {
+		t.Fatalf("exported application data %q", data)
+	}
+	if files := image(t, "--native", "ls", home); strings.Contains(files, ".open-") {
+		t.Fatalf("unlinked names left on the volume\n%s", files)
+	}
 	output := filepath.Join(t.TempDir(), "after.img")
 	image(t, "export", path, "unrelated", output)
 	got, err := os.ReadFile(output)
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("unrecognized disk contents changed %v", err)
 	}
+}
+
+func TestBusyBox(t *testing.T) {
+	elf := os.Getenv("TEST_BUSYBOX")
+	if elf == "" {
+		t.Skip("run make test-busybox")
+	}
+	path := filepath.Join(t.TempDir(), "busybox.img")
+	image(t, "create", path, "128")
+	image(t, "import-image", path, "program", elf)
+	files := filepath.Join(t.TempDir(), "files.img")
+	image(t, "create", files, "32")
+	image(t, "--native", "put", files, "native/busybox.sh", "check.sh")
+	image(t, "import", path, "files", files)
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(prompt))
+	free := m.free()
+	m.expect("write busybox.vm image=program guest=native files=files arg=sh arg=/check.sh", "")
+	m.send("start busybox")
+	if got := m.until(prompt); !strings.Contains(got, "Started process") {
+		t.Fatal(got)
+	}
+	exit := m.until(prompt)
+	m.send("log busybox")
+	log := m.until(prompt)
+	if !strings.Contains(exit, "busybox exited with status 0") || !strings.Contains(log, "busybox ok\n") {
+		t.Fatalf("BusyBox exit %s\nlog %s", exit, log)
+	}
+	t.Log(log)
+	if got := m.free(); got != free {
+		t.Fatalf("free memory changed from %d KiB to %d KiB", free, got)
+	}
+	m.stop()
 }

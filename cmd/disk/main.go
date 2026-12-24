@@ -120,7 +120,11 @@ func grow(path string, mib uint64) error {
 
 // files mounts the shell's files, with the store if there is one.
 func files(d image) (*fs.Volume, error) {
-	v := new(fs.Volume)
+	return mountFiles(d, false)
+}
+
+func mountFiles(d image, native bool) (*fs.Volume, error) {
+	v := &fs.Volume{UnixNames: native}
 	if result := v.Mount(d, make([]byte, fs.Memory)); result != fs.OK {
 		return nil, fmt.Errorf("files: %s", result)
 	}
@@ -152,6 +156,9 @@ func walk(v *fs.Volume, dir int, prefix string, visit func(path string, e fs.Inf
 
 func list(v *fs.Volume) error {
 	return walk(v, 0, "", func(path string, e fs.Info) error {
+		if v.UnixNames {
+			path = strconv.Quote(path)
+		}
 		if e.Directory {
 			fmt.Printf("%6s  %s/\n", "dir", path)
 		} else {
@@ -204,26 +211,22 @@ func show(v *fs.Volume, name string, w io.Writer) error {
 }
 
 // put copies a file of the host to one on the disk.
-func put(path, source, name string) error {
+func put(v *fs.Volume, source, name string) error {
 	src, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		return err
+	var result fs.Result
+	if v.UnixNames {
+		info, err := src.Stat()
+		if err != nil {
+			return err
+		}
+		result = v.CreateFile([]byte(name), uint64(info.Mode().Perm()), uint64(info.ModTime().UnixNano()), false)
+	} else {
+		result = v.Create([]byte(name), false)
 	}
-	defer f.Close()
-	d, err := open(f, false)
-	if err != nil {
-		return err
-	}
-	v, err := files(d)
-	if err != nil {
-		return err
-	}
-	result := v.Create([]byte(name), false)
 	buf := make([]byte, 1<<20)
 	for result == fs.OK {
 		n, err := src.Read(buf)
@@ -366,17 +369,26 @@ func listVolumes(d image) error {
 
 const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
-       disk {ls|check|volumes} IMAGE
-       disk cat IMAGE NAME
-       disk put IMAGE FILE NAME
+       disk volumes IMAGE
+       disk [--native] {ls|check} IMAGE
+       disk [--native] cat IMAGE NAME
+       disk [--native] mkdir IMAGE NAME
+       disk [--native] put IMAGE FILE NAME
        disk {import|import-image} IMAGE VOLUME FILE
        disk export IMAGE NAME FILE
        disk update CARD FILE    a version of Capybara, if neither starts`
 
 func run(args []string) error {
+	native := len(args) != 0 && args[0] == "--native"
+	if native {
+		args = args[1:]
+	}
 	op := ""
 	if len(args) > 1 {
 		op = args[0]
+	}
+	if native && op != "ls" && op != "check" && op != "cat" && op != "mkdir" && op != "put" {
+		return errors.New(usage)
 	}
 	switch {
 	case op == "create" && len(args) == 2:
@@ -392,23 +404,27 @@ func run(args []string) error {
 		return create(args[1], mib)
 	case op == "update" && len(args) == 3:
 		return repair(args[1], args[2])
-	case op == "put" && len(args) == 4:
-		return put(args[1], args[2], args[3])
 	case op == "import" && len(args) == 4:
 		return importVolume(args[1], args[2], args[3], fs.DiskVolume)
 	case op == "import-image" && len(args) == 4:
 		return importVolume(args[1], args[2], args[3], fs.ImageVolume)
-	case (op == "ls" || op == "check" || op == "volumes") && len(args) == 2, op == "cat" && len(args) == 3, op == "export" && len(args) == 4:
+	case (op == "ls" || op == "check" || op == "volumes") && len(args) == 2,
+		(op == "cat" || op == "mkdir") && len(args) == 3,
+		(op == "export" || op == "put") && len(args) == 4:
 	default:
 		return errors.New(usage)
 	}
 	path := args[1]
-	f, err := os.Open(path)
+	flags := os.O_RDONLY
+	if op == "mkdir" || op == "put" {
+		flags = os.O_RDWR
+	}
+	f, err := os.OpenFile(path, flags, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	d, err := open(f, true)
+	d, err := open(f, flags == os.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -418,11 +434,18 @@ func run(args []string) error {
 	if op == "export" {
 		return exportVolume(d, args[2], args[3])
 	}
-	v, err := files(d)
+	v, err := mountFiles(d, native)
 	if err != nil {
 		return err
 	}
 	switch op {
+	case "put":
+		return put(v, args[2], args[3])
+	case "mkdir":
+		if result := v.MakeDirectory([]byte(args[2])); result != fs.OK {
+			return fmt.Errorf("%s: %s", args[2], result)
+		}
+		return nil
 	case "cat":
 		return show(v, args[2], os.Stdout)
 	case "ls":

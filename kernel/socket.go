@@ -33,14 +33,15 @@ func (p *process) socketPair(family, kind, proto, addr uint64) uint64 {
 	if family != afUnix {
 		return noFamily
 	}
-	if kind&^(nonblock|closeOnExec) != sockStream || proto != 0 {
+	typ := kind &^ (nonblock | closeOnExec)
+	if typ != sockStream && typ != sockDgram && typ != netstack.UnixPacket || proto != 0 {
 		return noProtocol
 	}
 	out := p.words(addr, 1, vm.Write)
 	if out == nil {
 		return badAddress
 	}
-	i, j, err := p.network.SocketPair(p.app.scope)
+	i, j, err := p.network.SocketPair(p.app.scope, byte(typ))
 	if err != 0 {
 		return -uint64(err)
 	}
@@ -57,38 +58,51 @@ func (p *process) socketPair(family, kind, proto, addr uint64) uint64 {
 		p.network.Close(j)
 		return b
 	}
-	p.file(a).peerPID, p.file(b).peerPID = p.pid, p.pid
+	left, right := p.initUnix(a, byte(typ)), p.initUnix(b, byte(typ))
+	left.peer, right.peer = right.local, left.local
+	left.peerPID, right.peerPID = p.pid, p.pid
 	out[0] = a | b<<32
 	return 0
 }
 
 func (p *process) openSocket(family, kind, proto uint64) uint64 {
-	if family != afInet {
+	typ := kind &^ (nonblock | closeOnExec)
+	var i, err int
+	switch family {
+	case afUnix:
+		if proto != 0 || typ != sockStream && typ != sockDgram && typ != netstack.UnixPacket {
+			return noProtocol
+		}
+		i, err = p.network.OpenUnix(p.app.scope, byte(typ))
+	case afInet:
+		switch typ {
+		case sockStream:
+			if proto != 0 && proto != netstack.TCP {
+				return noProtocol
+			}
+			proto = netstack.TCP
+		case sockDgram:
+			if proto == 0 {
+				proto = netstack.UDP
+			}
+			if proto != netstack.UDP && proto != netstack.ICMP {
+				return noProtocol
+			}
+		default:
+			return noProtocol
+		}
+		i, err = p.network.OpenIn(byte(proto), p.app.scope)
+	default:
 		return noFamily
 	}
-	switch kind &^ (0x80000 | 0x800) { // CLOEXEC, NONBLOCK
-	case sockStream:
-		if proto != 0 && proto != netstack.TCP {
-			return noProtocol
-		}
-		proto = netstack.TCP
-	case sockDgram:
-		if proto == 0 {
-			proto = netstack.UDP
-		}
-		if proto != netstack.UDP && proto != netstack.ICMP {
-			return noProtocol
-		}
-	default:
-		return noProtocol
-	}
-	i, err := p.network.OpenIn(byte(proto), p.app.scope)
 	if err != 0 {
 		return -uint64(err)
 	}
 	fd := p.newFile(socketFile, 2|kind&(nonblock|closeOnExec), i)
 	if int64(fd) < 0 {
 		p.network.Close(i)
+	} else if family == afUnix {
+		p.initUnix(fd, byte(typ))
 	}
 	return fd
 }
@@ -134,43 +148,85 @@ func (p *process) putEndpoint(addr, length uint64, ep netstack.Endpoint) uint64 
 	return p.socketResult(addr, length, b[:])
 }
 
+// The name of a sending datagram socket travels in the receive queue.
+// For destinations, resolve a Unix pathname before mapping the payload,
+// since the disk lookup can drop the kernel lock.
+type socketAddress struct {
+	ip       netstack.Endpoint
+	unix     unixAddress
+	receiver int // socket number plus one, or zero for a connected send
+}
+
+func (p *process) destination(f *description, addr, length uint64, dst *socketAddress) uint64 {
+	if addr == 0 {
+		return 0
+	}
+	if f.unix != nil {
+		if f.unix.kind != netstack.UnixGram {
+			return noOperation
+		}
+		other, err := p.unixEndpoint(f, addr, length, false)
+		if err == 0 {
+			dst.receiver = other.id + 1
+		}
+		return err
+	}
+	var err uint64
+	dst.ip, err = p.endpoint(addr, length)
+	return err
+}
+
+func (p *process) sendSocket(f *description, src []byte, dst *socketAddress) (int, int) {
+	if u := f.unix; u != nil && u.kind == netstack.UnixGram {
+		var name []byte
+		if u.bound {
+			name = u.local.bytes()
+		}
+		return p.network.SendUnixgram(f.id, dst.receiver-1, name, src)
+	}
+	return p.network.Write(f.id, src, dst.ip)
+}
+
+func (p *process) receiveSocket(f *description, dst []byte, from *socketAddress, peek, full bool) (int, int) {
+	var n, err int
+	if u := f.unix; u != nil && u.kind == netstack.UnixGram {
+		n, from.unix.size, err = p.network.ReceiveUnixgram(f.id, dst, from.unix.data[:], peek, full)
+	} else {
+		n, from.ip, err = p.network.Receive(f.id, dst, peek, full)
+	}
+	return n, err
+}
+
+func (p *process) putSource(f *description, addr, length uint64, from *socketAddress) uint64 {
+	if f.unix != nil {
+		return p.socketResult(addr, length, from.unix.bytes())
+	}
+	return p.putEndpoint(addr, length, from.ip)
+}
+
 func (p *process) socketIO(f *description, write bool, data, count, addr, length, flags uint64) uint64 {
-	i := f.id
 	if flags&^(msgPeek|msgTrunc|msgDontWait|msgNoSignal) != 0 {
 		return noOperation
 	}
-	var ep netstack.Endpoint
+	var peer socketAddress
 	var n, errno int
 	if write {
-		if addr != 0 {
-			if f.peerPID != 0 {
-				return noOperation
-			}
-			var err uint64
-			ep, err = p.endpoint(addr, length)
-			if err != 0 {
-				return err
-			}
+		if err := p.destination(f, addr, length, &peer); err != 0 {
+			return err
 		}
 		src := p.user(data, count, vm.Read)
 		if src == nil && count != 0 {
 			return badAddress
 		}
-		n, errno = p.network.Write(i, src, ep)
+		n, errno = p.sendSocket(f, src, &peer)
 	} else {
 		dst := p.user(data, count, vm.Write)
 		if dst == nil && count != 0 {
 			return badAddress
 		}
-		n, ep, errno = p.network.Receive(i, dst, flags&msgPeek != 0, flags&msgTrunc != 0)
+		n, errno = p.receiveSocket(f, dst, &peer, flags&msgPeek != 0, flags&msgTrunc != 0)
 		if errno == 0 && addr != 0 {
-			var err uint64
-			if f.peerPID != 0 {
-				err = p.socketResult(addr, length, nil)
-			} else {
-				err = p.putEndpoint(addr, length, ep)
-			}
-			if err != 0 {
+			if err := p.putSource(f, addr, length, &peer); err != 0 {
 				return err
 			}
 		}
@@ -211,9 +267,15 @@ func (p *process) accept(f *description, addr, length, flags uint64) uint64 {
 		p.network.Close(id)
 		return fd
 	}
+	var peer socketAddress
+	if f.unix != nil {
+		u := &p.app.unix[id]
+		p.file(fd).unix, peer.unix = u, u.peer
+	} else {
+		peer.ip, _ = p.network.Peer(id)
+	}
 	if addr != 0 {
-		ep, _ := p.network.Peer(id)
-		if err := p.putEndpoint(addr, length, ep); err != 0 {
+		if err := p.putSource(f, addr, length, &peer); err != 0 {
 			p.closeFD(fd)
 			return err
 		}
@@ -237,14 +299,20 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 	if f.kind != socketFile {
 		return ^uint64(87)
 	} // ENOTSOCK
+	if f.unix != nil && (n == 200 || n == 203 || n == 206 || n == 211) {
+		// Keep the binding and slot live across a disk lookup.
+		f.refs++
+		result := p.socketOp(f, n, a, b, c, d, e)
+		p.dropFile(f)
+		return result
+	}
+	return p.socketOp(f, n, a, b, c, d, e)
+}
+
+func (p *process) socketOp(f *description, n, a, b, c, d, e uint64) uint64 {
 	i := f.id
-	if f.peerPID != 0 {
-		switch n {
-		case 200, 201, 202, 203, 242:
-			return noOperation
-		case 204, 205: // unnamed Unix sockets have only a family
-			return p.socketResult(a, b, []byte{afUnix, 0})
-		}
+	if f.unix != nil && (n == 200 || n == 201 || n == 203 || n == 204 || n == 205) {
+		return p.unixCall(f, n, a, b)
 	}
 	switch n {
 	case 200, 203: // bind, connect
@@ -397,11 +465,11 @@ func (p *process) wakeIO(t *thread, now uint64) {
 }
 
 // packetIO gathers or scatters a single message. It also serves UDP
-// readv/writev. Only payload and sockaddr_in are supported, no ancillary data.
+// and local message readv/writev. Ancillary data is unsupported.
 func (p *process) packetIO(f *description, write bool, vectors, count, header, flags uint64) uint64 {
 	id := f.id
 	var h []uint64
-	var peer netstack.Endpoint
+	var peer socketAddress
 	var err uint64
 	if header != 0 {
 		access := uint64(vm.Write)
@@ -418,10 +486,7 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 				return noOperation
 			}
 			if h[0] != 0 {
-				if f.peerPID != 0 {
-					return noOperation
-				}
-				peer, err = p.endpoint(h[0], uint64(uint32(h[1])))
+				err = p.destination(f, h[0], uint64(uint32(h[1])), &peer)
 				if err != 0 {
 					return err
 				}
@@ -441,7 +506,7 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 		}
 		base, n := v[0], v[1]
 		if n > uint64(len(data)-total) {
-			if write && p.network.Protocol(id) != netstack.TCP {
+			if write && !p.network.Stream(id) {
 				return ^uint64(89)
 			}
 			n = uint64(len(data) - total)
@@ -463,13 +528,9 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 	}
 	var n, errno int
 	if write {
-		n, errno = p.network.Write(id, data[:total], peer)
+		n, errno = p.sendSocket(f, data[:total], &peer)
 	} else {
-		wanted := total
-		if p.network.Protocol(id) != netstack.TCP {
-			wanted = len(data)
-		}
-		n, peer, errno = p.network.Receive(id, data[:wanted], flags&msgPeek != 0, false)
+		n, errno = p.receiveSocket(f, data[:total], &peer, flags&msgPeek != 0, true)
 	}
 	p.settle(f)
 	if errno != 0 {
@@ -481,10 +542,10 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 			if n > total {
 				h[6] = msgTrunc
 			}
-			if f.peerPID != 0 {
+			if h[0] == 0 {
 				h[1] = 0
-			} else if h[0] != 0 {
-				if err = p.putEndpoint(h[0], header+8, peer); err != 0 {
+			} else {
+				if err = p.putSource(f, h[0], header+8, &peer); err != 0 {
 					return err
 				}
 			}
@@ -500,7 +561,7 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 				if dst == nil {
 					return badAddress
 				}
-				at += copy(dst, data[at:n])
+				at += copy(dst, data[at:at+int(size)])
 			}
 		}
 		if flags&msgTrunc == 0 {
@@ -513,12 +574,37 @@ func (p *process) packetIO(f *description, write bool, vectors, count, header, f
 // Socket option values and socklen_t are four bytes on both targets.
 func (p *process) socketOption(f *description, set bool, level, key, addr, length uint64) uint64 {
 	id := f.id
-	if f.peerPID != 0 {
+	if level == 1 && key == 13 && f.unix == nil && p.network.Stream(id) { // SO_LINGER
+		if set {
+			if length < 8 {
+				return invalid
+			}
+			b := p.user(addr, 8, vm.Read)
+			if b == nil {
+				return badAddress
+			}
+			opt := (*[2]int32)(unsafe.Pointer(&b[0]))
+			if opt[0] != 0 && opt[1] != 0 {
+				return noOption // a timed blocking close is unsupported
+			}
+			p.network.SetAbortive(id, opt[0] != 0)
+			return 0
+		}
+		var out [8]byte
+		if p.network.Abortive(id) {
+			out[0] = 1
+		}
+		return p.socketResult(addr, length, out[:])
+	}
+	if f.unix != nil {
 		if level != 1 {
 			return noOption
 		}
 		if !set && key == 17 { // SO_PEERCRED
-			cred := [3]uint32{uint32(f.peerPID), 0, 0}
+			cred := [3]uint32{uint32(f.unix.peerPID), 0, 0}
+			if cred[0] == 0 {
+				cred[1], cred[2] = ^uint32(0), ^uint32(0)
+			}
 			return p.socketResult(addr, length, unsafe.Slice((*byte)(unsafe.Pointer(&cred)), 12))
 		}
 	}
@@ -537,7 +623,9 @@ func (p *process) socketOption(f *description, set bool, level, key, addr, lengt
 	switch {
 	case level == 1 && key == 3 && !set: // SO_TYPE
 		v = sockDgram
-		if tcp {
+		if f.unix != nil {
+			v = int32(f.unix.kind)
+		} else if tcp {
 			v = sockStream
 		}
 	case level == 1 && key == 4 && !set: // SO_ERROR
@@ -547,19 +635,19 @@ func (p *process) socketOption(f *description, set bool, level, key, addr, lengt
 			v = 1
 		}
 	case level == 1 && key == 38 && !set: // SO_PROTOCOL
-		if f.peerPID == 0 {
+		if f.unix == nil {
 			v = int32(p.network.Protocol(id))
 		}
 	case level == 1 && key == 39 && !set: // SO_DOMAIN
 		v = afInet
-		if f.peerPID != 0 {
+		if f.unix != nil {
 			v = afUnix
 		}
 	case level == 1 && (key == 2 || key == 6) && set: // REUSEADDR, BROADCAST
 		return 0
 	case tcp && level == netstack.TCP && key == 1: // TCP_NODELAY, data is always sent immediately
 		v = 1
-	case tcp && f.peerPID == 0 && (level == 1 && key == 9 || level == netstack.TCP && key >= 4 && key <= 6):
+	case tcp && f.unix == nil && (level == 1 && key == 9 || level == netstack.TCP && key >= 4 && key <= 6):
 		opt := p.network.KeepAlive(id)
 		switch key {
 		case 9:

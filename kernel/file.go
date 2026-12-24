@@ -5,7 +5,7 @@ package main
 import (
 	"unsafe"
 
-	"github.com/adrianliechti/capybara/internal/netstack"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -24,6 +24,7 @@ const (
 	pipeFile
 	executableFile
 	bundleFile
+	socketNode // the filesystem name, distinct from the open socket
 
 	nonblock     = 0x800
 	closeOnExec  = 0x80000
@@ -41,8 +42,10 @@ type fileDescriptor struct {
 type description struct {
 	refs, kind         int
 	flags, pos         uint64
-	id                 int                              // socket number, console stream, or filesystem node
-	peerPID            uint64                           // creator of an unnamed Unix socket pair
+	id                 int    // socket number, console stream, or filesystem node
+	owner              int    // stable open-description lock owner
+	signalOwner        uint64 // f_owner_ex (type and PID)
+	unix               *unixSocket
 	recvTime, sendTime uint64                           // socket timeouts in counter ticks
 	data               [len(auxiliaryVector{}) * 8]byte // a snapshot for /proc or /etc
 	size               int
@@ -57,6 +60,9 @@ type application struct {
 	scope   uint32
 	refs    int
 	files   [512]description
+	locks   fs.FileLocks
+	unix    [maxSockets]unixSocket
+	auto    uint32
 	epolls  [32]epollSet
 	pipes   [128]pipe
 	disk    *appDisk
@@ -101,7 +107,7 @@ func (p *process) newFile(kind int, flags uint64, id int) uint64 {
 	for i := range p.app.files {
 		f := &p.app.files[i]
 		if f.refs == 0 {
-			*f = description{refs: 1, kind: kind, flags: flags &^ closeOnExec, id: id}
+			*f = description{refs: 1, kind: kind, flags: flags &^ closeOnExec, id: id, owner: -1 - i}
 			p.fds[fd] = fileDescriptor{file: f, cloexec: flags&closeOnExec != 0}
 			p.top = max(p.top, int(fd)+1)
 			return fd
@@ -133,8 +139,17 @@ func (p *process) closeFD(fd uint64) uint64 {
 	for p.top != 0 && p.fds[p.top-1].file == nil {
 		p.top--
 	}
-	p.dropFile(f)
+	p.closeDescription(f)
 	return 0
+}
+
+// Any close on this inode drops the process's POSIX locks. Temporary
+// references used by an in-flight syscall do not count as closes.
+func (p *process) closeDescription(f *description) {
+	if f.kind == regularFile && f.flags&pathOnly == 0 {
+		p.app.locks.Release(f.id, int(p.pid))
+	}
+	p.dropFile(f)
 }
 
 // close_range operates on ordinary descriptors. A process already owns
@@ -167,21 +182,33 @@ func (p *process) dropFile(f *description) {
 	switch f.kind {
 	case epollFile:
 		p.app.epolls[f.id] = epollSet{}
-	case regularFile, linkFile:
-		if d := p.app.disk; d.orphan[f.id] && !p.inUse(f.id) {
-			id := f.id
-			d.lock()
-			d.discard(id)
-			d.unlock()
-		}
+	case regularFile, linkFile, socketNode, directoryFile:
+		p.app.locks.Release(f.id, f.owner)
+		p.app.locks.Release(-1-f.id, f.owner)
+		p.releaseNode(f.id)
 	case executableFile:
 		if f.image != nil {
 			f.image.release()
 		}
 	case socketFile:
 		p.network.Close(f.id)
+		if f.unix != nil && f.unix.node != 0 {
+			p.releaseNode(f.unix.node)
+		}
 	case pipeFile:
 		f.pipe.close(f)
+	}
+}
+
+func (p *process) releaseNode(id int) {
+	if d := p.app.disk; id != 0 && d.orphan[id] && !p.inUse(id) {
+		d.lock()
+		// Acquiring the disk may yield. A rename can have finished
+		// removing the entry and freed its slot in the meantime.
+		if d.orphan[id] && !p.inUse(id) {
+			d.discard(id)
+		}
+		d.unlock()
 	}
 }
 
@@ -189,7 +216,7 @@ func (p *process) closeFiles(exec bool) {
 	if p.app == nil {
 		return
 	}
-	for i := range p.threads {
+	for i := range p.threads[:p.threadEnd] {
 		if t := &p.threads[i]; t.blocked != nil {
 			p.dropFile(t.blocked)
 			t.blocked = nil
@@ -201,6 +228,9 @@ func (p *process) closeFiles(exec bool) {
 		}
 	}
 	if !exec {
+		cwd := p.cwd
+		p.cwd = 0
+		p.releaseNode(cwd)
 		a := p.app
 		a.refs--
 		if a.refs == 0 {
@@ -228,13 +258,13 @@ func (p *process) dup(fd, target uint64, cloexec bool) uint64 {
 		p.fds[target] = fileDescriptor{file: f, cloexec: cloexec}
 		p.top = max(p.top, int(target)+1)
 		if previous != nil {
-			p.dropFile(previous)
+			p.closeDescription(previous)
 		}
 	}
 	return target
 }
 
-func (p *process) fcntl(fd, cmd, arg uint64) uint64 {
+func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 	f := p.file(fd)
 	if f == nil {
 		if p.volume(fd) != nil {
@@ -263,9 +293,79 @@ func (p *process) fcntl(fd, cmd, arg uint64) uint64 {
 	case 4:
 		const mutable = nonblock | appendFile
 		f.flags = f.flags&^mutable | arg&mutable
+	case 5, 6, 7, 36, 37, 38:
+		return p.recordLock(t, f, cmd, arg)
+	case 8, 9, 15, 16:
+		return p.fileOwner(f, cmd, arg)
+	case 1031, 1032: // F_SETPIPE_SZ, F_GETPIPE_SZ
+		if f.kind != pipeFile {
+			return badFD
+		}
+		if cmd == 1031 && arg > pageSize {
+			return notPermitted
+		}
+		return pageSize
 	default:
 		return invalid
 	}
+	return 0
+}
+
+// The owner belongs to the open description, including across fork.
+// Look up identifiers only inside this application, just as kill does.
+func (p *process) fileOwner(f *description, cmd, arg uint64) uint64 {
+	switch cmd {
+	case 9: // F_GETOWN
+		id := f.signalOwner >> 32
+		if uint32(f.signalOwner) == 2 {
+			return -id
+		}
+		return id
+	case 16: // F_GETOWN_EX
+		dst := p.words(arg, 1, vm.Write)
+		if dst == nil {
+			return badAddress
+		}
+		dst[0] = f.signalOwner
+		return 0
+	case 15: // F_SETOWN_EX
+		src := p.words(arg, 1, vm.Read)
+		if src == nil {
+			return badAddress
+		}
+		arg = src[0]
+	default: // F_SETOWN
+		if int32(arg) < 0 {
+			arg = -arg<<32 | 2
+		} else {
+			arg = arg<<32 | 1
+		}
+	}
+	kind, id := uint32(arg), arg>>32
+	if kind > 2 || int32(id) < 0 {
+		return invalid
+	}
+	if id != 0 {
+		var found bool
+		for _, q := range processes {
+			if q == nil || q.app != p.app || q.exited {
+				continue
+			}
+			if kind == 0 {
+				for i := range q.threads[:q.threadEnd] {
+					if t := &q.threads[i]; t.status != unused && t.tid == id {
+						found = true
+					}
+				}
+			} else if kind == 1 && q.pid == id || kind == 2 && q.pgid == id {
+				found = true
+			}
+		}
+		if !found {
+			return noProcess
+		}
+	}
+	f.signalOwner = arg
 	return 0
 }
 
@@ -307,7 +407,7 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset uint64, write, positio
 		if f.kind == socketFile || f.kind == pipeFile || f.kind == consoleFile {
 			return notSeekable
 		}
-	} else if f.kind == socketFile && p.network.Protocol(f.id) != netstack.TCP {
+	} else if f.kind == socketFile && !p.network.Stream(f.id) {
 		return p.packetIO(f, write, addr, n, 0, 0)
 	}
 	// A disk operation may yield and another thread may reuse fd.

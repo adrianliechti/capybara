@@ -168,7 +168,7 @@ func (v *Volume) drop(n node, from, to, kept int) {
 	var c cursor
 	for c.first < to {
 		e := v.extent(n, &c)
-		if c.opens() && c.index >= kept {
+		if c.opens(n) && c.index >= kept {
 			v.node(c.more)[0] = freeNode
 		}
 		start, count := int(u32(e)), min(int(u32(e[4:])), to-c.first)

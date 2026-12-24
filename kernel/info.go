@@ -75,7 +75,7 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 		return nil, nil
 	}
 	switch f.kind {
-	case regularFile, directoryFile, linkFile:
+	case regularFile, directoryFile, linkFile, socketNode:
 		if f.id == 0 {
 			buf[0] = '/'
 			return f, buf[:1]
@@ -185,7 +185,8 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 }
 
 type fileStat struct {
-	ino, mode, size, modified uint64
+	ino, mode, size             uint64
+	accessed, modified, changed uint64
 }
 
 func (p *process) statData(f *description) fileStat {
@@ -194,18 +195,21 @@ func (p *process) statData(f *description) fileStat {
 		st.ino = uint64(fs.MaxFiles + 64 + f.id)
 	}
 	switch f.kind {
-	case directoryFile, regularFile, linkFile:
+	case directoryFile, regularFile, linkFile, socketNode:
 		if f.id == 0 {
 			return fileStat{ino: 1, mode: 0040755}
 		}
 		d := p.app.disk
 		e, _ := d.Entry(f.id)
 		st.ino, st.size = uint64(f.id+1), e.Size
-		st.mode, st.modified = d.Attributes(f.id)
+		st.mode, _ = d.Attributes(f.id)
+		st.accessed, st.modified, st.changed = d.Times(f.id)
 		if e.Directory {
 			st.mode |= 0040000
 		} else if f.kind == linkFile {
 			st.mode |= 0120000
+		} else if f.kind == socketNode {
+			st.mode |= 0140000
 		} else {
 			st.mode |= 0100000
 		}
@@ -216,6 +220,7 @@ func (p *process) statData(f *description) fileStat {
 			st.modified = (st.modified*31 + uint64(ch)) & 0xffffff
 		}
 		st.modified *= 1e9
+		st.accessed, st.changed = st.modified, st.modified
 	case bundleFile:
 		st.mode, st.size = 0100444, uint64(len(f.program))
 	case executableFile:
@@ -239,13 +244,13 @@ func (p *process) putStat(st fileStat, addr uint64) uint64 {
 	b[0], b[1] = uint64(p.app.scope), st.ino
 	setStatMode(b, st.mode)
 	b[6], b[7], b[8] = st.size, vm.Page, (st.size+511)/512
-	sec, nsec := int64(st.modified)/1e9, int64(st.modified)%1e9
-	if nsec < 0 {
-		sec--
-		nsec += 1e9
-	}
-	for i := 9; i <= 13; i += 2 {
-		b[i], b[i+1] = uint64(sec), uint64(nsec)
+	for i, ns := range [3]uint64{st.accessed, st.modified, st.changed} {
+		sec, nsec := int64(ns)/1e9, int64(ns)%1e9
+		if nsec < 0 {
+			sec--
+			nsec += 1e9
+		}
+		b[9+2*i], b[10+2*i] = uint64(sec), uint64(nsec)
 	}
 	return 0
 }

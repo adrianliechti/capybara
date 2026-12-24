@@ -406,6 +406,9 @@ func (v *Volume) MakeDirectory(path []byte) Result {
 	old := [nodeSize]byte(n)
 	clear(n)
 	n[0] = dirNode
+	if v.UnixNames {
+		n[1] = unixRecord
+	}
 	n.setName(dir, name)
 	err = v.commit(slot, &old)
 	v.end()
@@ -474,7 +477,15 @@ func (v *Volume) rename(from, to []byte, unlinked bool) Result {
 		return Exists
 	}
 	n := v.node(slot)
+	if unlinked && n[0] == dirNode {
+		if _, some := v.Next(slot+1, nil); some {
+			return NotEmpty
+		}
+	}
 	old := [nodeSize]byte(n)
+	if len(name) > MaxName && !n.extend() {
+		return NoSpace
+	}
 	n.setName(dir, name)
 	if unlinked {
 		put32(n[4:], u32(n[4:])|removedBit)

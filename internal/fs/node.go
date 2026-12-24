@@ -33,7 +33,9 @@ const (
 
 	MaxFiles = tableSectors * 2 // with directories
 	MaxName  = 48
-	MaxSize  = block.MaxTransfer // of what Read and Write take at once
+	// UnixMaxName is the component limit on private application volumes.
+	UnixMaxName = 127
+	MaxSize     = block.MaxTransfer // of what Read and Write take at once
 
 	nodeHead  = 32 // CRC32, magic, generation, number of the sector
 	nodeSize  = (block.SectorSize - nodeHead) / 2
@@ -58,25 +60,67 @@ const (
 	dirNode  = 2
 	moreNode = 3
 
+	// Private mounts can read the original WFS2 records. New files on
+	// those mounts trade twelve inline extents for longer names and
+	// two timestamps. A length with the top bit set was never valid in
+	// the original layout, so old readers will reject the new record.
+	unixRecord  = 0x80
+	unixTimes   = 160
+	unixExtents = unixTimes + 16
+	unixInline  = (nodeSize - unixExtents) / 8
 	nodeExtents = 80
 	moreExtents = 24
 	inline      = (nodeSize - nodeExtents) / 8
 	chained     = (nodeSize - moreExtents) / 8
 )
 
-func u16(p []byte) int      { return int(p[0]) | int(p[1])<<8 }
-func put16(p []byte, n int) { p[0], p[1] = byte(n), byte(n>>8) }
-func (n node) parent() int  { return u16(n[2:]) }
-func (n node) size() uint64 { return u64(n[8:]) }
-func (n node) sum() uint32  { return u32(n[16:]) }
-func (n node) next() int    { return u16(n[20:]) - 1 }
-func (n node) name() []byte { return n[32 : 32+int(n[1])] }
-func (n node) blocks() int  { return int((n.size() + BlockSize - 1) / BlockSize) }
-func (n node) named() bool  { return n[0] == fileNode || n[0] == dirNode }
+func u16(p []byte) int        { return int(p[0]) | int(p[1])<<8 }
+func put16(p []byte, n int)   { p[0], p[1] = byte(n), byte(n>>8) }
+func (n node) parent() int    { return u16(n[2:]) }
+func (n node) size() uint64   { return u64(n[8:]) }
+func (n node) sum() uint32    { return u32(n[16:]) }
+func (n node) next() int      { return u16(n[20:]) - 1 }
+func (n node) name() []byte   { return n[32 : 32+int(n[1]&^unixRecord)] }
+func (n node) blocks() int    { return int((n.size() + BlockSize - 1) / BlockSize) }
+func (n node) named() bool    { return n[0] == fileNode || n[0] == dirNode }
+func (n node) extended() bool { return n[1]&unixRecord != 0 }
+func (n node) inlineCount() int {
+	if n.extended() {
+		return unixInline
+	}
+	return inline
+}
+
+// extend changes a legacy node in place, keeping all allocated blocks.
+// A highly fragmented legacy file needs a rewrite before it can grow its
+// metadata. Leave it untouched when its extents would not fit.
+func (n node) extend() bool {
+	if n.extended() {
+		return true
+	}
+	left := n.blocks()
+	for i := 0; left > 0 && i < unixInline; i++ {
+		left -= int(u32(n[nodeExtents+i*8+4:]))
+	}
+	if left > 0 {
+		return false
+	}
+	copy(n[unixExtents:], n[nodeExtents:nodeExtents+unixInline*8])
+	clear(n[nodeExtents:unixExtents])
+	n[1] |= unixRecord
+	put64(n[unixTimes:], u64(n[24:]))
+	put64(n[unixTimes+8:], u64(n[24:]))
+	return true
+}
+
 func (n node) setName(dir int, name []byte) {
-	n[1] = byte(len(name))
+	n[1] = n[1]&unixRecord | byte(len(name))
 	put16(n[2:], dir)
-	clear(n[32:nodeExtents])
+	end := nodeExtents
+	if n.extended() {
+		end = unixTimes
+	}
+	clear(n[32:end])
 	copy(n[32:], name)
 }
 
@@ -105,21 +149,25 @@ type cursor struct {
 	more  int // slot with the extent, unless it is in the file's own
 }
 
-func (c *cursor) opens() bool { return c.index >= inline && (c.index-inline)%chained == 0 }
+func (c *cursor) opens(n node) bool {
+	i := c.index - n.inlineCount()
+	return i >= 0 && i%chained == 0
+}
 
 func (v *Volume) extent(n node, c *cursor) []byte {
-	if c.index < inline {
-		return n[nodeExtents+c.index*8:][:8]
+	i := c.index - n.inlineCount()
+	if i < 0 {
+		return n[nodeSize+i*8:][:8]
 	}
-	return v.node(c.more)[moreExtents+(c.index-inline)%chained*8:][:8]
+	return v.node(c.more)[moreExtents+i%chained*8:][:8]
 }
 
 func (v *Volume) advance(n node, c *cursor, count int) {
 	c.first += count
 	c.index++
-	if c.index == inline {
+	if c.index == n.inlineCount() {
 		c.more = n.next()
-	} else if c.opens() {
+	} else if c.opens(n) {
 		c.more = v.node(c.more).next()
 	}
 }

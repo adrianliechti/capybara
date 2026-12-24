@@ -1,0 +1,2 @@
+guest=native image=program files=library cpus=2 memory=512
+env=PYTHONHOME=/install env=PYTHON_BASIC_REPL=1 arg=-B arg=-i autostart=on

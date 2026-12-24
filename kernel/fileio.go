@@ -147,14 +147,13 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		if f.kind != directoryFile {
 			return notDir
 		}
-		p.cwd = f.id
+		p.chdir(f.id)
 		return 0
 	case 52: // fchmod
 		if f.id == 0 || f.kind != directoryFile && f.kind != regularFile {
 			return notPermitted
 		}
-		_, modified := p.app.disk.Attributes(f.id)
-		return fileError(p.app.disk.SetAttributes(f.id, a, modified))
+		return p.attributeOp(f, 53, a)
 	case 61:
 		return p.getdents(f, a, b)
 	case 62: // lseek
@@ -231,6 +230,8 @@ func (p *process) dirEntry(dir []byte, id int, pos uint64, buf []byte) ([]byte, 
 			kind = 4
 		} else if v.SymlinkAt(number) {
 			kind = 10
+		} else if v.SocketAt(number) {
+			kind = 12
 		}
 		return e.Name, uint64(number + 1), kind
 	case pos < fdStart:
@@ -273,6 +274,9 @@ func (p *process) getdents(f *description, addr, size uint64) uint64 {
 	if !p.mountFiles() {
 		return noMemory
 	}
+	if p.app.disk.orphan[f.id] {
+		return noEntry
+	}
 	var path, entry [fs.MaxPath]byte
 	dir, why := p.app.disk.Path(f.id, path[:])
 	if why != fs.OK {
@@ -314,10 +318,24 @@ func (p *process) getdents(f *description, addr, size uint64) uint64 {
 	return done
 }
 
+func (f *description) diskEntry() bool {
+	return f.id != 0 && (f.kind == regularFile || f.kind == directoryFile || f.kind == linkFile || f.kind == socketNode)
+}
+
+// The caller holds the disk lock. A removed working directory is kept
+// until every descriptor and every process that referred to it has gone.
+func (p *process) chdir(id int) {
+	previous := p.cwd
+	p.cwd = id
+	if d := p.app.disk; previous != 0 && d.orphan[previous] && !p.inUse(previous) {
+		d.discard(previous)
+	}
+}
+
 func (p *process) inUse(id int) bool {
 	for i := range p.app.files {
 		f := &p.app.files[i]
-		if f.refs != 0 && f.id == id && (f.kind == regularFile || f.kind == directoryFile || f.kind == linkFile) {
+		if f.refs != 0 && (f.id == id && f.diskEntry() || f.unix != nil && f.unix.node == id) {
 			return true
 		}
 	}
@@ -368,11 +386,12 @@ func (p *process) removePath(path []byte, f *description) uint64 {
 	if !p.inUse(f.id) {
 		return fileError(v.Volume.Remove(path))
 	}
-	if f.kind == directoryFile {
-		return busy
-	}
 	var buf [fs.MaxName + 1]byte
 	_, why := v.park(path, f.id, buf[:], true)
+	if why == 0 && !p.inUse(f.id) {
+		// The last reference may have closed during disk I/O.
+		v.discard(f.id)
+	}
 	return why
 }
 
@@ -389,7 +408,7 @@ func (p *process) renamePath(from, to []byte, f *description, exclusive bool) ui
 	if exclusive {
 		return exists
 	}
-	if dest.kind != regularFile && dest.kind != directoryFile && dest.kind != linkFile || dest.id == 0 {
+	if !dest.diskEntry() {
 		return readOnlyFS
 	}
 	if dest.id == f.id {
@@ -404,9 +423,6 @@ func (p *process) renamePath(from, to []byte, f *description, exclusive bool) ui
 	if dest.kind == directoryFile {
 		if _, some := v.Next(dest.id, nil); some {
 			return notEmpty
-		}
-		if p.inUse(dest.id) {
-			return busy
 		}
 	}
 	var buf [fs.MaxName + 1]byte

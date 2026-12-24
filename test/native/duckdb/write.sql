@@ -1,0 +1,15 @@
+SELECT version();
+SET memory_limit='128MB';
+SET threads=2;
+CREATE OR REPLACE TABLE items AS SELECT i AS id, i % 5 AS grp, 'capybara' AS name FROM range(100000) t(i);
+SELECT count(*),sum(id) FROM items;
+SELECT grp, max(id), avg(id) FROM items GROUP BY grp ORDER BY grp;
+BEGIN;
+DELETE FROM items WHERE grp <> 0;
+ROLLBACK;
+COPY items TO '/items.parquet' (FORMAT PARQUET);
+SELECT count(*),sum(id) FROM read_parquet('/items.parquet');
+COPY (SELECT * FROM items WHERE id < 25) TO '/items.csv' (FORMAT CSV,HEADER);
+SELECT count(*),sum(id) FROM read_csv('/items.csv');
+SELECT json_extract_string('{"capybara":42}', '$.capybara');
+CHECKPOINT;
