@@ -127,7 +127,9 @@ An update of the kernel that goes back to the version before can rely on this:
 - `crashRow` counts the crashes in a row, over different versions too, as long as they agree on `recovery.Record`. Change its magic number along with its layout.
 - `byDog` says that the watchdog caused the reset. On a Pi the bit also stays after a `reboot`, so `lastEnd` comes first.
 - The watchdog runs from `initRecovery` on. A kernel that does not get there is not covered. On a Pi, [`kernel_watchdog_timeout`](https://www.raspberrypi.com/documentation/computers/config_txt.html) in `config.txt` has the firmware start the same watchdog before the kernel, and [`tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) starts another configuration only once, so any reset goes back. Neither is in use or tested yet.
-- Call `working()` in a long job on CPU 0 that does not use the disk.
+- Call `working()` in a long job on CPU 0 that does not use the disk. The power button and the fan depend on it too.
+
+**The fan of a Raspberry Pi 5** depends on the same signs of life. [`cool`](../kernel/health_arm64.go) sets its speed whenever the kernel feeds the watchdog. If the kernel hangs, the board starts again within 15 seconds, before it gets hot. Without a watchdog, and after a crash, the fan stays at full speed. The same goes for a sensor that fails. No temperature ever ends a guest or the machine. The firmware slows the CPU down at 80 °C and protects the chip by itself. [`internal/health`](../internal/health/health.go) has the steps of the fan, the presses of the power button and the warnings, with their tests.
 
 A guest that ends is the subject of [`revive.go`](../kernel/revive.go). Roomette's launcher passes on how its Linux ended: 0 after `poweroff`, 1 after `halt` or an error, 3 after `reboot`, and 253 after a kernel panic. 2 is a crash of Roomette, because Go's runtime uses that number, and 128 an end by Capybara's kernel, for a bad access or without memory.
 

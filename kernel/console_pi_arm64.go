@@ -78,6 +78,8 @@ func pollDevices(now uint64, deadline *uint64) {
 		thisCPU().irqs |= irqSerial // should a board have another interrupt for it
 	}
 	card.watch()
+	superviseButton()
+	pollFirmware(now)
 	if usbReady {
 		pollUSB(now)
 		*deadline = min(*deadline, now+second/125)

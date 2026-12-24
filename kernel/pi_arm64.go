@@ -37,6 +37,8 @@ var (
 	piRAM   uint64
 	piLow   uint64 // the CPUs' part of the first GiB
 	mailbox uintptr
+
+	laterChip bool // stepping D0 of the Pi 5's
 )
 
 func callSecure(function, a, b, c uintptr) int64
@@ -75,8 +77,10 @@ func findBoard() {
 		return
 	}
 	uart, serialSPI = devices+0x107d001000, 32+121
-	if revision[0]&15 != 0 {
-		serialSPI-- // the chip's later stepping D0, on boards from 1.1 on
+	// Boards from 1.1 on have the chip's later stepping D0, and all with 2 GiB.
+	laterChip = revision[0]&15 != 0 || revision[0]>>20&7 == 3
+	if laterChip {
+		serialSPI--
 	}
 	gic, gicCPU = devices+0x107fff9000, devices+0x107fffa000
 }
@@ -340,10 +344,13 @@ func startPiCPU(i int, state uintptr) bool {
 
 func piPower(function uint32) {
 	if board == pi5 {
+		coolFull()
 		if function == systemOff {
 			stopWatchdog() // or it would start the board again
+			setFan(0)
 		}
 		callSecure(uintptr(function), 0, 0, 0)
+		coolFull() // the firmware did not want to
 	} else {
 		// The watchdog resets the board. The firmware then stays off if it
 		// finds the number of a partition that no card has.

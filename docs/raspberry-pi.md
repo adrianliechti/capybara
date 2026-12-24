@@ -48,6 +48,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 6. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
 8. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
+9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |
 | --- | --- |
@@ -62,6 +63,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 | `PCIe  /  nothing connected` with a drive | See [below](#use-an-nvme-drive-on-a-pi-5). |
 | `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
+| `Warning: too little voltage` | Use the [official power supply](#power-heat-and-the-fan) and its cable. |
 | `Kernel panic` or `Kernel exception` | The board starts again after 5 seconds. Report the file `crash.log`, but [remove secrets from it](machines.md#after-an-error) first. To keep the message on the screen, type [`touch crash.stop`](machines.md#after-an-error). |
 | `The kernel stopped without a message` | It hung and the watchdog reset the board, or the power was away for a moment. `crash.log` has the last lines before that. |
 
@@ -70,6 +72,26 @@ A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/con
 There is no Wi-Fi, Bluetooth or audio. Keys follow the US layout.
 
 The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
+
+## Power, heat and the fan
+
+**The button of a Pi 5** switches it off like the command `poweroff`: press it briefly and let go. This also works while a guest or a download has the console. A `disk test` ends first. Guests get no time to shut down, just like with `poweroff`, so end them first if they write to their disks. Another press starts the board again. Capybara ignores the button while it starts and for three seconds after that. If you hold the button for longer than about seven seconds, the board cuts the power without asking Capybara. Use that only if nothing else works.
+
+`temp` shows the temperature, the fan and all warnings since the start. `capy run temp` does the same from another computer.
+
+```text
+capybara> temp
+52.3 C
+fan 29 %, 2130 rpm
+too little voltage, last 4 min ago: use the official power supply with 27 W
+```
+
+- **A warning appears on the console** when the voltage is too low, or when the firmware slows the CPU down because of heat. It comes once, and again only after ten minutes without the problem. Nothing is switched off.
+- **Too little voltage** can stop USB disks and NVMe drives and damage files. Use the official power supply, which has 27 W for the Pi 5 and 15 W for the Pi 4, and connect drives with a power supply of their own.
+- **Too hot** means about 80 °C or more. Use a cooler and leave room for air.
+- **The fan on the four-pin connector of a Pi 5** runs at full speed for three seconds at the start. Then it follows the temperature, with the steps of Raspberry Pi OS: 29 % from 50 °C, 49 % from 60 °C, 69 % from 67.5 °C and 98 % from 75 °C. It gets slower again 5 °C below each step. You need no fan, and `temp` then says `none found`.
+- **When Capybara crashes, the fan goes to full speed.** The same happens as long as the file [`crash.stop`](machines.md#after-an-error) exists, since nothing would notice a hang then.
+- A Pi 4 has no such button and no connector whose fan Capybara controls.
 
 ## Use an NVMe drive on a Pi 5
 
@@ -196,12 +218,14 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 | Ethernet | [GENET](../kernel/genet_arm64.go) | [Cadence GEM](../kernel/gem_arm64.go) in RP1 |
 | [USB](../internal/usb) | VL805 behind [PCIe](../kernel/pcie_arm64.go) | the two controllers in RP1 |
 | Serial line | PL011 on pins 14 and 15 | UART10 |
+| [Temperature and voltage](../kernel/health_arm64.go) | the sensor in the chip, the firmware | the same |
+| Power button, fan | | pin 20 of the chip, PWM1 in RP1 |
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector |
+| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan |
 | `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card. `PI_DISK=usb` uses a USB disk, on both boards |
-| `go test ./...` | Image layout, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
+| `go test ./...` | Image layout, presses and bounces of the button, steps of the fan, warnings, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
 
 The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. For NVMe they also lack the electrical side of PCIe: the reference clock, the training of the link and the calibration of its resistors, which Capybara leaves to the firmware. For USB disks they have no hubs with USB 3, no real bus errors and no drive that takes seconds to start, so only the unit tests cover those. These are the most likely places for surprises on a board.
@@ -223,6 +247,20 @@ For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 
 4. **`poweroff` keeps the board off**, for more than 15 seconds.
 
 A card with a guest of more than about 165 MiB overwrites the record, because the firmware loads the file with the kernel and this guest there. Such a guest belongs [on the disk](machines.md#prepare-the-disk).
+
+### Power button, temperature and fan
+
+The emulated Pi 5 has a button and a sensor, so tests press the one and heat the other. It has no fan. Its log only shows that the kernel writes the intended values to RP1. Both emulators always say that the voltage is right. The emulated Pi 5 also has the chip's first stepping, while boards of revision 1.1 and all with 2 GB have the later one (D0), whose button needs other registers. Go through this list on a Pi 5, with a cooler if you have one. It takes five minutes.
+
+1. **The fan is loud for three seconds** when the kernel starts, then quiet or off.
+2. **`temp` shows a temperature** between about 35 and 65 C without load, `fan` with a speed in rpm if it turns, and `no warnings since the start`. Below 50 °C it says `fan off`. If it says `none found` although there is a fan, the signal of its speed does not arrive.
+3. **The fan follows the heat.** Start a guest with four CPUs as in the [first list](#first-start-on-a-board), and type `for i in 1 2 3 4; do while :; do :; done & done` in it. `temp` shows more degrees after a minute, and from 50 °C on the fan turns, faster at 60 °C. After `kill` it gets slower. If it is loud when `temp` says `off`, the direction of the signal is wrong.
+4. **`crash panic` makes the fan loud at once**, until the next start.
+5. **One short press on the button prints `Power button.` and `Powering off.`**, and the green light goes out. Try it at the shell, and in a guest. The fan must stop too. If it does not, update the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration).
+6. **The next press starts the board, and it stays on.** Press twice quickly, as if you were impatient. It must still stay on.
+7. **A weak power supply gives the warning**, if you have one, such as that of an old phone. Try this without a drive. A `volume` or a file could be damaged.
+
+If the button does nothing, report the board's revision, which Raspberry Pi OS shows in `/proc/cpuinfo`. On a Pi 4, only steps 2 and 7 apply.
 
 ### Addresses of guests
 

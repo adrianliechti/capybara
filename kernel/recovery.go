@@ -125,6 +125,7 @@ func readStop() {
 	if stopped {
 		stopWatchdog()
 		watchdog.on = false
+		coolFull()
 	} else {
 		watchdog.on = startWatchdog()
 	}
@@ -136,12 +137,16 @@ func readStop() {
 func working() {
 	c := thisCPU()
 	c.turns++
+	if c.index == 0 {
+		watchButton()
+	}
 	if c.index != 0 && !cpus[0].waits {
 		return
 	}
 	if now := counter(); watchdog.on && now-watchdog.fed >= frequency()/2 && now-watchdog.loop < longestJob*frequency() {
 		watchdog.fed = now
 		feedWatchdog()
+		cool()
 	}
 }
 
@@ -158,6 +163,7 @@ func startCrash() {
 	}
 	acquire(&crashTurn) // the first one is enough, and nobody gets it again
 	dying = c.index + 1
+	coolFull()
 	redirect, capture.active = nil, false
 	put('\n')
 	message = tail.Count

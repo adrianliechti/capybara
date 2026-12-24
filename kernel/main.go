@@ -31,6 +31,7 @@ func main() {
 	initTime()
 	initDiskBuffers()
 	initRecovery()
+	initHealth()
 	initRemote()
 	printText("\nCapybara OS  /  " + archName + "\n")
 	tellCrash()
