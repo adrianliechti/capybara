@@ -1,5 +1,5 @@
 // The volumes, which are the disks and images of guests, and their copies.
-import { api, at, authorization, button, bytes, dialog, diskTitle, error, field, h, list, loss, show, tell, watch } from "./lib.js";
+import { api, at, authorization, button, bytes, dialog, diskTitle, error, field, h, head, lead, list, loss, show, sign, tell, watch } from "./lib.js";
 import { waitingRow } from "./guests.js";
 
 const pattern = "((usb|sata)[2-9]?:)?[A-Za-z0-9._\\-]+";
@@ -9,8 +9,8 @@ const nameHint = "Up to 32 letters, digits, dots, dashes and underscores.";
 export function volumesPage(main) {
   const top = h("div"), body = h("div", { class: "stack" }, waitingRow());
   let disks = [];
-  main.append(h("div", { class: "head" }, h("h1", {}, "Volumes"), h("div", { class: "actions" },
-    button("Upload", () => upload(disks, () => look.now())), button("New volume", () => create(disks, () => look.now()), "primary"))), top, body);
+  main.append(head(null, "Volumes", "The disks of guests, and the images that start them.", h("div", { class: "actions" },
+    button([sign("upload"), "Upload"], () => upload(disks, () => look.now())), button([sign("add"), "New volume"], () => create(disks, () => look.now()), "primary"))), top, body);
   const look = watch(async () => {
     try {
       disks = await api("GET", "/v1/volumes");
@@ -28,7 +28,7 @@ function section(d, look) {
   const title = diskTitle(d.disk);
   const used = d.total - d.free;
   return h("section", { class: "card table" },
-    h("div", { class: "head" }, h("h2", {}, title), d.volumes_ready && h("span", {}, `${bytes(d.free)} free of ${bytes(d.total)}`)),
+    h("div", { class: "head" }, h("h2", {}, title), d.volumes_ready && h("span", { class: "quiet" }, `${bytes(d.free)} free of ${bytes(d.total)}`)),
     d.volumes_ready && h("div", { class: "space" }, h("meter", { min: 0, max: d.total, value: used, high: d.total * 0.9, optimum: 0, "aria-label": `Space in use on ${title}` }),
       d.files > 0 && h("p", { class: "hint" }, `${bytes(d.files)} of it are files of the shell.`)),
     d.read_only && h("p", { class: "notice bad" }, "This disk is read-only.", d.damaged && " Files are missing because the disk is damaged."),
@@ -36,7 +36,7 @@ function section(d, look) {
       : !d.volumes.length ? h("div", { class: "empty" }, h("p", {}, "There are no volumes yet. A volume is the disk of a guest, or an image that starts one."))
       : h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "For"), ["Size", "Used", "Shared"].map((t) => h("th", { class: "number" }, t)), h("th", {}, h("span", { class: "unseen" }, "Actions")))),
         h("tbody", {}, d.volumes.map((v) => h("tr", {},
-          h("td", {}, h("span", { class: "name" }, v.name)),
+          lead(v.image ? "image" : "volume", h("span", { class: "name" }, v.name)),
           h("td", {}, owner(v)),
           h("td", { class: "number", "data-label": "Size" }, bytes(v.size)),
           h("td", { class: "number", "data-label": "Used" }, bytes(v.used)),

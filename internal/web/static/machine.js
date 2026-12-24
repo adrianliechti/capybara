@@ -1,12 +1,12 @@
 // The machine itself.
-import { api, button, bytes, dialog, error, facts, h, list, several, show, span, tell, watch } from "./lib.js";
+import { api, button, bytes, dialog, error, facts, h, head, lead, list, several, show, span, tell, watch } from "./lib.js";
 import { waitingRow } from "./guests.js";
 
 const time = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function machinePage(main, _, leave) {
-  const top = h("div"), body = h("div", { class: "stack" }, waitingRow()), log = h("div");
-  main.append(h("div", { class: "head" }, h("h1", {}, "Machine"), h("div", { class: "actions" },
+  const top = h("div"), body = h("div", { class: "columns" }, waitingRow()), log = h("div");
+  main.append(head(null, "Machine", "The computer that Capybara runs on.", h("div", { class: "actions" },
     button("Reboot", () => power("reboot", leave)), button("Power off", () => power("poweroff", leave), "ends"))), top, body, log);
   let logged = -1;
   const look = watch(async () => {
@@ -82,7 +82,7 @@ function disks(m) {
   return h("section", { class: "card table" }, h("div", { class: "head" }, h("h2", {}, "Disks"), h("a", { href: "#/volumes" }, "Volumes and free space")),
     !m.drives.length ? h("div", { class: "empty" }, h("p", {}, "The machine has no disk."))
       : h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Use"), h("th", { class: "number" }, "Size"))), h("tbody", {}, m.drives.map((d) => h("tr", {},
-        h("td", {}, h("span", { class: "name" }, d.name), d.model?.trim() ? h("span", { class: "hint" }, d.model.trim()) : null),
+        lead("disk", h("span", { class: "name" }, d.name), d.model?.trim() ? h("span", { class: "hint" }, d.model.trim()) : null),
         h("td", { class: "wide" }, d.problem ? "Not usable: " + d.problem
           : d.main ? "The disk of Capybara" : d.next ? "The disk of Capybara from the next start on" : d.own ? "Has files and volumes of Capybara" : "Not used by Capybara", d.user && `, in use by ${d.user}`),
         d.bytes ? h("td", { class: "number" }, bytes(d.bytes)) : h("td"))))));

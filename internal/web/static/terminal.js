@@ -4,7 +4,7 @@ import { Screen } from "./screen.js";
 
 const colors = ["#2e3a40", "#f0867c", "#8fce9b", "#e0bd6b", "#85b5ea", "#cfa1e0", "#7cc7d0", "#d6dde1",
   "#71828c", "#ffa79f", "#abe3b6", "#f3d588", "#a8cdf7", "#e2bdf0", "#9fe0e8", "#ffffff"];
-const back = "#11161a", front = "#d6dde1";
+const back = "#171717", front = "#f5f5f5";
 
 function color(value, bold) {
   if (typeof value === "string") return value;

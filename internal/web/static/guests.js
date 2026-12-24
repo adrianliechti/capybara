@@ -1,5 +1,5 @@
 // The guests: what runs, their settings, and a new one.
-import { api, at, busy, button, bytes, check, dialog, diskTitle, error, facts, field, h, list, loss, open, several, show, span, tell, watch } from "./lib.js";
+import { api, at, busy, button, bytes, check, dialog, diskTitle, error, facts, field, h, head, lead, list, loss, open, several, show, sign, span, tell, tile, watch } from "./lib.js";
 
 export function state(g) {
   const text = { running: "Running", waiting: g.starts_in_s ? `Starts again in ${g.starts_in_s} s` : "Starts again", off: "Off" }[g.state];
@@ -70,13 +70,15 @@ const restarts = (g) => (g.restarts || g.state === "waiting") && g.last_end &&
 export const waitingRow = () => h("p", { class: "quiet", role: "status" }, "Asking Capybara…");
 
 export function guestsPage(main) {
-  const top = h("div"), body = h("div", {}, waitingRow());
+  const top = h("div"), body = h("div", { class: "stack" }, waitingRow());
   const rate = load();
-  main.append(h("div", { class: "head" }, h("h1", {}, "Guests"), h("a", { class: "button primary", href: "#/new" }, "New guest")), top, body);
+  let turn = 0, disks = [];
+  main.append(head(null, "Guests", "Virtual machines with Linux, and what they use of this machine.", h("a", { class: "button primary", href: "#/new" }, sign("add"), "New guest")), top, body);
   const look = watch(async () => {
     let guests, machine;
     try {
-      [guests, machine] = await Promise.all([api("GET", "/v1/guests"), api("GET", "/v1/machine")]);
+      // The space on the disks changes slowly.
+      [guests, machine, disks] = await Promise.all([api("GET", "/v1/guests"), api("GET", "/v1/machine"), turn++ % 5 ? disks : api("GET", "/v1/volumes").catch(() => disks)]);
     } catch (e) {
       return show(top, error(e.message));
     }
@@ -90,10 +92,10 @@ export function guestsPage(main) {
         h("p", {}, "A guest is a virtual machine with Linux. It has its own disk and starts in a few seconds."),
         h("a", { class: "button primary", href: "#/new" }, "Create the first guest")));
     }
-    show(body, h("div", { class: "card table" }, h("table", {},
+    show(body, tiles(guests, machine, disks, rates), h("div", { class: "card table" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Name", "State", "Network"].map((t) => h("th", {}, t)), h("th", { class: "number" }, "CPU"), h("th", { class: "number" }, "Memory"), h("th", {}, h("span", { class: "unseen" }, "Actions")))),
       h("tbody", {}, guests.map((g) => h("tr", {},
-        h("td", {}, h("a", { class: "name", href: "#/guests/" + g.name }, g.name),
+        lead("guest", h("a", { class: "name", href: "#/guests/" + g.name }, g.name),
           g.problem ? h("span", { class: "hint" }, "Its settings have a mistake") : !g.settings && g.bundled && g.state === "off" ? h("span", { class: "hint" }, "Came with this machine. It forgets its changes") : null,
           restarts(g) ? h("span", { class: "hint" }, restarts(g)) : null),
         h("td", {}, state(g)),
@@ -105,11 +107,24 @@ export function guestsPage(main) {
   return look;
 }
 
+function tiles(guests, machine, disks, rates) {
+  const runs = guests.filter((g) => g.state === "running"), waits = guests.filter((g) => g.state === "waiting").length;
+  const load = runs.reduce((sum, g) => sum + parseInt(rates.get(g.id) || 0), 0) / machine.cpus;
+  const used = machine.memory_bytes - machine.memory_free_bytes, main = disks.find((d) => !d.disk && d.volumes_ready);
+  const full = (part, all) => (part > all * 0.9 ? "attention" : "");
+  return h("div", { class: "tiles" },
+    tile("guests", "Running guests", String(runs.length), guests.length, waits ? `${several(waits, "guest")} will start again` : runs.length === guests.length ? "All of them run" : "The others are off", { class: waits ? "attention" : "" }),
+    tile("machine", "CPU", runs.length && !rates.size ? "…" : Math.round(load) + " %", null, `Used by guests, of ${several(machine.cpus, "CPU")}`),
+    tile("memory", "Memory", bytes(used), bytes(machine.memory_bytes), "In use by Capybara and its guests", { href: "#/machine", class: full(used, machine.memory_bytes) }),
+    main ? tile("volume", "Free space", bytes(main.free), bytes(main.total), "On the main disk, for volumes", { href: "#/volumes", class: full(main.total - main.free, main.total) })
+      : tile("volume", "Free space", "None", null, "The main disk has no place for volumes", { href: "#/volumes" }));
+}
+
 export function guestPage(main, name) {
   const top = h("div"), now = h("div", { class: "row" }), about = h("div", {}, waitingRow()), form = h("div");
   const rate = load();
   let shown = false;
-  main.append(h("div", { class: "head" }, h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/guests" }, "Guests"), " /"), h("h1", {}, name)), now), top, about, form);
+  main.append(head(["Guests", "#/guests"], name, "", now), top, about, form);
   let guest = null;
   const look = watch(async () => {
     let guests;
@@ -221,7 +236,7 @@ async function settingsForm(s, name, disk) {
   // Disks
   const rows = h("div", { class: "options" });
   const choices = [...volumes.filter((v) => !v.image).map((v) => [v.name, `${v.name}, ${bytes(v.size)}`]), ...whole.map((d) => [d.name, `${d.name}, the whole disk${d.model ? " " + d.model.trim() : ""}`])];
-  const addDisk = button("Add a disk", () => { row(""); rows.lastChild.querySelector("select").focus(); });
+  const addDisk = button([sign("add"), "Add a disk"], () => { row(""); rows.lastChild.querySelector("select").focus(); });
   const most = 4 - (disk ? 1 : 0);
   function row(value) {
     const input = select([["", "Choose a volume"], ...choices], value);
@@ -240,7 +255,7 @@ async function settingsForm(s, name, disk) {
   const fixed = h("input", { type: "text", value: s.address, placeholder: "192.168.1.50/24,192.168.1.1", autocapitalize: "off", spellcheck: "false" });
   const forwards = h("div", { class: "options" });
   const hint = h("p", { class: "hint", role: "status" });
-  const addPort = button("Add a port", () => { port({ host: "", guest: "" }); forwards.lastChild.querySelector("input").focus(); });
+  const addPort = button([sign("add"), "Add a port"], () => { port({ host: "", guest: "" }); forwards.lastChild.querySelector("input").focus(); });
   const number = (value, label) => h("input", { type: "number", min: 1, max: 65535, required: true, value: value || "", inputmode: "numeric", "aria-label": label, oninput: taken });
   function port(p) {
     const node = h("div", { class: "row port" }, number(p.host, "Port of the machine"), h("span", { "aria-hidden": "true" }, "→"), number(p.guest, "Port of the guest"),
@@ -293,7 +308,7 @@ async function settingsForm(s, name, disk) {
 // The page for a new guest: one form, one request.
 export function newGuestPage(main) {
   const body = h("div", {}, waitingRow());
-  main.append(h("div", { class: "narrow stack" }, h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/guests" }, "Guests"), " /"), h("h1", {}, "New guest")), body));
+  main.append(head(["Guests", "#/guests"], "New guest", "It starts in a few seconds. You can change all of this later."), body);
   build(body).catch((e) => body.replaceChildren(error(e.message)));
 }
 

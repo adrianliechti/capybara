@@ -13,6 +13,32 @@ export function h(tag, props, ...children) {
   return node;
 }
 
+// The signs are lines in a square of 24, in the color of the text around them.
+const signs = {
+  guests: "M5 4h14a1.500 1.500 0 0 1 1.500 1.500v4A1.500 1.500 0 0 1 19 11H5a1.500 1.500 0 0 1-1.500-1.500v-4A1.500 1.500 0 0 1 5 4zM5 13h14a1.500 1.500 0 0 1 1.500 1.500v4A1.500 1.500 0 0 1 19 20H5a1.500 1.500 0 0 1-1.500-1.500v-4A1.500 1.500 0 0 1 5 13zM7.500 7.500h.01M7.500 16.500h.01",
+  guest: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 17v4M8 21h8M7.500 8.500l2.500 2-2.500 2M12.500 12.500h3",
+  volume: "M4 6c0-1.700 3.600-3 8-3s8 1.300 8 3-3.600 3-8 3-8-1.300-8-3zM4 6v12c0 1.700 3.600 3 8 3s8-1.300 8-3V6M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3",
+  image: "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
+  machine: "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 10h4v4h-4zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3",
+  disk: "M3 13h18M6.500 5h11L21 13v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4zM7 16h.01M11 16h.01",
+  memory: "M4 7h16a1 1 0 0 1 1 1v7H3V8a1 1 0 0 1 1-1zM6 15v3M10 15v3M14 15v3M18 15v3M7 10v2M12 10v2M17 10v2",
+  out: "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",
+  add: "M12 5v14M5 12h14",
+  upload: "M12 15V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3",
+  on: "M5 12h14M13 6l6 6-6 6",
+  close: "M6 6l12 12M18 6L6 18",
+};
+
+// drawing is an element of an SVG picture.
+export function drawing(tag, props, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+export const sign = (name) => drawing("svg", { class: "sign", viewBox: "0 0 24 24", "aria-hidden": "true" }, drawing("path", { d: signs[name] }));
+
 const handlers = ["onclick", "onsubmit", "onchange", "oninput"];
 
 // show makes the children of a node look like new ones, but keeps those that
@@ -201,6 +227,17 @@ export const list = (names) => (names.length < 2 ? names.join("") : names.slice(
 
 export const error = (text) => h("p", { class: "notice bad", role: "alert" }, text);
 
+// head is the top of a page: where it belongs, what it is, and what it can do.
+export const head = (above, title, text, ...rest) => h("div", { class: "head" },
+  h("div", {}, above && h("p", { class: "crumb" }, h("a", { href: above[1] }, above[0]), " /"), h("h1", {}, title), text && h("p", { class: "quiet" }, text)), rest);
+
+// lead is the first cell of a row.
+export const lead = (what, ...content) => h("td", {}, h("div", { class: "lead" }, h("span", { class: "badge" }, sign(what)), h("div", {}, content)));
+
+// tile has one number of the machine.
+export const tile = (what, title, value, all, text, more = {}) => h(more.href ? "a" : "div", { ...more, class: "tile " + (more.class || "") },
+  h("span", { class: "title" }, title, sign(what)), h("strong", {}, value, all && h("span", {}, " / " + all)), h("span", { class: "hint" }, text));
+
 export const button = (text, onclick, kind = "", more = {}) => h("button", { type: "button", class: kind, onclick, ...more }, text);
 
 // busy runs what a button starts, and has it say so meanwhile.
@@ -258,7 +295,7 @@ export function dialog(title, content, action, act, danger = false) {
         }
       });
     },
-  }, h("h2", { id: "dialog-title" }, title), content, problem,
+  }, h("div", { class: "title" }, h("h2", { id: "dialog-title" }, title), button(sign("close"), () => box.close(), "only", { "aria-label": "Close dialog" })), content, problem,
   h("div", { class: "actions end" }, act && button("Cancel", () => box.close()), go));
   const box = h("dialog", { "aria-labelledby": "dialog-title" }, form);
   box.addEventListener("close", () => {
@@ -268,7 +305,7 @@ export function dialog(title, content, action, act, danger = false) {
   document.body.append(box);
   box.showModal();
   // What destroys something is not one Return away.
-  (form.querySelector("input:not([type=hidden]), select") || form.querySelector("button")).focus();
+  (form.querySelector("input:not([type=hidden]), select") || form.querySelector(".end button")).focus();
   return box;
 }
 
