@@ -670,3 +670,28 @@ func TestTCPReassemblyFarAhead(t *testing.T) {
 		t.Fatal("damaged data")
 	}
 }
+
+// Data that crosses the FIN of a Mac gets a reset with the number of that FIN.
+func TestTCPResetAfterFIN(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	p.seq--
+	p.send(rst, nil)
+	if p.s.Status(p.fd) != 0 {
+		t.Fatal("took a reset of the past")
+	}
+	p.seq++
+	p.s.Write(p.fd, []byte("bye"), Endpoint{})
+	p.take(ack | psh)
+	p.send(ack|fin, nil)
+	p.take(ack)
+	p.send(rst, nil)
+	if p.s.Status(p.fd) != ResetByPeer {
+		t.Fatal("ignored the reset")
+	}
+	p.s.Close(p.fd)
+	p.s.Poll(1000)
+	if p.s.Retransmits != 0 || len(p.w.frames) != 0 {
+		t.Fatal("sent again")
+	}
+}

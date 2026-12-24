@@ -25,6 +25,7 @@ const (
 
 	sdFailed   = 0xfdf90000 // the errors in a card's status
 	sdPatience = 10         // errors until a faster mode has to go
+	sdStarts   = 3          // with failed tuning, until a mode has to do that needs none
 
 	chipRevision = directMap + 0xfc404000 // Pi 4
 )
@@ -35,7 +36,8 @@ type sdSpeed struct {
 	low    bool // the card is at 1.8 V, until it loses its power
 	slow   bool // it has to stay at 3.3 V
 	tuned  bool
-	missed bool   // tuning has failed once
+	missed uint8  // starts with failed tuning, or with too many errors later
+	spent  uint64 // errors of the modes before this one
 	at     uint64 // of the last tuning
 	period uint64
 
@@ -67,13 +69,17 @@ const (
 // start gets the card ready, whatever state it is in.
 func (d *sdCard) start() bool {
 	off := uint64(20000)
-	for try := range 3 {
+	for failed := 0; failed < 3; {
+		missed := d.missed
 		d.cycle(off)
 		if d.identify() {
 			return true
 		}
-		off *= 4
-		if try == 1 && !d.slow {
+		off = min(4*off, 320000)
+		if d.missed != missed {
+			continue // the card is fine, see speedUp
+		}
+		if failed++; failed == 2 && !d.slow {
 			d.noUHS("it did not start")
 		}
 	}
@@ -129,10 +135,14 @@ func (d *sdCard) modes() sdhci.Modes {
 	if d.slow {
 		return 0
 	}
-	if board == pi5 {
-		return sdhci.LowVoltage
+	modes := sdhci.LowVoltage
+	if board != pi5 {
+		modes = sdhci.HostModes(d.reg(sdCanTiming))
 	}
-	return sdhci.HostModes(d.reg(sdCanTiming))
+	if d.missed >= sdStarts {
+		modes &= 1 << sdhci.DDR50
+	}
+	return modes
 }
 
 func (d *sdCard) noUHS(why string) bool {
@@ -170,6 +180,9 @@ func (d *sdCard) speedUp() bool {
 		return d.noUHS("no list of modes")
 	}
 	kind := sdhci.Fastest(d.modes(), sdhci.Modes(status[13]))
+	if kind == sdhci.Default && d.missed >= sdStarts {
+		return d.noUHS(slowCard.low)
+	}
 	if kind == sdhci.Default {
 		return d.noUHS("no mode in common")
 	}
@@ -192,14 +205,18 @@ func (d *sdCard) speedUp() bool {
 	case kind == sdhci.DDR50:
 		d.tuned = d.tune() // not every card can, and few need it
 	case kind == sdhci.SDR104 || can>>13&1 != 0:
-		if d.tuned = d.tune(); !d.tuned {
-			if !d.missed {
-				d.missed = true // another start of the card may do
-				return false
+		for range 3 {
+			if d.tuned = d.tune(); d.tuned {
+				break
 			}
-			return d.noUHS("tuning failed")
 		}
-		d.missed = false
+		if !d.tuned {
+			// Some cards fail now and then, and not after another start.
+			if d.missed++; d.missed == sdStarts {
+				slowCard.low = "tuning failed"
+			}
+			return false
+		}
 	}
 	d.period = sdhci.RetunePeriod(can) * frequency()
 	return true
@@ -250,6 +267,8 @@ func (d *sdCard) drifted() bool {
 // fallBack gives up what is most likely to cause errors.
 func (d *sdCard) fallBack() bool {
 	switch {
+	case d.low && d.kind != sdhci.DDR50 && d.missed < sdStarts:
+		d.missed, d.spent, slowCard.low = sdStarts, d.errors, "errors at full speed"
 	case d.low:
 		d.noUHS("errors at 1.8 V")
 	case d.dma:
@@ -367,6 +386,10 @@ func (d *sdCard) details() {
 	printText(", clock ")
 	printNumber(uint64(d.clock) / 1000000)
 	printText(" MHz")
+	if d.missed != 0 {
+		printText(", missed ")
+		printNumber(uint64(d.missed))
+	}
 	if board == pi4 && d.memory != 0 {
 		printText(", chip ")
 		printHex(uint64(load32(chipRevision)))

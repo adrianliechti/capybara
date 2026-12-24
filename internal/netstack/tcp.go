@@ -370,7 +370,9 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		return true
 	}
 	if flags&rst != 0 {
-		if seq == c.next {
+		// A Mac that has closed a connection answers what it still gets with
+		// the number of its FIN, not the one after it.
+		if seq == c.next || c.eof && seq == c.next-1 {
 			c.err = ResetByPeer
 		}
 		return true

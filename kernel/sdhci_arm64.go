@@ -303,7 +303,7 @@ func (d *sdCard) transfer(sector uint64, data []byte, write bool) bool {
 			d.stop()
 			// Checksums find most errors, but not all. So there may not be
 			// many of them.
-			if d.low && d.errors > sdPatience || d.tuned && !d.tune() {
+			if d.low && d.errors-d.spent > sdPatience || d.tuned && !d.tune() {
 				break
 			}
 		}

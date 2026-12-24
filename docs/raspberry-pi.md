@@ -66,6 +66,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 | No picture and no blinking light | The firmware did not start the kernel. Write the card again. On a Pi 5, update its [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration). |
 | No picture, blinking light | Connect the monitor to HDMI0 before the power. The serial line has the same output. |
 | `no SD card`, `SD card I/O failed` | Try another card. |
+| `disk` says `DDR50, ... not faster: tuning failed` | The card did not get to 200 MHz at three starts in a row, and goes on with half the speed. The next start of the machine tries again. |
 | `SD card: ... not faster: errors at 1.8 V` | The card went back to 50 MHz by itself and goes on. Note both lines of `disk`. |
 | `SD card: the card does not answer` | Nothing is written any more. Disconnect the power, then try another card. |
 | `ERROR: the disk returned other data than it got` | Stop using the card, and report both lines of `disk`. |
