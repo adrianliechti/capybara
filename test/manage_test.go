@@ -115,7 +115,7 @@ func TestManagement(t *testing.T) {
 	console := func(stdin, want string) {
 		t.Helper()
 		var out string
-		for range 20 {
+		for begin := time.Now(); time.Since(begin) < 2*time.Minute; {
 			var err error
 			out, err = try(env, stdin, "console", "web")
 			if err != nil {
