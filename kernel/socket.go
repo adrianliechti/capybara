@@ -12,13 +12,15 @@ import (
 // Linux nonblocking socket ABI used by Go's net package. IPv6,
 // raw sockets, listening, and arbitrary socket options are unsupported.
 const (
-	socketBase = 10
-	afInet     = 2
-	sockStream = 1
-	sockDgram  = 2
-	noFamily   = ^uint64(96) // EAFNOSUPPORT
-	noProtocol = ^uint64(92) // EPROTONOSUPPORT
-	noOption   = ^uint64(91) // ENOPROTOOPT
+	socketBase  = 10
+	socketFiles = 128 // of one process
+	maxSockets  = 128 // of all
+	afInet      = 2
+	sockStream  = 1
+	sockDgram   = 2
+	noFamily    = ^uint64(96) // EAFNOSUPPORT
+	noProtocol  = ^uint64(92) // EPROTONOSUPPORT
+	noOption    = ^uint64(91) // ENOPROTOOPT
 )
 
 // net.FilePacketConn duplicates an ICMP socket before closing the
@@ -40,6 +42,7 @@ func (p *process) newFD(id int, minimum uint64) uint64 {
 		fd := uint64(socketBase + i)
 		if fd >= minimum && p.sockets[i].socket == 0 {
 			p.sockets[i].socket = id + 1
+			p.top = max(p.top, i+1)
 			return fd
 		}
 	}
@@ -48,7 +51,7 @@ func (p *process) newFD(id int, minimum uint64) uint64 {
 
 func (p *process) closeSocket(fd uint64, id int) {
 	p.sockets[fd-socketBase] = socketFile{}
-	for i := range p.sockets {
+	for i := range p.sockets[:p.top] {
 		if p.sockets[i].socket == id+1 {
 			return
 		}
@@ -158,7 +161,7 @@ func (p *process) socketIO(i int, write bool, data, count, addr, length uint64) 
 	}
 	// Record falling readiness edges even when an entire buffer is
 	// drained and refilled between two epoll_pwait calls.
-	for k := range p.sockets {
+	for k := range p.sockets[:p.top] {
 		f := &p.sockets[k]
 		if f.socket == i+1 {
 			f.watch.reported &= network.Events(i)

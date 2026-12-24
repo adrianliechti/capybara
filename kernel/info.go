@@ -81,13 +81,17 @@ func (p *process) statInfo(data []byte, addr uint64) uint64 {
 	if data == nil {
 		return noEntry
 	}
+	return p.stat(uint64(len(data)), addr)
+}
+
+func (p *process) stat(size, addr uint64) uint64 {
 	st := p.words(addr, statWords, vm.Write)
 	if st == nil {
 		return badAddress
 	}
 	clear(st)
-	st[1] = uint64(len(data))
+	st[1] = size
 	setStatMode(st)
-	st[6], st[7], st[8] = uint64(len(data)), vm.Page, 1
+	st[6], st[7], st[8] = size, vm.Page, 1
 	return 0
 }

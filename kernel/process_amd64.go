@@ -117,6 +117,22 @@ func (r *registers) syscallNumber() uint64 {
 		return 134 // rt_sigaction
 	case 14:
 		return 135 // rt_sigprocmask
+	case 17:
+		return 67 // pread64
+	case 18:
+		return 68 // pwrite64
+	case 74:
+		return 82 // fsync
+	case 75:
+		return 83 // fdatasync
+	case 77:
+		return 46 // ftruncate
+	case 285:
+		return 47 // fallocate
+	case 295:
+		return 69 // preadv
+	case 296:
+		return 70 // pwritev
 	case 24:
 		return 124 // sched_yield
 	case 28:

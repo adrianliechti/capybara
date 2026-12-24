@@ -92,6 +92,11 @@ tasks:
     cmds:
       - make -s test-debian
 
+  test:storage:
+    desc: Install Debian on Capybara's disk and check what survives a power loss
+    cmds:
+      - make -s test-storage
+
   test:wingman:
     desc: Test the CLI in Debian with a local mock gateway
     cmds:

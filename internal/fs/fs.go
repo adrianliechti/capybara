@@ -26,7 +26,7 @@ func (e Result) String() string {
 	case NoVolume:
 		return "no filesystem mounted"
 	case TooSmall:
-		return "disk too small for WFS1"
+		return "disk too small"
 	case Corrupt:
 		return "no valid WFS1 directory"
 	case IOError:

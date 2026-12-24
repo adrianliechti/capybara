@@ -21,6 +21,7 @@ var nic struct {
 	nextCheck uint64
 }
 var network netstack.Stack
+var sockets [netstack.MaxSockets]netstack.Socket
 
 // GET_BOARD_MAC_ADDRESS returns six bytes in network order.
 func boardMAC() [6]byte {
@@ -53,6 +54,7 @@ func serviceNetwork() {
 	if nic.ethernet == nil {
 		return
 	}
+	network.Attach(sockets[:])
 	now := millis()
 	if now >= nic.nextCheck {
 		nic.nextCheck = now + 500

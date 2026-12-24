@@ -3,7 +3,7 @@ package netstack
 // Nonblocking socket operations return a positive Linux errno or zero.
 // A socket number is internal to the stack, independent of the process FD.
 const (
-	MaxSockets       = 16
+	MaxSockets       = 16 // enough for one program at a time, see Attach
 	Again            = 11
 	BadFD            = 9
 	Invalid          = 22
@@ -33,26 +33,28 @@ type Endpoint struct {
 	Port uint16
 }
 
-type socket struct {
+// Socket is the state of a socket, with its buffers.
+type Socket struct {
 	proto      byte
 	port       uint16
 	peer       Endpoint
 	err        int
-	rx         [32768]byte
 	head, used int
 	tcp
+	rx [32768]byte
+	tx [16384]byte
 }
 
 // RX is a byte ring for TCP and a queue of length-prefixed records for
 // datagrams. No process buffer or network DMA descriptor is retained.
-func (c *socket) push(b []byte) {
+func (c *Socket) push(b []byte) {
 	tail := (c.head + c.used) % len(c.rx)
 	n := copy(c.rx[tail:], b)
 	copy(c.rx[:], b[n:])
 	c.used += len(b)
 }
 
-func (c *socket) pop(dst []byte, n int) {
+func (c *Socket) pop(dst []byte, n int) {
 	dst = dst[:min(n, len(dst))]
 	k := copy(dst, c.rx[c.head:])
 	copy(dst[k:], c.rx[:])
@@ -69,7 +71,11 @@ func (s *Stack) Open(proto byte) (int, int) {
 	}
 	for i := range s.sockets {
 		if s.sockets[i].proto == 0 {
-			s.sockets[i] = socket{proto: proto}
+			// The buffers keep what they had, which no one reads.
+			c := &s.sockets[i]
+			c.proto, c.port, c.peer, c.err = proto, 0, Endpoint{}, 0
+			c.head, c.used, c.tcp = 0, 0, tcp{}
+			s.top = max(s.top, i+1)
 			return i, 0
 		}
 	}
@@ -77,7 +83,7 @@ func (s *Stack) Open(proto byte) (int, int) {
 }
 
 func (s *Stack) Valid(i int) bool {
-	return i >= 0 && i < MaxSockets && s.sockets[i].proto != 0 && !s.sockets[i].closed
+	return i >= 0 && i < len(s.sockets) && s.sockets[i].proto != 0 && !s.sockets[i].closed
 }
 
 func (s *Stack) Bind(i int, local Endpoint) int {
@@ -104,9 +110,9 @@ func (s *Stack) Bind(i int, local Endpoint) int {
 	}
 }
 
-func (s *Stack) find(proto byte, port uint16) *socket {
+func (s *Stack) find(proto byte, port uint16) *Socket {
 	if port != 0 {
-		for i := range s.sockets {
+		for i := range s.sockets[:s.top] {
 			c := &s.sockets[i]
 			// A closing accepted connection still handles its own FINs,
 			// but must not prevent restarting the listener.
@@ -142,7 +148,7 @@ func (s *Stack) ListenLocal(i int) int {
 }
 
 func (s *Stack) pendingTCP(port uint16) int {
-	for i := range s.sockets {
+	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto == TCP && c.port == port && c.pending {
 			return i
@@ -308,7 +314,7 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 	return len(data), 0
 }
 
-func (c *socket) datagram(from Endpoint, data []byte) bool {
+func (c *Socket) datagram(from Endpoint, data []byte) bool {
 	if c.peer.IP != 0 && c.peer != from || len(data)+8 > len(c.rx)-c.used {
 		return false
 	}
@@ -375,9 +381,9 @@ func (s *Stack) Close(i int) {
 	}
 }
 
-// Reset releases all sockets when the single EL0 process exits.
+// Reset releases all sockets.
 func (s *Stack) Reset() {
-	for i := range s.sockets {
+	for i := range s.sockets[:s.top] {
 		if s.Valid(i) {
 			s.Close(i)
 		}

@@ -10,6 +10,8 @@ else
 $(error ARCH must be arm64 or amd64)
 endif
 DISK ?= data.img
+# Size of a new disk in MiB. Its file only takes the space that is used.
+DISK_SIZE ?= 65536
 NETWORK ?= on
 # RAM of the virtual machine in MiB.
 MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,2048)
@@ -79,7 +81,13 @@ DRIVE := -drive if=none,id=d0,format=raw,file="$(DISK)" -device virtio-blk-devic
 
 .PHONY: all run clean
 .DELETE_ON_ERROR:
-all: $(BOOT) $(NETTOOL)
+all: $(BOOT) $(NETTOOL) check-size
+
+# The kernel, with its zeroed data, ends where its page tables begin. See
+# kernel/mmu.go.
+.PHONY: check-size
+check-size: $(BUILD)/kernel.elf
+	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40200000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
 
 run: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(DRIVE)
@@ -108,7 +116,10 @@ test-pi5:
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/vm -o $@ $(VM)
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a
+$(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $<
+
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
 
 $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
@@ -133,7 +144,7 @@ $(BUILD)/nettool.elf: guest/nettool.go $(BUILD)/nettool/roots.pem $(FS) go.mod M
 
 # An existing disk never depends on build timestamps.
 $(DISK): | $(BUILD)/disk
-	$(BUILD)/disk create "$@"
+	$(BUILD)/disk create "$@" $(DISK_SIZE)
 
 # Named source files use the sibling checkout's module and Go's build
 # cache. The kernel and the host disk utility have no external modules.
@@ -226,7 +237,7 @@ wingman: guest-wingman
 roomette debian wingman: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
-.PHONY: test test-roomette test-debian test-wingman
+.PHONY: test test-roomette test-debian test-wingman test-storage
 TEST_ENV := TEST_ARCH=$(ARCH) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
@@ -240,6 +251,11 @@ test-roomette: guest hello all $(BUILD)/disk
 
 test-debian: guest-debian all $(BUILD)/disk
 	$(call test_guest,debian,$(BOOT_DEBIAN))
+
+# The guest is on the disk. The boot loader supplies only the kernel.
+test-storage: guest-debian all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run ^TestStorage$$ -count=1 -v ./test
 
 test-wingman: guest-wingman all $(BUILD)/disk
 	$(call test_guest,wingman,$(BOOT_DEBIAN))

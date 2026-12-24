@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/adrianliechti/roomette"
@@ -59,10 +60,46 @@ const debianShell = `
 exec /run/kw-lower/bin/busybox poweroff -f
 `
 
+// options come from the text that describes the guest to Capybara. See
+// internal/guest in its source. The kernel has checked it.
+type options struct {
+	debian  bool
+	memory  int64
+	cpus    int
+	volumes []string
+}
+
+func parse(text string) (options, error) {
+	o := options{debian: debianRoot != "", memory: 256, cpus: 1}
+	for _, word := range strings.Fields(text) {
+		key, value, _ := strings.Cut(word, "=")
+		var err error
+		switch key {
+		case "guest":
+			o.debian = value == "debian"
+		case "memory":
+			o.memory, err = strconv.ParseInt(value, 10, 32)
+		case "cpus":
+			o.cpus, err = strconv.Atoi(value)
+		case "disk":
+			o.volumes = append(o.volumes, value)
+		}
+		if err != nil {
+			return o, fmt.Errorf("%s: %w", word, err)
+		}
+	}
+	return o, nil
+}
+
 func run() error {
+	o, err := parse(os.Getenv("CAPYBARA_VM"))
+	if err != nil {
+		return err
+	}
 	cfg := roomette.Config{
 		Kernel:       roomette.Bundle,
-		Memory:       128 << 20,
+		Memory:       o.memory << 20,
+		CPUs:         o.cpus,
 		Console:      os.Stdout,
 		ConsoleInput: os.Stdin,
 		InitFiles:    map[string][]byte{"init": []byte(busyboxInit)},
@@ -78,12 +115,48 @@ func run() error {
 		defer network.Close()
 		cfg.Network = network
 	}
-	if os.Getenv("CAPYBARA_GUEST") == "debian" {
+	if o.debian {
 		if err := configureDebian(&cfg); err != nil {
 			return err
 		}
 	}
+	for i, name := range o.volumes {
+		// Debian keeps the changes to its root on the first volume.
+		disk, err := openVolume(name, o.debian && i == 0)
+		if err != nil {
+			return fmt.Errorf("volume %s: %w", name, err)
+		}
+		defer disk.File.Close()
+		cfg.Disks = append(cfg.Disks, disk)
+	}
 	return roomette.Run(context.Background(), cfg)
+}
+
+func openVolume(name string, data bool) (roomette.Disk, error) {
+	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
+	if err != nil {
+		return roomette.Disk{}, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return roomette.Disk{}, err
+	}
+	if data {
+		var head [4096]byte
+		if _, err := f.ReadAt(head[:], 0); err != nil {
+			return roomette.Disk{}, err
+		}
+		if head == [4096]byte{} { // a new volume
+			template, err := roomette.DataDiskTemplate(roomette.Bundle)
+			if err != nil {
+				return roomette.Disk{}, err
+			}
+			if err := roomette.Seed(f, template); err != nil {
+				return roomette.Disk{}, fmt.Errorf("Debian needs a volume of at least 4096 MiB: %w", err)
+			}
+		}
+	}
+	return roomette.Disk{File: f, Size: info.Size()}, nil
 }
 
 func configureDebian(cfg *roomette.Config) error {
@@ -94,7 +167,6 @@ func configureDebian(cfg *roomette.Config) error {
 	if err != nil {
 		return err
 	}
-	cfg.Memory = 256 << 20
 	cfg.Disks = []roomette.Disk{{Image: image, Size: image.Size()}}
 	cfg.InitFiles = map[string][]byte{
 		"kw/layer/usr/local/sbin/":        nil,

@@ -21,7 +21,7 @@ var bubblewrapPackage []byte
 // actually uses over a read-only VirtIO FS mount. No host path is shared.
 func init() {
 	addWingman = func(cfg *roomette.Config) {
-		cfg.Memory = 384 << 20
+		cfg.Memory = max(cfg.Memory, 384<<20)
 		files := fstest.MapFS{
 			"wingman":        {Data: wingmanBinary, Mode: 0555},
 			"bubblewrap.deb": {Data: bubblewrapPackage, Mode: 0444},

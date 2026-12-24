@@ -155,11 +155,16 @@ func (p *process) call(t *thread) uint64 {
 			}
 			return 0
 		}
-		if a <= 2 || p.info(a) != nil {
+		if a <= 2 || p.info(a) != nil || p.volume(a) != nil {
 			return 0
 		}
 		return badFD
+	case 46, 47, 67, 68, 69, 70, 82, 83:
+		return p.volumeCall(n, a, b, c, d)
 	case 56: // openat
+		if fd := p.openVolume(b); fd != noEntry {
+			return fd
+		}
 		return p.openInfo(b, c)
 	case 57: // close
 		if f := p.info(a); f != nil {
@@ -167,6 +172,9 @@ func (p *process) call(t *thread) uint64 {
 		}
 		if i := p.socketID(a); i >= 0 {
 			p.closeSocket(a, i)
+		}
+		if f := p.volume(a); f != nil {
+			f.index = 0
 		}
 		return 0
 	case 63:
@@ -219,6 +227,9 @@ func (p *process) call(t *thread) uint64 {
 	case 80: // fstat
 		if f := p.info(a); f != nil {
 			return p.statInfo(f.data, b)
+		}
+		if f := p.volume(a); f != nil {
+			return p.stat(f.Size(), b)
 		}
 		return badFD
 	case 93:

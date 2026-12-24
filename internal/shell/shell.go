@@ -20,8 +20,8 @@ type Shell struct {
 	FS           *fs.Volume
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
-	Machine      func(cmd, arg []byte) Action // guests, where the kernel has them
-	Remote       func(arg []byte)             // only the local Pi console controls the listener
+	Machine      func(cmd, args []byte) Action // guests, where the kernel has them
+	Remote       func(arg []byte)              // only the local Pi console controls the listener
 	USB          func()
 	Standalone   bool // devices with a local filesystem and no machine actions
 	LineMode     bool // the client handles line editing and echo
@@ -173,6 +173,9 @@ func trim(b []byte) []byte {
 	return b
 }
 
+// Word splits off the first word of a command's arguments.
+func Word(b []byte) (first, rest []byte) { return word(b) }
+
 // Consume just one delimiter after the word. Extra spaces in file
 // contents, including leading and trailing spaces, are data.
 func word(b []byte) ([]byte, []byte) {
@@ -202,9 +205,10 @@ const networkHelp = `  net                 show network configuration and counte
 
 const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   roomette, debian    start a guest and use its console (Ctrl-T detaches)
-  start GUEST         start roomette or debian in the background
+  start NAME          start the guest that the file NAME.vm describes
   ps, mem             list processes, show memory
   attach ID, kill ID  use the console of a process, end it
+  volume              list, create and remove disks of guests
   clear, help, reboot, poweroff
 `
 
@@ -261,7 +265,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill":
+		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill", "volume":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -310,15 +314,15 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "roomette", "debian", "ps", "mem":
+	case "start", "attach", "kill", "roomette", "debian", "ps", "mem", "volume":
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k'
 		switch {
 		case s.Machine == nil:
 			s.text("unavailable on this console\n")
-		case extra || needs != (len(name) != 0):
+		case cmd[0] != 'v' && (extra || needs != (len(name) != 0)):
 			s.text("usage: roomette, debian, start GUEST, ps, mem, attach ID or kill ID\n")
 		default:
-			return s.Machine(cmd, name)
+			return s.Machine(cmd, args)
 		}
 	case "help", "ls", "df", "clear", "poweroff", "reboot":
 		if len(name) != 0 {

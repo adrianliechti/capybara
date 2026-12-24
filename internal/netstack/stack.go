@@ -29,7 +29,8 @@ type Stack struct {
 	frame        [14 + MTU]byte
 	neighbors    [8]neighbor
 	pending      [8]pending
-	sockets      [MaxSockets]socket
+	sockets      []Socket
+	top          int // no socket from here on is in use
 	dhcp         lease
 }
 
@@ -41,6 +42,9 @@ const (
 	etherIP  = 0x0800
 	etherARP = 0x0806
 )
+
+// Attach supplies the memory for sockets, once and before Init.
+func (s *Stack) Attach(sockets []Socket) { s.sockets = sockets }
 
 func (s *Stack) Init(link Link, cfg Config, seed uint32) {
 	s.dropAddress()
@@ -300,7 +304,10 @@ func (s *Stack) Poll(now uint64) {
 			}
 		}
 	}
-	for i := range s.sockets {
+	for s.top > 0 && s.sockets[s.top-1].proto == 0 {
+		s.top--
+	}
+	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto == TCP {
 			s.tickTCP(c)

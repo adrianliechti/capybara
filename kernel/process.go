@@ -5,6 +5,8 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -39,7 +41,13 @@ type process struct {
 	processInfo
 	memory
 	slot          int
-	kind          string
+	name          [48]byte // of the configuration, padded with zeros
+	config        guest.Config
+	text          [guest.MaxConfig]byte // what config refers to
+	textSize      int
+	truncated     bool
+	image         *guestImage // nil if the boot loader supplied it
+	volumes       [guest.MaxDisks]volumeFile
 	threads       [32]thread
 	tid           uint64
 	current       int
@@ -76,7 +84,7 @@ func (p *process) activate() {
 	}
 }
 
-func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
+func (p *process) initialStack(cmd, arg []byte) bool {
 	const top = vm.Limit - vm.Page
 	if !p.space.Set(top-8<<20, 8<<20, vm.Read|vm.Write, false) {
 		return false
@@ -89,10 +97,6 @@ func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 	words := (*[64]uint64)(unsafe.Pointer(&b[0]))
 	// argc, argv, envp and the ELF auxiliary vector consumed by rt0_go.
 	words[0] = 3
-	mode := "CAPYBARA_GUEST=busybox"
-	if debian {
-		mode = "CAPYBARA_GUEST=debian"
-	}
 	// Three arguments for either executable. The shell provides one
 	// bounded argument to the network tool without shell expansion.
 	at := 1024
@@ -113,11 +117,14 @@ func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 	if network.Up() {
 		link = "CAPYBARA_NETWORK=on"
 	}
+	words[5] = base + uint64(at)
+	at += copy(b[at:], guest.ConfigVariable+"=")
+	at += copy(b[at:], p.text[:p.textSize]) + 1
 	for i, arg := range [...]string{
-		mode, link, "GOMAXPROCS=1",
+		link, "GOMAXPROCS=1",
 		"GODEBUG=asyncpreemptoff=1,containermaxprocs=0,updatemaxprocs=0",
 	} {
-		words[i+5] = base + uint64(at)
+		words[i+6] = base + uint64(at)
 		at += copy(b[at:], arg) + 1
 	}
 	caps, caps2 := hwcap()
@@ -146,30 +153,19 @@ func printNumber(n uint64) {
 	put(byte(n%10) + '0')
 }
 
-// launch loads a user program. It runs once the scheduler gets to it.
-func launch(kind string, debian bool, cmd, arg []byte) *process {
+// A guest takes its own memory, that of its Linux programs' translations
+// and the launcher's. The limit keeps one from starving the others.
+const guestOverhead = 512 << 20
+
+// launch loads a user program: the network utility for a command, or else a
+// guest. It runs once the scheduler gets to it.
+func launch(name, config, cmd, arg []byte) *process {
 	slot := 0
 	for processes[slot] != nil {
 		if slot++; slot == maxProcesses {
 			printText("Too many processes.\n")
 			return nil
 		}
-	}
-	tool := len(cmd) != 0
-	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
-	if tool {
-		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
-	}
-	if size == 0 || size > limit {
-		switch {
-		case tool:
-			printText("network utility is missing\n")
-		case debian:
-			printText("Start Capybara with task run:debian to load the Debian image.\n")
-		default:
-			printText("Start Capybara with task run:roomette to load Roomette.\n")
-		}
-		return nil
 	}
 	block := uintptr(frames.Block())
 	if block == 0 {
@@ -180,22 +176,64 @@ func launch(kind string, debian bool, cmd, arg []byte) *process {
 	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
 		zeroPage(direct(block) + at)
 	}
-	p.slot, p.kind, p.tool = slot, kind, tool
+	p.slot, p.tool = slot, len(cmd) != 0
+	copy(p.name[:], name)
+	p.textSize = copy(p.text[:], config)
+	p.truncated = p.textSize != len(config)
 	p.hz, p.started = frequency(), counter()
 	p.clock = newClock(p.hz)
 	processes[slot] = p
-	if !p.load(physicalMemory(base, size), slot, frames.Total()) {
-		printText("Invalid user program.\n")
-		p.remove()
-		return nil
-	}
-	p.activate()
-	if !p.mapVDSO() || !p.initialStack(debian, cmd, arg) {
-		printText("Unable to initialize user stack or VirtIO RNG.\n")
+	if msg := p.prepare(cmd, arg); msg != "" {
+		printText(msg)
+		put('\n')
 		p.remove()
 		return nil
 	}
 	return p
+}
+
+// prepare returns what went wrong, or nothing.
+func (p *process) prepare(cmd, arg []byte) string {
+	if msg := p.config.Parse(p.text[:p.textSize]); msg != "" {
+		return msg
+	}
+	if p.truncated {
+		return "configuration too long"
+	}
+	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
+	switch {
+	case p.tool:
+		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
+		if size == 0 {
+			return "network utility is missing"
+		}
+	case p.config.Image != nil:
+		if p.image = loadImage(p.config.Image); p.image == nil {
+			return "Unable to load the image. See volume for those on the disk."
+		}
+		base, size, limit = p.image.addr, p.image.size, p.image.size
+	case string(p.config.Kind) == "debian" && load32(bootMode) != bootDebian:
+		return "Start Capybara with task run:debian to load the Debian image."
+	case size == 0:
+		return "Start Capybara with task run:roomette to load Roomette."
+	}
+	for _, name := range p.config.Disks[:p.config.DiskCount] {
+		index, err := store.Find(name)
+		if err != fs.OK {
+			return "A disk of the configuration does not exist. See volume."
+		}
+		if volumeUser(index) != nil {
+			return "A disk of the configuration is in use."
+		}
+	}
+	if size > limit || !p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) {
+		return "Invalid user program."
+	}
+	p.activate()
+	if !p.mapVDSO() || !p.initialStack(cmd, arg) {
+		return "Unable to initialize user stack or VirtIO RNG."
+	}
+	return ""
 }
 
 // remove releases everything that a process has.
@@ -207,7 +245,16 @@ func (p *process) remove() {
 	}
 	active = nil
 	switchAddressSpace(rootTable)
+	for i := range p.volumes {
+		if f := &p.volumes[i]; f.chunks != 0 {
+			p.freeBlock(f.chunks)
+			f.chunks = 0
+		}
+	}
 	p.release()
+	if p.image != nil {
+		p.image.release()
+	}
 	processes[p.slot] = nil
 	if attached == p {
 		attached = nil

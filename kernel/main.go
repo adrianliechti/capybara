@@ -27,6 +27,7 @@ func main() {
 		if volume.ReadOnly() {
 			printText(" read-only")
 		}
+		mountStore()
 	}
 	put('\n')
 	if msg := nic.init(); msg != "" {
@@ -37,8 +38,12 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
-	mode := load32(bootMode)
-	if mode != bootBusyBox && mode != bootDebian || !startGuest(mode == bootDebian, true) {
+	autostart()
+	name := []byte("roomette")
+	if load32(bootMode) == bootDebian {
+		name = []byte("debian")
+	}
+	if load32(bootMode) == 0 || !startGuest(name, true) {
 		console.Prompt()
 	}
 	for {

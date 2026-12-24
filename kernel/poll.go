@@ -26,7 +26,8 @@ type interest struct {
 type poller struct {
 	value   uint64
 	event   interest
-	sockets [2 * netstack.MaxSockets]socketFile
+	sockets [socketFiles]socketFile
+	top     int // no descriptor from here on is in use
 }
 
 func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
@@ -85,7 +86,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 
 func (p *process) deliver(addr, maxEvents uint64) uint64 {
 	var count uint64
-	for i := -1; i < len(p.sockets) && count < maxEvents; i++ {
+	for i := -1; i < p.top && count < maxEvents; i++ {
 		w := &p.poller.event
 		var ready uint32
 		if i < 0 {

@@ -29,6 +29,7 @@ func dhcpReply(client []byte, kind byte, server, address IP) []byte {
 func TestDHCP(t *testing.T) {
 	const server, addr = IP(0xc0a81401), IP(0xc0a81423)
 	s, w := new(Stack), new(wire)
+	s.Attach(make([]Socket, MaxSockets))
 	mac := MAC{2, 3, 4, 5, 6, 7}
 	s.StartDHCP(w, mac, 123, 1000)
 	d := w.take(t, etherIP)
@@ -97,6 +98,7 @@ func TestDHCP(t *testing.T) {
 
 func TestLostCarrier(t *testing.T) {
 	s, w := new(Stack), new(wire)
+	s.Attach(make([]Socket, MaxSockets))
 	s.Init(w, Config{Address: 0xc0a80102, Mask: 0xffffff00}, 123)
 	i, err := s.Open(UDP)
 	if err != 0 {
@@ -122,6 +124,7 @@ func TestDHCPMalformedOptions(t *testing.T) {
 
 func TestNoDefaultRoute(t *testing.T) {
 	s, w := new(Stack), new(wire)
+	s.Attach(make([]Socket, MaxSockets))
 	s.Init(w, Config{Address: 0xc0a80102, Mask: 0xffffff00}, 123)
 	if s.output(0xc0a80201, UDP, 8) || len(w.frames) != 0 {
 		t.Fatal("queued ARP for a missing gateway")

@@ -51,6 +51,15 @@ func (d *virtioNet) init() string {
 	enableNetworkIRQ(r.base)
 	seed := uint32(counter())
 	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
+	size := maxSockets * unsafe.Sizeof(netstack.Socket{})
+	memory := frames.Run(int((size + blockSize - 1) / blockSize))
+	if memory == 0 {
+		r.fail()
+		return "no memory for the network"
+	}
+	b := physicalMemory(memory, uint64(size))
+	clear(b)
+	network.Attach(unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), maxSockets))
 	network.Init(d, cfg, seed)
 	return ""
 }
@@ -164,7 +173,7 @@ func networkCommand(cmd, arg, file []byte) {
 		printNetwork()
 		return
 	}
-	p := launch("nettool", false, cmd, arg)
+	p := launch(nil, nil, cmd, arg)
 	if p == nil {
 		return
 	}

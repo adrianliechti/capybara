@@ -1,0 +1,414 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/vm"
+)
+
+// Volumes are the disks of guests. A process only finds those that its
+// configuration names, and each belongs to one process at a time.
+const (
+	volumeBase   = 200 // file descriptors
+	transferMax  = 256 << 10
+	notPermitted = ^uint64(0)
+	inputOutput  = ^uint64(4)
+	busy         = ^uint64(15)
+	noSpace      = ^uint64(27)
+	readOnlyFS   = ^uint64(29)
+	noOperation  = ^uint64(94) // EOPNOTSUPP
+)
+
+var store fs.Store
+
+type volumeFile struct {
+	fs.Handle
+	index  int // in the store, plus one. Zero is free.
+	chunks uintptr
+}
+
+func mountStore() {
+	if disk.base == 0 || disk.sectors < fs.StoreSectors {
+		return
+	}
+	size := fs.StoreChunks(disk.sectors) * 8
+	n := (size + blockSize - 1) / blockSize
+	memory := frames.Run(n)
+	if memory == 0 {
+		return
+	}
+	err := store.Mount(&disk, physicalMemory(memory, uint64(n)*blockSize))
+	if err != fs.OK {
+		for i := range n {
+			frames.ReleaseBlock(memory + uint64(i)*blockSize)
+		}
+		if err != fs.Corrupt {
+			printText(", volumes: ")
+			printText(err.String())
+		}
+		return
+	}
+	printText(", volumes ")
+	printNumber(store.Total() >> 20)
+	printText(" MiB, free ")
+	printNumber(store.Free() >> 20)
+}
+
+func volumeUser(index int) *process {
+	for _, p := range processes {
+		if p == nil {
+			continue
+		}
+		for i := range p.volumes {
+			if p.volumes[i].index == index+1 {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+func (p *process) openVolume(path uint64) uint64 {
+	const prefix = uint64(len(guest.VolumePath))
+	var name [fs.MaxVolumeName + 1]byte
+	head := p.user(path, prefix, vm.Read)
+	if head == nil || string(head) != guest.VolumePath {
+		return noEntry
+	}
+	n := 0
+	for ; ; n++ {
+		b := p.user(path+prefix+uint64(n), 1, vm.Read)
+		if b == nil || n == len(name) {
+			return noEntry
+		}
+		if b[0] == 0 {
+			break
+		}
+		name[n] = b[0]
+	}
+	if !p.config.HasDisk(name[:n]) {
+		return ^uint64(12) // EACCES
+	}
+	index, err := store.Find(name[:n])
+	if err != fs.OK {
+		return noEntry
+	}
+	if volumeUser(index) != nil {
+		return busy
+	}
+	for i := range p.volumes {
+		f := &p.volumes[i]
+		if f.index != 0 {
+			continue
+		}
+		if f.chunks == 0 {
+			if f.chunks = p.allocateBlock(); f.chunks == 0 {
+				return noMemory
+			}
+		}
+		table := unsafe.Slice((*uint32)(unsafe.Pointer(direct(f.chunks))), blockSize/4)
+		if store.Open(&f.Handle, index, table) != fs.OK {
+			return inputOutput
+		}
+		f.index = index + 1
+		return volumeBase + uint64(i)
+	}
+	return ^uint64(23) // EMFILE
+}
+
+func (p *process) volume(fd uint64) *volumeFile {
+	if i := fd - volumeBase; fd >= volumeBase && i < uint64(len(p.volumes)) && p.volumes[i].index != 0 {
+		return &p.volumes[i]
+	}
+	return nil
+}
+
+func storeError(err fs.Result) uint64 {
+	switch err {
+	case fs.OK:
+		return 0
+	case fs.Full:
+		return noSpace
+	case fs.ReadOnly:
+		return readOnlyFS
+	}
+	return inputOutput
+}
+
+// transfer copies whole sectors, and possibly fewer than wanted.
+func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool) uint64 {
+	if size == 0 {
+		return 0
+	}
+	if !write && offset >= f.Size() {
+		return 0 // the end of the file
+	}
+	size = min(size, transferMax)
+	if !f.Valid(offset, int(size)) {
+		return invalid
+	}
+	access := uint64(vm.Write)
+	if write {
+		access = vm.Read
+	}
+	b := p.user(addr, size, access)
+	if b == nil {
+		return badAddress
+	}
+	var err fs.Result
+	if write {
+		err = store.Write(&f.Handle, offset, b)
+	} else {
+		err = store.Read(&f.Handle, offset, b)
+	}
+	if err != fs.OK {
+		return storeError(err)
+	}
+	return size
+}
+
+// volumeCall serves the calls that only volumes support.
+func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
+	f := p.volume(fd)
+	if f == nil {
+		return badFD
+	}
+	switch n {
+	case 46: // ftruncate. A volume keeps its size.
+		if a > f.Size() {
+			return ^uint64(26) // EFBIG
+		}
+		if a == 0 {
+			return storeError(store.Clear(&f.Handle))
+		}
+		return 0
+	case 47: // fallocate
+		if a != 3 { // FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
+			return noOperation
+		}
+		return p.punch(f, b, c)
+	case 67, 68: // pread64, pwrite64
+		return p.transfer(f, a, b, c, n == 68)
+	case 69, 70: // preadv, pwritev
+		if b > 1024 {
+			return invalid
+		}
+		done := uint64(0)
+		for i := range b {
+			v := p.words(a+i*16, 2, vm.Read)
+			if v == nil {
+				return badAddress
+			}
+			size := v[1]
+			count := p.transfer(f, v[0], size, c+done, n == 70)
+			if int64(count) < 0 {
+				if done != 0 {
+					break
+				}
+				return count
+			}
+			done += count
+			if count != size || done >= transferMax {
+				break
+			}
+		}
+		return done
+	case 82, 83: // fsync, fdatasync
+		return storeError(store.Flush())
+	}
+	return unsupported
+}
+
+var zeros [block.MaxTransfer]byte
+
+// punch frees whole chunks and clears what the range has of others.
+func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
+	if offset > f.Size() || size > f.Size()-offset || (offset|size)%block.SectorSize != 0 {
+		return invalid
+	}
+	end := offset + size
+	first := (offset + fs.ChunkSize - 1) &^ (fs.ChunkSize - 1)
+	last := end &^ (fs.ChunkSize - 1)
+	if first < last {
+		if err := store.Discard(&f.Handle, first, last-first); err != fs.OK {
+			return storeError(err)
+		}
+	} else {
+		first, last = end, end
+	}
+	for _, part := range [...][2]uint64{{offset, first}, {last, end}} {
+		for at := part[0]; at < part[1]; {
+			n := min(part[1]-at, block.MaxTransfer)
+			if store.Mapped(&f.Handle, at) || store.Mapped(&f.Handle, at+n-1) {
+				if err := store.Write(&f.Handle, at, zeros[:n]); err != fs.OK {
+					return storeError(err)
+				}
+			}
+			at += n
+		}
+	}
+	return 0
+}
+
+// guestImage is a launcher in RAM, for all processes that run it.
+type guestImage struct {
+	id     uint32
+	addr   uint64
+	size   uint64
+	blocks int
+	users  int
+}
+
+var images [maxProcesses]guestImage
+
+// loadImage reads a volume with a program, unless a running guest has it.
+func loadImage(name []byte) *guestImage {
+	index, err := store.Find(name)
+	if err != fs.OK {
+		return nil
+	}
+	if _, kind, _, _ := store.Volume(index); kind != fs.ImageVolume {
+		return nil
+	}
+	var h fs.Handle
+	if store.Open(&h, index, imageChunks[:]) != fs.OK {
+		return nil
+	}
+	var img *guestImage
+	for i := range images {
+		if images[i].users != 0 && images[i].id == h.ID() {
+			images[i].users++
+			return &images[i]
+		}
+		if images[i].users == 0 {
+			img = &images[i]
+		}
+	}
+	size := (h.Size() + block.SectorSize - 1) &^ (block.SectorSize - 1)
+	n := int((size + blockSize - 1) / blockSize)
+	addr := frames.Run(n)
+	if addr == 0 {
+		return nil
+	}
+	*img = guestImage{id: h.ID(), addr: addr, size: h.Size(), blocks: n, users: 1}
+	if store.Read(&h, 0, physicalMemory(addr, size)) != fs.OK {
+		img.release()
+		return nil
+	}
+	return img
+}
+
+var imageChunks [1024]uint32 // images of up to 1 GiB
+
+func (img *guestImage) release() {
+	if img.users--; img.users != 0 {
+		return
+	}
+	for i := range img.blocks {
+		if !frames.ReleaseBlock(img.addr + uint64(i)*blockSize) {
+			panicText("released an image that is not in use")
+		}
+	}
+}
+
+func volumeCommand(args []byte) {
+	const usage = "usage: volume, volume format, volume create NAME MIB or volume rm NAME\n"
+	op, name, size, ok := words3(args)
+	if !ok {
+		printText(usage)
+		return
+	}
+	err := fs.OK
+	switch string(op) {
+	case "":
+		listVolumes()
+		return
+	case "format":
+		if len(name) != 0 {
+			printText(usage)
+			return
+		}
+		if store.Mounted() {
+			printText("error: there already are volumes\n")
+			return
+		}
+		if !volume.Mounted() {
+			err = fs.NoVolume
+		} else if err = store.Format(&disk); err == fs.OK {
+			printText("formatted")
+			mountStore()
+			put('\n')
+		}
+	case "create":
+		mib := uint64(0)
+		for _, ch := range size {
+			if ch < '0' || ch > '9' || mib > 1<<20 {
+				mib = 0
+				break
+			}
+			mib = mib*10 + uint64(ch-'0')
+		}
+		if mib == 0 || mib > blockSize/4 { // see volumeFile.chunks
+			printText("error: size must be 1 to 524288 MiB\n")
+			return
+		}
+		err = store.Create(name, fs.DiskVolume, mib<<20)
+	case "rm":
+		if len(name) == 0 || len(size) != 0 {
+			printText(usage)
+			return
+		}
+		var index int
+		if index, err = store.Find(name); err == fs.OK {
+			if volumeUser(index) != nil {
+				printText("error: volume is in use\n")
+				return
+			}
+			err = store.Remove(name)
+		}
+	default:
+		printText(usage)
+		return
+	}
+	if err != fs.OK {
+		printText("error: ")
+		printText(err.String())
+		put('\n')
+	}
+}
+
+func listVolumes() {
+	if !store.Mounted() {
+		printText("no volumes, see volume format\n")
+		return
+	}
+	for i := range fs.MaxVolumes {
+		name, kind, size, used := store.Volume(i)
+		if name == nil {
+			continue
+		}
+		if kind == fs.ImageVolume {
+			printText("image  ")
+		} else {
+			printText("disk   ")
+		}
+		for _, ch := range name {
+			put(ch)
+		}
+		printText("  ")
+		printNumber((size + 1<<20 - 1) >> 20)
+		printText(" MiB, ")
+		printNumber(used >> 20)
+		printText(" used\n")
+	}
+	printText("free   ")
+	printNumber(store.Free() >> 20)
+	printText(" of ")
+	printNumber(store.Total() >> 20)
+	printText(" MiB\n")
+}

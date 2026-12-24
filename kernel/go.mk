@@ -2,7 +2,7 @@
 # kernel sources, assembly entry points and link address.
 MODULE := $(shell awk '$$1 == "module" { print $$2; exit }' go.mod)
 LIB := $(BUILD)/$(MODULE)/internal
-FS := internal/fs/fs.go internal/fs/layout.go
+FS := internal/fs/fs.go internal/fs/layout.go internal/fs/store.go
 GOROOT_DIR := $(shell go env GOROOT)
 TARGET := GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0
 KGO := $(TARGET) go tool

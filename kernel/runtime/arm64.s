@@ -14,6 +14,17 @@ TEXT ·panicBounds<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	WORD $0xd4200040 // BRK #2
 
 TEXT ·memclrNoHeapPointers<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-16
+	// Whole aligned words first, which also works without an MMU.
+	ORR R0, R1, R2
+	TST $15, R2
+	BNE bytes
+	CBZ R1, cleared
+words:
+	STP.P (ZR, ZR), 16(R0)
+	SUBS $16, R1
+	BNE words
+	RET
+bytes:
 	CBZ R1, cleared
 clear:
 	MOVB.P ZR, 1(R0)
@@ -35,10 +46,23 @@ backward:
 	BNE backward
 	RET
 forward:
+	ORR R0, R1, R3
+	TST $15, R3
+	BNE next
+words:
+	CMP $16, R2
+	BLO rest
+	LDP.P 16(R1), (R3, R4)
+	STP.P (R3, R4), 16(R0)
+	SUB $16, R2
+	B words
+rest:
+	CBZ R2, done
+next:
 	MOVBU.P 1(R1), R3
 	MOVB.P R3, 1(R0)
 	SUBS $1, R2
-	BNE forward
+	BNE next
 done:
 	RET
 

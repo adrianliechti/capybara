@@ -27,6 +27,7 @@ func (w *wire) take(t *testing.T, typ uint16) []byte {
 
 func host(last byte) (*Stack, *wire) {
 	s, w := new(Stack), new(wire)
+	s.Attach(make([]Socket, MaxSockets))
 	s.Init(w, Config{
 		MAC:     MAC{2, 0, 0, 0, 0, last},
 		Address: 0x0a000200 | IP(last), Mask: 0xffffff00, Gateway: 0x0a000202, DNS: 0x0a000203,

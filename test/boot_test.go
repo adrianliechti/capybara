@@ -5,6 +5,7 @@ package test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -67,8 +68,17 @@ func boot(t *testing.T, opts ...string) *machine {
 func (m *machine) until(end string) string {
 	m.t.Helper()
 	var out []byte
+	// A machine that says nothing for this long hangs. Give a test that
+	// waits for it an answer before its deadline.
+	quiet := 25 * time.Second
+	if os.Getenv("TEST_GUEST") == "wingman" || os.Getenv("TEST_BENCH") != "" {
+		quiet = 2 * time.Minute
+	}
+	stall := time.AfterFunc(quiet, func() { m.cmd.Process.Kill() })
+	defer stall.Stop()
 	for len(out) < 256<<10 {
 		c, err := m.out.ReadByte()
+		stall.Reset(quiet)
 		if err != nil {
 			m.t.Fatalf("waiting for %q: %v\n%s", end, err, out)
 		}
@@ -76,6 +86,10 @@ func (m *machine) until(end string) string {
 			continue
 		}
 		out = append(out, c)
+		// Bash turns bracketed paste on and off around every prompt.
+		if c == 'h' || c == 'l' {
+			out = bytes.TrimSuffix(out, []byte("\x1b[?2004"+string(c)))
+		}
 		if len(out) >= len(end) && string(out[len(out)-len(end):]) == end {
 			return string(out)
 		}

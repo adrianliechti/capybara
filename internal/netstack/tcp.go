@@ -22,21 +22,20 @@ type tcp struct {
 	passive, pending                         bool
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
-	tx                                       [16384]byte
 	txHead, txLen, sent                      int
 	eof, shutdown, finSent, finAcked, closed bool
 	timer, rto, expires                      uint64
 	retries                                  int
 }
 
-func (s *Stack) startTCP(c *socket, flags byte) {
+func (s *Stack) startTCP(c *Socket, flags byte) {
 	s.sequence += 65537
 	c.seq = s.sequence + uint32(s.now)*250
 	c.rto, c.timer = 500, s.now+500
 	s.segment(c, flags, c.seq, 0, 0)
 }
 
-func (c *socket) txNext() uint32 {
+func (c *Socket) txNext() uint32 {
 	next := c.seq + uint32(c.sent)
 	if c.finSent && !c.finAcked {
 		next++
@@ -44,7 +43,7 @@ func (c *socket) txNext() uint32 {
 	return next
 }
 
-func (s *Stack) segment(c *socket, flags byte, seq uint32, offset, size int) {
+func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	h := 20
 	if flags&syn != 0 {
 		h += 4
@@ -71,11 +70,11 @@ func (s *Stack) segment(c *socket, flags byte, seq uint32, offset, size int) {
 	s.output(c.peer.IP, TCP, len(p))
 }
 
-func (s *Stack) acknowledge(c *socket) {
+func (s *Stack) acknowledge(c *Socket) {
 	s.segment(c, ack, c.txNext(), 0, 0)
 }
 
-func (s *Stack) writeTCP(c *socket, data []byte) (int, int) {
+func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 	if c.state != established {
 		return 0, NotConnected
 	}
@@ -94,7 +93,7 @@ func (s *Stack) writeTCP(c *socket, data []byte) (int, int) {
 	return n, 0
 }
 
-func (s *Stack) flushTCP(c *socket) {
+func (s *Stack) flushTCP(c *Socket) {
 	limit := min(c.window, c.cwnd)
 	for c.sent < min(c.txLen, limit) {
 		n := min(c.mss, limit-c.sent, c.txLen-c.sent)
@@ -110,7 +109,7 @@ func (s *Stack) flushTCP(c *socket) {
 	}
 }
 
-func (s *Stack) tickTCP(c *socket) {
+func (s *Stack) tickTCP(c *Socket) {
 	if c.pending && c.err != 0 {
 		c.proto = 0
 		return
@@ -154,10 +153,10 @@ func (s *Stack) tickTCP(c *socket) {
 
 // A listener shares its port with the accepted socket. Always match the
 // full tuple first, even for a closed socket draining its last bytes.
-func (s *Stack) lookupTCP(port uint16, peer Endpoint) *socket {
-	var listener *socket
+func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
+	var listener *Socket
 	busy := false
-	for i := range s.sockets {
+	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto != TCP || c.port != port {
 			continue

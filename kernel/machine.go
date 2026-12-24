@@ -2,14 +2,34 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/shell"
+import (
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/shell"
+)
 
-func startGuest(debian, attach bool) bool {
-	kind := "roomette"
-	if debian {
-		kind = "debian"
+// startGuest runs the guest that NAME.vm describes. Without such a file,
+// roomette and debian are the ones that the boot loader supplied.
+func startGuest(name []byte, attach bool) bool {
+	var file [fs.MaxName]byte
+	var config []byte
+	n := copy(file[:], name)
+	n += copy(file[n:], guest.Suffix)
+	data, err := volume.Read(file[:n])
+	switch {
+	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file):
+		config = data
+	case string(name) == "roomette":
+		config = []byte("guest=roomette")
+	case string(name) == "debian":
+		config = []byte("guest=debian")
+	default:
+		printText("no file ")
+		printBytes(name)
+		printText(guest.Suffix + ", for example: write web.vm image=debian disk=web memory=256\n")
+		return false
 	}
-	p := launch(kind, debian, nil, nil)
+	p := launch(name, config, nil, nil)
 	if p == nil {
 		return false
 	}
@@ -22,6 +42,38 @@ func startGuest(debian, attach bool) bool {
 		printText(".\n")
 	}
 	return true
+}
+
+// autostart runs the guests that are to run whenever the machine does.
+func autostart() {
+	for i := range fs.MaxFiles {
+		name, _ := volume.Entry(i)
+		n := len(name) - len(guest.Suffix)
+		if n <= 0 || string(name[n:]) != guest.Suffix {
+			continue
+		}
+		text, err := volume.Read(name)
+		var config guest.Config
+		if err == fs.OK && config.Parse(text) == "" && config.Autostart {
+			printBytes(name[:n])
+			printText(": ")
+			startGuest(name[:n], false)
+		}
+	}
+}
+
+func printBytes(b []byte) {
+	for _, ch := range b {
+		put(ch)
+	}
+}
+
+func words3(args []byte) (a, b, c []byte, ok bool) {
+	a, args = shell.Word(args)
+	b, args = shell.Word(args)
+	c, args = shell.Word(args)
+	a2, _ := shell.Word(args)
+	return a, b, c, len(a2) == 0
 }
 
 func findProcess(arg []byte) *process {
@@ -42,18 +94,17 @@ func findProcess(arg []byte) *process {
 
 // machineCommand runs the shell's commands for guests. It hands the console
 // over by returning Attached.
-func machineCommand(cmd, arg []byte) shell.Action {
+func machineCommand(cmd, args []byte) shell.Action {
+	arg, _ := shell.Word(args)
 	switch string(cmd) {
 	case "roomette", "debian":
-		if startGuest(cmd[0] == 'd', true) {
+		if startGuest(cmd, true) {
 			return shell.Attached
 		}
 	case "start":
-		if string(arg) != "roomette" && string(arg) != "debian" {
-			printText("usage: start roomette or start debian\n")
-			break
-		}
-		startGuest(arg[0] == 'd', false)
+		startGuest(arg, false)
+	case "volume":
+		volumeCommand(args)
 	case "ps":
 		listProcesses()
 	case "mem":
@@ -93,8 +144,11 @@ func listProcesses() {
 			put(' ')
 		}
 		printText("  ")
-		printText(p.kind)
-		for n := len(p.kind); n < 10; n++ {
+		n := 0
+		for ; n < len(p.name) && p.name[n] != 0; n++ {
+			put(p.name[n])
+		}
+		for put(' '); n < 9; n++ {
 			put(' ')
 		}
 		printNumber(p.ran / (p.hz / 1000))
