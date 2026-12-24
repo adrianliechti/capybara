@@ -273,13 +273,17 @@ func TestTimeInProcess(t *testing.T) {
 	for _, date := range []string{"2040-06-01", "2030-01-01", "2035-01-01"} {
 		for i := range 2 {
 			m.send(fmt.Sprint("attach ", i+1))
+			// The console repeats what earlier rounds wrote.
+			m.marks++
+			mark := fmt.Sprint("mark-", m.marks)
+			m.send("echo " + mark)
+			m.until(mark + "\n" + probe)
 			m.send("clock")
 			m.until("watching\n")
 			m.detach()
 		}
 		correction := m.sync(server.set(date)).correction
 		for i := range 2 {
-			// The console repeats what earlier rounds wrote.
 			m.marks++
 			mark := fmt.Sprint("mark-", m.marks)
 			m.send(fmt.Sprint("attach ", i+1))
