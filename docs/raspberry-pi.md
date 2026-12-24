@@ -31,6 +31,7 @@ The screen and the serial line should show this, with other numbers:
 Raspberry Pi 5  /  8 GiB  /  2400 MHz
 
 Capybara OS  /  arm64
+PCIe  /  nothing connected
 SD card  /  WFS2 mounted, first start, volumes 29530 MiB, free 29530
 2 USB devices, keyboard (US layout), presses 0
 Ethernet  /  192.168.1.20
@@ -40,7 +41,7 @@ Type help for commands.
 Go through these steps in order. If one fails, the output up to there says the most, so take a photo.
 
 1. **The green light blinks once a second.** The kernel runs, even if the screen stays dark.
-2. **The banner is complete.** Each line reports its part on its own: SD card, USB, Ethernet.
+2. **The banner is complete.** Each line reports its part on its own: PCIe on a Pi 5, SD card, USB, Ethernet.
 3. **Files stay.** Type `write note hello`, then `reboot`, then `cat note`. The second start must not say `first start`.
 4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`.
 5. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
@@ -53,13 +54,36 @@ Go through these steps in order. If one fails, the output up to there says the m
 | No picture, blinking light | Connect the monitor to HDMI0 before the power. The serial line has the same output. |
 | `no SD card`, `SD card I/O failed` | Try another card. |
 | `SD card without a partition for Capybara` | Write the image to the card. Copied files alone are not enough. |
+| `PCIe  /` is the last line | The PCIe controller stops the board. Remove the adapter and report it. |
+| `PCIe  /  nothing connected` with a drive | See [below](#use-an-nvme-drive-on-a-pi-5). |
 | `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
 | The board stops after an error | It stays off on purpose, with the message on the screen. Disconnect the power to start again. |
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-There is no Wi-Fi, Bluetooth, audio, USB storage, NVMe or clock with a battery. Keys follow the US layout.
+There is no Wi-Fi, Bluetooth, audio, USB storage or clock with a battery. Keys follow the US layout.
+
+## Use an NVMe drive on a Pi 5
+
+Capybara can keep its files and volumes on an NVMe drive at the [PCIe connector](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-connector-for-pcie) instead of the SD card. The rule is simple: **a drive that belongs to Capybara is its disk, and then the card only has the boot files.** Capybara never changes any other drive by itself, not even an empty one. The line `PCIe  /` at startup says what it found.
+
+To use a drive, start from the card and type:
+
+```text
+nvme                        size, and whether the drive is in use
+nvme format                 ERASES THE DRIVE and makes it Capybara's disk
+reboot
+```
+
+The drive starts empty. Files and volumes on the card stay there, and come back when the drive is disconnected.
+
+**To start without a card**, write the image of a card to the drive, for example with an adapter for USB and Raspberry Pi Imager. Capybara then finds its partition there and uses the rest of the drive for volumes. Loading the kernel from there is the job of the Pi's [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#boot-from-pcie), which only looks at NVMe if its settings say so, such as `BOOT_ORDER=0xf416`. Nobody has tried this part yet, since the emulator has no bootloader. A drive that `nvme format` prepared has no boot files and always needs the card.
+
+- The drive needs sectors of 512 bytes and has to be connected directly. Capybara does not look behind a PCIe switch, as on adapters for two drives.
+- The connector runs at its official speed, one lane of PCIe 2.0.
+- The bootloader detects an adapter that follows the HAT+ standard. Others may need `PCIE_PROBE=1` in its settings.
+- Without a drive, looking for one takes 0.2 seconds of the start.
 
 ## Speed
 
@@ -89,17 +113,19 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 | Part | Raspberry Pi 4 | Raspberry Pi 5 |
 | --- | --- | --- |
 | [SD card](../kernel/sdhci_arm64.go) | EMMC2 | SDIO1 |
+| [NVMe](../kernel/nvme.go) | | behind the [PCIe connector](../kernel/nvme_arm64.go) |
 | Ethernet | [GENET](../kernel/genet_arm64.go) | [Cadence GEM](../kernel/gem_arm64.go) in RP1 |
 | [USB](../internal/usb) | VL805 behind [PCIe](../kernel/pcie_arm64.go) | the two controllers in RP1 |
 | Serial line | PL011 on pins 14 and 15 | UART10 |
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture |
+| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector |
+| `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card |
 | `go test ./...` | Image layout, USB descriptors and reports, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
 
-The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. These are the most likely places for surprises on a board.
+The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. For NVMe they also lack the electrical side of PCIe: the reference clock, the training of the link and the calibration of its resistors, which Capybara leaves to the firmware. These are the most likely places for surprises on a board.
 
 ### The earlier shell
 

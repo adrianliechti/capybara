@@ -103,19 +103,6 @@ func acpiBytes(addr uint64) []byte {
 	return physicalMemory(addr, size)
 }
 
-func field16(b []byte, at int) uint16 {
-	if at+2 > len(b) {
-		return 0
-	}
-	return uint16(b[at]) | uint16(b[at+1])<<8
-}
-func field32(b []byte, at int) uint32 {
-	return uint32(field16(b, at)) | uint32(field16(b, at+2))<<16
-}
-func field64(b []byte, at int) uint64 {
-	return uint64(field32(b, at)) | uint64(field32(b, at+4))<<32
-}
-
 func initACPI() {
 	acpi.cpus = 1
 	acpi.apicIDs[0] = load32(lapic+0x20) >> 24
@@ -286,8 +273,15 @@ func initStorage() (block.Device, string) {
 	if !onPC() {
 		return &virtioBlock, virtioBlock.init()
 	}
-	return &drive, drive.init()
+	pci := pciFind(0, 0, nvmeClass)
+	if pci == 0 {
+		return &drive, "no NVMe drive"
+	}
+	return &drive, drive.init(pci.open(16<<10), 0)
 }
+
+// flushData has nothing to do. The devices of a PC see its caches.
+func flushData(addr, size uintptr) {}
 
 func initLink() string {
 	if !onPC() {
@@ -325,8 +319,10 @@ func randomBytes(b []byte) bool {
 	return true
 }
 
+func usesNVMe() bool { return onPC() }
+
 func diskName() string {
-	if onPC() {
+	if usesNVMe() {
 		return "NVMe"
 	}
 	return "VirtIO block"

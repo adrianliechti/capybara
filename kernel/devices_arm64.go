@@ -7,6 +7,9 @@ import "github.com/adrianliechti/capybara/internal/block"
 // QEMU's virt machine has VirtIO devices, a Raspberry Pi its own.
 
 func initStorage() (block.Device, string) {
+	if board == pi5 && chooseNVMe() {
+		return &drive, ""
+	}
 	if onPi() {
 		return &card, card.init()
 	}
@@ -42,11 +45,15 @@ func initLink() string {
 	return nic.init()
 }
 
-// newCard says whether this is the first start from an SD card. The image
-// brings the shell's files, but it cannot know the size of the card.
+// newCard says whether this is the first start from an SD card or a drive with
+// its image. The image brings the shell's files, but it cannot know the size
+// of the card.
 func newCard() bool { return onPi() && store.Blank(disk) }
 
 func diskName() string {
+	if usesNVMe() {
+		return "NVMe"
+	}
 	if onPi() {
 		return "SD card"
 	}

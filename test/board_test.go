@@ -53,7 +53,7 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 		t.Fatal(err)
 	}
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-"+name+"/", 1))
-	m := boot(t, append(diskArgs(path), opts...)...)
+	m := boot(t, append([]string{"-drive", "if=sd,format=raw,file=" + path}, opts...)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
 	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822", "Ethernet  /  10.0.2.15"} {

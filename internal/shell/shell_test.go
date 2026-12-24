@@ -42,6 +42,7 @@ func TestTerminal(t *testing.T) {
 	}
 	exec("roomette\n", "<roomette|>", Attached)
 	exec("attach 2\n", "<attach|2>", Attached)
+	exec("nvme format\n", "<nvme|format>", Attached)
 	exec("kill\n", "usage:", Continue)
 	exec("ps 1\n", "usage:", Continue)
 	exec("poweroff\r", "poweroff", PowerOff)

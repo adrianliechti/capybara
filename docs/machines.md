@@ -81,6 +81,6 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
-- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone.
+- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone, unless you type `nvme format`, which erases it and makes it Capybara's disk from the next start on.
 - The only supported network controller is the 82574L. Capybara gets its address by DHCP.
 - The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.

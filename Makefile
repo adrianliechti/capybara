@@ -158,6 +158,8 @@ run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
 run-pi4 test-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
+# PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector.
+PI_DISK ?=
 PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
@@ -165,7 +167,7 @@ run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	$(PI_QEMU) $(PI_MACHINE) $(PI_FLAGS) -drive if=sd,format=raw,file=$(PI_CARD)-run.img
 
 test-pi4 test-pi5: pi $(BUILD)/disk
-	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
+	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -v ./test
 

@@ -95,7 +95,7 @@ The lock is not held while [the disk works for a process](../kernel/disk.go), wh
 
 ## PC startup
 
-[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme_amd64.go) and the [Intel 82574L](../kernel/e1000_amd64.go).
+[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme.go), which a Raspberry Pi 5 shares, and the [Intel 82574L](../kernel/e1000_amd64.go).
 
 ## Guest memory and execution
 

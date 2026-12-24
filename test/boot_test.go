@@ -154,6 +154,9 @@ func onNVMe() bool { return strings.HasPrefix(os.Getenv("TEST_DISK"), "nvme") }
 
 func diskArgs(path string) []string {
 	if os.Getenv("TEST_BOARD") != "" {
+		if onNVMe() {
+			return slotDrive(path, "")
+		}
 		return []string{"-drive", "if=sd,format=raw,file=" + path}
 	}
 	device := os.Getenv("TEST_DISK")

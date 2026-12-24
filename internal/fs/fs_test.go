@@ -488,6 +488,25 @@ func TestReadOnlyAndInvalidImages(t *testing.T) {
 	want(t, mount(v, d), TooSmall)
 }
 
+// One superblock is enough, since Mount repairs the other. Looking for it
+// changes nothing.
+func TestFound(t *testing.T) {
+	_, d := small(t)
+	before := bytes.Clone(d.b)
+	v := new(Volume)
+	if !v.Found(d) || !bytes.Equal(d.b, before) {
+		t.Fatal("no volume, or a changed one")
+	}
+	clear(d.b[:BlockSize])
+	if !v.Found(d) {
+		t.Fatal("the second superblock does not count")
+	}
+	d.b[BlockSize+4] ^= 1
+	if v.Found(d) || v.Found(&memoryDisk{b: before[:len(before)-block.SectorSize]}) {
+		t.Fatal("found a volume that Mount refuses")
+	}
+}
+
 // The kernel asks for files to start even if there is no disk.
 func TestWithoutDisk(t *testing.T) {
 	broken, d := small(t)

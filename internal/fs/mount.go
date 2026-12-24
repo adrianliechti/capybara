@@ -48,6 +48,13 @@ func validSuper(b []byte) bool {
 	return u32(b[4:]) == superMagic && u32(b) == checksum(b[4:block.SectorSize])
 }
 
+// Found tells whether a device has a volume. It uses the scratch space of one
+// that is not mounted yet.
+func (v *Volume) Found(d block.Device) bool {
+	return v.dev == nil && d.Sectors() >= Sectors && d.Read(0, v.staging[:2*BlockSize]) &&
+		(validSuper(v.staging[:]) || validSuper(v.staging[BlockSize:]))
+}
+
 // Mount reads the table into the caller's memory. Files in the store are only
 // there after Extend.
 func (v *Volume) Mount(d block.Device, memory []byte) Result {

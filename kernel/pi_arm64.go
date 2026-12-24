@@ -103,6 +103,8 @@ func mapPi() {
 	if board == pi5 {
 		// The SoC, and PCIe with RP1 behind it.
 		l1[64], l1[65] = 64<<30|piDevice, 65<<30|piDevice
+		const drive = slotCPU + slotRegisters // see nvme_arm64.go
+		l1[drive>>30] = drive | piDevice
 		for i := uint64(112); i < 128; i++ {
 			l1[i] = i<<30 | piDevice
 		}
