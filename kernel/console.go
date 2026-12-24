@@ -10,8 +10,22 @@ func counter() uint64
 
 var sentCR bool
 
-// A shell utility has no console input. Keep bytes typed during a
-// download for the next shell command, including piped command lines.
+// attached is the guest that has the console. Without one it is the shell's.
+// foreground is a utility that the shell waits for.
+var attached, foreground *process
+
+// redirect receives kernel messages about a process that may not have the
+// console.
+var redirect *process
+
+const (
+	keyInterrupt = 3  // Ctrl-C stops a utility
+	keyDetach    = 20 // Ctrl-T returns to the shell
+	keyStop      = 29 // Ctrl-] ends a guest, whatever Linux does with its line
+)
+
+// Keep bytes for the next shell command, including piped command lines
+// that arrive during a download.
 var pendingInput struct {
 	buf        [4096]byte
 	head, tail uint64
@@ -25,28 +39,91 @@ func queueInput(ch byte) {
 	}
 }
 
+// typed says whether the shell has input to handle.
+func typed() bool {
+	return attached == nil && foreground == nil && pendingInput.head != pendingInput.tail
+}
+
+// get waits for the shell's next byte and runs the guests meanwhile.
+func get() byte {
+	for !typed() {
+		step()
+	}
+	q := &pendingInput
+	ch := q.buf[q.head%uint64(len(q.buf))]
+	q.head++
+	return ch
+}
+
+func serviceConsole() {
+	for {
+		ch, ok := serialInput()
+		if !ok {
+			return
+		}
+		route(ch)
+	}
+}
+
+// route hands input to whom it is for, also during guest startup.
+func route(ch byte) {
+	p := attached
+	switch {
+	case foreground != nil && ch == keyInterrupt:
+		pendingInput.head = pendingInput.tail
+		printText("^C\n")
+		foreground.exited, foreground.exitCode = true, 130
+	case p == nil || foreground != nil:
+		queueInput(ch)
+	case ch == keyStop:
+		printText("\nGuest stopped.\n")
+		p.exited, p.exitCode = true, 130
+	case ch == keyDetach:
+		attached = nil
+		printText("\nDetached from process ")
+		printNumber(uint64(p.slot + 1))
+		printText(".\n")
+		console.Prompt()
+	case p.tail-p.head < consoleInput:
+		p.input[p.tail%consoleInput] = ch
+		p.tail++
+	}
+}
+
+// attach gives a guest the console, with what was typed after the command.
+func (p *process) attach() {
+	attached = p
+	q := &pendingInput
+	for n := q.tail - q.head; n != 0 && q.head != q.tail; n-- {
+		ch := q.buf[q.head%uint64(len(q.buf))]
+		q.head++
+		route(ch)
+	}
+}
+
+// emit writes to a guest's console, and to the real one if it has that.
+func (p *process) emit(ch byte) {
+	p.log[p.logged%consoleOutput] = ch
+	p.logged++
+	if attached == p {
+		serialPut(ch)
+	}
+}
+
 func put(ch byte) {
+	if redirect != nil && !redirect.tool {
+		redirect.emit(ch)
+	} else {
+		serialPut(ch)
+	}
+}
+
+func serialPut(ch byte) {
 	if ch == '\n' && !sentCR {
-		put('\r')
+		serialPut('\r')
 	}
 	serialWrite(ch)
 	sentCR = ch == '\r'
-}
-
-func get() byte {
-	q := &pendingInput
-	if q.head != q.tail {
-		ch := q.buf[q.head%uint64(len(q.buf))]
-		q.head++
-		return ch
-	}
-	for {
-		if ch, ok := serialInput(); ok {
-			return ch
-		}
-		serviceNetwork()
-		idle()
-	}
 }
 
 // serialInput reads a byte that the UART's interrupt announced.
@@ -85,7 +162,17 @@ func printException(code, pc, addr, extra uint64) {
 	printHex(extra)
 }
 
+// panicText stops the machine rather than go on with broken memory state.
+func panicText(s string) {
+	redirect = nil
+	printText("\nKernel panic: ")
+	printText(s)
+	put('\n')
+	power(systemOff)
+}
+
 func fault(code, pc, addr, extra uint64) {
+	redirect = nil
 	printText("\nKernel exception")
 	printException(code, pc, addr, extra)
 	put('\n')

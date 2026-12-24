@@ -16,41 +16,37 @@ const (
 	noExec     = pxn | uxn
 )
 
-func enableMMU(root uintptr)
+func enableMMU(root, direct uintptr)
 func switchAddressSpace(root uintptr)
 func invalidateSpace(asid uintptr)
 func invalidatePage(asid uintptr, va uint64)
 
-// Address space 0 is the VMM. Every cached Linux address space has its own
-// ASID, so its translations survive while others run. Only identical,
-// privileged kernel RAM may be global.
-func guestASID(slot int) uintptr { return uintptr(slot+1) << 48 }
-func invalidateUser()            { invalidateSpace(0) }
+// Every process has an address space identifier, and one for each Linux
+// address space that its shadow MMU caches, so that translations survive
+// while others run. The kernel itself uses 0. Only identical, privileged
+// kernel RAM may be global. All CPUs have at least 8-bit identifiers.
+func processASID(slot int) uintptr { return uintptr(1+slot*(1+shadowSpaces)) << 48 }
+
+var _ [255 - maxProcesses*(1+shadowSpaces)]byte
+
+const (
+	directMap = 0xffff000000000000 // through TTBR1
+	deviceMap = directMap
+	device    = 1<<10 | noExec | 1
+)
 
 func initMemory() {
 	text, rodata, data, end := sections()
 	if end > rootTable {
-		printText("kernel overlaps translation tables\n")
-		power(systemOff)
+		power(systemOff) // the kernel overlaps its translation tables
 	}
-	// 48-bit virtual addresses. The first 1 GiB contains MMIO and
-	// the second 1 GiB contains identity-mapped kernel RAM.
-	const (
-		l1    = rootTable + pageSize
-		io    = l1 + pageSize
-		mem   = io + pageSize
-		image = mem + pageSize
-	)
-	for addr := uintptr(rootTable); addr <= image; addr += pageSize {
-		*pageTable(addr) = table{}
+	for addr := uintptr(rootTable); addr < kernelEnd; addr += pageSize {
+		*bootTable(addr) = table{}
 	}
-	pageTable(rootTable)[0] = l1 | tableDesc
-	pageTable(l1)[0] = io | tableDesc
-	pageTable(l1)[1] = mem | tableDesc
-	for _, addr := range [...]uintptr{gic, uart, virtioBase} {
-		pageTable(io)[addr>>21] = uint64(addr) | 1<<10 | nonGlobal | noExec | 1
-	}
-	pageTable(mem)[0] = image | tableDesc
+	// The second 1 GiB contains identity-mapped kernel RAM.
+	bootTable(rootTable)[0] = kernelL1 | tableDesc
+	bootTable(kernelL1)[1] = kernelRAM | tableDesc
+	bootTable(kernelRAM)[0] = kernelImage | tableDesc
 	for addr := text; addr < end; addr += pageSize {
 		flags := uint64(normal | uxn | 3)
 		if addr < data&^pageMask {
@@ -59,21 +55,26 @@ func initMemory() {
 		if addr >= rodata {
 			flags |= pxn
 		}
-		pageTable(image)[(addr-ram)/pageSize] = uint64(addr) | flags
+		bootTable(kernelImage)[(addr-ram)/pageSize] = uint64(addr) | flags
 	}
 	for i := 1; i < 512; i++ {
 		if i != 2 { // stack guard
-			pageTable(mem)[i] = uint64(ram+i<<21) | normal | noExec | 1
+			bootTable(kernelRAM)[i] = uint64(ram+i<<21) | normal | noExec | 1
 		}
 	}
-	enableMMU(rootTable)
+	bootTable(directRoot)[0] = directL1 | tableDesc
+	bootTable(directL1)[0] = device
+	bootTable(directL1)[1] = kernelRAM | tableDesc
+	for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {
+		bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
+	}
+	enableMMU(rootTable, directRoot)
+	frames.addRAM(ram, ram+ramSize())
 }
 
-func (m *memory) initDevices(l1 uintptr) {
-	// ARM64 devices share the low 1 GiB with the user executable.
-	io := m.allocate()
-	pageTable(l1)[0] = uint64(io) | tableDesc
-	*pageTable(io) = *pageTable(rootTable + 2*pageSize)
+func initRoot(root, l1 uintptr) {
+	pageTable(root)[0] = uint64(l1) | tableDesc
+	pageTable(l1)[1] = pageTable(kernelL1)[1]
 }
 
 func isTable(entry uint64) bool  { return entry&3 == tableDesc }

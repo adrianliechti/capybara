@@ -10,8 +10,7 @@ const (
 	Continue Action = iota
 	PowerOff
 	Reboot
-	Roomette
-	Debian
+	Attached // a guest has the console
 	Disconnect
 )
 
@@ -21,7 +20,8 @@ type Shell struct {
 	FS           *fs.Volume
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
-	Remote       func(arg []byte) // only the local Pi console controls the listener
+	Machine      func(cmd, arg []byte) Action // guests, where the kernel has them
+	Remote       func(arg []byte)             // only the local Pi console controls the listener
 	USB          func()
 	Standalone   bool // devices with a local filesystem and no machine actions
 	LineMode     bool // the client handles line editing and echo
@@ -201,8 +201,10 @@ const networkHelp = `  net                 show network configuration and counte
 `
 
 const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
-  roomette            start the optional BusyBox shell
-  debian              start the optional Mola Debian shell
+  roomette, debian    start a guest and use its console (Ctrl-T detaches)
+  start GUEST         start roomette or debian in the background
+  ps, mem             list processes, show memory
+  attach ID, kill ID  use the console of a process, end it
   clear, help, reboot, poweroff
 `
 
@@ -259,7 +261,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian":
+		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -308,7 +310,17 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "help", "ls", "df", "clear", "poweroff", "reboot", "roomette", "debian":
+	case "start", "attach", "kill", "roomette", "debian", "ps", "mem":
+		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k'
+		switch {
+		case s.Machine == nil:
+			s.text("unavailable on this console\n")
+		case extra || needs != (len(name) != 0):
+			s.text("usage: roomette, debian, start GUEST, ps, mem, attach ID or kill ID\n")
+		default:
+			return s.Machine(cmd, name)
+		}
+	case "help", "ls", "df", "clear", "poweroff", "reboot":
 		if len(name) != 0 {
 			s.text("error: unexpected argument\n")
 			return Continue
@@ -345,10 +357,6 @@ func (s *Shell) execute(line []byte) Action {
 			return PowerOff
 		case "reboot":
 			return Reboot
-		case "roomette":
-			return Roomette
-		case "debian":
-			return Debian
 		}
 	case "write", "append":
 		if len(name) == 0 {

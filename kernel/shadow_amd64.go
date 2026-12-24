@@ -143,14 +143,14 @@ func (p *process) trapReads(trap bool) {
 // programs. CR4.TSD turns them into a general protection fault.
 func (p *process) readSystem(slot int, r *registers) bool {
 	var code [3]byte
-	if r.esr != 13 || r.code != 0 || !p.shadow.guestCode(slot, r.pc, code[:2]) || code[0] != 0x0f {
+	if r.esr != 13 || r.code != 0 || !p.guestCode(slot, r.pc, code[:2]) || code[0] != 0x0f {
 		return false
 	}
 	switch code[1] {
 	case 0x31:
 		r.pc += 2
 	case 0x01:
-		if !p.shadow.guestCode(slot, r.pc, code[:]) || code[2] != 0xf9 {
+		if !p.guestCode(slot, r.pc, code[:]) || code[2] != 0xf9 {
 			return false
 		}
 		r.x[7] = 0 // the CPU number in ECX

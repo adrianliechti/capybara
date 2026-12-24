@@ -211,7 +211,7 @@ func (p *process) call(t *thread) uint64 {
 			return c
 		}
 		for _, ch := range data {
-			put(ch)
+			p.emit(ch)
 		}
 		return c
 	case 79: // fstatat

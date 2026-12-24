@@ -90,16 +90,26 @@ TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	MOVD R0, end+24(FP)
 	RET
 
-TEXT ·enableMMU(SB),NOSPLIT|NOFRAME,$0-8
+TEXT ·enableMMU(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD root+0(FP), R0
+	MOVD direct+8(FP), R1
 	DSB $15
 	MSR R0, TTBR0_EL1
+	MSR R1, TTBR1_EL1
 	// Attr0 = Device-nGnRnE, Attr1 = normal write-back.
 	MOVD $0xff00, R0
 	MSR R0, MAIR_EL1
-	// 48-bit VA, 4 KiB granule, inner shareable, WBWA, EPD1. TBI0: Linux
-	// programs may have a tag in the top byte of an address.
-	MOVD $0x2000803510, R0
+	// 48-bit VA, 4 KiB granule, inner shareable, WBWA. TBI0: Linux programs
+	// may have a tag in the top byte of an address. The CPU's own size of
+	// physical addresses, up to 48 bits.
+	MOVD $0x20b5103510, R0
+	MRS ID_AA64MMFR0_EL1, R1
+	AND $15, R1
+	CMP $5, R1
+	BLS size
+	MOVD $5, R1
+size:
+	ORR R1<<32, R0
 	MSR R0, TCR_EL1
 	ISB $15
 	TLBI VMALLE1

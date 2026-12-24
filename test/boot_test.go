@@ -23,6 +23,8 @@ type machine struct {
 	cmd *exec.Cmd
 	out *bufio.Reader
 	in  io.WriteCloser
+
+	marks int // see attach
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -32,6 +34,9 @@ func boot(t *testing.T, opts ...string) *machine {
 		// The agent loads a large static Go program through two levels
 		// of emulation on hosts without hardware acceleration.
 		timeout = 4 * time.Minute
+	}
+	if d, err := time.ParseDuration(os.Getenv("TEST_TIMEOUT")); err == nil {
+		timeout = d
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
@@ -56,7 +61,7 @@ func boot(t *testing.T, opts ...string) *machine {
 			cmd.Wait()
 		}
 	})
-	return &machine{t, cmd, bufio.NewReader(out), in}
+	return &machine{t: t, cmd: cmd, out: bufio.NewReader(out), in: in}
 }
 
 func (m *machine) until(end string) string {

@@ -1,0 +1,198 @@
+//go:build integration
+
+package test
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	detachKey = 20
+	stopKey   = 29
+)
+
+func (m *machine) key(ch byte) {
+	m.t.Helper()
+	if _, err := m.in.Write([]byte{ch}); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m *machine) detach() {
+	m.t.Helper()
+	m.key(detachKey)
+	if got := m.until(prompt); !strings.Contains(got, "Detached from process ") {
+		m.t.Fatalf("detach: %q", got)
+	}
+}
+
+// attach waits for a new prompt, after the output that Capybara repeats.
+func (m *machine) attach(id int, guestPrompt string) {
+	m.t.Helper()
+	m.marks++
+	mark := fmt.Sprint("mark-", m.marks)
+	m.send(fmt.Sprint("attach ", id))
+	m.send("echo " + mark)
+	m.until(mark + "\n" + guestPrompt)
+}
+
+// ask runs a command in the attached guest.
+func (m *machine) ask(guestPrompt, cmd, want string) {
+	m.t.Helper()
+	m.send(cmd)
+	if got := m.until(guestPrompt); !strings.Contains(got, want) {
+		m.t.Fatalf("%s returned %q, want %q", cmd, got, want)
+	}
+}
+
+func (m *machine) free() int {
+	m.t.Helper()
+	m.send("mem")
+	got := m.until(prompt)
+	match := regexp.MustCompile(`free (\d+) KiB`).FindStringSubmatch(got)
+	if match == nil {
+		m.t.Fatalf("mem: %q", got)
+	}
+	n, _ := strconv.Atoi(match[1])
+	return n
+}
+
+// bootGuests returns at the shell without a running guest, and the memory
+// that is free then.
+func bootGuests(t *testing.T, guestPrompt string) (*machine, int) {
+	t.Helper()
+	m := boot(t)
+	checkKernel(t, m.until(guestPrompt))
+	m.key(stopKey)
+	m.until(prompt)
+	return m, m.free()
+}
+
+// Two Linux guests take turns, and the end of one leaves the other alone.
+func TestTwoGuests(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "roomette" {
+		t.Skip("run task test:processes")
+	}
+	t.Parallel()
+	const linux = "linux# "
+	m, free := bootGuests(t, linux)
+	for i := range 2 {
+		m.send("start roomette")
+		if got := m.until(prompt); !strings.Contains(got, fmt.Sprintf("Started process %d.", i+1)) {
+			t.Fatal(got)
+		}
+	}
+	for i := range 2 {
+		m.attach(i+1, linux)
+		m.ask(linux, fmt.Sprintf("echo guest%d >/tmp/name; cat /tmp/name", i+1), fmt.Sprintf("\nguest%d\n", i+1))
+		// Keep it busy while the other one has the console.
+		m.ask(linux, "(while :; do echo x >>/tmp/count; done) &", "")
+		m.detach()
+	}
+	m.send("ps")
+	if got := m.until(prompt); strings.Count(got, "roomette") != 2 {
+		t.Fatal(got)
+	}
+	m.expect("kill 1", "")
+	m.send("attach 1")
+	if got := m.until(prompt); !strings.Contains(got, "no such process") {
+		t.Fatal(got)
+	}
+	m.attach(2, linux)
+	m.ask(linux, "cat /tmp/name", "\nguest2\n")
+	m.ask(linux, "a=$(wc -l </tmp/count); sleep 1; test $(wc -l </tmp/count) -gt $a && echo running", "\nrunning\n")
+	m.detach()
+	m.expect("kill 2", "")
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}
+
+// Guests end at many points of their startup, some after a complete boot.
+func TestGuestCycles(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "roomette" {
+		t.Skip("run task test:processes")
+	}
+	t.Parallel()
+	m, free := bootGuests(t, "linux# ")
+	for i := range 100 {
+		m.send("start roomette")
+		m.until(prompt)
+		if i%20 == 0 {
+			m.send("attach 1")
+			m.until("linux# ")
+			m.key(stopKey)
+			m.until(prompt)
+		} else {
+			time.Sleep(time.Duration(i*3) * time.Millisecond)
+			m.expect("kill 1", "")
+		}
+		if got := m.free(); got != free {
+			t.Fatalf("cycle %d: %d KiB are free, %d before", i, got, free)
+		}
+	}
+	m.stop()
+}
+
+func TestHostileProcess(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "probe" {
+		t.Skip("run task test:processes")
+	}
+	const probe = "probe> "
+	m, free := bootGuests(t, probe)
+	m.send("start roomette") // the victim, whose memory must not change
+	m.until(prompt)
+	m.attach(1, probe)
+	m.ask(probe, "fill v", "filled")
+	m.detach()
+	for _, tc := range []struct{ cmd, want string }{
+		{"peek 0x40080000", "User exception"},
+		{"peek 0xffff000040080000", "User exception"},
+		{"peek 0xffff800040080000", "User exception"},
+		{"eat", "Out of memory"},
+		{"exit 7", "Roomette exited with status 7"},
+	} {
+		m.send("roomette")
+		m.until(probe)
+		m.ask(probe, "hostile", "survived")
+		m.ask(prompt, tc.cmd, tc.want)
+		m.attach(1, probe)
+		m.ask(probe, "verify v", "changed bytes: 0\n")
+		m.detach()
+	}
+	// A program that never enters the kernel must not stop the others.
+	m.send("roomette")
+	m.until(probe)
+	m.send("spin")
+	m.detach()
+	m.attach(1, probe)
+	m.ask(probe, "verify v", "changed bytes: 0\n")
+	m.detach()
+	m.expect("kill 2", "")
+	m.expect("kill 1", "")
+	// All slots, then one more.
+	for i := range 12 {
+		m.send("start roomette")
+		if got := m.until(prompt); !strings.Contains(got, fmt.Sprintf("process %d.", i+1)) {
+			t.Fatal(got)
+		}
+	}
+	m.send("start roomette")
+	if got := m.until(prompt); !strings.Contains(got, "Too many processes.") {
+		t.Fatal(got)
+	}
+	for i := range 12 {
+		m.expect(fmt.Sprint("kill ", i+1), "")
+	}
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}

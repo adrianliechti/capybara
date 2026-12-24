@@ -1,0 +1,106 @@
+package vm
+
+import (
+	"math/rand/v2"
+	"testing"
+)
+
+func testFrames(n int) *Frames {
+	f := new(Frames)
+	f.Init(1<<30, make([]Block, n))
+	f.Add(1<<30, 1<<30+uint64(n)*BlockSize)
+	return f
+}
+
+func TestFramesReserve(t *testing.T) {
+	f := new(Frames)
+	f.Init(1<<30, make([]Block, 8))
+	f.Add(1<<30+Page, 1<<30+3*BlockSize+Page) // only two whole blocks
+	f.Add(1<<30+2*BlockSize, 1<<40)           // overlaps, and ends after the last
+	if got := f.Total(); got != 7*BlockSize || f.Free() != got {
+		t.Fatalf("total %d, free %d", got, f.Free())
+	}
+	if f.Contains(1<<30) || !f.Contains(1<<30+BlockSize) || f.Contains(0) || f.Contains(1<<30+8*BlockSize) {
+		t.Fatal("wrong bounds")
+	}
+	if got := f.Block(); got != 1<<30+3*BlockSize { // added last
+		t.Fatalf("first block %#x", got)
+	}
+}
+
+func TestFramesRandom(t *testing.T) {
+	f := testFrames(6)
+	r := rand.New(rand.NewPCG(1, 2))
+	pages, blocks := map[uint64]bool{}, map[uint64]bool{}
+	for range 200000 {
+		grow := r.IntN(2) == 0
+		if len(pages) > 2500 {
+			grow = false
+		}
+		switch {
+		case grow && r.IntN(100) == 0:
+			if addr := f.Block(); addr != 0 {
+				if blocks[addr] || addr%BlockSize != 0 {
+					t.Fatalf("block %#x", addr)
+				}
+				blocks[addr] = true
+			}
+		case grow:
+			if addr := f.Page(); addr != 0 {
+				if pages[addr] || blocks[addr&^(BlockSize-1)] {
+					t.Fatalf("page %#x is in use", addr)
+				}
+				pages[addr] = true
+			}
+		case r.IntN(20) == 0:
+			for addr := range blocks {
+				if !f.ReleaseBlock(addr) || f.ReleaseBlock(addr) {
+					t.Fatalf("release of block %#x", addr)
+				}
+				delete(blocks, addr)
+				break
+			}
+		default:
+			for addr := range pages {
+				if !f.ReleasePage(addr) || f.ReleasePage(addr) {
+					t.Fatalf("release of page %#x", addr)
+				}
+				delete(pages, addr)
+				break
+			}
+		}
+		if want := f.Total() - uint64(len(pages))*Page - uint64(len(blocks))*BlockSize; f.Free() != want {
+			t.Fatalf("free %d, want %d", f.Free(), want)
+		}
+	}
+	for addr := range pages {
+		f.ReleasePage(addr)
+	}
+	for addr := range blocks {
+		f.ReleaseBlock(addr)
+	}
+	// Everything is whole again.
+	if f.Free() != f.Total() || f.Run(6) != 1<<30 || f.Page() != 0 || f.Block() != 0 {
+		t.Fatal("fragmented after releasing everything")
+	}
+}
+
+// The kernel splits a block into pages when a program releases a part of it.
+func TestFramesSplit(t *testing.T) {
+	f := testFrames(1)
+	at := f.Block()
+	if f.ReleaseBlock(at+Page) || f.ReleasePage(at+1) || f.ReleasePage(0) {
+		t.Fatal("released an invalid address")
+	}
+	for i := range uint64(BlockPages) {
+		if !f.ReleasePage(at + i*Page) {
+			t.Fatal("page", i)
+		}
+		if i == 5 && (f.ReleaseBlock(at) || f.Page() != at || !f.ReleasePage(at)) {
+			t.Fatal("wrong state of a split block")
+		}
+	}
+	if f.Block() != at {
+		t.Fatal("split block did not become whole")
+	}
+}

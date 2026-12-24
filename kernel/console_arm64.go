@@ -5,8 +5,8 @@ package main
 const (
 	archName    = "arm64"
 	virtioSlots = 32
-	uart        = 0x09000000
-	virtioBase  = 0x0a000000
+	uart        = deviceMap + 0x09000000
+	virtioBase  = deviceMap + 0x0a000000
 	systemOff   = 0x84000008
 	systemReset = 0x84000009
 )
@@ -47,7 +47,7 @@ func serialWrite(ch byte) {
 	store32(uart, uint32(ch))
 }
 
-func wallTime() uint64 { return uint64(load32(0x09010000)) }
+func wallTime() uint64 { return uint64(load32(uart + 0x10000)) }
 
 func enableNetworkIRQ(base uintptr) {
 	// The virt machine wires MMIO slot i to interrupt 48+i.

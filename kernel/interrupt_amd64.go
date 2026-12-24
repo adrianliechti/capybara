@@ -12,14 +12,14 @@ const (
 	networkVector  = 34
 	spuriousVector = 47
 
-	lapic        = 0xfee00000
+	lapic        = directMap + 0xfee00000
 	lapicEOI     = lapic + 0xb0
 	lapicTimer   = lapic + 0x320
 	lapicInitial = lapic + 0x380
 	lapicCurrent = lapic + 0x390
 	lapicDivide  = lapic + 0x3e0
-	ioapic       = 0xfec00000 // ISA lines
-	ioapicVirtIO = 0xfec10000 // one line for each VirtIO MMIO slot
+	ioapic       = directMap + 0xfec00000 // ISA lines
+	ioapicVirtIO = directMap + 0xfec10000 // one line for each VirtIO MMIO slot
 )
 
 // The local APIC timer compares the TSC itself where the CPU can, and else
@@ -172,8 +172,6 @@ func setTimer(deadline uint64) {
 	}
 	store32(lapicInitial, uint32(ticks))
 }
-
-func timerIRQ(enable bool) {}
 
 func enableNetworkIRQ(base uintptr) {
 	routeIRQ(ioapicVirtIO, uint32((base-virtioBase)/0x200), networkVector)

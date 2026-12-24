@@ -66,6 +66,11 @@ tasks:
     cmds:
       - make -s test-roomette
 
+  test:processes:
+    desc: Run several guests at once and a program that attacks the kernel
+    cmds:
+      - make -s test-processes
+
   test:mmu:
     desc: Run ARM64 and AMD64 Linux programs with translation and shadow page tables
     cmds:

@@ -8,22 +8,23 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
+// QEMU's loader stages the user programs in RAM, with their sizes in a page
+// of 32-bit fields. The kernel never hands out that part of memory.
 const (
 	toolBase       = 0x41000000 // network utility
-	bootInfo       = 0x41fff000 // QEMU loader writes five 32-bit fields here
+	bootInfo       = 0x41fff000
 	bootGuestSize  = bootInfo
 	bootMode       = bootInfo + 4
 	bootToolSize   = bootInfo + 8
 	bootGICVersion = bootInfo + 12
 	bootShadowMMU  = bootInfo + 16
+	bootRAMSize    = bootInfo + 20 // MiB
 
 	bootBusyBox = 1
 	bootDebian  = 2
 
 	elfBase  = 0x42000000 // -device loader,force-raw=on
 	elfLimit = 0x54000000 // at most 288 MiB for a bundled guest
-	poolEnd  = 0x80000000
-	physMask = 0xfffff000
 )
 
 func switchRoot(addr uintptr)
@@ -31,89 +32,139 @@ func invalidate()
 func zeroPage(addr uintptr)
 func publishPage()
 
-func raw(addr, size uint64) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(uintptr(addr))), size)
+func ramSize() uint64 { return max(1<<30, uint64(load32(bootRAMSize))<<20) }
+
+// frameTable has the state of all physical memory, behind the kernel's stack.
+const (
+	frameTable = 0x40800000
+	maxRAM     = 128 << 30
+	maxBlocks  = (maxRAM + 4<<30) / vm.BlockSize
+)
+
+var _ [toolBase - frameTable - maxBlocks*unsafe.Sizeof(vm.Block{})]byte
+
+type frameAllocator struct{ vm.Frames }
+
+var frames frameAllocator
+
+// addRAM makes a range available, except for what the kernel and the
+// loader's images occupy.
+func (f *frameAllocator) addRAM(start, end uint64) {
+	if f.Total() == 0 {
+		f.Init(0, unsafe.Slice((*vm.Block)(unsafe.Pointer(uintptr(frameTable))), maxBlocks))
+	}
+	end = min(end, maxRAM+4<<30)
+	image := uint64(min(load32(bootGuestSize), elfLimit-elfBase))
+	if start < ram {
+		f.Add(start, min(end, ram))
+	}
+	f.Add(max(start, elfBase+image), end)
 }
 
+// memory is what one process has: its address space and the frames behind it.
 type memory struct {
 	exe    vm.Image
 	space  vm.Space
 	shadow shadowMMU
 	root   uintptr
+	asid   uintptr
 
-	// Physical memory comes in blocks of 2 MiB. Pages are cut from one of
-	// them at a time. Freed pages and blocks are linked through their first word.
-	next, end, free    uintptr // pages
-	blocks, freeBlocks uintptr
-	huge               [4]struct{ start, end uint64 } // madvise(MADV_HUGEPAGE)
+	used, limit uint64                         // bytes of physical memory
+	huge        [4]struct{ start, end uint64 } // madvise(MADV_HUGEPAGE)
 }
 
 const (
-	blockSize = 2 << 20
+	blockSize = vm.BlockSize
 	blockMask = blockSize - 1
 )
 
 func (m *memory) allocateBlock() uintptr {
-	p := m.freeBlocks
-	if p != 0 {
-		m.freeBlocks = uintptr(pageTable(p)[0])
-	} else if p = m.blocks; p < poolEnd {
-		m.blocks += blockSize
-	} else {
+	if m.used+blockSize > m.limit {
 		return 0
 	}
-	return p
+	p := frames.Block()
+	if p != 0 {
+		m.used += blockSize
+	}
+	return uintptr(p)
 }
 
 func (m *memory) allocate() uintptr {
-	p := m.free
-	if p != 0 {
-		m.free = uintptr(pageTable(p)[0])
-	} else {
-		if m.next == m.end {
-			if m.next = m.allocateBlock(); m.next == 0 {
-				m.end = 0
-				return 0
-			}
-			m.end = m.next + blockSize
-		}
-		p = m.next
-		m.next += pageSize
+	if m.used+pageSize > m.limit {
+		return 0
 	}
-	zeroPage(p)
+	p := uintptr(frames.Page())
+	if p != 0 {
+		m.used += pageSize
+		zeroPage(direct(p))
+	}
 	return p
 }
 
-func (m *memory) start(tool bool) bool {
-	guestSize := uint64(load32(bootGuestSize))
-	if guestSize > elfLimit-elfBase {
-		return false
+// A frame that is released twice means that two owners could write to it.
+func (m *memory) freePage(addr uintptr) {
+	if !frames.ReleasePage(uint64(addr)) {
+		panicText("released a page that is not in use")
 	}
-	base, limit, size := uint64(elfBase), uint64(elfLimit), guestSize
-	if tool {
-		base, limit, size = toolBase, bootInfo, uint64(load32(bootToolSize))
+	m.used -= pageSize
+}
+
+func (m *memory) freeBlock(addr uintptr) {
+	if !frames.ReleaseBlock(uint64(addr)) {
+		panicText("released a block that is not in use")
 	}
-	if size == 0 || size > limit-base || !m.exe.ParseMachine(raw(base, size), elfMachine) {
+	m.used -= blockSize
+}
+
+// load starts an address space for the program at a physical address.
+func (m *memory) load(image []byte, slot int, limit uint64) bool {
+	m.limit, m.asid = limit, processASID(slot)
+	if !m.exe.ParseMachine(image, elfMachine) {
 		return false
 	}
 	m.space.Reset()
-	// Preserve the full guest image while a smaller utility is running.
-	m.next = (elfBase + uintptr(guestSize) + pageMask) &^ pageMask
-	m.end = (m.next + blockMask) &^ blockMask
-	m.blocks = m.end
-	// Give the process its own top-level tables, sharing only the
-	// privileged RAM and device mappings with the kernel.
+	// Every process has its own top-level tables, sharing only the
+	// privileged mappings of the kernel.
 	m.root = m.allocate()
 	l1 := m.allocate()
+	if m.root == 0 || l1 == 0 {
+		return false
+	}
 	initRoot(m.root, l1)
-	m.initDevices(l1)
-	switchRoot(m.root)
+	invalidateSpace(m.asid)
 	return true
 }
 
-func initRoot(root, l1 uintptr) {
-	pageTable(root)[0] = uint64(l1) | tableDesc
-	pageTable(l1)[1] = pageTable(rootTable + pageSize)[1]
+// release returns all frames. No CPU may use the address space any more.
+func (m *memory) release() {
+	m.shadow.release(m)
+	if m.root != 0 {
+		m.freeTable(m.root, 39)
+		m.root = 0
+	}
+	invalidateSpace(m.asid)
+}
+
+// freeTable descends only into tables of this process. The kernel's are not
+// among the frames, and its mappings of RAM are not for user mode.
+func (m *memory) freeTable(addr uintptr, shift uint) {
+	for i, entry := range pageTable(addr) {
+		if entry == 0 || shift == 39 && i >= 256 {
+			continue
+		}
+		pa := uintptr(entry & physMask)
+		switch {
+		case shift == 12:
+			m.freePage(pa)
+		case isTable(entry):
+			if frames.Contains(uint64(pa)) {
+				m.freeTable(pa, shift-9)
+			}
+		case shift == 21:
+			m.freeBlock(pa)
+		}
+	}
+	m.freePage(addr)
 }
 
 // leaf returns a page's PTE, or the entry of a 2 MiB block, and the next
@@ -186,25 +237,28 @@ func (m *memory) faultBlock(va, prot uint64) bool {
 		return false
 	}
 	for page := pa; page < pa+blockSize; page += pageSize {
-		zeroPage(page)
+		zeroPage(direct(page))
 	}
 	*entry = uint64(pa) | toBlock(permissions(prot))
 	publishPage()
 	return true
 }
 
-// split replaces a block by a table of its pages.
+// split replaces a block by a table of its pages. A frame that change has
+// just released may become that table, so no CPU may still write to it.
 func (m *memory) split(entry *uint64) bool {
+	block := *entry
+	*entry = 0
+	invalidateSpace(m.asid)
 	addr := m.allocate()
 	if addr == 0 {
+		*entry = block
 		return false
 	}
-	block := toPage(*entry)
+	page := toPage(block)
 	for i := range pageTable(addr) {
-		pageTable(addr)[i] = block + uint64(i)*pageSize
+		pageTable(addr)[i] = page + uint64(i)*pageSize
 	}
-	*entry = 0
-	invalidateUser()
 	*entry = uint64(addr) | tableDesc
 	publishPage()
 	return true
@@ -234,7 +288,7 @@ func (m *memory) fault(va, access uint64) bool {
 	if pa == 0 {
 		return false
 	}
-	copy(raw(uint64(pa), pageSize), src)
+	copy(physicalMemory(uint64(pa), pageSize), src)
 	*entry = uint64(pa) | permissions(prot)
 	publishPage()
 	return true
@@ -269,7 +323,7 @@ func (m *memory) physical(va, access uint64) uintptr {
 	} else if *entry&userAccess == 0 || access == vm.Write && !writable(*entry) {
 		return 0
 	}
-	return uintptr(pageAddress(*entry, va) | va&pageMask)
+	return direct(uintptr(pageAddress(*entry, va) | va&pageMask))
 }
 
 // change applies new protection to resident pages or releases their
@@ -293,12 +347,10 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 			switch {
 			case discard && block:
 				*entry = 0
-				pageTable(uintptr(pa))[0] = uint64(m.freeBlocks)
-				m.freeBlocks = uintptr(pa)
+				m.freeBlock(uintptr(pa))
 			case discard:
 				*entry = 0
-				pageTable(uintptr(pa))[0] = uint64(m.free)
-				m.free = uintptr(pa)
+				m.freePage(uintptr(pa))
 			case block:
 				*entry = pa | toBlock(permissions(prot))
 			default:
@@ -313,7 +365,7 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 		m.shadow.clearAll()
 	}
 	if changed {
-		invalidateUser()
+		invalidateSpace(m.asid)
 	}
 	return ok
 }

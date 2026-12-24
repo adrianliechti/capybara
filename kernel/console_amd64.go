@@ -4,7 +4,7 @@ package main
 
 const (
 	archName    = "amd64"
-	virtioBase  = 0xfeb00000
+	virtioBase  = directMap + 0xfeb00000
 	virtioSlots = 24
 	serial      = 0x3f8
 	systemOff   = 0
@@ -23,6 +23,7 @@ func initConsole() {
 	outb(serial+3, 3)
 	outb(serial+2, 0xc7)
 	outb(serial+4, 0xb) // OUT2 connects the interrupt
+	initInterrupts()    // enables the one for received data
 }
 
 func serialReady() bool { return inb(serial+5)&1 != 0 }
@@ -45,9 +46,9 @@ func serialWrite(ch byte) {
 // microvm's ACPI generic event device implements sleep and reset.
 func power(function uint32) {
 	if function == systemOff {
-		store8(0xfea00200, 0x20|5<<2)
+		store8(directMap+0xfea00200, 0x20|5<<2)
 	} else {
-		store8(0xfea00202, 0x42)
+		store8(directMap+0xfea00202, 0x42)
 	}
 	for {
 	}

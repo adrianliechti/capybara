@@ -14,8 +14,8 @@ var (
 )
 
 func main() {
-	initConsole()
 	initMemory()
+	initConsole()
 	rng.init(4, 0)
 	printText("\nCapybara OS  /  " + archName + "\n")
 	if msg := disk.init(); msg != "" {
@@ -36,22 +36,19 @@ func main() {
 		printIP(network.Address)
 	}
 	printText("\nType help for commands.\n\n")
-	console.FS, console.Put, console.Network = &volume, put, networkCommand
-	if mode := load32(bootMode); mode == bootBusyBox || mode == bootDebian {
-		runRoomette(mode == bootDebian)
+	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	mode := load32(bootMode)
+	if mode != bootBusyBox && mode != bootDebian || !startGuest(mode == bootDebian, true) {
+		console.Prompt()
 	}
-	console.Prompt()
 	for {
-		switch action := console.Feed(get()); action {
+		switch console.Feed(get()) {
 		case shell.PowerOff:
 			printText("Powering off.\n")
 			power(systemOff)
 		case shell.Reboot:
 			printText("Rebooting.\n")
 			power(systemReset)
-		case shell.Roomette, shell.Debian:
-			runRoomette(action == shell.Debian)
-			console.Prompt()
 		}
 	}
 }

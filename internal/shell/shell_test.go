@@ -35,7 +35,15 @@ func TestTerminal(t *testing.T) {
 	exec("reboot"+strings.Repeat(" ", MaxLine)+"\n", "line too long", Continue)
 	exec("poweroff\x03", "^C", Continue)
 	exec("poweroff\x15reboot\n", "reboot", Reboot)
-	exec("roomette\n", "roomette", Roomette)
+	exec("roomette\n", "unavailable", Continue)
+	s.Machine = func(cmd, arg []byte) Action {
+		out.WriteString("<" + string(cmd) + "|" + string(arg) + ">")
+		return Attached
+	}
+	exec("roomette\n", "<roomette|>", Attached)
+	exec("attach 2\n", "<attach|2>", Attached)
+	exec("kill\n", "usage:", Continue)
+	exec("ps 1\n", "usage:", Continue)
 	exec("poweroff\r", "poweroff", PowerOff)
 }
 

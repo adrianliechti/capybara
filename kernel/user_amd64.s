@@ -133,7 +133,7 @@ TEXT trap<>(SB),NOSPLIT|NOFRAME,$0
 	JCS fatal
 	// An interrupt woke the kernel's STI/HLT pair. Record and complete it.
 	BTSL AX, ·irqs(SB)
-	MOVL $0xfee000b0, AX
+	MOVQ $0xffff8000fee000b0, AX
 	MOVL $0, (AX)
 	MOVQ userAX<>(SB), AX
 	ADDQ $16, SP

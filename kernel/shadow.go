@@ -26,12 +26,12 @@ const (
 	exitInterpretOne = 5
 )
 
-// The shadow tables are between the kernel stack and nettool. The first
-// page holds the registers of the running application, and each cached
+// The shadow tables come in blocks that count as memory of the process. The
+// first page holds the registers of the running application, and each cached
 // address space has two more for its top-level tables. The rest is a pool.
 const (
-	shadowPool   = 0x40800000
-	shadowPages  = (toolBase - shadowPool) / pageSize
+	shadowBlocks = 4
+	shadowPages  = shadowBlocks * vm.BlockPages
 	shadowSpaces = 16
 	shadowWindow = 16 // map up to this many aligned pages around a fault
 
@@ -57,8 +57,10 @@ type shadowSpace struct {
 type shadowFlush struct{ physicalBase, pageTableRoot, start, end uint64 }
 
 type shadowMMU struct {
-	guest       vm.GuestAddressSpace // the space that runs now or ran last
-	ramBase     uint64               // start of linear memory in the VMM's address space
+	guest       vm.GuestAddressSpace  // the space that runs now or ran last
+	ramBase     uint64                // start of linear memory in the VMM's address space
+	blocks      [shadowBlocks]uintptr // allocated on demand, in this order
+	asid        uintptr               // of the process
 	spaces      [shadowSpaces]shadowSpace
 	next        [shadowPages]uint16
 	free, fresh uint16 // released pages, and the first that was never used
@@ -91,33 +93,75 @@ func (s *shadowMMU) report() {
 	put('\n')
 }
 
-func guestRegisters() *registers {
-	return (*registers)(unsafe.Pointer(uintptr(shadowPool)))
+// page returns the physical address of a page of the pool.
+func (s *shadowMMU) page(i int) uintptr {
+	return s.blocks[i/vm.BlockPages] + uintptr(i%vm.BlockPages)*pageSize
 }
 
-func shadowRoot(slot int) uintptr {
-	return shadowPool + uintptr(1+2*slot)*pageSize
+// owns tells the shadow MMU's own tables from the kernel's.
+func (s *shadowMMU) owns(addr uintptr) bool {
+	for _, block := range s.blocks {
+		if block != 0 && addr&^blockMask == block {
+			return true
+		}
+	}
+	return false
 }
 
-// open starts with empty address spaces for a new VMM.
-func (s *shadowMMU) open(ramBase, ramSize uint64) {
-	*s = shadowMMU{ramBase: ramBase, guest: vm.GuestAddressSpace{RAMSize: ramSize}, fresh: 1 + 2*shadowSpaces}
-	zeroPage(shadowPool)
-	guestRegisters().initFP()
+func (s *shadowMMU) registers() *registers {
+	return (*registers)(unsafe.Pointer(direct(s.blocks[0])))
+}
+
+func (s *shadowMMU) root(slot int) uintptr { return s.page(1 + 2*slot) }
+
+// guestASID identifies one cached address space of the process.
+func (s *shadowMMU) guestASID(slot int) uintptr {
+	return s.asid + processASID(0)*uintptr(1+slot)
+}
+
+// openShadow starts with empty address spaces for a new VMM.
+func (m *memory) openShadow(ramBase, ramSize uint64) bool {
+	s := &m.shadow
+	blocks := s.blocks
+	if blocks[0] == 0 {
+		if blocks[0] = m.allocateBlock(); blocks[0] == 0 {
+			return false
+		}
+	}
+	*s = shadowMMU{
+		ramBase: ramBase, guest: vm.GuestAddressSpace{RAMSize: ramSize},
+		blocks: blocks, asid: m.asid, fresh: 1 + 2*shadowSpaces,
+	}
+	zeroPage(direct(blocks[0]))
+	s.registers().initFP()
 	for slot := range s.spaces {
 		s.initRoot(slot)
 	}
+	return true
 }
 
-// The CPU saves the frame and switches back to the VMM root before
-// servicing any device. Omit all MMIO here, so Linux can place
-// application data at the same virtual addresses as our devices.
+func (s *shadowMMU) release(m *memory) {
+	if s.blocks[0] == 0 {
+		return
+	}
+	for slot := range s.spaces {
+		invalidateSpace(s.guestASID(slot))
+	}
+	for i, block := range s.blocks {
+		if block != 0 {
+			m.freeBlock(block)
+			s.blocks[i] = 0
+		}
+	}
+}
+
+// Besides an application's pages, a root has only the kernel's mappings.
 func (s *shadowMMU) initRoot(slot int) {
-	root := shadowRoot(slot)
-	zeroPage(root)
-	zeroPage(root + pageSize)
+	root := s.root(slot)
+	zeroPage(direct(root))
+	zeroPage(direct(root + pageSize))
 	initRoot(root, root+pageSize)
-	invalidateSpace(guestASID(slot))
+	invalidateSpace(s.guestASID(slot))
 }
 
 // clear drops all translations of one address space.
@@ -164,9 +208,14 @@ func (s *shadowMMU) slot() int {
 
 // allocTable returns zero after it had to clear the space itself, when a
 // walk that holds pointers to its tables starts again.
-func (s *shadowMMU) allocTable(slot int) uintptr {
+func (m *memory) allocTable(slot int) uintptr {
+	s := &m.shadow
 	i := s.free
-	if i == 0 && s.fresh == shadowPages {
+	if i == 0 && s.fresh < shadowPages && s.blocks[s.fresh/vm.BlockPages] == 0 {
+		// Do without a further block when memory is short.
+		s.blocks[s.fresh/vm.BlockPages] = m.allocateBlock()
+	}
+	if i == 0 && (s.fresh == shadowPages || s.blocks[s.fresh/vm.BlockPages] == 0) {
 		victim := slot
 		for j := range s.spaces {
 			if j != slot && s.spaces[j].tables != 0 &&
@@ -188,28 +237,29 @@ func (s *shadowMMU) allocTable(slot int) uintptr {
 	}
 	s.next[i] = s.spaces[slot].tables
 	s.spaces[slot].tables = i
-	addr := shadowPool + uintptr(i)*pageSize
-	zeroPage(addr)
+	addr := s.page(int(i))
+	zeroPage(direct(addr))
 	return addr
 }
 
-// table returns the last-level table for va. Follow only tables allocated
+// shadowTable returns the last-level table for va. Follow only tables allocated
 // by this space. In particular, invalidating guest VA 0x40000000 must
 // never change the kernel map.
-func (s *shadowMMU) table(slot int, va uint64, create bool) *table {
+func (m *memory) shadowTable(slot int, va uint64, create bool) *table {
+	s := &m.shadow
 retry:
-	tab := pageTable(shadowRoot(slot))
+	tab := pageTable(s.root(slot))
 	for shift := 39; shift > 12; shift -= 9 {
 		desc := &tab[va>>shift&511]
 		if *desc == 0 && create {
-			next := s.allocTable(slot)
+			next := m.allocTable(slot)
 			if next == 0 {
 				goto retry
 			}
 			*desc = uint64(next) | tableDesc
 		}
 		next := uintptr(*desc & physMask)
-		if !isTable(*desc) || next < shadowPool || next >= toolBase {
+		if !isTable(*desc) || !s.owns(next) {
 			return nil // privileged identity mappings
 		}
 		tab = pageTable(next)
@@ -217,9 +267,10 @@ retry:
 	return tab
 }
 
-// flush drops a range of one page directory, whether or not it runs. A
+// flushShadow drops a range of one page directory, whether or not it runs. A
 // full flush is cheaper for large or wrapped intervals.
-func (s *shadowMMU) flush(f *shadowFlush) {
+func (m *memory) flushShadow(f *shadowFlush) {
+	s := &m.shadow
 	if f.physicalBase != s.guest.PhysicalBase {
 		s.clearAll()
 		return
@@ -237,7 +288,7 @@ func (s *shadowMMU) flush(f *shadowFlush) {
 		var tab *table
 		for va := f.start &^ pageMask; va < f.end; va += pageSize {
 			if tab == nil || va>>12&511 == 0 {
-				if tab = s.table(slot, va, false); tab == nil {
+				if tab = m.shadowTable(slot, va, false); tab == nil {
 					va |= 511 * pageSize // the last page of this table
 					continue
 				}
@@ -245,12 +296,12 @@ func (s *shadowMMU) flush(f *shadowFlush) {
 			if pte := &tab[va>>12&511]; *pte != 0 {
 				*pte = 0
 				if changed++; changed <= flushPages {
-					invalidatePage(guestASID(slot), va)
+					invalidatePage(s.guestASID(slot), va)
 				}
 			}
 		}
 		if changed > flushPages {
-			invalidateSpace(guestASID(slot))
+			invalidateSpace(s.guestASID(slot))
 		}
 		return
 	}
@@ -295,7 +346,7 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	if linux == 0 {
 		return false
 	}
-	ptes := pageTable(linux)
+	ptes := (*table)(unsafe.Pointer(linux))
 	index := va >> 12 & 511
 	offset, prot, ok := s.guest.Page(ptes[index], access)
 	if !ok {
@@ -305,7 +356,7 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	if backing == nil {
 		return false
 	}
-	entries := s.table(slot, va, true)
+	entries := m.shadowTable(slot, va, true)
 	if entries == nil {
 		return false
 	}
@@ -316,7 +367,7 @@ func (m *memory) mapGuest(slot int, va, access uint64) bool {
 	if *entry != 0 {
 		// Break before make when a clean page becomes writable.
 		*entry = 0
-		invalidatePage(guestASID(slot), va)
+		invalidatePage(s.guestASID(slot), va)
 	}
 	*backing |= aliased // see memory.change
 	s.share(entry, page, prot)
@@ -344,19 +395,19 @@ func (s *shadowMMU) share(entry *uint64, page, prot uint64) {
 	*entry = page | permissions(prot)
 	s.mappings++
 	if prot&vm.Exec != 0 {
-		cleanCode(uintptr(page))
+		cleanCode(direct(uintptr(page)))
 	}
 }
 
 // guestCode copies the instruction at a page that ran a moment ago.
-func (s *shadowMMU) guestCode(slot int, pc uint64, code []byte) bool {
+func (m *memory) guestCode(slot int, pc uint64, code []byte) bool {
 	for i := range code {
-		tab := s.table(slot, pc+uint64(i), false)
+		tab := m.shadowTable(slot, pc+uint64(i), false)
 		if tab == nil || tab[(pc+uint64(i))>>12&511] == 0 {
 			return false
 		}
 		pa := tab[(pc+uint64(i))>>12&511]&physMask | (pc+uint64(i))&pageMask
-		code[i] = *(*byte)(unsafe.Pointer(uintptr(pa)))
+		code[i] = *(*byte)(unsafe.Pointer(direct(uintptr(pa))))
 	}
 	return true
 }
@@ -383,7 +434,9 @@ func (p *process) shadowCall(t *thread) uint64 {
 		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid
 		}
-		p.shadow.open(x[1], x[2])
+		if !p.openShadow(x[1], x[2]) {
+			return noMemory
+		}
 		return 0
 	case shadowRun:
 		event, address := p.enterGuest(x[1], x[2], x[3], x[4], x[5])
@@ -399,7 +452,7 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 	const frameSize = uint64(unsafe.Sizeof(guestFrame{}))
 	s := &p.shadow
 	s.clock, s.clockAt = clock, counter()
-	size := s.guest.RAMSize
+	size := s.guest.RAMSize // zero before shadowOpen
 	if size < frameSize || cpuOffset > size-64 || frameOffset > size-frameSize || (cpuOffset|frameOffset)&7 != 0 ||
 		count > maxFlushes && count != flushAll {
 		return invalid, 0
@@ -412,7 +465,7 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 			return badAddress, 0
 		}
 		for i := range int(count) {
-			s.flush((*shadowFlush)(unsafe.Pointer(&words[4*i])))
+			p.flushShadow((*shadowFlush)(unsafe.Pointer(&words[4*i])))
 		}
 	}
 	// The first two words of kw_cpu locate the active page tables.
@@ -426,7 +479,7 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 		s.guest.PhysicalBase = cpu[0]
 	}
 	s.guest.PageTableRoot = cpu[1]
-	frame, r := (*guestFrame)(unsafe.Pointer(&frameBytes[0])), guestRegisters()
+	frame, r := (*guestFrame)(unsafe.Pointer(&frameBytes[0])), s.registers()
 	if !frame.load(r) {
 		return unsupported, 0
 	}
@@ -442,19 +495,17 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		p.mapGuest(slot, space.fault, space.access)
 		space.access = 0
 	}
-	deadline := min(counter()+p.hz/1000, p.nextTimer)
+	deadline := min(counter()+p.hz/1000, nextTimer)
 	armTimer(deadline)
 	p.trapReads(true)
-	root := shadowRoot(slot) | guestASID(slot)
+	root := s.root(slot) | s.guestASID(slot)
 	switchAddressSpace(root)
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
 		enter(r)
 		if r.irq != 0 {
-			switchAddressSpace(p.root) // maps the devices
 			finishIRQ()
 			if early(deadline) {
-				switchAddressSpace(root)
 				continue
 			}
 			p.yield = true
@@ -486,7 +537,7 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		}
 		break
 	}
-	switchAddressSpace(p.root)
+	switchAddressSpace(p.root | p.asid)
 	p.trapReads(false)
 	if event == exitInterpretOne {
 		s.steps++

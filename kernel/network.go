@@ -164,10 +164,20 @@ func networkCommand(cmd, arg, file []byte) {
 		printNetwork()
 		return
 	}
-	if !runUser(false, cmd, arg) || guest.exitCode != 0 {
+	p := launch("nettool", false, cmd, arg)
+	if p == nil {
 		return
 	}
-	data := download[:guest.output]
+	for foreground = p; !p.exited; {
+		step()
+	}
+	foreground = nil
+	code, size := p.exitCode, p.output
+	p.remove()
+	if code != 0 {
+		return
+	}
+	data := download[:size]
 	if len(file) == 0 {
 		for _, ch := range data {
 			putRemote(ch)

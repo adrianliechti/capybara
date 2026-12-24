@@ -11,6 +11,8 @@ $(error ARCH must be arm64 or amd64)
 endif
 DISK ?= data.img
 NETWORK ?= on
+# RAM of the virtual machine in MiB.
+MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,2048)
 MMU ?= software
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
 ROOMETTE ?= ../roomette
@@ -25,12 +27,12 @@ KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
 TEXT_ADDR := 0x40080000
 include kernel/go.mk
-VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go
+VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
 ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
-BOOTFLAGS := -m 1G -kernel $(BOOT)
+BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
 ifeq ($(shell uname -sm),Darwin arm64)
 ACCEL ?= hvf
 else
@@ -47,7 +49,7 @@ else
 QEMU ?= qemu-system-x86_64
 AMD64_CC ?= clang -target x86_64-unknown-none-elf
 BOOT := $(BUILD)/boot.rom
-BOOTFLAGS := -m 2G -bios $(BOOT) -device loader,file=$(BUILD)/kernel.elf
+BOOTFLAGS := -m $(MEMORY) -bios $(BOOT) -device loader,file=$(BUILD)/kernel.elf
 ACCEL ?= tcg
 ifeq ($(ACCEL),tcg)
 MACHINE := -accel tcg -cpu max
@@ -59,6 +61,7 @@ endif
 MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaults
 endif
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
+	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
 	-global virtio-mmio.force-legacy=false -device virtio-rng-device
 ifeq ($(NETWORK),on)
@@ -240,6 +243,15 @@ test-debian: guest-debian all $(BUILD)/disk
 
 test-wingman: guest-wingman all $(BUILD)/disk
 	$(call test_guest,wingman,$(BOOT_DEBIAN))
+
+# Several guests at once, and a program that attacks the kernel.
+.PHONY: test-processes
+test-processes: guest all
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
+	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
+		go test -tags=integration -run ^TestHostileProcess$$ -count=1 -v ./test
+	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
+		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
 # binaries out of the interactive BusyBox, Debian and Wingman images.

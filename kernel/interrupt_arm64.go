@@ -5,9 +5,9 @@ package main
 // QEMU virt uses a GICv2 CPU interface with the portable machine and a
 // GICv3 redistributor and system registers with Apple's Hypervisor.framework.
 const (
-	gic    = 0x08000000
+	gic    = deviceMap + 0x08000000
 	gicCPU = gic + 0x10000
-	gicR   = 0x080a0000 // CPU 0 redistributor
+	gicR   = gic + 0xa0000 // CPU 0 redistributor
 	gicSGI = gicR + 0x10000
 
 	serialSPI = 33 // PL011
@@ -36,6 +36,7 @@ func initInterrupts() {
 		store32(gicCPU, 1)
 	}
 	enableSPI(serialSPI)
+	enableTimerIRQ()
 }
 
 func enableSPI(id uintptr) {
@@ -50,17 +51,14 @@ func enableSPI(id uintptr) {
 	store32(gic+0x100+4*(id/32), 1<<(id%32))
 }
 
-func timerIRQ(enable bool) {
+// enableTimerIRQ lets the virtual timer's private interrupt through.
+func enableTimerIRQ() {
 	base := uintptr(gic)
 	if gicv3 {
 		base = gicSGI
 	}
-	if enable {
-		store32(base+0x418, 0x80808080)
-		store32(base+0x100, 1<<27)
-	} else {
-		store32(base+0x180, 1<<27)
-	}
+	store32(base+0x418, 0x80808080)
+	store32(base+0x100, 1<<27)
 }
 
 // networkSPI is the interrupt of the VirtIO slot that has the NIC.

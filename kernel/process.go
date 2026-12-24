@@ -25,10 +25,21 @@ type thread struct {
 	tid, deadline, futex uint64
 }
 
+// maxProcesses bounds the address space identifiers in mmu_arm64.go.
+const maxProcesses = 12
+
+const (
+	consoleInput  = 4096
+	consoleOutput = 16 << 10 // what attach repeats
+)
+
+// A process lives in a block of its own, behind the direct map.
 type process struct {
 	poller
 	processInfo
 	memory
+	slot          int
+	kind          string
 	threads       [32]thread
 	tid           uint64
 	current       int
@@ -37,13 +48,33 @@ type process struct {
 	output        int
 	exitCode      uint64
 	hz            uint64
-	nextTimer     uint64
+	started, ran  uint64 // counter
 	clock
-	input      [4096]byte
-	head, tail uint64
+	input        [consoleInput]byte
+	head, tail   uint64
+	log          [consoleOutput]byte
+	logged       uint64
+	loggedReturn bool
 }
 
-var guest process
+var _ [blockSize - unsafe.Sizeof(process{})]byte
+
+var (
+	processes [maxProcesses]*process
+	active    *process // whose address space the CPU uses, if any
+	turn      int      // slot that ran last
+
+	// nextTimer is when the scheduler looks at blocked threads again.
+	nextTimer uint64
+)
+
+// activate gives the kernel access to a process's memory.
+func (p *process) activate() {
+	if active != p {
+		active = p
+		switchAddressSpace(p.root | p.asid)
+	}
+}
 
 func (p *process) initialStack(debian bool, cmd, arg []byte) bool {
 	const top = vm.Limit - vm.Page
@@ -115,62 +146,153 @@ func printNumber(n uint64) {
 	put(byte(n%10) + '0')
 }
 
-func runRoomette(debian bool) {
-	if runUser(debian, nil, nil) {
-		printText("Roomette exited with status ")
-		printNumber(guest.exitCode)
-		put('\n')
-		guest.shadow.report()
+// launch loads a user program. It runs once the scheduler gets to it.
+func launch(kind string, debian bool, cmd, arg []byte) *process {
+	slot := 0
+	for processes[slot] != nil {
+		if slot++; slot == maxProcesses {
+			printText("Too many processes.\n")
+			return nil
+		}
 	}
-}
-
-func runUser(debian bool, cmd, arg []byte) bool {
-	p := &guest
-	*p = process{tool: len(cmd) != 0}
-	p.hz = frequency()
-	p.clock = newClock(p.hz)
-	if !p.start(p.tool) {
-		if p.tool {
+	tool := len(cmd) != 0
+	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
+	if tool {
+		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
+	}
+	if size == 0 || size > limit {
+		switch {
+		case tool:
 			printText("network utility is missing\n")
-		} else if debian {
+		case debian:
 			printText("Start Capybara with task run:debian to load the Debian image.\n")
-		} else {
+		default:
 			printText("Start Capybara with task run:roomette to load Roomette.\n")
 		}
-		return false
+		return nil
 	}
+	block := uintptr(frames.Block())
+	if block == 0 {
+		printText("Out of memory.\n")
+		return nil
+	}
+	p := (*process)(unsafe.Pointer(direct(block)))
+	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
+		zeroPage(direct(block) + at)
+	}
+	p.slot, p.kind, p.tool = slot, kind, tool
+	p.hz, p.started = frequency(), counter()
+	p.clock = newClock(p.hz)
+	processes[slot] = p
+	if !p.load(physicalMemory(base, size), slot, frames.Total()) {
+		printText("Invalid user program.\n")
+		p.remove()
+		return nil
+	}
+	p.activate()
 	if !p.mapVDSO() || !p.initialStack(debian, cmd, arg) {
 		printText("Unable to initialize user stack or VirtIO RNG.\n")
-		switchRoot(rootTable)
-		return false
+		p.remove()
+		return nil
 	}
-	if !p.tool {
-		printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-] to stop.\n")
-	}
-	timerIRQ(true)
-	p.run()
-	network.Reset()
-	disarmTimer()
-	timerIRQ(false)
-	switchRoot(rootTable)
-	return true
+	return p
 }
 
-func (p *process) run() {
-	p.yield = true
-	for !p.exited {
-		if p.yield {
-			p.yield = false
-			p.schedule()
-			if p.exited {
+// remove releases everything that a process has.
+func (p *process) remove() {
+	for i := range p.sockets {
+		if id := p.sockets[i].socket - 1; id >= 0 {
+			p.closeSocket(uint64(socketBase+i), id)
+		}
+	}
+	active = nil
+	switchAddressSpace(rootTable)
+	p.release()
+	processes[p.slot] = nil
+	if attached == p {
+		attached = nil
+	}
+	if !frames.ReleaseBlock(uint64(uintptr(unsafe.Pointer(p)) - directMap)) {
+		panicText("released a process that is not in use")
+	}
+}
+
+// step serves the devices and lets one thread run, or sleeps until the next
+// interrupt. The shell calls it whenever it waits for something.
+func step() {
+	serviceNetwork()
+	serviceConsole()
+	now := counter()
+	deadline := now + frequency()/100
+	var next *process
+	for i := 1; i <= maxProcesses; i++ {
+		p := processes[(turn+i)%maxProcesses]
+		if p == nil {
+			continue
+		}
+		if p.exited {
+			if !p.tool {
+				p.finish()
 				return
 			}
+			continue
 		}
-		t := &p.threads[p.current]
+		if ready := p.ready(now, &deadline); ready >= 0 && next == nil {
+			next, p.current = p, ready
+		}
+	}
+	nextTimer = deadline
+	armTimer(deadline)
+	if next != nil {
+		turn = next.slot
+		next.run()
+		next.ran += counter() - now
+	} else if !typed() {
+		idle()
+	}
+}
+
+// ready wakes blocked threads and picks the next one, or returns -1. Every
+// process gets its turn, whatever the number of its threads.
+func (p *process) ready(now uint64, deadline *uint64) int {
+	ready := -1
+	for i := 1; i <= len(p.threads); i++ {
+		id := (p.current + i) % len(p.threads)
+		t := &p.threads[id]
+		if t.status == unused {
+			continue
+		}
+		p.wakePoll(t)
+		if t.status == reading && p.head != p.tail {
+			t.status = runnable
+			t.result(p.readConsole(t, t.x[1], t.x[2]))
+		}
+		if t.status != runnable && t.deadline != 0 {
+			if now >= t.deadline {
+				if t.status == waiting {
+					t.result(timedOut)
+				}
+				t.status = runnable
+			} else {
+				*deadline = min(*deadline, t.deadline)
+			}
+		}
+		if t.status == runnable && ready < 0 {
+			ready = id
+		}
+	}
+	return ready
+}
+
+// run lets the current thread go on until it blocks or its slice ends.
+func (p *process) run() {
+	p.activate()
+	t := &p.threads[p.current]
+	for p.yield = false; !p.yield && !p.exited; {
 		enter(&t.registers)
 		if t.irq != 0 {
 			finishIRQ()
-			p.yield = !early(p.nextTimer)
+			p.yield = !early(nextTimer)
 			continue
 		}
 		reason := t.trap()
@@ -181,95 +303,49 @@ func (p *process) run() {
 		if reason != 0 && p.fault(t.far, reason) {
 			continue
 		}
-		printText("\nUser exception")
-		printException(t.esr, t.pc, t.far, t.exceptionDetail())
-		if code := p.user(t.pc, 16, vm.Read); code != nil {
-			printText(" bytes=")
-			for _, b := range code {
-				put("0123456789abcdef"[b>>4])
-				put("0123456789abcdef"[b&15])
-			}
+		p.crash(t)
+	}
+}
+
+func (p *process) crash(t *thread) {
+	redirect = p
+	if p.used+blockSize > p.limit || frames.Free() < blockSize {
+		printText("\nOut of memory")
+	}
+	printText("\nUser exception")
+	printException(t.esr, t.pc, t.far, t.exceptionDetail())
+	if code := p.user(t.pc, 16, vm.Read); code != nil {
+		printText(" bytes=")
+		for _, b := range code {
+			put("0123456789abcdef"[b>>4])
+			put("0123456789abcdef"[b&15])
 		}
+	}
+	put('\n')
+	redirect = nil
+	p.exited, p.exitCode = true, 128
+}
+
+// finish reports the end of a guest on the console.
+func (p *process) finish() {
+	if attached == nil {
 		put('\n')
-		p.exitCode = 128
+	}
+	if attached != nil && attached != p {
+		p.remove() // do not disturb the guest that has the console
 		return
 	}
-}
-
-// One CPU, round-robin runnable threads. A timer preempts user mode
-// and wakes the idle CPU to check blocked threads and the console.
-func (p *process) schedule() {
-	for {
-		serviceNetwork()
-		p.receive()
-		if p.exited {
-			return
-		}
-		now := counter()
-		deadline := now + p.hz/100
-		ready := -1
-		for i := 1; i <= len(p.threads); i++ {
-			id := (p.current + i) % len(p.threads)
-			t := &p.threads[id]
-			if t.status == unused {
-				continue
-			}
-			p.wakePoll(t)
-			if t.status == reading && p.head != p.tail {
-				t.status = runnable
-				t.result(p.readConsole(t, t.x[1], t.x[2]))
-			}
-			if t.status != runnable && t.deadline != 0 {
-				if now >= t.deadline {
-					if t.status == waiting {
-						t.result(timedOut)
-					}
-					t.status = runnable
-				} else {
-					deadline = min(deadline, t.deadline)
-				}
-			}
-			if t.status == runnable && ready < 0 {
-				ready = id
-			}
-		}
-		p.nextTimer = deadline
-		armTimer(deadline)
-		if ready >= 0 {
-			p.current = ready
-			return
-		}
-		idle()
+	if attached == nil {
+		printText("Process ")
+		printNumber(uint64(p.slot + 1))
+		printText(": ")
 	}
-}
-
-// Capture input even during guest startup. Ctrl-] always returns control
-// to Capybara, independent of the line discipline in the Linux guest.
-func (p *process) receive() {
-	for {
-		ch, ok := serialInput()
-		if !ok {
-			return
-		}
-		if ch == 29 || p.tool && ch == 3 {
-			if p.tool {
-				pendingInput.head = pendingInput.tail
-				printText("^C\n")
-			} else {
-				printText("\nGuest stopped.\n")
-			}
-			p.exited, p.exitCode = true, 130
-			return
-		}
-		if p.tool {
-			queueInput(ch)
-			continue
-		}
-		if p.tail-p.head < uint64(len(p.input)) {
-			p.input[p.tail%uint64(len(p.input))] = ch
-			p.tail++
-		}
-	}
+	printText("Roomette exited with status ")
+	printNumber(p.exitCode)
+	put('\n')
+	p.shadow.report()
+	p.remove()
+	console.Redraw()
 }
 
 func (p *process) readConsole(t *thread, addr, count uint64) uint64 {
@@ -282,6 +358,7 @@ func (p *process) readConsole(t *thread, addr, count uint64) uint64 {
 		return 0
 	}
 	n := min(count, p.tail-p.head)
+	p.activate()
 	dst := p.user(addr, n, vm.Write)
 	if dst == nil {
 		return badAddress

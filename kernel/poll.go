@@ -9,7 +9,7 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// One process, one epoll set. Go uses edge-triggered socket events and
+// One epoll set for each process. Go uses edge-triggered socket events and
 // an eventfd to wake its timer poll. The serial port uses blocking I/O.
 const (
 	epollFD       = 3
@@ -111,6 +111,7 @@ func (p *process) deliver(addr, maxEvents uint64) uint64 {
 		if flags == 0 {
 			continue
 		}
+		p.activate() // the scheduler looks at all processes
 		event := p.user(addr+count*epollSize, epollSize, vm.Write)
 		if event == nil {
 			return badAddress

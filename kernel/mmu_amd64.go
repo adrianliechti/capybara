@@ -15,31 +15,26 @@ const (
 	tableDesc  = present | writePage | userAccess
 )
 
-// Replace the reset ROM's temporary identity map. A user process has
-// its own PML4 and PDPT, with shared supervisor-only RAM and device PDs.
+const directMap = 0xffff800000000000
+
+// Replace the reset ROM's temporary identity map. A user process has its own
+// PML4 and PDPT, with shared supervisor-only kernel RAM and direct map.
 func initMemory() {
 	text, rodata, data, end := sections()
 	if end > rootTable {
-		printText("kernel overlaps translation tables\n")
-		power(systemOff)
+		power(systemOff) // the kernel overlaps its translation tables
 	}
-	const (
-		l1    = rootTable + pageSize
-		io    = l1 + pageSize
-		mem   = io + pageSize
-		image = mem + pageSize
-	)
-	for addr := uintptr(rootTable); addr <= image; addr += pageSize {
-		zeroPage(addr)
+	for addr := uintptr(rootTable); addr < kernelEnd; addr += pageSize {
+		*bootTable(addr) = table{}
 	}
-	pageTable(rootTable)[0] = l1 | tableDesc
-	pageTable(l1)[1] = mem | present | writePage
-	pageTable(l1)[3] = io | present | writePage
+	bootTable(rootTable)[0] = kernelL1 | tableDesc
+	bootTable(rootTable)[256] = directL1 | present | writePage
+	bootTable(kernelL1)[1] = kernelRAM | present | writePage
 	// QEMU microvm's GED, VirtIO MMIO and interrupt controllers.
 	for addr := uintptr(0xfea00000); addr < 0xff000000; addr += 2 << 20 {
-		pageTable(io)[addr>>21&511] = uint64(addr) | largePage | uncached | present | writePage | noExec
+		bootTable(kernelIO)[addr>>21&511] = uint64(addr) | largePage | uncached | present | writePage | noExec
 	}
-	pageTable(mem)[0] = image | present | writePage
+	bootTable(kernelRAM)[0] = kernelImage | present | writePage
 	for addr := text; addr < end; addr += pageSize {
 		flags := uint64(present)
 		if addr >= data&^pageMask {
@@ -48,19 +43,32 @@ func initMemory() {
 		if addr >= rodata {
 			flags |= noExec
 		}
-		pageTable(image)[(addr-ram)/pageSize] = uint64(addr) | flags
+		bootTable(kernelImage)[(addr-ram)/pageSize] = uint64(addr) | flags
 	}
 	for i := 1; i < 512; i++ {
 		if i != 2 { // stack guard
-			pageTable(mem)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
+			bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
 		}
 	}
+	// QEMU places what does not fit below 3 GiB from 4 GiB on.
+	low, high := min(ramSize(), 3<<30), uint64(4<<30)
+	high += ramSize() - low
+	for addr := uint64(0); addr < high; addr += 1 << 30 {
+		if addr < low || addr >= 4<<30 {
+			bootTable(directL1)[addr>>30] = addr | largePage | present | writePage | noExec
+		}
+	}
+	bootTable(directL1)[1] = kernelRAM | present | writePage
+	bootTable(directL1)[3] = kernelIO | present | writePage
 	switchRoot(rootTable)
-	initInterrupts()
+	frames.addRAM(2<<20, low)
+	frames.addRAM(4<<30, high)
 }
 
-func (*memory) initDevices(l1 uintptr) {
-	pageTable(l1)[3] = pageTable(rootTable + pageSize)[3]
+func initRoot(root, l1 uintptr) {
+	pageTable(root)[0] = uint64(l1) | tableDesc
+	pageTable(root)[256] = pageTable(rootTable)[256]
+	pageTable(l1)[1] = pageTable(kernelL1)[1]
 }
 
 func isTable(entry uint64) bool  { return entry&(present|largePage) == present }
@@ -85,8 +93,7 @@ func permissions(prot uint64) uint64 {
 
 // With PCID disabled, reloading CR3 drops all user translations. A page
 // that the running application only gained needs no invalidation at all.
-func guestASID(slot int) uintptr      { return 0 }
+func processASID(slot int) uintptr    { return 0 }
 func switchAddressSpace(root uintptr) { switchRoot(root) }
-func invalidateSpace(asid uintptr)    {}
-func invalidateUser()                 { invalidate() }
+func invalidateSpace(asid uintptr)    { invalidate() }
 func invalidatePage(asid uintptr, va uint64)

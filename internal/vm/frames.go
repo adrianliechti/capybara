@@ -1,0 +1,201 @@
+package vm
+
+// Physical memory comes in blocks of 2 MiB. A block backs one large mapping
+// or is cut into pages. It is whole again once its last page is released.
+const (
+	BlockPages = 512
+	BlockSize  = BlockPages * Page
+)
+
+// Block is the state of 2 MiB. The caller supplies the storage for all of
+// them, because their number depends on the machine.
+type Block struct {
+	used       [BlockPages / 64]uint64 // one bit for each page
+	next, prev int32                   // one plus the neighbor's index in a list
+	count      uint16                  // used pages
+	present    bool
+}
+
+// Frames hands out the physical memory of the whole machine. It never
+// touches that memory, and refuses to release what is not in use.
+type Frames struct {
+	base           uint64
+	blocks         []Block
+	empty, partial int32 // lists of blocks, one plus the first index
+	total, free    uint64
+}
+
+// Init describes len(blocks) blocks from base on, none of them usable yet.
+func (f *Frames) Init(base uint64, blocks []Block) {
+	clear(blocks)
+	*f = Frames{base: base, blocks: blocks}
+}
+
+// Add makes the whole blocks between start and end available.
+func (f *Frames) Add(start, end uint64) {
+	start = max((start+BlockSize-1)&^(BlockSize-1), f.base)
+	end = min(end, f.base+uint64(len(f.blocks))*BlockSize)
+	// Lists are last in, first out. Add backwards to begin at the start.
+	for at := end &^ (BlockSize - 1); at > start; {
+		at -= BlockSize
+		if i := int32((at - f.base) / BlockSize); !f.blocks[i].present {
+			f.blocks[i].present = true
+			f.push(&f.empty, i)
+			f.total += BlockPages
+			f.free += BlockPages
+		}
+	}
+}
+
+func (f *Frames) Total() uint64 { return f.total * Page }
+func (f *Frames) Free() uint64  { return f.free * Page }
+
+func (f *Frames) push(list *int32, i int32) {
+	b := &f.blocks[i]
+	b.prev, b.next = 0, *list
+	if b.next != 0 {
+		f.blocks[b.next-1].prev = i + 1
+	}
+	*list = i + 1
+}
+
+func (f *Frames) remove(list *int32, i int32) {
+	b := &f.blocks[i]
+	if b.prev != 0 {
+		f.blocks[b.prev-1].next = b.next
+	} else {
+		*list = b.next
+	}
+	if b.next != 0 {
+		f.blocks[b.next-1].prev = b.prev
+	}
+	b.next, b.prev = 0, 0
+}
+
+func (f *Frames) address(i int32) uint64 { return f.base + uint64(i)*BlockSize }
+
+// Contains reports whether an address belongs to memory that Frames manages.
+func (f *Frames) Contains(addr uint64) bool {
+	i := (addr - f.base) / BlockSize
+	return addr >= f.base && i < uint64(len(f.blocks)) && f.blocks[i].present
+}
+
+// Block returns the address of 2 MiB, or zero.
+func (f *Frames) Block() uint64 {
+	if f.empty == 0 {
+		return 0
+	}
+	i := f.empty - 1
+	f.take(i)
+	return f.address(i)
+}
+
+func (f *Frames) take(i int32) {
+	b := &f.blocks[i]
+	f.remove(&f.empty, i)
+	for w := range b.used {
+		b.used[w] = ^uint64(0)
+	}
+	b.count = BlockPages
+	f.free -= BlockPages
+}
+
+// Run returns n adjacent blocks, or zero. It searches all of memory.
+func (f *Frames) Run(n int) uint64 {
+	found := 0
+	for i := range f.blocks {
+		if b := &f.blocks[i]; !b.present || b.count != 0 {
+			found = 0
+			continue
+		}
+		if found++; found == n {
+			first := int32(i - n + 1)
+			for j := first; j <= int32(i); j++ {
+				f.take(j)
+			}
+			return f.address(first)
+		}
+	}
+	return 0
+}
+
+// Page returns the address of one page, or zero.
+func (f *Frames) Page() uint64 {
+	if f.partial == 0 {
+		if f.empty == 0 {
+			return 0
+		}
+		i := f.empty - 1
+		f.remove(&f.empty, i)
+		f.push(&f.partial, i)
+	}
+	i := f.partial - 1
+	b := &f.blocks[i]
+	for w := range b.used {
+		if b.used[w] == ^uint64(0) {
+			continue
+		}
+		bit := lowestZero(b.used[w])
+		b.used[w] |= 1 << bit
+		if b.count++; b.count == BlockPages {
+			f.remove(&f.partial, i)
+		}
+		f.free--
+		return f.address(i) + uint64(w*64+int(bit))*Page
+	}
+	return 0
+}
+
+// The kernel links no math/bits.
+func lowestZero(w uint64) uint {
+	n := uint(0)
+	for step := uint(32); step != 0; step /= 2 {
+		if low := uint64(1)<<step - 1; w&low == low {
+			w >>= step
+			n += step
+		}
+	}
+	return n
+}
+
+// ReleasePage takes back a page, also one of a block that was split. It
+// returns false for an address that is not in use.
+func (f *Frames) ReleasePage(addr uint64) bool {
+	if !f.Contains(addr) || addr%Page != 0 {
+		return false
+	}
+	i := int32((addr - f.base) / BlockSize)
+	b := &f.blocks[i]
+	page := (addr - f.base) / Page % BlockPages
+	mask := uint64(1) << (page % 64)
+	if b.used[page/64]&mask == 0 {
+		return false
+	}
+	b.used[page/64] &^= mask
+	if b.count == BlockPages {
+		f.push(&f.partial, i)
+	}
+	if b.count--; b.count == 0 {
+		f.remove(&f.partial, i)
+		f.push(&f.empty, i)
+	}
+	f.free++
+	return true
+}
+
+// ReleaseBlock takes back a whole block.
+func (f *Frames) ReleaseBlock(addr uint64) bool {
+	if !f.Contains(addr) || addr%BlockSize != 0 {
+		return false
+	}
+	i := int32((addr - f.base) / BlockSize)
+	b := &f.blocks[i]
+	if b.count != BlockPages {
+		return false
+	}
+	clear(b.used[:])
+	b.count = 0
+	f.push(&f.empty, i)
+	f.free += BlockPages
+	return true
+}
