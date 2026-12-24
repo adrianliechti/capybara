@@ -173,4 +173,5 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
 - Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone. `disk format nvme` prepares an empty one for the next start, and `disk format nvme erase` one that has data, **which is lost**.
 - The only supported network controller is the 82574L. Capybara gets its address by DHCP.
+- The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.

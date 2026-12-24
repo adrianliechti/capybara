@@ -163,7 +163,7 @@ func TestStandalone(t *testing.T) {
 	if !strings.Contains(help, "write NAME") || !strings.Contains(help, "clear, help") {
 		t.Fatal(help)
 	}
-	for _, cmd := range []string{"net", "ping", "nslookup", "wget", "roomette", "debian", "reboot", "poweroff"} {
+	for _, cmd := range []string{"net", "ping", "nslookup", "wget", "roomette", "debian", "temp", "reboot", "poweroff"} {
 		if strings.Contains(help, cmd) {
 			t.Errorf("help lists %s", cmd)
 		}

@@ -191,6 +191,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		printText(" KiB, free ")
 		printNumber(frames.Free() >> 10)
 		printText(" KiB\n")
+	case "temp":
+		temperatureCommand()
 	case "attach":
 		if p := findProcess(arg); p != nil {
 			first := uint64(0)

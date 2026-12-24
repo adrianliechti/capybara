@@ -108,6 +108,9 @@ func TestManagement(t *testing.T) {
 	if out, err := try(env, "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
 		t.Fatalf("%v: %q", err, out)
 	}
+	if out := do("run", "temp"); !strings.Contains(out, "no sensor") && !strings.Contains(out, " C\n") {
+		t.Fatal(out)
+	}
 	if out := do("run", "roomette"); !strings.Contains(out, "unavailable on this console") {
 		t.Fatal(out)
 	}

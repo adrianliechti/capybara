@@ -164,7 +164,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang|TestGuestAddresses
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -219,7 +219,10 @@ $(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) |
 	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
 
 ifeq ($(ARCH),arm64)
-$(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a
+$(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a $(LIB)/health.a
+
+$(LIB)/health.a: internal/health/health.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/health -o $@ $<
 
 $(LIB)/sdhci.a: internal/sdhci/sdhci.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/sdhci -o $@ $<

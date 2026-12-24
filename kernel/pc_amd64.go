@@ -83,6 +83,7 @@ var acpi struct {
 	cpus             int
 	apicIDs          [maxCPUs]uint32
 	timer            uint16 // port of the 3.579545 MHz timer
+	event, eventOn   uint16 // PM1 ports of the power button, if it has them
 	control, controB uint16 // PM1 control ports
 	sleep, sleepB    uint16 // their values for power off
 	command          uint16 // port that turns ACPI on
@@ -146,6 +147,10 @@ func parseFADT(b []byte) {
 	acpi.command, acpi.enable = uint16(field32(b, 48)), load8(b, 52)
 	acpi.control, acpi.controB = uint16(field32(b, 64)), uint16(field32(b, 68))
 	acpi.timer = uint16(field32(b, 76))
+	if field32(b, 112)&(1<<4) == 0 {
+		acpi.event = uint16(field32(b, 56))
+		acpi.eventOn = acpi.event + uint16(load8(b, 88)/2)
+	}
 	if field32(b, 112)&(1<<10) != 0 && load8(b, 116) == 1 {
 		acpi.resetPort, acpi.resetValue = uint16(field64(b, 120)), load8(b, 128)
 	}
@@ -290,8 +295,8 @@ func initLink() string {
 	return intel.init()
 }
 
-// Everything here has an interrupt, and cmd/disk formats the disk.
-func pollDevices(uint64, *uint64) {}
+// Everything else here has an interrupt, and cmd/disk formats the disk.
+func pollDevices(uint64, *uint64) { superviseButton() }
 func pollWaiting()                {}
 func newCard() bool               { return false }
 

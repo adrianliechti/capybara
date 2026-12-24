@@ -194,6 +194,7 @@ const networkHelp = `  net                 show network configuration and counte
 const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   start NAME          start the guest that the file NAME.vm describes
   ps, mem             list processes, show memory
+  temp                show the temperature, the fan and warnings about power
   attach ID, kill ID  use the console of a process, end it
   log NAME            show the last output of a guest, also after its end
   volume              list, create, clone and remove disks of guests
@@ -324,7 +325,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill", "volume", "disk", "log", "api", "date":
+		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "date":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -357,14 +358,14 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "volume", "disk", "api", "date":
+	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "temp", "volume", "disk", "api", "date":
 		free := string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
 		case s.Machine == nil:
 			s.text("unavailable on this console\n")
 		case !free && (extra || needs != (len(name) != 0)):
-			s.text("usage: start GUEST, ps, mem, log NAME, attach ID or kill ID\n")
+			s.text("usage: start GUEST, ps, mem, temp, log NAME, attach ID or kill ID\n")
 		default:
 			return s.Machine(cmd, args)
 		}
