@@ -16,6 +16,13 @@ import (
 )
 
 const (
+	// linux is the prompt of Mola's shell, and tools has it find what BusyBox
+	// has and Debian does not.
+	linux = "mola# "
+	tools = "PATH=$PATH:/run/kw-lower/bin"
+	// probe is the prompt of process/probe.go.
+	probe = "probe> "
+
 	detachKey = 20
 	stopKey   = 29
 )
@@ -42,7 +49,11 @@ func (m *machine) attach(id int, guestPrompt string) {
 	mark := fmt.Sprint("mark-", m.marks)
 	m.send(fmt.Sprint("attach ", id))
 	m.send("echo " + mark)
-	m.until(mark + "\n" + guestPrompt)
+	before := "\n" // or it is the command that comes back before the prompt
+	if guestPrompt == probe {
+		before = probe // which repeats no commands
+	}
+	m.until(before + mark + "\n" + guestPrompt)
 }
 
 // ask runs a command in the attached guest.
@@ -79,14 +90,13 @@ func bootGuests(t *testing.T, guestPrompt string) (*machine, int) {
 
 // Two Linux guests take turns, and the end of one leaves the other alone.
 func TestTwoGuests(t *testing.T) {
-	if os.Getenv("TEST_GUEST") != "roomette" {
+	if os.Getenv("TEST_GUEST") != "mola" {
 		t.Skip("run make test-processes")
 	}
 	t.Parallel()
-	const linux = "linux# "
 	m, free := bootGuests(t, linux)
 	for i := range 2 {
-		m.send("start roomette")
+		m.send("start mola")
 		if got := m.until(prompt); !strings.Contains(got, fmt.Sprintf("Started process %d.", i+1)) {
 			t.Fatal(got)
 		}
@@ -99,7 +109,7 @@ func TestTwoGuests(t *testing.T) {
 		m.detach()
 	}
 	m.send("ps")
-	if got := m.until(prompt); strings.Count(got, "roomette") != 2 {
+	if got := m.until(prompt); strings.Count(got, "mola") != 2 {
 		t.Fatal(got)
 	}
 	m.expect("kill 1", "")
@@ -120,17 +130,17 @@ func TestTwoGuests(t *testing.T) {
 
 // Guests end at many points of their startup, some after a complete boot.
 func TestGuestCycles(t *testing.T) {
-	if os.Getenv("TEST_GUEST") != "roomette" {
+	if os.Getenv("TEST_GUEST") != "mola" {
 		t.Skip("run make test-processes")
 	}
 	t.Parallel()
-	m, free := bootGuests(t, "linux# ")
+	m, free := bootGuests(t, linux)
 	for i := range 100 {
-		m.send("start roomette")
+		m.send("start mola")
 		m.until(prompt)
 		if i%20 == 0 {
 			m.send("attach 1")
-			m.until("linux# ")
+			m.until(linux)
 			m.key(stopKey)
 			m.until(prompt)
 		} else {
@@ -148,9 +158,8 @@ func TestHostileProcess(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
 		t.Skip("run make test-processes")
 	}
-	const probe = "probe> "
 	m, free := bootGuests(t, probe)
-	m.send("start roomette") // the victim, whose memory must not change
+	m.send("start mola") // the victim, whose memory must not change
 	m.until(prompt)
 	m.attach(1, probe)
 	m.ask(probe, "fill v", "filled")
@@ -162,7 +171,7 @@ func TestHostileProcess(t *testing.T) {
 		{"eat", "Out of memory"},
 		{"exit 7", "Roomette exited with status 7"},
 	} {
-		m.send("roomette")
+		m.send("mola")
 		m.until(probe)
 		m.ask(probe, "hostile", "survived")
 		m.ask(prompt, tc.cmd, tc.want)
@@ -171,7 +180,7 @@ func TestHostileProcess(t *testing.T) {
 		m.detach()
 	}
 	// A program that never enters the kernel must not stop the others.
-	m.send("roomette")
+	m.send("mola")
 	m.until(probe)
 	m.send("spin")
 	m.detach()
@@ -182,12 +191,12 @@ func TestHostileProcess(t *testing.T) {
 	m.expect("kill 1", "")
 	// All slots, then one more.
 	for i := range 12 {
-		m.send("start roomette")
+		m.send("start mola")
 		if got := m.until(prompt); !strings.Contains(got, fmt.Sprintf("process %d.", i+1)) {
 			t.Fatal(got)
 		}
 	}
-	m.send("start roomette")
+	m.send("start mola")
 	if got := m.until(prompt); !strings.Contains(got, "Too many processes.") {
 		t.Fatal(got)
 	}
@@ -206,11 +215,10 @@ func TestParallelProcesses(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
 		t.Skip("run make test-processes with CPUS=2 or more")
 	}
-	const probe = "probe> "
 	m, free := bootGuests(t, probe)
 	run := func(n int) time.Duration {
 		for i := range n {
-			m.send("start roomette")
+			m.send("start mola")
 			m.until(prompt)
 			m.attach(i+1, probe)
 			m.detach()
@@ -218,7 +226,7 @@ func TestParallelProcesses(t *testing.T) {
 		m.send("ps")
 		list := m.until(prompt)
 		used := map[string]bool{}
-		for _, row := range regexp.MustCompile(`(?m)^\d+ +roomette.* (\d+)$`).FindAllStringSubmatch(list, -1) {
+		for _, row := range regexp.MustCompile(`(?m)^\d+ +mola.* (\d+)$`).FindAllStringSubmatch(list, -1) {
 			used[row[1]] = true
 		}
 		if len(used) != n {
@@ -261,7 +269,6 @@ func TestHostileVolumes(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
 		t.Skip("run make test-processes")
 	}
-	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "1024")
 	precious := filepath.Join(t.TempDir(), "precious")
@@ -331,7 +338,6 @@ func TestSlowDisk(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" || cpus < 3 {
 		t.Skip("run make test-processes with CPUS=3 or more")
 	}
-	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "1024")
 	m := boot(t, diskArgs(path+",throttling.iops-total=40")...)
@@ -352,7 +358,7 @@ func TestSlowDisk(t *testing.T) {
 		t.Logf("a system call takes %s us, at most %s us", got[1], got[2])
 		return n
 	}
-	m.send("start roomette")
+	m.send("start mola")
 	m.until(prompt)
 	mean()
 	m.send("start slow")
@@ -379,7 +385,6 @@ func TestProcessOnSeveralCPUs(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
 		t.Skip("run make test-processes with CPUS=2 or more")
 	}
-	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path)
 	m := boot(t, diskArgs(path)...)
@@ -435,10 +440,9 @@ func TestProcessOnSeveralCPUs(t *testing.T) {
 // Linux with several CPUs runs its programs in parallel.
 func TestGuestOnSeveralCPUs(t *testing.T) {
 	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
-	if os.Getenv("TEST_GUEST") != "roomette" || cpus < 2 {
+	if os.Getenv("TEST_GUEST") != "mola" || cpus < 2 {
 		t.Skip("run make test-processes with CPUS=2 or more")
 	}
-	const linux = "linux# "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path)
 	m := boot(t, diskArgs(path)...)

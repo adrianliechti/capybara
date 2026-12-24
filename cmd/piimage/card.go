@@ -25,8 +25,8 @@ const (
 
 // card makes an SD card that starts Capybara on a Raspberry Pi 4 or 5, and the
 // file for an update of one.
-func card(version, kernel, tool, firmware, output, kind, guest string) error {
-	image, err := bundle(kernel, tool, kind, guest)
+func card(version, kernel, tool, firmware, output, guests, launcher string) error {
+	image, err := bundle(kernel, tool, guests, launcher)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func card(version, kernel, tool, firmware, output, kind, guest string) error {
 
 // bundle makes the one file that the firmware loads. Its first page tells
 // piStart, in kernel/pi_arm64.s, where everything is.
-func bundle(kernel, tool, kind, guest string) ([]byte, error) {
+func bundle(kernel, tool, guests, launcher string) ([]byte, error) {
 	f, err := elf.Open(kernel)
 	if err != nil {
 		return nil, err
@@ -134,18 +134,15 @@ func bundle(kernel, tool, kind, guest string) ([]byte, error) {
 	if err := add(136, tool, toolLimit); err != nil {
 		return nil, err
 	}
-	switch kind {
-	case "":
-	case "roomette", "debian":
-		if err := add(152, guest, elfLimit); err != nil {
+	if guests != "" {
+		if err := add(152, launcher, elfLimit); err != nil {
 			return nil, err
 		}
-		raw[168] = 1
-		if kind == "debian" {
-			raw[168] = 2
+		mask, err := bootimage.Guests(guests)
+		if err != nil {
+			return nil, err
 		}
-	default:
-		return nil, fmt.Errorf("unknown guest %q", kind)
+		raw[168] = byte(mask)
 	}
 	binary.LittleEndian.PutUint32(raw, 0x10000014) // ADR x20, .
 	binary.LittleEndian.PutUint32(raw[4:], 0x14000000|uint32(start-ramStart-4)/4)

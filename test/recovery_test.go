@@ -155,14 +155,14 @@ func TestBoardOutput(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "card.img")
 	image(t, "create", path)
-	image(t, "import-image", path, "slow", filepath.Join(filepath.Dir(os.Getenv("TEST_IMAGE")), "roomette.elf"))
+	image(t, "import-image", path, "slow", os.Getenv("TEST_IMAGE"))
 	vm := filepath.Join(t.TempDir(), "vm")
 	if err := os.WriteFile(vm, []byte("image=slow autostart=on"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	image(t, "put", path, vm, "slow.vm")
 	image(t, "put", path, vm, "password") // any file, so nobody has to choose one
-	m := boot(t, "-drive", "if=sd,format=raw,throttling.bps-read=4000000,file="+path)
+	m := boot(t, "-drive", "if=sd,format=raw,throttling.bps-read=15000000,file="+path)
 	m.until("Type help for commands.\n")
 	start := time.Now()
 	m.until("slow: Started process 1.\n")
@@ -177,19 +177,19 @@ func TestBoardOutput(t *testing.T) {
 // Whoever ends one keeps it off.
 func TestRestart(t *testing.T) {
 	kind := os.Getenv("TEST_GUEST")
-	if kind != "roomette" && kind != "probe" {
+	if kind != "mola" && kind != "probe" {
 		t.Skip("run make test-processes")
 	}
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "data.img")
 	image(t, "create", path)
-	guest := map[string]string{"roomette": "linux# ", "probe": "probe> "}[kind]
+	guest := map[string]string{"mola": linux, "probe": probe}[kind]
 	m := boot(t, diskArgs(path)...)
 	m.until(guest)
 	m.key(stopKey)
 	m.until(prompt)
-	m.expect("write p.vm guest=roomette restart=on", "")
-	m.expect("write once.vm guest=roomette", "")
+	m.expect("write p.vm guest=mola restart=on", "")
+	m.expect("write once.vm guest=mola", "")
 	free := m.free()
 	start := func(name string) {
 		t.Helper()
@@ -216,9 +216,9 @@ func TestRestart(t *testing.T) {
 		{"exit 2", "a crash of Roomette"},
 	}
 	well := "exit 0"
-	if kind == "roomette" {
-		well = "poweroff -f"
-		ends = []end{{"halt -f", "an error"}, {"echo c >/proc/sysrq-trigger", "a panic of its Linux"}, {"reboot -f", "a reboot"}}
+	if kind == "mola" {
+		well = "/run/kw-lower/bin/poweroff -f"
+		ends = []end{{"/run/kw-lower/bin/halt -f", "an error"}, {"echo c >/proc/sysrq-trigger", "a panic of its Linux"}, {"/run/kw-lower/bin/reboot -f", "a reboot"}}
 	}
 	start("p")
 	for i, e := range ends {
@@ -259,9 +259,9 @@ func TestRestart(t *testing.T) {
 	m.send(ends[1].cmd)
 	m.until(prompt)
 	off()
-	if kind == "roomette" {
+	if kind == "mola" {
 		start("once")
-		m.send("reboot -f")
+		m.send("/run/kw-lower/bin/reboot -f")
 		m.until("once starts again now, after a reboot.\n")
 		m.until(guest) // it has the console again
 		m.send(well)

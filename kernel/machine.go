@@ -9,22 +9,22 @@ import (
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
-// bundledGuest is the one that the boot loader brought, or nothing.
-func bundledGuest() string {
-	kind := load32(bootMode)
-	if kind == 0 {
-		kind = load32(bootGuestKind)
+// guestNames are the guests that the launcher from the boot loader can have, in
+// the order of the bits in bootGuests. bootMode is the number of the one that
+// starts in place of the shell, from one on.
+var guestNames = [...]string{"mola", "timmy"}
+
+// bundledGuest tells whether the machine came with a guest of this name.
+func bundledGuest(name []byte) bool {
+	for i, known := range guestNames {
+		if known == string(name) {
+			return load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0
+		}
 	}
-	switch {
-	case load32(bootGuestSize) == 0:
-		return ""
-	case kind == bootDebian:
-		return "debian"
-	}
-	return "roomette"
+	return false
 }
 
-// loadGuest starts the guest that NAME.vm describes. Without such a file, the
+// loadGuest starts the guest that NAME.vm describes. Without such a file, a
 // bundled one can run by its name. It returns nil after a message.
 func loadGuest(name []byte) *process {
 	var file [fs.MaxName]byte
@@ -35,17 +35,17 @@ func loadGuest(name []byte) *process {
 	switch {
 	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file) && !isPath(name):
 		config = data
-	case len(name) != 0 && string(name) == bundledGuest():
-		if config = []byte("guest=roomette"); name[0] == 'd' {
-			config = []byte("guest=debian")
+	case bundledGuest(name):
+		if config = []byte("guest=mola"); name[0] == 't' {
+			config = []byte("guest=timmy")
 		}
-	case string(name) == "roomette" || string(name) == "debian":
+	case string(name) == "mola" || string(name) == "timmy":
 		printText("This image has no guest of that name. See help.\n")
 		return nil
 	default:
 		printText("no file ")
 		printBytes(name)
-		printText(guest.Suffix + ", for example: write web.vm image=debian disk=web memory=256\n")
+		printText(guest.Suffix + ", for example: write web.vm image=mola disk=web memory=256\n")
 		return nil
 	}
 	return launch(name, config, nil, nil)
@@ -169,7 +169,7 @@ func findProcess(arg []byte) *process {
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
 	arg, _ := shell.Word(args)
-	if capture.active && (string(cmd) == "roomette" || string(cmd) == "debian" || string(cmd) == "attach" || string(cmd) == "password") {
+	if capture.active && (string(cmd) == "mola" || string(cmd) == "timmy" || string(cmd) == "attach" || string(cmd) == "password") {
 		printText("unavailable on this console\n")
 		return shell.Continue
 	}
@@ -194,7 +194,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 		updateCommand(args)
 	case "log":
 		printLog(arg)
-	case "roomette", "debian":
+	case "mola", "timmy":
 		if startGuest(cmd, true) {
 			return shell.Attached
 		}

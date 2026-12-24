@@ -42,8 +42,6 @@ func TestGuestAddresses(t *testing.T) {
 	if os.Getenv("TEST_IMAGE") == "" || os.Getenv("NETWORK") != "on" {
 		t.Skip("run make test-addresses")
 	}
-	const linux = "linux# "
-	udp := os.Getenv("TEST_ARCH") != "amd64"
 	dir := t.TempDir()
 	forward := "ipv6=off"
 	to := func(protocol, address string, port int) string {
@@ -71,16 +69,16 @@ func TestGuestAddresses(t *testing.T) {
 	record := filepath.Join(dir, "wire")
 	opts := []string{"-object", "filter-dump,id=record,netdev=net0,file=" + record}
 	var m *machine
-	image1 := "image=linux"
+	image1 := "image=mola"
 	var command func(string, map[string]any)
 	if board {
 		path := controlSocket(t)
-		m, _ = bootCard(t, "roomette", append(opts, "-qmp", "unix:"+path+",server=on,wait=off")...)
-		command, image1 = control(t, path), "guest=roomette"
+		m, _ = bootCard(t, "default", append(opts, "-qmp", "unix:"+path+",server=on,wait=off")...)
+		command, image1 = control(t, path), "guest=mola"
 	} else {
 		path := filepath.Join(dir, "disk.img")
 		image(t, "create", path, "1024")
-		image(t, "import-image", path, "linux", os.Getenv("TEST_IMAGE"))
+		image(t, "import-image", path, "mola", os.Getenv("TEST_IMAGE"))
 		m = boot(t, append(opts, diskArgs(path)...)...)
 		checkKernel(t, m.until(prompt))
 	}
@@ -126,10 +124,9 @@ func TestGuestAddresses(t *testing.T) {
 	serve := func(id int, name string) {
 		t.Helper()
 		m.attach(id, linux)
+		m.ask(linux, tools, "")
 		for _, port := range []int{80, 60001} {
-			// Debian's BusyBox, for AMD64, has another option for a server that stays.
-			rest := fmt.Sprintf("-p %d -e echo %s-%d", port, name, port)
-			m.ask(linux, fmt.Sprintf("(nc -lk %s || nc -ll %s) 2>/dev/null &", rest, rest), "")
+			m.ask(linux, fmt.Sprintf("nc -lk -p %d -e echo %s-%d &", port, name, port), "")
 			for i := 0; ; i++ {
 				m.send(fmt.Sprintf("netstat -ltn | grep -c ':%d '", port))
 				if got := m.until(linux); strings.Contains(got, "\n1\n") {
@@ -139,9 +136,7 @@ func TestGuestAddresses(t *testing.T) {
 				}
 			}
 		}
-		if udp {
-			m.ask(linux, "nc -u -l -p 7 -e cat &", "")
-		}
+		m.ask(linux, "nc -u -l -p 7 -e cat &", "")
 		m.detach()
 	}
 	echo := func(address, text string) {
@@ -200,12 +195,8 @@ func TestGuestAddresses(t *testing.T) {
 		expect(firstOther, "one-60001\n")
 		expect(firstMapped, "one-60001\n")
 	}
-	if udp {
-		echo(firstEcho, "to the first")
-		echo(secondEcho, "to the second")
-	} else {
-		t.Log("not tested here: UDP, for which this BusyBox has no server")
-	}
+	echo(firstEcho, "to the first")
+	echo(secondEcho, "to the second")
 	begin := time.Now()
 	if got, err := read(firstClosed); got != "" || time.Since(begin) > 20*time.Second {
 		t.Fatalf("a closed port says %q, %v after %v", got, err, time.Since(begin))
@@ -218,10 +209,11 @@ func TestGuestAddresses(t *testing.T) {
 	// Between guests, to the host, and from a guest with Capybara's address.
 	for id, other := range map[int]string{1: second, 2: first, 3: first} {
 		m.attach(id, linux)
+		m.ask(linux, tools, "")
 		m.ask(linux, "nc -w 20 "+other+" 80 </dev/null", map[string]string{first: "\none-80\n", second: "\ntwo-80\n"}[other])
 		m.ask(linux, "nc -w 20 "+other+" 81 </dev/null; echo code $?", "\ncode 1\n")
 		m.ask(linux, "ping -c 1 -W 5 "+other, "1 packets received")
-		checkGuestNetwork(t, "roomette", func(cmd, want string) { t.Helper(); m.ask(linux, cmd, want) })
+		checkGuestNetwork(t, func(cmd, want string) { t.Helper(); m.ask(linux, cmd, want) })
 		m.detach()
 	}
 	m.expect("kill 3", "")
@@ -315,7 +307,6 @@ func TestHostileNetwork(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" || os.Getenv("NETWORK") != "on" {
 		t.Skip("run make test-processes")
 	}
-	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "1024")
 	m := boot(t, diskArgs(path)...)

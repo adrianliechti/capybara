@@ -272,8 +272,8 @@ func TestWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.do("PUT", "/v1/images/debian", string(program))
-	settings := `{"image":"debian","guest":"","memory":300,"cpus":1,"disks":[],"ports":[{"host":8080,"guest":80}],"network":"shared","address":"","autostart":true,"restart":true}`
+	b.do("PUT", "/v1/images/mola", string(program))
+	settings := `{"image":"mola","guest":"","memory":300,"cpus":1,"disks":[],"ports":[{"host":8080,"guest":80}],"network":"shared","address":"","autostart":true,"restart":true}`
 	create := `{"name":"shop","settings":` + settings + `,"new_disk":{"name":"shop","size_mib":6144,"from":""},"start":true}`
 	if out := b.do("POST", "/v1/guests", create); strings.Contains(out, "problem") {
 		t.Fatal(out)
@@ -284,17 +284,17 @@ func TestWeb(t *testing.T) {
 	if g := b.guest("shop"); g.State != "running" || g.ID == 0 || g.Settings == nil || !slices.Equal(g.Settings.Disks, []string{"shop"}) {
 		t.Fatalf("%+v", g)
 	}
-	b.console("shop", "", "debian# ")
+	b.console("shop", "", linux)
 	b.console("shop", "echo web-$((40+2)) >/root/note; sync; cat /root/note\r", "web-42\r\n")
 	b.do("PUT", "/v1/guests/shop", strings.Replace(settings, `"disks":[],"ports":[{"host":8080,"guest":80}]`, `"disks":["shop"],"ports":[]`, 1))
 	m.send("cat shop.vm")
-	if text := m.until(prompt); !strings.Contains(text, "image=debian memory=300 cpus=1 disk=shop autostart=on restart=on") {
+	if text := m.until(prompt); !strings.Contains(text, "image=mola memory=300 cpus=1 disk=shop autostart=on restart=on") {
 		t.Fatalf("shop.vm: %q", text)
 	}
 
 	// Volumes. A copy of one in use is a clone, which goes again.
 	v := b.volumes()["shop"]
-	if v.User != "shop" || v.Size != 6144<<20 || v.Used == 0 || !slices.Equal(v.Needed, []string{"shop"}) || !b.volumes()["debian"].Image {
+	if v.User != "shop" || v.Size != 6144<<20 || v.Used == 0 || !slices.Equal(v.Needed, []string{"shop"}) || !b.volumes()["mola"].Image {
 		t.Fatalf("%+v", b.volumes())
 	}
 	for _, path := range []string{"/v1/volumes/shop", "/v1/guests/shop"} {
@@ -332,7 +332,7 @@ func TestWeb(t *testing.T) {
 
 	// The volume that went through the browser has the guest's files.
 	b.do("POST", "/v1/guests", `{"name":"second","settings":`+strings.Replace(settings, `"disks":[],"ports":[{"host":8080,"guest":80}]`, `"disks":["back"],"ports":[]`, 1)+`,"start":true}`)
-	b.console("second", "", "debian# ")
+	b.console("second", "", linux)
 	b.console("second", "cat /root/note\r", "web-42\r\n")
 
 	// Many pages with a console, and clients that take nothing.

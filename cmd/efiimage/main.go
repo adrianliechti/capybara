@@ -86,7 +86,7 @@ func link(object []byte) ([]byte, error) {
 	return image, nil
 }
 
-func payload(kernel, tool []byte) ([]byte, error) {
+func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 	f, err := elf.NewFile(bytes.NewReader(kernel))
 	if err != nil {
 		return nil, err
@@ -94,7 +94,8 @@ func payload(kernel, tool []byte) ([]byte, error) {
 	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40080000 || f.Entry >= 0x40200000 {
 		return nil, fmt.Errorf("invalid Capybara AMD64 kernel")
 	}
-	const header = 4*8 + 8*32
+	const fields = 7
+	const header = 8*fields + 8*32
 	out := make([]byte, header)
 	put := func(i int, v uint64) { binary.LittleEndian.PutUint64(out[8*i:], v) }
 	put(0, f.Entry)
@@ -111,10 +112,10 @@ func payload(kernel, tool []byte) ([]byte, error) {
 			return nil, err
 		}
 		out = append(out, make([]byte, align(len(out), 16)-len(out))...)
-		put(4+4*n, p.Paddr)
-		put(5+4*n, uint64(len(out)))
-		put(6+4*n, p.Filesz)
-		put(7+4*n, p.Memsz)
+		put(fields+4*n, p.Paddr)
+		put(fields+1+4*n, uint64(len(out)))
+		put(fields+2+4*n, p.Filesz)
+		put(fields+3+4*n, p.Memsz)
 		out = append(out, data...)
 		n++
 	}
@@ -122,10 +123,15 @@ func payload(kernel, tool []byte) ([]byte, error) {
 	out = append(out, make([]byte, align(len(out), 16)-len(out))...)
 	put(1, uint64(len(out)))
 	put(2, uint64(len(tool)))
-	return append(out, tool...), nil
+	out = append(out, tool...)
+	out = append(out, make([]byte, align(len(out), 16)-len(out))...)
+	put(4, uint64(len(out)))
+	put(5, uint64(len(launcher)))
+	put(6, uint64(guests))
+	return append(out, launcher...), nil
 }
 
-func build(object, kernel, tool []byte) ([]byte, error) {
+func build(object, kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 	code, err := link(object)
 	if err != nil {
 		return nil, err
@@ -133,7 +139,7 @@ func build(object, kernel, tool []byte) ([]byte, error) {
 	codeSize := align(len(code), page)
 	var data []byte
 	if kernel != nil {
-		if data, err = payload(kernel, tool); err != nil {
+		if data, err = payload(kernel, tool, launcher, guests); err != nil {
 			return nil, err
 		}
 		var mark [8]byte
@@ -179,7 +185,7 @@ func build(object, kernel, tool []byte) ([]byte, error) {
 // disk makes the image of a drive for a PC, and the file for an update of one.
 // The loader kernel/amd64/choose.c starts the program in one of two slots.
 func disk(object []byte, version string, program []byte) (image, slot []byte, err error) {
-	loader, err := build(object, nil, nil)
+	loader, err := build(object, nil, nil, nil, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -217,9 +223,16 @@ func main() {
 		save(strings.TrimSuffix(args[4], ".img")+".update", slot, err)
 		save(args[4], image, err)
 	case len(args) == 4:
-		image, err := build(read(args[0]), read(args[1]), read(args[2]))
+		image, err := build(read(args[0]), read(args[1]), read(args[2]), nil, 0)
+		save(args[3], image, err)
+	case len(args) == 6:
+		guests, err := bootimage.Guests(args[4])
+		if err != nil {
+			log.Fatal(err)
+		}
+		image, err := build(read(args[0]), read(args[1]), read(args[2]), read(args[5]), guests)
 		save(args[3], image, err)
 	default:
-		log.Fatal("usage: efiimage efi.o kernel.elf nettool.elf BOOTX64.EFI\n       efiimage disk VERSION choose.o BOOTX64.EFI disk.img")
+		log.Fatal("usage: efiimage efi.o kernel.elf nettool.elf BOOTX64.EFI [mola,timmy guests.elf]\n       efiimage disk VERSION choose.o BOOTX64.EFI disk.img")
 	}
 }

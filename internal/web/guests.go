@@ -92,8 +92,8 @@ func (s *Service) guests() ([]*Guest, error) {
 			}
 		}
 	}
-	if m.Bundled != "" {
-		byName(m.Bundled).Bundled = true
+	for _, name := range m.Bundled {
+		byName(name).Bundled = true
 	}
 	for _, g := range list {
 		g.Log = g.Log || slices.Contains(m.Logs, g.Name)

@@ -4,9 +4,10 @@ export type Port = { host: number; guest: number };
 
 export type Settings = {
   image: string; // a volume, or empty for the guest that came with the machine
-  guest: string; // or "native" for an image that is a Linux program without Linux
+  guest: string; // mola, timmy, or "native" for an image that is a Linux program without Linux
+  run?: string; // the image of a container, for timmy
   files?: string; // the volume for the files of such a program
-  args?: string[];
+  args?: string[]; // of such a program or a container
   env?: string[];
   memory: number; // MiB
   cpus: number;
@@ -93,7 +94,7 @@ export type Machine = {
   cpus: number;
   memory_bytes: number;
   memory_free_bytes: number;
-  bundled_guest?: string;
+  bundled_guests?: string[];
   clock: { time: number; source: "server" | "machine" | "build"; server: string; synced_s: number; problem?: string };
   network: {
     name: string;

@@ -52,8 +52,11 @@ func begin() {
 		printHint()
 	}
 	var name [16]byte
-	n := copy(name[:], console.Guest)
-	if load32(bootMode) == 0 || crashRow >= recovery.MaxRow || !startGuest(name[:n], true) {
+	n, first := 0, load32(bootMode)
+	if first != 0 && first <= uint32(len(guestNames)) {
+		n = copy(name[:], guestNames[first-1])
+	}
+	if n == 0 || crashRow >= recovery.MaxRow || !startGuest(name[:n], true) {
 		console.Prompt()
 	}
 }

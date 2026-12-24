@@ -16,10 +16,9 @@ func TestStorage(t *testing.T) {
 	if elf == "" {
 		t.Skip("run make test-storage")
 	}
-	const debian = "debian# "
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
-	image(t, "import-image", path, "debian", elf)
+	image(t, "import-image", path, "mola", elf)
 	drive := diskArgs(path)
 	m := boot(t, drive...)
 	size := ", volumes 16375 MiB"
@@ -33,8 +32,8 @@ func TestStorage(t *testing.T) {
 	m.expect("volume create web 6144", "")
 	m.expect("volume create web 1", "error: destination already exists\n")
 	m.expect("volume create tiny 64", "")
-	m.expect("write web.vm image=debian disk=web disk=tiny memory=256", "")
-	m.expect("write thief.vm image=debian disk=web", "")
+	m.expect("write web.vm image=mola disk=web disk=tiny memory=256", "")
+	m.expect("write thief.vm image=mola disk=web", "")
 	m.expect("write bad.vm image=none", "")
 	for _, tc := range []struct{ name, want string }{
 		{"bad", "Unable to load the image"}, {"nobody", "no file nobody.vm"}, {"web.vm", "no file"},
@@ -54,11 +53,11 @@ func TestStorage(t *testing.T) {
 			t.Fatal(got)
 		}
 		m.send("attach 1")
-		m.until(debian)
+		m.until(linux)
 	}
 	start()
-	m.ask(debian, "echo kept > /root/note; mkdir -p /srv/data; cp /bin/bash /srv/data/; sha256sum /srv/data/bash | cut -c1-64 > /srv/sum", "")
-	m.ask(debian, "echo raw-disk | dd of=/dev/vdc conv=fsync 2>/dev/null; blockdev --getsize64 /dev/vdc", "67108864")
+	m.ask(linux, "echo kept > /root/note; mkdir -p /srv/data; cp /bin/bash /srv/data/; sha256sum /srv/data/bash | cut -c1-64 > /srv/sum", "")
+	m.ask(linux, "echo raw-disk | dd of=/dev/vdc conv=fsync 2>/dev/null; blockdev --getsize64 /dev/vdc", "67108864")
 	m.detach()
 	for _, tc := range []struct{ cmd, want string }{
 		{"volume rm web", "error: volume is in use\n"},
@@ -68,19 +67,19 @@ func TestStorage(t *testing.T) {
 	}
 	m.send("ps")
 	t.Log(m.until(prompt))
-	m.attach(1, debian)
+	m.attach(1, linux)
 	m.send("exit") // unmounts
 	m.until(prompt)
 
 	check := func() {
 		t.Helper()
-		m.ask(debian, "cat /root/note", "\nkept\n")
-		m.ask(debian, "test $(sha256sum /srv/data/bash | cut -c1-64) = $(cat /srv/sum) && echo intact", "\nintact\n")
-		m.ask(debian, "head -c 8 /dev/vdc; echo", "raw-disk")
+		m.ask(linux, "cat /root/note", "\nkept\n")
+		m.ask(linux, "test $(sha256sum /srv/data/bash | cut -c1-64) = $(cat /srv/sum) && echo intact", "\nintact\n")
+		m.ask(linux, "head -c 8 /dev/vdc; echo", "raw-disk")
 	}
 	start()
 	check()
-	m.ask(debian, "echo synced > /root/power; sync", "")
+	m.ask(linux, "echo synced > /root/power; sync", "")
 	// The guest and then the machine end without any shutdown.
 	if err := m.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -91,15 +90,15 @@ func TestStorage(t *testing.T) {
 	}
 	m = boot(t, drive...)
 	m.until(prompt)
-	m.expect("write web.vm image=debian disk=web disk=tiny autostart=on", "")
+	m.expect("write web.vm image=mola disk=web disk=tiny autostart=on", "")
 	m.send("reboot")
 	if got := m.until(prompt); !strings.Contains(got, "web: Started process 1.") {
 		t.Fatal(got)
 	}
 	m.send("attach 1")
-	m.until(debian)
+	m.until(linux)
 	check()
-	m.ask(debian, "cat /root/power", "\nsynced\n")
+	m.ask(linux, "cat /root/power", "\nsynced\n")
 	m.key(stopKey)
 	m.until(prompt)
 	m.expect("volume rm web", "")

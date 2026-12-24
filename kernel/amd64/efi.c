@@ -8,19 +8,20 @@ struct descriptor { u32 type, pad; u64 start, virtual, pages, attributes; };
 // Written by cmd/efiimage. Offsets are from the start of this header.
 struct payload {
 	u64 entry, tool, tool_size, segments;
+	u64 launcher, launcher_size, guests;
 	struct { u64 address, offset, size, memory; } segment[8];
 };
 
 // Keep these in sync with kernel/memory.go and kernel/pc_amd64.go.
 enum {
 	RAM = 0x40000000, TOOL = 0x41000000, TABLES = 0x41ff0000,
-	INFO = 0x41fff000, END = 0x42000000, MAX_REGIONS = 240,
+	INFO = 0x41fff000, END = 0x42000000, LIMIT = 0x54000000, MAX_REGIONS = 240,
 	CRASH = 0x40300000, CRASH_END = 0x40400000, // see freeTables in kernel/mmu.go
 };
 struct info {
 	u32 guest_size, mode, tool_size, gic, shadow, ram, cpus, platform;
 	u64 rsdp;
-	u32 trampoline, regions, guest_kind;
+	u32 trampoline, regions, guests;
 	struct chosen from;
 	struct { u64 start, end; } region[MAX_REGIONS];
 	struct { u64 address; u32 width, height, pitch, swapped; } screen;
@@ -73,6 +74,9 @@ asm(".text\n.balign 8\n"
 
 static void copy(void *dst, const void *src, u64 n)
 {
+	u64 words = n >> 3; // an emulator takes as long for each as for a byte
+	asm volatile("rep movsq" : "+D"(dst), "+S"(src), "+c"(words)::"memory");
+	n &= 7;
 	asm volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(n)::"memory");
 }
 static void zero(void *dst, u64 n)
@@ -140,7 +144,9 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	bs->set_watchdog(0, 0, 0, 0);
 
 	u64 at = RAM;
-	if (bs->allocate_pages(2, 2, (END - RAM) >> 12, &at))
+	if (p->launcher_size > LIMIT - END)
+		return fail(st, u"the guests are too large");
+	if (bs->allocate_pages(2, 2, (END - RAM + p->launcher_size + 4095) >> 12, &at))
 		return fail(st, u"the memory at 1 GiB is not free");
 	u64 low = 0x9ffff; // for code
 	if (bs->allocate_pages(1, 1, 1, &low))
@@ -152,9 +158,12 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	for (u64 i = 0; i < p->segments; i++)
 		copy((void *)p->segment[i].address, (u8 *)p + p->segment[i].offset, p->segment[i].size);
 	copy((void *)TOOL, (u8 *)p + p->tool, p->tool_size);
+	copy((void *)END, (u8 *)p + p->launcher, p->launcher_size);
 
 	struct info *info = (void *)INFO;
 	info->tool_size = p->tool_size;
+	info->guest_size = p->launcher_size;
+	info->guests = p->guests;
 	info->platform = 1;
 	info->trampoline = low;
 	info->rsdp = configured(st, (struct guid)ACPI);

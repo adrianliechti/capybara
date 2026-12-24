@@ -36,12 +36,12 @@ func TestTerminal(t *testing.T) {
 	exec("reboot"+strings.Repeat(" ", MaxLine)+"\n", "line too long", Continue)
 	exec("poweroff\x03", "^C", Continue)
 	exec("poweroff\x15reboot\n", "reboot", Reboot)
-	exec("roomette\n", "unavailable", Continue)
+	exec("mola\n", "unavailable", Continue)
 	s.Machine = func(cmd, arg []byte) Action {
 		out.WriteString("<" + string(cmd) + "|" + string(arg) + ">")
 		return Attached
 	}
-	exec("roomette\n", "<roomette|>", Attached)
+	exec("mola\n", "<mola|>", Attached)
 	exec("attach 2\n", "<attach|2>", Attached)
 	exec("disk format nvme\n", "<disk|format nvme>", Attached)
 	exec("kill\n", "usage:", Continue)
@@ -163,7 +163,7 @@ func TestStandalone(t *testing.T) {
 	if !strings.Contains(help, "write NAME") || !strings.Contains(help, "clear, help") {
 		t.Fatal(help)
 	}
-	for _, cmd := range []string{"net", "ping", "nslookup", "wget", "roomette", "debian", "temp", "reboot", "poweroff"} {
+	for _, cmd := range []string{"net", "ping", "nslookup", "wget", "mola", "timmy", "temp", "reboot", "poweroff"} {
 		if strings.Contains(help, cmd) {
 			t.Errorf("help lists %s", cmd)
 		}
@@ -192,7 +192,7 @@ func TestStandaloneNetworkAndRedraw(t *testing.T) {
 			t.Fatalf("missing %q in %q", cmd, help)
 		}
 	}
-	if strings.Contains(help, "wget") || strings.Contains(help, "roomette") {
+	if strings.Contains(help, "wget") || strings.Contains(help, "mola") {
 		t.Fatal(help)
 	}
 	for _, c := range []byte("ping gat") {
@@ -219,15 +219,15 @@ func TestExec(t *testing.T) {
 	s := Shell{Put: func(c byte) { out.WriteByte(c) }, Exec: func(line []byte) Action {
 		ran.Write(line)
 		ran.WriteByte('|')
-		if string(line) == "roomette" {
+		if string(line) == "mola" {
 			return Attached
 		}
 		return Continue
 	}}
-	for _, c := range []byte("lx\bs\r\n\x1b[A\nrm all\x15\nroomette\n") {
+	for _, c := range []byte("lx\bs\r\n\x1b[A\nrm all\x15\nmola\n") {
 		s.Feed(c)
 	}
-	if ran.String() != "ls|ls|roomette|" || !strings.HasSuffix(out.String(), "capybara> roomette\n") {
+	if ran.String() != "ls|ls|mola|" || !strings.HasSuffix(out.String(), "capybara> mola\n") {
 		t.Fatalf("%q, %q", ran.String(), out.String())
 	}
 }

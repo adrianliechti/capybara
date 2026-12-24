@@ -11,24 +11,32 @@ tasks:
     cmds:
       - task --list
 
+  # Each machine has two images: base with the shell alone, and default with
+  # Mola and Timmy too.
+
   # Build
 
   build:arm64:
-    desc: Build the kernel and the images with BusyBox and Debian for ARM64
+    desc: Build the kernel and its guests, Mola and Timmy, for ARM64
     aliases: [build]
     cmds:
-      - make -s ARCH=arm64 all guest guest-debian
+      - make -s ARCH=arm64 all guests
 
   build:amd64:
-    desc: Build the kernel and the images with BusyBox and Debian for AMD64
+    desc: Build the kernel and its guests, Mola and Timmy, for AMD64
     cmds:
-      - make -s ARCH=amd64 all guest guest-debian
+      - make -s ARCH=amd64 all guests
 
   build:pi:
-    desc: Build the SD cards for a Raspberry Pi 4 or 5 (base, roomette and debian)
+    desc: Build the SD cards for a Raspberry Pi 4 or 5 (base and default)
     aliases: [build:pi4, build:pi5]
     cmds:
       - make -s pi
+
+  build:pc:
+    desc: Build the drives for a PC (base and default)
+    cmds:
+      - make -s PLATFORM=pc pc
 
   build:capy:
     desc: Build capy, which manages Capybara from another computer, as build/capy
@@ -44,83 +52,65 @@ tasks:
       - make -s dev-web
 
   run:arm64:
-    desc: Boot the shell on ARM64 with a persistent disk
+    desc: Boot Capybara with Mola and Timmy on ARM64, with a persistent disk
     aliases: [run]
     interactive: true
     cmds:
       - make -s ARCH=arm64 run
 
-  run:arm64:roomette:
-    desc: Boot Linux on ARM64 with a BusyBox shell
+  run:arm64:base:
+    desc: Boot the shell alone on ARM64
     interactive: true
     cmds:
-      - make -s ARCH=arm64 roomette
-
-  run:arm64:debian:
-    desc: Boot Linux on ARM64 with Debian
-    interactive: true
-    cmds:
-      - make -s ARCH=arm64 debian
+      - make -s ARCH=arm64 run-base
 
   run:amd64:
-    desc: Boot the shell on AMD64 with a persistent disk
+    desc: Boot Capybara with Mola and Timmy on AMD64 (Mola's programs are ARM64 and get translated)
     interactive: true
     cmds:
       - make -s ARCH=amd64 run
 
-  run:amd64:roomette:
-    desc: Boot Linux on AMD64 with a BusyBox shell
+  run:amd64:base:
+    desc: Boot the shell alone on AMD64
     interactive: true
     cmds:
-      - make -s ARCH=amd64 roomette
-
-  run:amd64:debian:
-    desc: Boot Linux on AMD64 with Debian (whose programs are ARM64 and get translated)
-    interactive: true
-    cmds:
-      - make -s ARCH=amd64 debian
+      - make -s ARCH=amd64 run-base
 
   run:pc:
-    desc: Boot the shell through UEFI on an emulated PC
+    desc: Boot Capybara with Mola and Timmy through UEFI on an emulated PC
     interactive: true
     cmds:
       - make -s PLATFORM=pc run
 
+  run:pc:base:
+    desc: Boot the shell alone through UEFI on an emulated PC
+    interactive: true
+    cmds:
+      - make -s PLATFORM=pc run-base
+
   run:pi4:
-    desc: Boot the base card on an emulated Raspberry Pi 4
+    desc: Boot the default card on an emulated Raspberry Pi 4
     interactive: true
     cmds:
       - make -s run-pi4
 
-  run:pi4:roomette:
-    desc: Boot the card with BusyBox on an emulated Raspberry Pi 4
+  run:pi4:base:
+    desc: Boot the base card on an emulated Raspberry Pi 4
     interactive: true
     cmds:
-      - make -s PI_IMAGE=roomette run-pi4
-
-  run:pi4:debian:
-    desc: Boot the card with Debian on an emulated Raspberry Pi 4
-    interactive: true
-    cmds:
-      - make -s PI_IMAGE=debian run-pi4
+      - make -s PI_IMAGE=base run-pi4
 
   run:pi5:
-    desc: Boot the base card on an emulated Raspberry Pi 5 (needs PI5_QEMU, see docs/raspberry-pi.md)
+    desc: Boot the default card on an emulated Raspberry Pi 5 (needs PI5_QEMU, see docs/raspberry-pi.md)
     interactive: true
     cmds:
       - make -s run-pi5
 
-  run:pi5:roomette:
-    desc: Boot the card with BusyBox on an emulated Raspberry Pi 5
+  run:pi5:base:
+    desc: Boot the base card on an emulated Raspberry Pi 5
     interactive: true
     cmds:
-      - make -s PI_IMAGE=roomette run-pi5
-
-  run:pi5:debian:
-    desc: Boot the card with Debian on an emulated Raspberry Pi 5
-    interactive: true
-    cmds:
-      - make -s PI_IMAGE=debian run-pi5
+      - make -s PI_IMAGE=base run-pi5
 
   # Test
 
@@ -132,12 +122,12 @@ tasks:
   test:arm64:
     desc: Run all test suites on ARM64
     cmds:
-      - make -s ARCH=arm64 test test-native test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=arm64 test test-native test-mola test-timmy test-storage test-management test-addresses test-processes test-mmu
 
   test:amd64:
     desc: Run all test suites on AMD64
     cmds:
-      - make -s ARCH=amd64 test test-native test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=amd64 test test-native test-mola test-timmy test-storage test-management test-addresses test-processes test-mmu
 
   test:pc:
     desc: Run the kernel, storage and management tests on an emulated PC

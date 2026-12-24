@@ -37,15 +37,15 @@ func run(args []string) error {
 	case len(args) == 2 && args[0] == "image":
 		return image(args[1])
 	case (len(args) == 6 || len(args) == 8) && args[0] == "card":
-		var kind, guest string
+		var guests, launcher string
 		if len(args) == 8 {
-			kind, guest = args[6], args[7]
+			guests, launcher = args[6], args[7]
 		}
-		return card(args[1], args[2], args[3], args[4], args[5], kind, guest)
+		return card(args[1], args[2], args[3], args[4], args[5], guests, launcher)
 	}
 	return errors.New(`usage: piimage kernel input.elf kernel.img
        piimage image build-dir
-       piimage card VERSION kernel.elf nettool.elf firmware-dir card.img [roomette|debian guest.elf]`)
+       piimage card VERSION kernel.elf nettool.elf firmware-dir card.img [mola,timmy guests.elf]`)
 }
 
 // The firmware jumps to byte zero of a flat binary. Reserve the page before

@@ -59,7 +59,7 @@ func TestPiBoot(t *testing.T) {
 	m.expect("ls", "9  message\n")
 	m.expect("rm message", "")
 	m.expect("df", "WFS2  0/4096 files, 0 bytes used, 6136 KiB free\n")
-	m.expect("roomette", "unavailable on this board\n")
+	m.expect("mola", "unavailable on this board\n")
 	m.expect("clear", "\x1b[2J\x1b[H")
 	m.expect("ls", "(empty)\n")
 	if len(opts) != 0 {

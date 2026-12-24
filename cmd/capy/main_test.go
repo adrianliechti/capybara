@@ -219,7 +219,7 @@ func TestShell(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		switch line := string(b); {
 		case r.URL.Path == "/v1/guests":
-			io.WriteString(w, `[{"id":3,"name":"roomette"},{"id":4,"name":"roomette"}]`)
+			io.WriteString(w, `[{"id":3,"name":"mola"},{"id":4,"name":"mola"}]`)
 		case strings.HasSuffix(r.URL.Path, "/console"):
 			if r.URL.Query().Get("id") != "4" {
 				t.Error("the console of another guest: ", r.URL)
@@ -229,7 +229,7 @@ func TestShell(t *testing.T) {
 			} else if line != "uname\n" {
 				t.Errorf("the guest got %q", line)
 			}
-		case line == "start roomette":
+		case line == "start mola":
 			io.WriteString(w, "Started process 4.\n")
 		case line == "bad":
 			http.Error(w, "refused", http.StatusBadRequest)
@@ -237,7 +237,7 @@ func TestShell(t *testing.T) {
 			io.WriteString(w, "ran "+line+"\n")
 		}
 	})
-	const input = "ls\nbad\nroomette\nuname\n\x14df\nattach 9\nexit\nrm all\n"
+	const input = "ls\nbad\nmola\nuname\n\x14df\nattach 9\nexit\nrm all\n"
 	const want = "ran ls\nrefused\nStarted process 4.\nCtrl-T returns to this shell.\n\nDetached from process 4.\nran df\nno such process, try ps\n"
 	var out bytes.Buffer
 	if err := c.shell(newKeyboard(strings.NewReader(input)), &out, false); err != nil || out.String() != want {

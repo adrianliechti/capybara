@@ -15,6 +15,7 @@ import (
 type Settings struct {
 	Image     string   `json:"image"` // a volume, or empty for the guest that came with the machine
 	Guest     string   `json:"guest"`
+	Run       string   `json:"run,omitempty"` // the image of a container
 	Files     string   `json:"files,omitempty"`
 	Args      []string `json:"args,omitempty"`
 	Env       []string `json:"env,omitempty"`
@@ -46,6 +47,8 @@ func readSettings(text string) Settings {
 			s.Image = value
 		case key == "guest":
 			s.Guest = value
+		case key == "run":
+			s.Run = value
 		case key == "files":
 			s.Files = value
 		case key == "arg":
@@ -89,6 +92,7 @@ func (s *Settings) text() (string, error) {
 	}
 	add("image", s.Image)
 	add("guest", s.Guest)
+	add("run", s.Run)
 	add("files", s.Files)
 	for _, arg := range s.Args {
 		add("arg", arg)

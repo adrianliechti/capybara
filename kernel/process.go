@@ -210,6 +210,9 @@ func (p *process) prepare(cmd, arg []byte) string {
 	if p.truncated {
 		return "configuration too long"
 	}
+	if !p.native() {
+		p.config.ArgCount, p.config.EnvCount = 0, 0 // a container's, not the launcher's
+	}
 	p.initConsole()
 	if !p.tool && !p.admin {
 		p.chooseCPUs(p.config.CPUs)
@@ -226,8 +229,8 @@ func (p *process) prepare(cmd, arg []byte) string {
 			return "Unable to load the image. See volume for those on the disk."
 		}
 		base, size, limit = p.image.addr, p.image.size, p.image.size
-	case string(p.config.Kind) == "debian" && bundledGuest() != "debian":
-		return "This image has no Debian."
+	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
+		return "This image has no guest of that name. See help."
 	case size == 0:
 		return "This image has no guest. See volume for those on the disk."
 	}

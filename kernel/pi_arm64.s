@@ -7,7 +7,7 @@
 // in x20 and comes here. The rest of that page says what the file contains:
 //
 //	128 bytes of the kernel    136, 144 network utility: offset, bytes
-//	152, 160 guest: the same   168 kind of guest
+//	152, 160 guest: the same   168 its guests
 //	176 slot, checksum         see internal/update
 //
 // This runs wherever it was loaded, with the MMU off. It moves everything to
@@ -75,7 +75,7 @@ info:
 	MOVD $4, R0
 	MOVW R0, 24(R1) // CPUs
 	MOVD 168(R20), R0
-	MOVW R0, 48(R1) // bootGuestKind
+	MOVW R0, 48(R1) // bootGuests
 	MOVD 176(R20), R0
 	MOVW R0, 52(R1) // bootSlot
 	LSR $32, R0

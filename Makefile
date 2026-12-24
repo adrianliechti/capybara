@@ -23,6 +23,13 @@ CPUS ?= $(if $(filter arm64,$(ARCH)),4,2)
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
 ROOMETTE ?= ../roomette
 MOLA ?= ../mola
+# Optional. Without this checkout there is no guest for containers.
+TIMMY ?= ../timmy
+WITH_TIMMY := $(wildcard $(TIMMY)/go.mod)
+# Each machine has two images: base with the shell alone, and default with these
+# guests too. The number has a bit for each, see bootGuests in kernel/memory.go.
+GUEST_NAMES := mola$(if $(WITH_TIMMY),$(comma)timmy)
+GUEST_BITS := $(if $(WITH_TIMMY),3,1)
 
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
@@ -123,7 +130,7 @@ endif
 DISK_DEVICE := $(if $(filter pc,$(PLATFORM)),nvme$(comma)serial=capybara,virtio-blk-device)
 DRIVE := -drive if=none,id=d0,format=raw,file="$(DISK)" -device $(DISK_DEVICE),drive=d0
 
-.PHONY: all run clean
+.PHONY: all run run-base clean
 .DELETE_ON_ERROR:
 all: $(BOOT) $(NETTOOL) check-size
 
@@ -133,37 +140,37 @@ all: $(BOOT) $(NETTOOL) check-size
 check-size: $(BUILD)/kernel.elf
 	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40200000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
 
-run: all $(DISK)
+run: all guests $(DISK)
+	$(QEMU) $(DEFAULT_FLAGS) $(DRIVE)
+
+run-base: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(DRIVE)
 
 clean:
 	rm -rf build
 
-# Cards for a Raspberry Pi 4 or 5: one without a guest, one with Roomette's
-# BusyBox and one with Debian. The firmware of a Pi 4 has to be on the card.
+# Cards for a Raspberry Pi 4 or 5. The firmware of a Pi 4 has to be on the card.
 # It may be distributed for use on a Raspberry Pi, with its licence.
 PI := build/pi
 PI_FIRMWARE := $(PI)/firmware-1.20260915
 PI_FIRMWARE_URL := https://raw.githubusercontent.com/raspberrypi/firmware/1.20260915/boot
-.PHONY: pi pi-base pi-roomette pi-debian
-pi: pi-base pi-roomette pi-debian
+.PHONY: pi pi-base pi-default
+pi: pi-base pi-default
 ifneq ($(ARCH),arm64)
-pi-base pi-roomette pi-debian:
+pi-base pi-default:
 	@echo "A Raspberry Pi needs ARCH=arm64"; exit 1
 else
-pi-roomette: guest
-pi-debian: guest-debian
-pi-base: PI_GUEST :=
-pi-roomette: PI_GUEST = roomette $(BUILD)/roomette.elf
-pi-debian: PI_GUEST = debian $(BUILD)/debian.elf
-pi-base pi-roomette pi-debian: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
-	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUEST)
+pi-default: guests
+pi-base: PI_GUESTS :=
+pi-default: PI_GUESTS := $(GUEST_NAMES) $(BUILD)/guests.elf
+pi-base pi-default: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
+	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
 	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
 
 # The boards as far as QEMU has them. Only a modified one has a Pi 5, see
 # docs/raspberry-pi.md. The firmware is not part of this.
 PI5_QEMU ?=
-PI_IMAGE ?= base
+PI_IMAGE ?= default
 PI_CARD = $(PI)/capybara-$(PI_IMAGE)
 PI_NIC := -nic user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC) -kernel $(PI_CARD)/kernel8.img
@@ -181,8 +188,9 @@ run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
 	$(PI_QEMU) $(PI_MACHINE) $(PI_FLAGS) -drive if=sd,format=raw,file=$(PI_CARD)-run.img
 
-test-pi4 test-pi5: pi $(BUILD)/disk
-	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
+test-pi4 test-pi5: PI_IMAGE := base
+test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
+	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=40m -v ./test
@@ -265,21 +273,29 @@ $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
 	go run ./cmd/bootrom $(BUILD)/reset.o $(BUILD)/kernel.elf $@
 
+BUILD_EFI = mkdir -p $(@D); $(EFI_CC) -o $(BUILD)/efi.o kernel/amd64/efi.c; \
+	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
 EFI_CC = $(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
 	-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar
-$(BUILD)/efi/EFI/BOOT/BOOTX64.EFI: kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(BUILD)/kernel.elf $(BUILD)/nettool.elf
-	mkdir -p $(@D)
-	$(EFI_CC) -o $(BUILD)/efi.o $<
-	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
+EFI_BASE := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
+EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/BOOTX64.EFI
+$(EFI_BASE) $(EFI_DEFAULT): kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
+$(EFI_BASE):
+	$(BUILD_EFI)
+$(EFI_DEFAULT): guests
+	$(BUILD_EFI) $(GUEST_NAMES) $(BUILD)/guests.elf
 
 # The drive of a PC that starts by itself and takes updates.
-.PHONY: pc
-pc: $(BUILD)/capybara-pc.img
-$(BUILD)/capybara-pc.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE) $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
-	$(EFI_CC) -o $(BUILD)/choose.o $<
-	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI $@
+.PHONY: pc pc-base pc-default
+pc: pc-base pc-default
+pc-base pc-default: pc-%: $(BUILD)/capybara-pc-%.img
+$(BUILD)/capybara-pc-base.img: $(EFI_BASE)
+$(BUILD)/capybara-pc-default.img: $(EFI_DEFAULT)
+$(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE)
+	$(EFI_CC) -o $(BUILD)/choose.o kernel/amd64/choose.c
+	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(filter %.EFI,$^) $@
 
-$(BUILD)/disk: cmd/disk/main.go internal/block/block.go $(FS) $(VM) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) internal/block/block.go $(FS) $(VM) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
 
 # Only public CA certificates enter the image. Use the build machine's
@@ -336,65 +352,51 @@ BUILD_GUEST := $(ROOMETTE_GO) -ldflags="-s -w"
 
 GUEST_DIR := $(BUILD_ABS)/.guest
 GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/ports.go"
-# Roomette ships ARM64 BusyBox. Use Debian's static AMD64 binary for
-# the x86 shell. The hash comes from trixie's signed package index.
-ifeq ($(ARCH),amd64)
-BUSYBOX_PACKAGE := busybox-static_1.37.0-6+b9_amd64.deb
-BUSYBOX_SHA256 := 598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53
-BUSYBOX_DEB ?= $(BUILD)/$(BUSYBOX_PACKAGE)
-GUEST_SOURCES += "$(GUEST_DIR)/busybox_amd64.go"
-$(BUILD)/$(BUSYBOX_PACKAGE): | $(BUILD)
-	curl -fsSL --retry 3 --max-time 60 -o "$@.tmp" \
-		"https://deb.debian.org/debian/pool/main/b/busybox/$(BUSYBOX_PACKAGE)"
-	mv "$@.tmp" "$@"
 
-$(BUILD)/busybox-native: $(BUSYBOX_DEB) Makefile | $(BUILD)
-	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
-		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
-	ar p "$(BUSYBOX_DEB)" data.tar.xz | tar -xJOf - ./usr/bin/busybox > "$@.tmp"
-	chmod 755 "$@.tmp" && mv "$@.tmp" "$@"
+.PHONY: guests guest-mola guest-timmy hello launcher
 
-launcher: $(BUILD)/busybox-native
-endif
-
-.PHONY: guest guest-debian roomette debian hello launcher distro
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
-	cp guest/main.go guest/ports.go "$(GUEST_DIR)/"
-ifeq ($(ARCH),amd64)
-	cp "$(BUILD)/busybox-native" "$(GUEST_DIR)/busybox"
-	cp guest/busybox_amd64.go "$(GUEST_DIR)/"
+	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
+	$(if $(WITH_TIMMY),cp guest/timmy.go "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
+
+ifeq ($(WITH_TIMMY),)
+guest-mola guests: launcher
+	$(BUILD_GUEST) -o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES) "$(GUEST_DIR)/mola.go"
+else
+# Timmy's module has the packages for images. The workspace has it use the
+# same Roomette as Mola.
+guest-mola: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
+guest-timmy: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go"
+guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go" "$(GUEST_DIR)/timmy.go"
+guest-mola guest-timmy guests: launcher
+	printf 'go %s\nuse (\n\t"%s"\n\t"%s"\n)\n' "$$(awk '$$1 == "go" { print $$2 }' "$(TIMMY)/go.mod")" \
+		"$(abspath $(TIMMY))" "$(abspath $(ROOMETTE))" >"$(GUEST_DIR)/go.work"
+	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go -C "$(TIMMY)" build -trimpath -ldflags="-s -w" \
+		-o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES)
 endif
-
-guest: launcher
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/roomette.elf" $(GUEST_SOURCES)
-
-distro: launcher
-	cp guest/debian.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
-
-guest-debian: distro
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/debian.elf" $(GUEST_SOURCES) "$(GUEST_DIR)/debian.go"
 
 hello: | $(BUILD)
 	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
 
-# Pass the executable as bytes, its size and a boot mode. Capybara loads
-# its segments, schedules its threads and services its system calls.
-guest_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=on \
+# Pass the executable as bytes, its size and the guests that it has. Capybara
+# loads its segments, schedules its threads and services its system calls. The
+# firmware of a PC loads one file with everything.
+guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=on \
 	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
-	-device loader,addr=0x41fff004,data=$(2),data-len=4
+	-device loader,addr=0x41fff030,data=$(2),data-len=4
+ifeq ($(PLATFORM),pc)
+run test-timmy: $(EFI_DEFAULT)
+DEFAULT_FLAGS = $(subst fat:$(BUILD)/efi,fat:$(BUILD)/efi-default,$(QEMUFLAGS))
+else
+DEFAULT_FLAGS = $(QEMUFLAGS) $(call guests_flags,guests,$(GUEST_BITS))
+endif
 
-# Match bootBusyBox and bootDebian in kernel/memory.go.
-BOOT_BUSYBOX := 1
-BOOT_DEBIAN := 2
-roomette: BOOT_MODE=$(BOOT_BUSYBOX)
-debian: BOOT_MODE=$(BOOT_DEBIAN)
-roomette: guest
-debian: guest-debian
-roomette debian: all $(DISK)
-	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
+# In tests, one guest starts in place of the shell: 1 is Mola and 2 is Timmy.
+BOOT_MOLA := 1
+guest_flags = $(call guests_flags,$(1),$(if $(filter guests,$(1)),$(GUEST_BITS),$(2))) -device loader,addr=0x41fff004,data=$(2),data-len=4
 
-.PHONY: test test-roomette test-debian test-storage test-management test-addresses
+.PHONY: test test-mola test-timmy test-storage test-management test-addresses
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
@@ -419,9 +421,25 @@ test-rust: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust.elf" TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestRust$$' -count=1 -v ./test
 
-# The x86 launcher already uses Debian's static BusyBox. For ARM64
-# get a static musl build. BUSYBOX_ELF can supply either binary locally.
+# A static BusyBox: Debian's for AMD64, whose hash comes from trixie's signed
+# package index, and a musl build for ARM64. BUSYBOX_ELF can supply either
+# binary locally.
 NATIVE_BUSYBOX := $(or $(BUSYBOX_ELF),$(BUILD)/busybox-native)
+ifeq ($(ARCH),amd64)
+BUSYBOX_PACKAGE := busybox-static_1.37.0-6+b9_amd64.deb
+BUSYBOX_SHA256 := 598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53
+BUSYBOX_DEB ?= $(BUILD)/$(BUSYBOX_PACKAGE)
+$(BUILD)/$(BUSYBOX_PACKAGE): | $(BUILD)
+	curl -fsSL --retry 3 --max-time 60 -o "$@.tmp" \
+		"https://deb.debian.org/debian/pool/main/b/busybox/$(BUSYBOX_PACKAGE)"
+	mv "$@.tmp" "$@"
+
+$(BUILD)/busybox-native: $(BUSYBOX_DEB) Makefile | $(BUILD)
+	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
+		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+	ar p "$(BUSYBOX_DEB)" data.tar.xz | tar -xJOf - ./usr/bin/busybox > "$@.tmp"
+	chmod 755 "$@.tmp" && mv "$@.tmp" "$@"
+endif
 ifeq ($(ARCH),arm64)
 BUSYBOX_APK := busybox-static-1.38.0-r13.apk
 $(BUILD)/$(BUSYBOX_APK): | $(BUILD)
@@ -490,7 +508,7 @@ $(CPYTHON)/duckdb.img: $(CPYTHON)/library.img $(DUCKDB_ELF) test/native/python/q
 
 .PHONY: python-demo test-python test-python-stdlib
 python-demo: $(PYTHON_DISK)
-	@echo "Run make ARCH=$(ARCH) run DISK=$(PYTHON_DISK), then attach python"
+	@echo "Run make ARCH=$(ARCH) run-base DISK=$(PYTHON_DISK), then attach python"
 
 $(PYTHON_DISK): | $(PYTHON_LIBRARY)
 	$(call demo_start,256,$(CPYTHON)/python.elf); \
@@ -513,7 +531,7 @@ DUCKDB_TEST_ELF ?= build/duckdb/unittest-$(ARCH)-static
 DUCKDB_DISK ?= $(BUILD)/duckdb-demo.img
 .PHONY: duckdb-demo test-duckdb test-duckdb-upstream
 duckdb-demo: $(DUCKDB_DISK)
-	@echo "Run make ARCH=$(ARCH) run DISK=$(DUCKDB_DISK), then attach duckdb"
+	@echo "Run make ARCH=$(ARCH) run-base DISK=$(DUCKDB_DISK), then attach duckdb"
 
 $(DUCKDB_DISK): | $(BUILD)/disk
 	@test -f "$(DUCKDB_ELF)" || { echo 'Set DUCKDB_ELF to the static DuckDB CLI'; exit 1; }
@@ -539,7 +557,7 @@ BUN_ELF ?= build/bun/bun-$(ARCH)-static
 BUN_DISK ?= $(BUILD)/bun-demo.img
 .PHONY: bun-demo test-bun
 bun-demo: $(BUN_DISK)
-	@echo "Run make ARCH=$(ARCH) run DISK=$(BUN_DISK) FORWARD=8080, then log bun"
+	@echo "Run make ARCH=$(ARCH) run-base DISK=$(BUN_DISK) FORWARD=8080, then log bun"
 
 $(BUN_DISK): | $(BUILD)/disk
 	@test -f "$(BUN_ELF)" || { echo 'Set BUN_ELF to a static Linux Bun executable'; exit 1; }
@@ -587,53 +605,55 @@ test-bun-upstream: all $(BUILD)/disk
 		TEST_APPLETS="$(abspath $(BUSYBOX_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestBunUpstream$$' -count=1 -v ./test
 
-test_guest = $(TEST_ENV) TEST_GUEST=$(1) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,$(1),$(2))" \
+test_guest = $(TEST_ENV) TEST_GUEST=$(1) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,$(2),$(BOOT_MOLA))" \
 	go test -tags=integration -run ^TestGuest$$ -count=1 -v ./test
 
-test-roomette: guest hello all $(BUILD)/disk
-	$(call test_guest,hello,$(BOOT_BUSYBOX))
-	$(call test_guest,roomette,$(BOOT_BUSYBOX))
+test-mola: guests hello all $(BUILD)/disk
+	$(call test_guest,hello,hello)
+	$(call test_guest,mola,guests)
 
-test-debian: guest-debian all $(BUILD)/disk
-	$(call test_guest,debian,$(BOOT_DEBIAN))
+# Containers from a registry that the test runs, with a static BusyBox.
+test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run ^TestTimmy -count=1 -v ./test
 
 # The guest is on the disk. The boot loader supplies only the kernel.
-test-storage: guest-debian all $(BUILD)/disk
-	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+test-storage: guest-mola all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^(TestStorage|TestClones|TestPCWhole)$$' -count=1 -v ./test
 
-test-management: guest-debian all $(BUILD)/disk
-	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+test-management: guest-mola all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^(TestManagement|TestWeb|TestNewPassword)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
-test-addresses: guest all $(BUILD)/disk
-	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/roomette.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+test-addresses: guest-mola all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestGuestAddresses$$ -count=1 -v ./test
 
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc
 test-pc:
-	$(MAKE) PLATFORM=pc test test-storage test-management test-addresses
+	$(MAKE) PLATFORM=pc test test-timmy test-storage test-management test-addresses
 
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.
 .PHONY: test-updates
-test-updates: all pc $(BUILD)/disk
-	$(TEST_ENV) TEST_UPDATE="$(BUILD_ABS)/capybara-pc" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" QEMUFLAGS="$(subst $(EFI_STICK),,$(QEMUFLAGS))" \
+test-updates: all pc-base $(BUILD)/disk
+	$(TEST_ENV) TEST_UPDATE="$(BUILD_ABS)/capybara-pc-base" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" QEMUFLAGS="$(subst $(EFI_STICK),,$(QEMUFLAGS))" \
 		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=60m -v ./test
 
 # Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes
-test-processes: guest all $(BUILD)/disk
+test-processes: guests all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
-	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
+	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_MOLA))" \
 		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestHostileNetwork|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess|TestRestart)$$' -count=1 -v ./test
-	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
+	$(TEST_ENV) TEST_GUEST=mola QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,guests,$(BOOT_MOLA))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest|TestCloneOnFullDisk|TestRestart)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
-# binaries out of the interactive BusyBox and Debian images.
+# binaries out of the guests.
 MMU_DIR := $(BUILD)/.mmu
 $(MMU_DIR)/probe-%: test/mmu/probe.go Makefile $(TOOLCHAIN)
 	mkdir -p $(MMU_DIR)
@@ -653,7 +673,7 @@ newcode: | $(BUILD)
 test-mmu-mode: all newcode $(MMU_DIR)/probe-arm64 $(MMU_DIR)/probe-amd64
 	cp test/mmu/boot.go $(MMU_DIR)/
 	$(BUILD_GUEST) -o "$(BUILD_ABS)/.mmu/$(MMU).elf" "$(BUILD_ABS)/.mmu/boot.go"
-	$(TEST_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.mmu/$(MMU),$(BOOT_BUSYBOX))" \
+	$(TEST_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.mmu/$(MMU),$(BOOT_MOLA))" \
 		go test -tags=integration -run TestGuestMMU -count=1 -v ./test
 
 # Time the paths between a Linux program, Roomette and Capybara, and count
@@ -665,5 +685,5 @@ bench: all
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BENCH_DIR)/probe test/bench/probe.go
 	cp test/bench/boot.go $(BENCH_DIR)/
 	$(BUILD_GUEST) -o "$(BUILD_ABS)/.bench/$(MMU).elf" "$(BUILD_ABS)/.bench/$(MMU)/boot.go"
-	$(TEST_ENV) TEST_BENCH=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.bench/$(MMU),$(BOOT_BUSYBOX))" \
+	$(TEST_ENV) TEST_BENCH=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,.bench/$(MMU),$(BOOT_MOLA))" \
 		go test -tags=integration -run TestGuestBench -count=1 -v ./test

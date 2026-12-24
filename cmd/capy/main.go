@@ -34,7 +34,7 @@ const usage = `usage: capy login ADDRESS         log in, with the password of th
                                    of the certificate that it should show
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
-                                   write web.vm image=debian disk=web forward=8080:80
+                                   write web.vm image=mola disk=web forward=8080:80
        capy update                 show the versions of Capybara itself
        capy update FILE            send a new one, and wait whether it works
        capy update switch          go back to the other one

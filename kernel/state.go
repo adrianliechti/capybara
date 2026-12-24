@@ -53,7 +53,13 @@ func describeMachine(w *facts.Writer) {
 	w.Number("cpus", uint64(cpuCount))
 	w.Number("memory", frames.Total())
 	w.Number("memory_free", frames.Free())
-	w.Text("bundled", bundledGuest())
+	w.Open("bundled", '[')
+	for _, name := range console.Guests {
+		if name != "" {
+			w.Text("", name)
+		}
+	}
+	w.Close(']')
 
 	w.Open("clock", '{')
 	w.Number("time", (now+system.wall)/1e9)

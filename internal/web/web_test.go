@@ -276,8 +276,9 @@ func TestSources(t *testing.T) {
 func TestSettings(t *testing.T) {
 	for _, text := range []string{
 		"memory=256 cpus=1",
-		"image=debian memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
-		"guest=debian memory=512 cpus=1 network=own",
+		"image=mola memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
+		"guest=mola memory=512 cpus=1 network=own",
+		"guest=timmy run=nginx:1.29 arg=nginx-debug env=A=1 memory=512 cpus=1 disk=web forward=8080:80",
 		"image=tool guest=native files=home arg=-p arg=foo=bar env=FLAG=1 env=HOME=/tmp memory=256 cpus=1",
 		"memory=512 cpus=1 address=192.168.1.50/24,192.168.1.1",
 	} {
@@ -307,11 +308,11 @@ func TestSettings(t *testing.T) {
 
 func TestGuests(t *testing.T) {
 	f := newFake()
-	f.files["web.vm"] = "image=debian disk=web forward=8080:80 autostart=on"
+	f.files["web.vm"] = "image=mola disk=web forward=8080:80 autostart=on"
 	f.files["broken.vm"] = "memory=much"
 	f.running["web"], f.running["loose"] = 7, 8
 	f.logs["web"], f.logs["gone"] = "hello", "last words"
-	f.volumes = []*fakeVolume{{"debian", true, make([]byte, 1<<20), ""}, {"web", false, make([]byte, 4<<20), "web"}}
+	f.volumes = []*fakeVolume{{"mola", true, make([]byte, 1<<20), ""}, {"web", false, make([]byte, 4<<20), "web"}}
 	s := start(t, f)
 	list := func() map[string]*Guest {
 		var l []*Guest
@@ -332,24 +333,24 @@ func TestGuests(t *testing.T) {
 	if g := l["loose"]; g.State != "running" || g.Settings != nil {
 		t.Errorf("%+v", g)
 	}
-	if !l["api"].Service || !l["debian"].Bundled || l["debian"].State != "off" {
-		t.Errorf("%+v %+v", l["api"], l["debian"])
+	if !l["api"].Service || !l["mola"].Bundled || l["mola"].State != "off" {
+		t.Errorf("%+v %+v", l["api"], l["mola"])
 	}
 
-	settings := `"settings":{"image":"debian","guest":"","memory":512,"cpus":2,"disks":[],"ports":[],"network":"shared","address":"","autostart":true,"restart":false}`
+	settings := `"settings":{"image":"mola","guest":"","memory":512,"cpus":2,"disks":[],"ports":[],"network":"shared","address":"","autostart":true,"restart":false}`
 	create := func(name, more string) (int, string) {
 		return s.do("POST", "/v1/guests", `{"name":"`+name+`",`+settings+more+`}`)
 	}
 	if code, body := create("shop", `,"new_disk":{"name":"shop","size_mib":8,"from":""},"start":true`); code != 200 || strings.Contains(body, "problem") {
 		t.Fatal(code, body)
 	}
-	if got := f.files["shop.vm"]; got != "image=debian memory=512 cpus=2 disk=shop autostart=on" {
+	if got := f.files["shop.vm"]; got != "image=mola memory=512 cpus=2 disk=shop autostart=on" {
 		t.Errorf("shop.vm has %q", got)
 	}
 	if g := list()["shop"]; g.State != "running" || f.volume("shop") == nil {
 		t.Errorf("%+v", g)
 	}
-	if code, body := create("copy", `,"new_disk":{"name":"copy","size_mib":0,"from":"web"}`); code != 200 || f.said() != "write copy.vm image=debian memory=512 cpus=2 disk=copy autostart=on" {
+	if code, body := create("copy", `,"new_disk":{"name":"copy","size_mib":0,"from":"web"}`); code != 200 || f.said() != "write copy.vm image=mola memory=512 cpus=2 disk=copy autostart=on" {
 		t.Fatal(code, body, f.said())
 	}
 	for _, c := range []struct {
@@ -400,7 +401,7 @@ func TestGuests(t *testing.T) {
 	if code, body := s.do("DELETE", "/v1/guests/web", ""); code != 409 || !strings.Contains(body, "still runs") {
 		t.Error(code, body)
 	}
-	if code, body := s.do("DELETE", "/v1/guests/debian", ""); code != 409 {
+	if code, body := s.do("DELETE", "/v1/guests/mola", ""); code != 409 {
 		t.Error(code, body)
 	}
 	if code, body := s.do("DELETE", "/v1/guests/copy", ""); code != 200 || f.files["copy.vm"] != "" {

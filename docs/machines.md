@@ -1,6 +1,6 @@
 # Run and manage virtual machines
 
-Capybara runs up to 12 processes side by side. Most are Linux guests under [Roomette](https://github.com/adrianliechti/roomette). They are described by files, keep their data on volumes and can be managed over the network.
+Capybara runs up to 12 processes side by side. Most are Linux guests under [Roomette](https://github.com/adrianliechti/roomette): **Mola**, which is Debian, and **Timmy**, which runs a container. They are described by files, keep their data on volumes and can be managed over the network.
 
 **Run trusted guests only.** The shadow MMU and Roomette's generated code are not hardened against a hostile guest.
 
@@ -23,7 +23,7 @@ With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 
 ```sh
 go run ./cmd/disk volumes data.img
-go run ./cmd/disk import-image data.img debian build/debian.elf
+go run ./cmd/disk import-image data.img mola build/mola.elf
 go run ./cmd/disk export data.img web web.raw
 ```
 
@@ -59,20 +59,23 @@ start web
 A guest is a file `NAME.vm` with words of the form `key=value`.
 
 ```text
-write web.vm image=debian disk=web memory=512 forward=8080:80 autostart=on restart=on
+write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart=on
 start web
 ```
+
+The default image has Mola and Timmy, so no guest needs an `image`. With the base image, add one with `capy image` or `import-image` and name it, as in `image=mola`.
 
 | Key | Meaning |
 | --- | --- |
 | `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
-| `guest` | `roomette` or `debian` for a bundled launcher, or `native` to [run a static application directly](native.md) |
+| `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a static application directly](native.md) |
+| `run` | The container image for Timmy, such as `nginx` or `ghcr.io/owner/name:tag`. `guest=timmy` goes without saying |
 | `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
-| `arg` | One argument after the program name, up to 32 in order, for `guest=native` |
-| `env` | One `NAME=value` environment variable, up to 32, for `guest=native`. Settings are stored in plain text |
+| `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
+| `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
-| `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
+| `disk` | Volume for the guest, up to four times, or once for a container. The first needs 4 GiB or more. An empty one gets a file system, and then keeps changes across restarts. Without a volume they are gone when the guest ends. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
 | `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
 | `network` | `own` gives the guest [its own address](#give-a-guest-its-own-address), `shared` is the default |
 | `address` | `IP/BITS,GATEWAY`, a fixed address of its own |
@@ -81,11 +84,30 @@ start web
 
 `ps` lists processes and the addresses of their own, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. `attach` and `kill` also take the name. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
 
+## Run a container
+
+Timmy starts a container from an image of Docker Hub or another registry.
+
+```text
+volume create web 8192
+write web.vm run=nginx disk=web forward=8080:80 autostart=on restart=on
+start web
+log web
+```
+
+- **The first start downloads the image** and unpacks it on the volume. Later ones need neither the registry nor the network. The volume belongs to this image from then on. For another image or a newer version, use another volume.
+- Without `disk`, the container is in the memory of the guest and new at each start, with another download. The files of the image have to fit there too: `nginx` does with the default of 256 MiB, larger images need more `memory` or a volume.
+- `timmy` in the shell starts a container of Alpine to try things. `write test.vm run=python:alpine arg=python3 arg=-V` runs one program and ends.
+- The user, folder, environment and command come from the image. `env=NAME=value` adds to them.
+- An image for the other CPU, ARM64 or AMD64, works too. Roomette translates its programs, which makes them slower.
+- A guest has one container. Its console is that of the program, and its host name is that of the guest.
+- **Only public images work.** There is no login to a registry, no Docker API and no Compose, and folders of Capybara cannot be mounted.
+
 ## After an error
 
 With `restart=on`, a guest starts again if its Linux panics or halts, if Roomette fails, or if Capybara ends it because it used too much memory. The first time this takes a second, then two, four and so on, up to a minute. After ten minutes without an error it is a second again. `ps` shows how often this happened and why, and the guests that are about to start. Their `log` goes on.
 
-`poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. In the BusyBox guest that is `reboot -f`, and `poweroff -f` ends it.
+`poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. A container ends with its program, and an exit status other than 0 counts as an error.
 
 If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, but never the password, which the console does not show. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
 
@@ -96,7 +118,7 @@ To read a message on the screen instead, type `touch crash.stop`. As long as thi
 With `network=own`, a guest is a computer of its own in your network, like a virtual machine with a bridged port. All its TCP and UDP ports are reachable at its address without `forward`, and two guests can use the same port.
 
 ```text
-write web.vm image=debian disk=web network=own
+write web.vm guest=mola disk=web network=own
 start web
 net
 ```
@@ -176,15 +198,14 @@ SHA-256 fingerprint of the certificate:
 API_PORT=8443 FORWARD=8080 make run
 task build:capy # in another terminal
 build/capy login 127.0.0.1
-build/capy image debian build/debian.elf
 build/capy run volume create web 8192
-build/capy run write web.vm image=debian disk=web forward=8080:80
+build/capy run write web.vm guest=mola disk=web forward=8080:80
 build/capy start web
 build/capy console web
 build/capy console
 ```
 
-`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `roomette`, `debian` and `attach ID` open the console of a guest, and Ctrl-T returns to the shell. `wget` shows a page but saves no file there.
+`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy` and `attach ID` open the console of a guest, and Ctrl-T returns to the shell. `wget` shows a page but saves no file there.
 
 `import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. For a backup of a guest that runs, export a clone:
 
@@ -194,7 +215,7 @@ build/capy export backup web.raw
 build/capy run volume rm backup
 ```
 
-`guests`, `stop`, `logs`, `run` and `web` complete the list. `make guest-debian` builds `build/debian.elf`.
+`guests`, `stop`, `logs`, `run` and `web` complete the list. `image NAME FILE` stores a program that starts guests, for `image=NAME`. `make guest-mola` and `make guest-timmy` build `build/mola.elf` and `build/timmy.elf`.
 
 `update` replaces [Capybara itself](#update-capybara).
 
@@ -209,7 +230,7 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints, and log in with the [password](#choose-the-password) of the machine.
 
 - **Guests** shows what runs and creates a guest with its disk in one step. Each guest is also in the side bar, with its state, and has a page with its console and its settings, which are the file `NAME.vm`.
-- **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `debian.elf`.
+- **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `mola.elf`.
 - **Machine** shows the hardware, disks, network, time, the crash log and the versions of Capybara. It can reboot, power off and go to the other version. Only `capy update` installs a new one.
 
 The menu at the bottom of the side bar has the light and dark appearance and the way out. This device remembers the appearance and the width of the side bar, and nothing else.
@@ -229,7 +250,7 @@ By name, the page only opens under one of your own network: one without a dot, o
 
 **The console** is a terminal with 80 columns and 24 rows, which is what Linux in a guest expects. "Fit to window" makes it as large as the window and types `stty` with the new size, so use it at the prompt of a shell. "Keys" shows the keys that a phone lacks, or that a browser keeps for itself, such as Ctrl-W. Shift-Tab leaves the terminal. `export TERM=xterm-256color` gives programs their colors. If a guest writes faster than the network carries it, output between is missing.
 
-"Stop" is like pulling the plug. To shut a guest down in order, type `poweroff` in its console, or `poweroff -f` with BusyBox.
+"Stop" is like pulling the plug. To shut a guest down in order, type `poweroff` in its console. A container ends with its program.
 
 ### Requests
 
@@ -264,8 +285,8 @@ The pages use the same requests as `capy` and as your own programs. Start a sess
 A Raspberry Pi and a PC that starts from its own drive have room for two versions of Capybara. An update replaces the one that does not run. If the new version does not work, the machine goes back to the old one by itself, so nobody has to be there.
 
 ```sh
-make pi-debian                                   # or: make PLATFORM=pc pc
-build/capy update build/pi/capybara-debian.update
+make pi-default                                  # or: make PLATFORM=pc pc-default
+build/capy update build/pi/capybara-default.update
 ```
 
 `capy` waits, and says how it ended:
@@ -292,14 +313,14 @@ If neither version starts, connect the card or drive to a computer. This puts a 
 
 ```sh
 go build -o build/disk ./cmd/disk
-sudo build/disk update /dev/DEVICE build/pi/capybara-debian.update
+sudo build/disk update /dev/DEVICE build/pi/capybara-default.update
 ```
 
 ## Run on a PC
 
-`make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
+`make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc pc` and copy `build/amd64/efi-default/EFI` to a USB stick with FAT32.
 
-A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc.img` from `make PLATFORM=pc pc` on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
+A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
 - The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard, whose layout `keyboard` changes.

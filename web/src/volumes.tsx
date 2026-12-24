@@ -102,7 +102,7 @@ function UploadFields({ disks }: { disks: Disk[] }) {
     <>
       <Input
         label="File"
-        hint="A raw image of a disk, one that you downloaded here (.raw.gz), or a program that starts guests, such as debian.elf."
+        hint="A raw image of a disk, one that you downloaded here (.raw.gz), or a program that starts guests, such as mola.elf."
         name="file"
         type="file"
         required

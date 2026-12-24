@@ -215,7 +215,7 @@ func (c *client) command(line string, keys *keyboard, out io.Writer, say func(st
 		return io.EOF
 	case op == "attach" && len(args) == 2:
 		return c.attach(args[1], keys, out, say)
-	case (op == "roomette" || op == "debian") && len(args) == 1:
+	case (op == "mola" || op == "timmy") && len(args) == 1:
 		text, err := c.post("start " + op)
 		if err != nil {
 			return err

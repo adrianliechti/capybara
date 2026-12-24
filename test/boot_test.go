@@ -41,8 +41,8 @@ type machine struct {
 func boot(t *testing.T, opts ...string) *machine {
 	t.Helper()
 	timeout := 90 * time.Second
-	if os.Getenv("TEST_BENCH") != "" {
-		timeout = 4 * time.Minute
+	if os.Getenv("TEST_BENCH") != "" || os.Getenv("TEST_ARCH") == "amd64" {
+		timeout = 4 * time.Minute // QEMU emulates that CPU, which translates Mola's programs
 	}
 	if d, err := time.ParseDuration(os.Getenv("TEST_TIMEOUT")); err == nil {
 		timeout = d
@@ -85,8 +85,9 @@ func (m *machine) until(end string) string {
 	// A machine that says nothing for this long hangs. Give a test that
 	// waits for it an answer before its deadline.
 	quiet := 60 * time.Second
-	if os.Getenv("TEST_BENCH") != "" || os.Getenv("TEST_BOARD") != "" {
-		// An emulated board takes long to read a guest's image from its card.
+	if os.Getenv("TEST_BENCH") != "" || os.Getenv("TEST_BOARD") != "" || os.Getenv("TEST_ARCH") == "amd64" {
+		// An emulated board takes long to read a guest's image from its card,
+		// and an emulated CPU for a loop in a guest.
 		quiet = 2 * time.Minute
 	}
 	if os.Getenv("TEST_LONG") != "" {

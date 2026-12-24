@@ -9,18 +9,18 @@ import (
 // Machine is what the page about the machine shows. The version is the time of
 // the build, until updates bring more.
 type Machine struct {
-	Name       string  `json:"name"`
-	Arch       string  `json:"arch"`
-	Built      uint64  `json:"built"` // seconds since 1970
-	Uptime     uint64  `json:"uptime_s"`
-	CPUs       int     `json:"cpus"`
-	Memory     uint64  `json:"memory_bytes"`
-	MemoryFree uint64  `json:"memory_free_bytes"`
-	Bundled    string  `json:"bundled_guest,omitempty"`
-	Clock      Clock   `json:"clock"`
-	Network    Network `json:"network"`
-	Health     *Health `json:"health,omitempty"` // of a Raspberry Pi
-	Drives     []Drive `json:"drives"`
+	Name       string   `json:"name"`
+	Arch       string   `json:"arch"`
+	Built      uint64   `json:"built"` // seconds since 1970
+	Uptime     uint64   `json:"uptime_s"`
+	CPUs       int      `json:"cpus"`
+	Memory     uint64   `json:"memory_bytes"`
+	MemoryFree uint64   `json:"memory_free_bytes"`
+	Bundled    []string `json:"bundled_guests,omitempty"`
+	Clock      Clock    `json:"clock"`
+	Network    Network  `json:"network"`
+	Health     *Health  `json:"health,omitempty"` // of a Raspberry Pi
+	Drives     []Drive  `json:"drives"`
 	// CrashRow is how many crashes there were one right after the other, and
 	// Held that guests did not start by themselves because of them.
 	CrashRow int   `json:"crash_row"`

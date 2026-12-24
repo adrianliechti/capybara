@@ -56,10 +56,10 @@ log busybox
 
 ```sh
 make ARCH=arm64 python-demo
-make ARCH=arm64 run DISK=build/python-demo.img
+make ARCH=arm64 run-base DISK=build/python-demo.img
 ```
 
-For x86-64 use `make ARCH=amd64 python-demo` and `make ARCH=amd64 run DISK=build/amd64/python-demo.img`. Type `attach python` at the Capybara prompt. The [configuration](../test/native/python/python.vm) uses the basic interactive console. If the host has `tic`, the build installs a minimal terminal description for libedit. Without it, Python may warn about missing termcap data. Try this at `>>>`, then use `exit()` to return to Capybara.
+For x86-64 use `make ARCH=amd64 python-demo` and `make ARCH=amd64 run-base DISK=build/amd64/python-demo.img`. Type `attach python` at the Capybara prompt. The [configuration](../test/native/python/python.vm) uses the basic interactive console. If the host has `tic`, the build installs a minimal terminal description for libedit. Without it, Python may warn about missing termcap data. Try this at `>>>`, then use `exit()` to return to Capybara.
 
 ```python
 import sqlite3
@@ -78,7 +78,7 @@ go run ./cmd/disk --native put library.img test/native/python/check.py check.py
 go run ./cmd/disk create scripts.img 256
 go run ./cmd/disk import-image scripts.img program build/cpython/python.elf
 go run ./cmd/disk import scripts.img library library.img
-make ARCH=arm64 run DISK=scripts.img
+make ARCH=arm64 run-base DISK=scripts.img
 ```
 
 ```text
@@ -95,7 +95,7 @@ The [DuckDB 2.0.1 release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1)
 docker buildx build --platform linux/arm64 --output type=local,dest=build/duckdb test/native/duckdb
 make ARCH=arm64 test-duckdb
 make ARCH=arm64 duckdb-demo
-make ARCH=arm64 run DISK=build/duckdb-demo.img
+make ARCH=arm64 run-base DISK=build/duckdb-demo.img
 ```
 
 For x86-64 use `linux/amd64`, `ARCH=amd64` and `DISK=build/amd64/duckdb-demo.img`. Type `attach duckdb` at the Capybara prompt and try these commands.
@@ -119,7 +119,7 @@ The static interpreter can call the CLI through `subprocess`. After building the
 
 ```sh
 make ARCH=arm64 WITH_DUCKDB=1 python-demo
-make ARCH=arm64 run DISK=build/python-duckdb-demo.img
+make ARCH=arm64 run-base DISK=build/python-duckdb-demo.img
 ```
 
 Enter `attach python`, then try this at the Python prompt.
@@ -160,7 +160,7 @@ The [example](../test/native/bun/server.ts) returns a greeting for GET and echoe
 
 ```sh
 make ARCH=arm64 bun-demo
-make ARCH=arm64 run DISK=build/bun-demo.img FORWARD=8080
+make ARCH=arm64 run-base DISK=build/bun-demo.img FORWARD=8080
 ```
 
 The [configuration](../test/native/bun/bun.vm) starts the server at boot. In a second host terminal, try `curl http://127.0.0.1:8080/`. In the Capybara shell, `log bun` shows the port. Use `attach bun` and Ctrl-C for a graceful shutdown.
@@ -176,7 +176,7 @@ go run ./cmd/disk create demo.img 512
 go run ./cmd/disk import-image demo.img program build/bun/bun-arm64-static
 go run ./cmd/disk import demo.img scripts scripts.img
 go run ./cmd/disk put demo.img test/native/bun/bun.vm bun.vm
-make run ARCH=arm64 DISK=demo.img FORWARD=8080
+make run-base ARCH=arm64 DISK=demo.img FORWARD=8080
 ```
 
 For additional files, create their parent directories before importing `scripts.img`. For example, use `go run ./cmd/disk --native mkdir scripts.img lib` and `go run ./cmd/disk --native put scripts.img helper.ts lib/helper.ts`. The `--native` flag enables longer names, spaces and non-ASCII characters on private application disks. For `put` it preserves the source file's permission bits and modification time. Keep it off when editing the shell's disk.
@@ -207,7 +207,7 @@ With the VM off, run these commands in the Capybara checkout. Use a fresh path f
 ```sh
 go run ./cmd/disk create apps.img 256
 go run ./cmd/disk import-image apps.img program /tmp/app.elf
-make run ARCH=arm64 DISK=apps.img
+make run-base ARCH=arm64 DISK=apps.img
 ```
 
 At `capybara>`, create a configuration. `program` names the imported executable and `app` names this instance. Its initial `argv[0]` and `/proc/self/exe` target are `/bin/app`.
@@ -230,7 +230,7 @@ start app
 
 - Each `arg=WORD` contributes one argument. Each `env=NAME=value` sets one variable. The limit is 32 of each and 1024 bytes for the configuration. Words contain printable ASCII without spaces. There is no shell expansion or quoting. Values can contain `=`. Environment names use letters, digits and underscores and may not start with a digit.
 - The default environment sets `HOME=/`, `PATH=/bin`, `GOMAXPROCS` to the assigned CPU count and `GODEBUG=containermaxprocs=0,updatemaxprocs=0`. Explicit settings override those defaults. The kernel supplies `CAPYBARA_VM` with the configuration text and `CAPYBARA_NETWORK` with the link setting. Keep secrets out of configuration files.
-- For access from the QEMU host, also start QEMU with `make run ARCH=arm64 DISK=apps.img FORWARD=8080`. Listen on `0.0.0.0:8080`. A native service on the shared address listens on the first port in `forward=HOST:GUEST`. Use the same number on both sides. Roomette handles any translation to an inner Linux guest.
+- For access from the QEMU host, also start QEMU with `make run-base ARCH=arm64 DISK=apps.img FORWARD=8080`. Listen on `0.0.0.0:8080`. A native service on the shared address listens on the first port in `forward=HOST:GUEST`. Use the same number on both sides. Roomette handles any translation to an inner Linux guest.
 - Without `files=` each launch gets a private sparse 64 MiB RAM filesystem. `files=home` mounts a volume on the main disk exclusively for this process family. It can hold 8 to 4096 MiB. Capybara formats a completely unallocated volume on first use and refuses occupied volumes with an unrecognized format. Raw `disk=` attachments use a separate interface and cannot double as `files=`.
 
 **Keep a backup of existing application volumes before upgrading.** Private mounts read the original WFS2 layout and write extended records for new files and directories. Earlier kernels cannot read these records. A heavily fragmented older file can require rewriting before it can store a longer name or independent timestamps. The main disk's shell files and volume names keep their original format.
