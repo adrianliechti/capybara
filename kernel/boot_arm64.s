@@ -34,7 +34,7 @@ TEXT initCPU<>(SB),NOSPLIT|NOFRAME,$0
 
 // The firmware starts another CPU here without its MMU. R0 is the physical
 // address of its processor and stack, which it reaches in the direct map.
-TEXT secondary<>(SB),NOSPLIT|NOFRAME,$0
+TEXT secondary(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
 	MSR $1, SPSel
 	MOVD R0, R19
@@ -51,7 +51,7 @@ TEXT secondary<>(SB),NOSPLIT|NOFRAME,$0
 	B 0(PC)
 
 TEXT ·secondaryStart(SB),NOSPLIT|NOFRAME,$0-8
-	MOVD $secondary<>(SB), R0
+	MOVD $secondary(SB), R0
 	MOVD R0, ret+0(FP)
 	RET
 
@@ -178,8 +178,9 @@ TEXT startMMU<>(SB),NOSPLIT|NOFRAME,$0
 	DSB $15
 	MSR R0, TTBR0_EL1
 	MSR R1, TTBR1_EL1
-	// Attr0 = Device-nGnRnE, Attr1 = normal write-back.
-	MOVD $0xff00, R0
+	// Attr0 = Device-nGnRnE, Attr1 = normal write-back. A Raspberry Pi also
+	// uses Attr2 = normal uncached, Attr3 = Device-nGnRE.
+	MOVD $0x0444ff00, R0
 	MSR R0, MAIR_EL1
 	// 48-bit VA, 4 KiB granule, inner shareable, WBWA. TBI0: Linux programs
 	// may have a tag in the top byte of an address. The CPU's own size of
@@ -235,11 +236,6 @@ TEXT ·counter(SB),NOSPLIT|NOFRAME,$0-8
 TEXT ·frequency(SB),NOSPLIT|NOFRAME,$0-8
 	MRS CNTFRQ_EL0, R0
 	MOVD R0, ret+0(FP)
-	RET
-
-TEXT ·power(SB),NOSPLIT|NOFRAME,$0-4
-	MOVWU function+0(FP), R0
-	HVC $0
 	RET
 
 TEXT ·switchRoot(SB),NOSPLIT|NOFRAME,$0-8

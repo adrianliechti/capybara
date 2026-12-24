@@ -24,7 +24,7 @@ func TestCreationIsExclusive(t *testing.T) {
 	if err != nil || info.Size() != fs.Sectors*block.SectorSize {
 		t.Fatal(info, err)
 	}
-	d := image{f, fs.Sectors, false}
+	d := image{file: f, sectors: fs.Sectors}
 	var vol fs.Volume
 	if result := vol.Mount(d); result != fs.OK {
 		t.Fatal(result)

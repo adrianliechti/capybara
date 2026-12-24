@@ -176,7 +176,7 @@ func panicText(s string) {
 	printText("\nKernel panic: ")
 	printText(s)
 	put('\n')
-	power(systemOff)
+	crashed()
 }
 
 func fault(code, pc, addr, extra uint64) {
@@ -184,5 +184,5 @@ func fault(code, pc, addr, extra uint64) {
 	printText("\nKernel exception")
 	printException(code, pc, addr, extra)
 	put('\n')
-	power(systemOff)
+	crashed()
 }

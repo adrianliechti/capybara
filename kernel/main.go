@@ -33,6 +33,9 @@ func main() {
 		if volume.ReadOnly() {
 			printText(" read-only")
 		}
+		if newCard() && store.Format(disk) == fs.OK {
+			printText(", first start")
+		}
 		mountStore()
 	}
 	put('\n')
@@ -49,14 +52,13 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	console.Guest = bundledGuest()
 	startCPUs()
 	initRemote()
 	autostart()
-	name := []byte("roomette")
-	if load32(bootMode) == bootDebian {
-		name = []byte("debian")
-	}
-	if load32(bootMode) == 0 || !startGuest(name, true) {
+	var name [16]byte
+	n := copy(name[:], console.Guest)
+	if load32(bootMode) == 0 || !startGuest(name[:n], true) {
 		console.Prompt()
 	}
 	for {
@@ -67,8 +69,8 @@ func main() {
 }
 
 func mountVolume(d block.Device) fs.Result {
-	disk = d
-	return volume.Mount(d)
+	disk = initDisk(d)
+	return volume.Mount(disk)
 }
 
 func powerAction(action shell.Action) {

@@ -1,0 +1,18 @@
+# Capybara on a Raspberry Pi 4 or 5. See docs/raspberry-pi.md.
+arm_64bit=1
+kernel=kernel8.img
+kernel_address=0x80000
+device_tree=
+os_check=0
+disable_splash=1
+enable_uart=1
+framebuffer_depth=32
+framebuffer_ignore_alpha=1
+
+[pi4]
+arm_boost=1
+enable_gic=1
+
+[pi5]
+# Keep the link to RP1, which has the USB and Ethernet ports.
+pciex4_reset=0

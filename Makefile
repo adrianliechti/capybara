@@ -23,15 +23,17 @@ CPUS ?= $(if $(filter arm64,$(ARCH)),4,2)
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
 ROOMETTE ?= ../roomette
 MOLA ?= ../mola
-WINGMAN_AGENT ?= ../wingman-agent
-BWRAP_PACKAGE := bubblewrap_0.12.0-1~deb13u1_arm64.deb
-BWRAP_SHA256 := d1ac1d0d81c815fc15842b9f04fdf414830ed14a0a602bf6344740f90bb36c00
-BWRAP_DEB ?= build/$(BWRAP_PACKAGE)
 
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
 TEXT_ADDR := 0x40080000
+ifeq ($(ARCH),arm64)
+# The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
+KERNEL += $(addprefix kernel/pi/,font.go rp1.go xhci.go xhci_device.go)
+ASM += kernel/pi_arm64.s
+TEXT_ADDR := 0x40081000
+endif
 include kernel/go.mk
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
@@ -124,22 +126,74 @@ run: all $(DISK)
 clean:
 	rm -rf build
 
-# Keep the physical boards independent of the QEMU architecture and guests.
-.PHONY: pi5 pi5-usb run-pi5 test-pi5
-# With multiple goals under -j, serialize sub-makes that write to the
-# same board directory. Standalone tests still build only what they need.
-test-pi5: | $(filter pi5,$(MAKECMDGOALS))
-run-pi5: | $(filter test-pi5,$(MAKECMDGOALS))
+# Cards for a Raspberry Pi 4 or 5: one without a guest, one with Roomette's
+# BusyBox and one with Debian. The firmware of a Pi 4 has to be on the card.
+# It may be distributed for use on a Raspberry Pi, with its licence.
+PI := build/pi
+PI_FIRMWARE := $(PI)/firmware-1.20260915
+PI_FIRMWARE_URL := https://raw.githubusercontent.com/raspberrypi/firmware/1.20260915/boot
+.PHONY: pi pi-base pi-roomette pi-debian
+pi: pi-base pi-roomette pi-debian
+ifneq ($(ARCH),arm64)
+pi-base pi-roomette pi-debian:
+	@echo "A Raspberry Pi needs ARCH=arm64"; exit 1
+else
+pi-roomette: guest
+pi-debian: guest-debian
+pi-base: PI_GUEST :=
+pi-roomette: PI_GUEST = roomette $(BUILD)/roomette.elf
+pi-debian: PI_GUEST = debian $(BUILD)/debian.elf
+pi-base pi-roomette pi-debian: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
+	$(PI)/piimage card $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUEST)
+	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
 
-pi5 pi5-usb:
-	$(MAKE) -f kernel/pi/Makefile BOARD=$@ image
+# The boards as far as QEMU has them. Only a modified one has a Pi 5, see
+# docs/raspberry-pi.md. The firmware is not part of this.
+PI5_QEMU ?=
+PI_IMAGE ?= base
+PI_CARD = $(PI)/capybara-$(PI_IMAGE)
+PI_NIC := -nic user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
+PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC) -kernel $(PI_CARD)/kernel8.img
+run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
+run-pi4 test-pi4: PI_MACHINE := -M raspi4b
+run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
+run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
+PI_TESTS ?= TestBoard.*|TestCRUD|TestFullSizeFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
+.PHONY: run-pi4 run-pi5 test-pi4 test-pi5
+run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
+	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
+	$(PI_QEMU) $(PI_MACHINE) $(PI_FLAGS) -drive if=sd,format=raw,file=$(PI_CARD)-run.img
 
-# QEMU has no Pi 5. This is the same shell with its USB driver on virt.
-# PI5_QEMU names a QEMU with a raspi5b machine, which runs the Pi 5 image.
-run-pi5:
+test-pi4 test-pi5: pi $(BUILD)/disk
+	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
+		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
+		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -v ./test
+
+$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
+	mkdir -p $(PI)
+	go build -trimpath -o $@ ./cmd/piimage
+
+$(PI_FIRMWARE)/start4.elf: SHA256 := 560ead37044d849325755d3684ac1f74654b3ce6450604a42df6dd832cda9ede
+$(PI_FIRMWARE)/fixup4.dat: SHA256 := d181d5055daebac22513d6904fa9ce21d1e99b852cc391af095ade6f0b45c400
+$(PI_FIRMWARE)/broadcom.txt: SHA256 := c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b
+$(PI_FIRMWARE)/%:
+	mkdir -p $(@D)
+	curl -fsSL --retry 3 --max-time 60 -o "$@.tmp" "$(PI_FIRMWARE_URL)/$(if $(filter broadcom.txt,$*),LICENCE.broadcom,$*)"
+	@printf '%s  %s\n' "$(SHA256)" "$@.tmp" | \
+		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+	mv "$@.tmp" "$@"
+endif
+
+# An earlier shell for the Pi 5 only, with files in RAM. Its tests cover the
+# USB and Ethernet drivers on QEMU's own machines.
+.PHONY: pi5-shell pi5-usb run-pi5-shell test-pi5-shell
+pi5-shell pi5-usb:
+	$(MAKE) -f kernel/pi/Makefile BOARD=$(@:-shell=) image
+
+run-pi5-shell:
 	$(MAKE) -f kernel/pi/Makefile BOARD=$(if $(PI5_QEMU),pi5,xhci) run
 
-test-pi5:
+test-pi5-shell:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test
 
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
@@ -149,6 +203,21 @@ $(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $<
 
 $(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
+
+ifeq ($(ARCH),arm64)
+$(BUILD)/kernel.elf: $(LIB)/usb.a $(LIB)/piboot.a $(LIB)/terminal.a
+
+PIBOOT := $(filter-out %_test.go,$(wildcard internal/piboot/*.go))
+$(LIB)/piboot.a: $(PIBOOT) $(LIB)/fs.a
+	$(COMPILE) -p $(MODULE)/internal/piboot -o $@ $(PIBOOT)
+
+USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
+$(LIB)/usb.a: $(USB) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
+
+$(LIB)/terminal.a: internal/terminal/terminal.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $<
+endif
 
 $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
@@ -210,7 +279,7 @@ $(BUILD)/$(BUSYBOX_PACKAGE): | $(BUILD)
 launcher: $(BUSYBOX_DEB)
 endif
 
-.PHONY: guest guest-debian guest-wingman roomette debian wingman hello agent launcher distro
+.PHONY: guest guest-debian roomette debian hello launcher distro
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
 	cp guest/main.go "$(GUEST_DIR)/"
@@ -230,28 +299,6 @@ distro: launcher
 guest-debian: distro
 	$(BUILD_GUEST) -o "$(BUILD_ABS)/debian.elf" $(GUEST_SOURCES) "$(GUEST_DIR)/debian.go"
 
-agent: | $(BUILD)
-	$(TARGET) go -C "$(WINGMAN_AGENT)" build -mod=readonly -trimpath -ldflags="-s -w" \
-		-o "$(BUILD_ABS)/wingman" ./cmd/wingman
-
-# Mola's minimal Debian root omits the CLI's sandbox launcher. Cache the
-# ARM64 package and check it against the signed trixie package index.
-build/$(BWRAP_PACKAGE): | $(BUILD)
-	curl -fsSL --retry 3 --max-time 60 -o "$@.tmp" \
-		"https://deb.debian.org/debian/pool/main/b/bubblewrap/$(BWRAP_PACKAGE)"
-	mv "$@.tmp" "$@"
-
-# Keep the regular Debian boot independent of the CLI checkout. Link the
-# larger VMM above the virtual MMIO region so its load segments fit.
-guest-wingman: distro agent $(BWRAP_DEB)
-	cp "$(BWRAP_DEB)" "$(GUEST_DIR)/bubblewrap.deb"
-	@cd "$(GUEST_DIR)" && printf '%s  bubblewrap.deb\n' "$(BWRAP_SHA256)" | \
-		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
-	cp guest/wingman.go $(BUILD)/wingman "$(GUEST_DIR)/"
-	$(ROOMETTE_GO) -ldflags="-s -w -T 0x10011000" \
-		-o "$(BUILD_ABS)/wingman.elf" $(GUEST_SOURCES) "$(GUEST_DIR)/debian.go" "$(GUEST_DIR)/wingman.go"
-	@test $$(wc -c < $(BUILD)/wingman.elf) -le 301989888 || { echo "Guest image exceeds 288 MiB"; exit 1; }
-
 hello: | $(BUILD)
 	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
 
@@ -265,14 +312,13 @@ guest_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=on
 BOOT_BUSYBOX := 1
 BOOT_DEBIAN := 2
 roomette: BOOT_MODE=$(BOOT_BUSYBOX)
-debian wingman: BOOT_MODE=$(BOOT_DEBIAN)
+debian: BOOT_MODE=$(BOOT_DEBIAN)
 roomette: guest
 debian: guest-debian
-wingman: guest-wingman
-roomette debian wingman: all $(DISK)
+roomette debian: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
-.PHONY: test test-roomette test-debian test-wingman test-storage test-management
+.PHONY: test test-roomette test-debian test-storage test-management
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
@@ -296,25 +342,22 @@ test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestManagement$$ -count=1 -v ./test
 
-test-wingman: guest-wingman all $(BUILD)/disk
-	$(call test_guest,wingman,$(BOOT_DEBIAN))
-
-# Several guests at once, and a program that attacks the kernel.
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc
 test-pc:
 	$(MAKE) PLATFORM=pc test test-storage test-management
 
+# Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
-# binaries out of the interactive BusyBox, Debian and Wingman images.
+# binaries out of the interactive BusyBox and Debian images.
 MMU_DIR := $(BUILD)/.mmu
 $(MMU_DIR)/probe-%: test/mmu/probe.go Makefile $(TOOLCHAIN)
 	mkdir -p $(MMU_DIR)

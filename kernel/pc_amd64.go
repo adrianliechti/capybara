@@ -296,6 +296,10 @@ func initLink() string {
 	return intel.init()
 }
 
+// Everything here has an interrupt, and cmd/disk formats the disk.
+func pollDevices(uint64, *uint64) {}
+func newCard() bool               { return false }
+
 // startRandom prepares randomBytes.
 func startRandom() {
 	if !onPC() {

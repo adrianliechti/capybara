@@ -17,6 +17,26 @@ type Device interface {
 	Flush() bool
 }
 
+// Of the first sector of an SD card that cmd/piimage made. Capybara's disk is
+// the second partition, behind the boot files. It goes on to the end of the
+// card, whatever the table says, since an image does not know how large the
+// card is.
+const (
+	CardSignature = 0x50493201
+	CardPartition = 0xda // no file system that a PC would know
+)
+
+// CardStart returns the first sector of the disk on such a card, or zero.
+func CardStart(sector []byte) uint64 {
+	word := func(at int) uint32 {
+		return uint32(sector[at]) | uint32(sector[at+1])<<8 | uint32(sector[at+2])<<16 | uint32(sector[at+3])<<24
+	}
+	if word(440) != CardSignature || word(508)>>16 != 0xaa55 || sector[466] != CardPartition {
+		return 0
+	}
+	return uint64(word(470))
+}
+
 func Valid(capacity, sector uint64, size int) bool {
 	return size > 0 && size <= MaxTransfer && size%SectorSize == 0 &&
 		sector < capacity && uint64(size/SectorSize) <= capacity-sector

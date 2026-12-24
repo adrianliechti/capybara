@@ -1,123 +1,167 @@
 version: '3'
 
+# Tasks are named after what they run on: arm64 and amd64 are QEMU's virtual
+# machines, pc an emulated PC with UEFI, and pi4 and pi5 emulated boards. The
+# Makefile does the work and has the individual test suites. Its settings come
+# from the environment, for example: DISK=scratch.img MEMORY=4096 task run:arm64
+
 tasks:
   default:
     desc: List the available commands
     cmds:
       - task --list
 
-  build:
-    desc: Build Capybara OS for ARM64 (default) or AMD64
+  # Build
+
+  build:arm64:
+    desc: Build the kernel and the images with BusyBox and Debian for ARM64
+    aliases: [build]
     cmds:
-      - make -s all
+      - make -s ARCH=arm64 all guest guest-debian
+
+  build:amd64:
+    desc: Build the kernel and the images with BusyBox and Debian for AMD64
+    cmds:
+      - make -s ARCH=amd64 all guest guest-debian
+
+  build:pi:
+    desc: Build the SD cards for a Raspberry Pi 4 or 5 (base, roomette and debian)
+    aliases: [build:pi4, build:pi5]
+    cmds:
+      - make -s pi
 
   build:capy:
     desc: Build capy, which manages Capybara from another computer, as build/capy
     cmds:
       - go build -trimpath -o build/capy ./cmd/capy
 
-  build:pi5:
-    desc: Build an experimental Raspberry Pi 5 microSD image
+  # Run
+
+  run:arm64:
+    desc: Boot the shell on ARM64 with a persistent disk
+    aliases: [run]
+    interactive: true
     cmds:
-      - make -s pi5
+      - make -s ARCH=arm64 run
+
+  run:arm64:roomette:
+    desc: Boot Linux on ARM64 with a BusyBox shell
+    interactive: true
+    cmds:
+      - make -s ARCH=arm64 roomette
+
+  run:arm64:debian:
+    desc: Boot Linux on ARM64 with Debian
+    interactive: true
+    cmds:
+      - make -s ARCH=arm64 debian
+
+  run:amd64:
+    desc: Boot the shell on AMD64 with a persistent disk
+    interactive: true
+    cmds:
+      - make -s ARCH=amd64 run
+
+  run:amd64:roomette:
+    desc: Boot Linux on AMD64 with a BusyBox shell
+    interactive: true
+    cmds:
+      - make -s ARCH=amd64 roomette
+
+  run:amd64:debian:
+    desc: Boot Linux on AMD64 with Debian (whose programs are ARM64 and get translated)
+    interactive: true
+    cmds:
+      - make -s ARCH=amd64 debian
+
+  run:pc:
+    desc: Boot the shell through UEFI on an emulated PC
+    interactive: true
+    cmds:
+      - make -s PLATFORM=pc run
+
+  run:pi4:
+    desc: Boot the base card on an emulated Raspberry Pi 4
+    interactive: true
+    cmds:
+      - make -s run-pi4
+
+  run:pi4:roomette:
+    desc: Boot the card with BusyBox on an emulated Raspberry Pi 4
+    interactive: true
+    cmds:
+      - make -s PI_IMAGE=roomette run-pi4
+
+  run:pi4:debian:
+    desc: Boot the card with Debian on an emulated Raspberry Pi 4
+    interactive: true
+    cmds:
+      - make -s PI_IMAGE=debian run-pi4
 
   run:pi5:
-    desc: Run the Pi shell in QEMU, on a test machine with the Pi 5's USB driver
+    desc: Boot the base card on an emulated Raspberry Pi 5 (needs PI5_QEMU, see docs/raspberry-pi.md)
     interactive: true
     cmds:
       - make -s run-pi5
 
-  test:pi5:
-    desc: Build the Pi 5 image and exercise ARM64 startup, HDMI, xHCI and GEM in QEMU
-    cmds:
-      - make -s test-pi5
-
-  run:
-    desc: Boot the Capybara shell with a persistent disk
+  run:pi5:roomette:
+    desc: Boot the card with BusyBox on an emulated Raspberry Pi 5
     interactive: true
     cmds:
-      - make -s run
+      - make -s PI_IMAGE=roomette run-pi5
 
-  run:roomette:
-    desc: Boot Linux through Roomette and open a BusyBox shell
+  run:pi5:debian:
+    desc: Boot the card with Debian on an emulated Raspberry Pi 5
     interactive: true
     cmds:
-      - make -s roomette
+      - make -s PI_IMAGE=debian run-pi5
 
-  run:debian:
-    desc: Open a Debian Bash shell using Mola's image
-    interactive: true
-    cmds:
-      - make -s debian
-
-  build:wingman:
-    desc: Cross-compile the Wingman CLI for the selected architecture
-    cmds:
-      - make -s agent
-
-  run:wingman:
-    desc: Open a Debian shell with the Wingman CLI installed
-    interactive: true
-    cmds:
-      - make -s wingman
+  # Test
 
   test:
-    desc: Test the kernel, shell and filesystem on the host and in QEMU
+    desc: Test the shell, files, network and tools on this computer and in QEMU
     cmds:
       - make -s test
 
-  test:roomette:
-    desc: Boot Roomette’s hello example and test the BusyBox shell
+  test:arm64:
+    desc: Run all test suites on ARM64
     cmds:
-      - make -s test-roomette
+      - make -s ARCH=arm64 test test-roomette test-debian test-storage test-management test-processes test-mmu
 
-  test:processes:
-    desc: Run several guests at once and a program that attacks the kernel
+  test:amd64:
+    desc: Run all test suites on AMD64
     cmds:
-      - make -s test-processes
+      - make -s ARCH=amd64 test test-roomette test-debian test-storage test-management test-processes test-mmu
 
-  test:mmu:
-    desc: Run ARM64 and AMD64 Linux programs with translation and shadow page tables
+  test:pc:
+    desc: Run the kernel, storage and management tests on an emulated PC
     cmds:
-      - make -s test-mmu
+      - make -s test-pc
+
+  test:pi4:
+    desc: Test the SD cards on an emulated Raspberry Pi 4
+    cmds:
+      - make -s test-pi4
+
+  test:pi5:
+    desc: Test the SD cards on an emulated Raspberry Pi 5 (needs PI5_QEMU)
+    cmds:
+      - make -s test-pi5
+
+  test:all:
+    desc: Run all tests, except for those on the Raspberry Pi 5
+    cmds:
+      - for: ['test:arm64', 'test:amd64', 'test:pc', 'test:pi4']
+        task: '{{.ITEM}}'
+
+  # Other
 
   bench:
     desc: Count instructions and device accesses of guest programs (MMU=shadow or MMU=software)
     cmds:
       - make -s bench
 
-  test:architectures:
-    desc: Boot both Capybara kernels and verify mixed ARM64 and AMD64 Linux programs
-    cmds:
-      - make -s ARCH=arm64 test test-roomette test-mmu
-      - make -s ARCH=amd64 test test-roomette test-mmu
-
-  test:debian:
-    desc: Exercise a Debian shell and return to Capybara
-    cmds:
-      - make -s test-debian
-
-  test:storage:
-    desc: Install Debian on Capybara's disk and check what survives a power loss
-    cmds:
-      - make -s test-storage
-
-  test:pc:
-    desc: Boot through UEFI on an emulated PC with NVMe and an Intel NIC
-    cmds:
-      - make -s test-pc
-
-  test:management:
-    desc: Install and run a guest over the network only
-    cmds:
-      - make -s test-management
-
-  test:wingman:
-    desc: Test the CLI in Debian with a local mock gateway
-    cmds:
-      - make -s test-wingman
-
   clean:
-    desc: Remove build artifacts and keep the persistent disk
+    desc: Remove the build artifacts and keep the persistent disk
     cmds:
       - make -s clean

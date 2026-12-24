@@ -14,7 +14,7 @@ import (
 func TestStorage(t *testing.T) {
 	elf := os.Getenv("TEST_IMAGE")
 	if elf == "" {
-		t.Skip("run task test:storage")
+		t.Skip("run make test-storage")
 	}
 	const debian = "debian# "
 	path := filepath.Join(t.TempDir(), "disk.img")
@@ -22,7 +22,11 @@ func TestStorage(t *testing.T) {
 	image(t, "import-image", path, "debian", elf)
 	drive := diskArgs(path)
 	m := boot(t, drive...)
-	if got := m.until(prompt); !strings.Contains(got, ", volumes 16367 MiB") {
+	size := ", volumes 16367 MiB"
+	if os.Getenv("TEST_BOARD") != "" {
+		size = ", volumes 32494 MiB"
+	}
+	if got := m.until(prompt); !strings.Contains(got, size) {
 		t.Fatal(got)
 	}
 	free := m.free()

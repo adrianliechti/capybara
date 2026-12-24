@@ -15,6 +15,7 @@ type flaky struct {
 	durable map[uint64][block.SectorSize]byte
 	pending map[uint64][block.SectorSize]byte
 	budget  int // requests until the power fails
+	written int // bytes
 }
 
 func newFlaky(chunks int) *flaky {
@@ -50,6 +51,7 @@ func (d *flaky) Write(sector uint64, b []byte) bool {
 	if !block.Valid(d.sectors, sector, len(b)) || !d.alive() {
 		return false
 	}
+	d.written += len(b)
 	for ; len(b) > 0; sector, b = sector+1, b[block.SectorSize:] {
 		d.pending[sector] = [block.SectorSize]byte(b)
 	}
@@ -161,6 +163,60 @@ func TestStore(t *testing.T) {
 	check(s.Clear(b), OK)
 	if s = mountStore(t, d); s.Free() != s.Total() {
 		t.Fatal("cleared volume has space")
+	}
+}
+
+// Data that arrives in order goes to the disk once, although nobody may see
+// what a chunk had before. Everything else gets zeros in time.
+func TestStoreWritesOnce(t *testing.T) {
+	d := newFlaky(4)
+	if err := new(Store).Format(d); err != OK {
+		t.Fatal(err)
+	}
+	s := mountStore(t, d)
+	for _, name := range []string{"old", "new"} {
+		if err := s.Create([]byte(name), DiskVolume, 4*ChunkSize); err != OK {
+			t.Fatal(err)
+		}
+		h := openStore(t, s, name)
+		part := bytes.Repeat([]byte(name[:1]), block.MaxTransfer)
+		before := d.written
+		for at := uint64(0); at < 2*ChunkSize; at += block.MaxTransfer {
+			if s.Write(h, at, part) != OK {
+				t.Fatal("write")
+			}
+		}
+		if n := d.written - before; n != 2*ChunkSize {
+			t.Fatalf("%d bytes written for %d", n, 2*ChunkSize)
+		}
+		// Only the start of the third chunk, then something behind a gap.
+		got, zeros := make([]byte, ChunkSize), make([]byte, ChunkSize)
+		s.Write(h, 2*ChunkSize, part[:512])
+		if s.Read(h, 2*ChunkSize, got) != OK || got[0] != name[0] || !bytes.Equal(got[512:], zeros[512:]) {
+			t.Fatal("the rest of an open chunk is not empty")
+		}
+		s.Write(h, 2*ChunkSize+4096, part[:512])
+		s.Write(h, 3*ChunkSize+1024, part[:512])
+		want := append([]byte{}, zeros...)
+		copy(want, part[:512])
+		copy(want[4096:], part[:512])
+		if s.Read(h, 2*ChunkSize, got) != OK || !bytes.Equal(got, want) {
+			t.Fatal("wrong data around a gap")
+		}
+		if s.Flush() != OK {
+			t.Fatal("flush")
+		}
+		s = mountStore(t, d)
+		h = openStore(t, s, name)
+		if s.Read(h, 2*ChunkSize, got) != OK || !bytes.Equal(got, want) {
+			t.Fatal("wrong data after a flush")
+		}
+		if s.Read(h, 3*ChunkSize, got) != OK || got[1024] != name[0] || !bytes.Equal(got[:1024], zeros[:1024]) || !bytes.Equal(got[1536:], zeros[1536:]) {
+			t.Fatal("wrong data in the last chunk")
+		}
+		if err := s.Remove([]byte(name)); err != OK {
+			t.Fatal(err)
+		}
 	}
 }
 

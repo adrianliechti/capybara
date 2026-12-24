@@ -31,6 +31,7 @@ type processor struct {
 	timerAt   uint64   // when the one-shot timer fires, or zero
 	yield     bool     // the thread that runs has to stop
 	asleep    bool     // in idle, without a kick on its way
+	away      bool     // others may have the kernel while the disk works
 
 	// For another CPU that takes memory away from a process (mmu_amd64.go).
 	inUser uint32

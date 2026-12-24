@@ -28,8 +28,10 @@ var store fs.Store
 
 type volumeFile struct {
 	fs.Handle
-	index  int // in the store, plus one. Zero is free.
-	chunks uintptr
+	index    int // in the store, plus one. Zero is free.
+	chunks   uintptr
+	requests int  // under way without the kernel's lock
+	held     bool // a thread waits until there are none
 }
 
 func mountStore() {
@@ -74,6 +76,13 @@ func volumeUser(index int) *process {
 }
 
 func (p *process) openVolume(path uint64) uint64 {
+	lockStore()
+	fd := p.findVolume(path)
+	unlockStore()
+	return fd
+}
+
+func (p *process) findVolume(path uint64) uint64 {
 	const prefix = uint64(len(guest.VolumePath))
 	var name [fs.MaxVolumeName + 1]byte
 	head := p.user(path, prefix, vm.Read)
@@ -140,38 +149,6 @@ func storeError(err fs.Result) uint64 {
 	return inputOutput
 }
 
-// transfer copies whole sectors, and possibly fewer than wanted.
-func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool) uint64 {
-	if size == 0 {
-		return 0
-	}
-	if !write && offset >= f.Size() {
-		return 0 // the end of the file
-	}
-	size = min(size, transferMax)
-	if !f.Valid(offset, int(size)) {
-		return invalid
-	}
-	access := uint64(vm.Write)
-	if write {
-		access = vm.Read
-	}
-	b := p.user(addr, size, access)
-	if b == nil {
-		return badAddress
-	}
-	var err fs.Result
-	if write {
-		err = store.Write(&f.Handle, offset, b)
-	} else {
-		err = store.Read(&f.Handle, offset, b)
-	}
-	if err != fs.OK {
-		return storeError(err)
-	}
-	return size
-}
-
 // volumeCall serves the calls that only volumes support.
 func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 	f := p.volume(fd)
@@ -184,14 +161,14 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 			return ^uint64(26) // EFBIG
 		}
 		if a == 0 {
-			return storeError(store.Clear(&f.Handle))
+			return p.shrink(f, true, 0, 0)
 		}
 		return 0
 	case 47: // fallocate
 		if a != 3 { // FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 			return noOperation
 		}
-		return p.punch(f, b, c)
+		return p.shrink(f, false, b, c)
 	case 67, 68: // pread64, pwrite64
 		return p.transfer(f, a, b, c, n == 68)
 	case 69, 70: // preadv, pwritev
@@ -219,12 +196,29 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 		}
 		return done
 	case 82, 83: // fsync, fdatasync
-		return storeError(store.Flush())
+		return p.sync()
 	}
 	return unsupported
 }
 
 var zeros [block.MaxTransfer]byte
+
+// shrink gives back space of a volume, or all that it has.
+func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
+	f.settle()
+	lockStore()
+	result := uint64(badFD)
+	if f.index == 0 {
+		// Another thread closed it.
+	} else if all {
+		result = storeError(store.Clear(&f.Handle))
+	} else {
+		result = p.punch(f, offset, size)
+	}
+	unlockStore()
+	f.held = false
+	return result
+}
 
 // punch frees whole chunks and clears what the range has of others.
 func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
@@ -317,6 +311,12 @@ func (img *guestImage) release() {
 }
 
 func volumeCommand(args []byte) {
+	lockStore()
+	manageVolumes(args)
+	unlockStore()
+}
+
+func manageVolumes(args []byte) {
 	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES or volume rm NAME\n"
 	op, name, size, ok := words3(args)
 	if !ok {

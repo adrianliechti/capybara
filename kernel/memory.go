@@ -20,6 +20,7 @@ const (
 	bootShadowMMU  = bootInfo + 16
 	bootRAMSize    = bootInfo + 20 // MiB
 	bootCPUs       = bootInfo + 24
+	bootGuestKind  = bootInfo + 48 // like bootMode, but the shell comes first
 
 	bootBusyBox = 1
 	bootDebian  = 2

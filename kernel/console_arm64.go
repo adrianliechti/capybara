@@ -5,22 +5,49 @@ package main
 const (
 	archName    = "arm64"
 	virtioSlots = 32
-	uart        = deviceMap + 0x09000000
 	virtioBase  = deviceMap + 0x0a000000
 	systemOff   = 0x84000008
 	systemReset = 0x84000009
 )
 
+var uart uintptr = deviceMap + 0x09000000 // a Raspberry Pi has it elsewhere
+
 func frequency() uint64
-func power(function uint32)
+
+func power(function uint32) {
+	if onPi() {
+		flushConsole()
+		piPower(function)
+	}
+	callFirmware(uintptr(function), 0, 0, 0)
+}
+
+// crashed ends the machine after a message. A Raspberry Pi stays on, because
+// its display would go dark.
+func crashed() {
+	if onPi() {
+		flushConsole()
+		for {
+			waitIRQ()
+		}
+	}
+	power(systemOff)
+}
 
 func initConsole() {
-	// PL011 at 24 MHz, 115200 8N1 with FIFOs. A received byte asserts the
-	// level interrupt, at the latest after a timeout of 32 bit periods.
+	clock := uint32(24000000)
+	if onPi() {
+		initPiPins()
+		clock = piUARTClock()
+	}
+	// PL011 with 115200 8N1 and FIFOs. The divisor has six fractional bits.
+	// A received byte asserts the level interrupt, at the latest after a
+	// timeout of 32 bit periods.
+	divisor := (clock*4 + 115200/2) / 115200
 	store32(uart+0x30, 0)
 	store32(uart+0x44, 0x7ff)
-	store32(uart+0x24, 13)
-	store32(uart+0x28, 1)
+	store32(uart+0x24, divisor>>6)
+	store32(uart+0x28, divisor&63)
 	store32(uart+0x34, 0)
 	store32(uart+0x2c, 3<<5|1<<4)
 	store32(uart+0x30, 0x301)
@@ -28,6 +55,9 @@ func initConsole() {
 
 	// IRQs stay masked in EL1 so WFI wakes without taking an exception.
 	initInterrupts()
+	if onPi() {
+		initDisplay()
+	}
 }
 
 func serialReady() bool { return load32(uart+0x18)&(1<<4) == 0 }
@@ -38,6 +68,11 @@ func serialRead() byte  { return byte(load32(uart)) }
 var serialRoom int
 
 func serialWrite(ch byte) {
+	if onPi() {
+		screen.Put(ch)
+		queueSerial(ch)
+		return
+	}
 	if serialRoom == 0 {
 		for load32(uart+0x18)&(1<<7) == 0 {
 		}
@@ -47,10 +82,15 @@ func serialWrite(ch byte) {
 	store32(uart, uint32(ch))
 }
 
-func wallTime() uint64 { return uint64(load32(uart + 0x10000)) }
+func wallTime() uint64 {
+	if onPi() {
+		return piWallTime()
+	}
+	return uint64(load32(uart + 0x10000)) // PL031
+}
 
 func enableNetworkIRQ(base uintptr) {
-	// The virt machine wires MMIO slot i to interrupt 48+i.
+	// QEMU's virt wires MMIO slot i to interrupt 48+i.
 	networkSPI = uint32(48 + (base-virtioBase)/0x200)
 	enableSPI(uintptr(networkSPI))
 }

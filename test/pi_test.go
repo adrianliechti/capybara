@@ -18,7 +18,7 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 	var board string
 	switch os.Getenv("PI_BOARD") {
 	case "":
-		t.Skip("run with make test-pi5")
+		t.Skip("run with make test-pi5-shell")
 	case "raspi3b":
 		board = "QEMU raspi3b  /  ARM64"
 	case "xhci":
@@ -69,39 +69,26 @@ func TestPiBoot(t *testing.T) {
 	}
 }
 
-func TestPiUSB(t *testing.T) {
-	// The Pi 5 has two controllers. Its devices need the name of a bus.
-	var bus string
-	network := []string{"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth"}
-	switch os.Getenv("PI_BOARD") {
-	case "xhci":
-		bus = "xhci.0"
-	case "pi5":
-		bus = "usb-bus.0"
-		network = []string{"-nic", "user,ipv6=off"}
-	default:
-		t.Skip("requires the USB test machine")
-	}
+// controlSocket is where QEMU listens for commands. Its path has to be short.
+func controlSocket(t *testing.T) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "pi-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	path := filepath.Join(dir, "qmp")
-	m, banner := bootPi(t, append([]string{"-device", "usb-hub,bus=" + bus, "-device", "usb-kbd,id=keys,port=1.1,bus=" + bus,
-		"-qmp", "unix:" + path + ",server=on,wait=off"}, network...)...)
-	if !strings.Contains(banner, "keyboard detected (US)") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
-		t.Fatal(banner)
-	}
+	return filepath.Join(dir, "qmp")
+}
 
-	// Inject HID key presses through QEMU. No bytes are sent to the serial
-	// port until after we have verified the result of the USB command.
+// control returns a function that has QEMU execute a command.
+func control(t *testing.T, path string) func(name string, args map[string]any) {
+	t.Helper()
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(60 * time.Second))
 	in, out := json.NewDecoder(conn), json.NewEncoder(conn)
 	var hello json.RawMessage
 	if err := in.Decode(&hello); err != nil {
@@ -126,6 +113,32 @@ func TestPiUSB(t *testing.T) {
 		}
 	}
 	command("qmp_capabilities", map[string]any{})
+	return command
+}
+
+func TestPiUSB(t *testing.T) {
+	// The Pi 5 has two controllers. Its devices need the name of a bus.
+	var bus string
+	network := []string{"-netdev", "user,id=eth,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off", "-device", "usb-net,port=1.2,netdev=eth"}
+	switch os.Getenv("PI_BOARD") {
+	case "xhci":
+		bus = "xhci.0"
+	case "pi5":
+		bus = "usb-bus.0"
+		network = []string{"-nic", "user,ipv6=off"}
+	default:
+		t.Skip("requires the USB test machine")
+	}
+	path := controlSocket(t)
+	m, banner := bootPi(t, append([]string{"-device", "usb-hub,bus=" + bus, "-device", "usb-kbd,id=keys,port=1.1,bus=" + bus,
+		"-qmp", "unix:" + path + ",server=on,wait=off"}, network...)...)
+	if !strings.Contains(banner, "keyboard detected (US)") || !strings.Contains(banner, "Ethernet") || strings.Contains(banner, "errors") {
+		t.Fatal(banner)
+	}
+
+	// Inject HID key presses through QEMU. No bytes are sent to the serial
+	// port until after we have verified the result of the USB command.
+	command := control(t, path)
 	typeLS := func() {
 		t.Helper()
 		for _, key := range []string{"l", "s", "ret"} {

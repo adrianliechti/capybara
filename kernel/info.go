@@ -11,8 +11,7 @@ import (
 // Two small read-only files for standard Go programs. These are kernel
 // snapshots, with no path lookup on the WFS1 volume or the host.
 const (
-	infoBase   = 5
-	resolvConf = "nameserver 10.0.2.3\n"
+	infoBase = 5
 )
 
 type infoFile struct {
@@ -22,7 +21,7 @@ type infoFile struct {
 
 type processInfo struct {
 	auxv  [14]uint64
-	dns   [len(resolvConf)]byte
+	dns   [32]byte
 	files [socketBase - infoBase]infoFile
 }
 
@@ -33,8 +32,20 @@ func (p *process) infoData(path uint64) []byte {
 		return unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8)
 	}
 	if network.Up() && string(p.user(path, uint64(len(dns)), vm.Read)) == dns {
-		copy(p.dns[:], resolvConf)
-		return p.dns[:]
+		n := copy(p.dns[:], "nameserver ")
+		for i := 24; i >= 0; i -= 8 {
+			part := byte(network.DNS >> i)
+			for unit := byte(100); unit != 0; unit /= 10 {
+				if part >= unit || unit == 1 {
+					p.dns[n] = '0' + part/unit%10
+					n++
+				}
+			}
+			p.dns[n] = '.'
+			n++
+		}
+		p.dns[n-1] = '\n'
+		return p.dns[:n]
 	}
 	return nil
 }

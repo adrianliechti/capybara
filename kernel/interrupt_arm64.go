@@ -5,12 +5,15 @@ package main
 // QEMU virt uses a GICv2 CPU interface with the portable machine and a
 // GICv3 redistributor and system registers with Apple's Hypervisor.framework.
 const (
-	gic    = deviceMap + 0x08000000
-	gicCPU = gic + 0x10000
-	gicR   = gic + 0xa0000 // redistributors
+	gicR    = deviceMap + 0x080a0000 // redistributors
+	kickSGI = 0
+)
 
-	serialSPI = 33 // PL011
-	kickSGI   = 0
+// A Raspberry Pi has its GICv2 elsewhere.
+var (
+	gic       uintptr = deviceMap + 0x08000000
+	gicCPU    uintptr = deviceMap + 0x08010000
+	serialSPI uint32  = 33 // PL011
 )
 
 func initGICv3CPU()
@@ -30,7 +33,7 @@ func initInterrupts() {
 		store32(gic, 1)
 	}
 	initCPUInterrupts(0)
-	enableSPI(serialSPI)
+	enableSPI(uintptr(serialSPI))
 }
 
 // Each CPU has a redistributor with the state of its private interrupts.
@@ -45,7 +48,7 @@ func wakeRedistributor(cpu int) {
 }
 
 func initCPUInterrupts(cpu int) {
-	base := uintptr(gic)
+	base := gic
 	if gicv3 {
 		base = redistributor(cpu) + 0x10000
 		initGICv3CPU()
@@ -68,6 +71,9 @@ func pause()
 
 // startCPU has the firmware (PSCI) start a CPU with its state in x0.
 func startCPU(i int, state uintptr) bool {
+	if onPi() {
+		return startPiCPU(i, state)
+	}
 	const cpuOn = 0xc4000003
 	return callFirmware(cpuOn, uintptr(i), secondaryStart(), state) == 0
 }
@@ -100,7 +106,7 @@ func enableSPI(id uintptr) {
 	store32(gic+0x100+4*(id/32), 1<<(id%32))
 }
 
-// networkSPI is the interrupt of the VirtIO slot that has the NIC.
+// networkSPI is the interrupt of the NIC.
 var networkSPI uint32
 
 // finishIRQ completes the interrupt that ended a user program's slice or

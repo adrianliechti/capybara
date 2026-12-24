@@ -33,7 +33,7 @@ func image(build string) error {
 		}
 		files = append(files, bootFile{name, data})
 	}
-	disk, err := fat32(files)
+	disk, err := fat32(files, 64<<20/sector, 1)
 	if err != nil {
 		return err
 	}

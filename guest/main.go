@@ -18,9 +18,8 @@ import (
 
 // Each launcher includes only the assets selected at build time.
 var (
-	busyboxOverride []byte                 // AMD64 replaces the bundled ARM64 BusyBox
-	debianRoot      string                 // Mola's compressed EROFS image
-	addWingman      func(*roomette.Config) // optional read-only tool share
+	busyboxOverride []byte // AMD64 replaces the bundled ARM64 BusyBox
+	debianRoot      string // Mola's compressed EROFS image
 )
 
 const busyboxInit = `#!/bin/busybox sh
@@ -174,7 +173,7 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 
 func configureDebian(cfg *roomette.Config) error {
 	if debianRoot == "" {
-		return errors.New("Debian image missing. Start Capybara with task run:debian")
+		return errors.New("this image has no Debian")
 	}
 	image, err := zdisk.Open(strings.NewReader(debianRoot), int64(len(debianRoot)))
 	if err != nil {
@@ -186,9 +185,6 @@ func configureDebian(cfg *roomette.Config) error {
 		"kw/layer/usr/local/sbin/kw-init": []byte(debianSetup + debianShell),
 		"etc/inittab":                     []byte("::sysinit:/bin/sh /rescue\n"),
 		"rescue":                          []byte("cat /run/kw-base /run/kw-overlay.msg 2>/dev/null\nexec /bin/busybox halt -f\n"),
-	}
-	if addWingman != nil {
-		addWingman(cfg)
 	}
 	return nil
 }

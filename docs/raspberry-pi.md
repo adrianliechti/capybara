@@ -1,90 +1,106 @@
-# Capybara on Raspberry Pi 5
+# Capybara on a Raspberry Pi 4 or 5
 
-You can use the shell with a monitor and an ordinary wired USB keyboard. For networking, connect the Pi’s Ethernet port to a router that provides DHCP. You can leave Ethernet unplugged and use the shell offline. No serial cable is needed.
+The same kernel as on QEMU runs from an SD card, with files, volumes, Linux guests on several CPUs, networking and [remote management](machines.md#manage-from-another-computer). One card works in both boards.
 
-**This image has not booted on a physical Pi 5 yet.** Its parts are [tested in QEMU](#implementation-and-tests), which has no Pi 5, and on an [emulated Pi 5](#emulated-pi-5) from a modified QEMU.
+**No physical board has booted these cards yet.** They pass their [tests](#implementation-and-tests) on an emulated Pi 4 and Pi 5. Start with the [checklist](#first-start-on-a-board).
 
-## Try it without a board
+## Choose and build a card
 
-Run `make run-pi5` or `task run:pi5`. It needs `qemu-system-aarch64`. Type in the terminal, and press Ctrl-A then X to quit. This is the same shell with the Pi 5’s USB driver, on QEMU’s `virt` machine with a USB keyboard and USB Ethernet. It has no HDMI output.
+`task build:pi` builds three images. It needs Go 1.26 or later and GNU Make, and downloads the Pi 4's firmware once. The guests need the checkouts `../roomette` and `../mola`.
 
-## Build a card
+| Image | Content |
+| --- | --- |
+| `build/pi/capybara-base.img` | The shell. `capy image` can add guests later |
+| `build/pi/capybara-roomette.img` | Also Linux with BusyBox, as the command `roomette` |
+| `build/pi/capybara-debian.img` | Also Linux with Debian, as the command `debian` |
 
-From the project root, use Go 1.26 or later and GNU Make. `make pi5` or `task build:pi5` builds a 64 MiB image, `build/pi5/capybara-pi5.img`. The build leaves removable drives alone.
+`make pi-base` builds only the first and needs neither checkout.
 
-1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare microSD, verify the destination and skip OS customisation. **Writing the image erases that card.**
-2. Eject the card and insert it with the Pi powered off. Connect the monitor to [micro-HDMI on HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), the keyboard to a USB-A port and the network cable to the Ethernet port. Power the Pi through its normal power port.
+1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
+2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 
-To update a card, copy the files from `build/pi5/boot/` to its root, replacing the old ones.
+You need a board with at least 2 GiB of RAM. The first start turns the rest of the card into space for volumes.
 
-## Try the shell
+**To update a card and keep its files and volumes**, copy the content of the folder with the image's name, such as `build/pi/capybara-debian/`, over the files on the card. A computer shows them as the drive `CAPYBARA`.
 
-Look for **PASS**, **keyboard detected (US)** and `capybara>`. PASS covers the filesystem self-test. The USB and Ethernet lines report separate results. Type these commands one at a time and press Enter after each one.
+## First start on a board
+
+The screen and the serial line should show this, with other numbers:
 
 ```text
-help
-write note Hello
-cat note
-net
-ping gateway
-nslookup example.com
+Raspberry Pi 5  /  8 GiB  /  2400 MHz
+
+Capybara OS  /  arm64
+SD card  /  WFS1 mounted, first start, volumes 29530 MiB, free 29530
+2 USB devices, keyboard (US layout), presses 0
+Ethernet  /  192.168.1.20
+Type help for commands.
 ```
 
-- `cat note` should print `Hello`. Try Up to recall the last command, Backspace to correct a typo, Ctrl-U to clear a line and Ctrl-C to cancel a line.
-- `net` shows the Ethernet address, DHCP status and packet counters. Once connected, it also shows the IPv4 address, subnet mask, gateway and DNS server.
-- `ping gateway` sends one echo request to the router. You can also use an IPv4 address or a hostname. `nslookup` asks the configured DNS server for an IPv4 address. Some routers ignore pings.
-- You can plug in or reconnect a keyboard at the prompt. Use one standard USB HID boot keyboard or a paired Logi Bolt receiver. The layout is US ASCII. Hubs and Ethernet adapters should be present at boot.
+Go through these steps in order. If one fails, the output up to there says the most, so take a photo.
 
-**Files live in RAM until the next boot.** The shell cannot change the SD card. This standalone image has no Wi-Fi, Bluetooth, remote access, `wget`, Linux guest, Roomette or Wingman CLI.
-
-## Check a Logi Bolt keyboard
-
-`keyboard detected` means the Pi found the receiver’s USB keyboard interface. Type `usb` to check that keys are arriving. The counters reset when you unplug the receiver.
-
-The [keyboard driver](../internal/usb/keyboard.go) checks the keyboard report descriptor. A matching receiver prints `Logi Bolt 046d:c548  endpoint 81  16-byte bitmap`. Other layouts use the [USB HID boot keyboard format](https://www.usb.org/sites/default/files/hid1_11.pdf#page=69). Use the channel already paired with the receiver. Capybara cannot pair wireless devices.
-
-### If you cannot type
-
-The optional **USB test image prints the USB counters on HDMI by itself**. Build it with `make pi5-usb` and select `build/pi5-usb/capybara-pi5-usb.img` in Imager. On a card that already works, you can replace just `kernel8.img` with `build/pi5-usb/kernel8.img`.
-
-1. Connect HDMI and the Bolt receiver. Tap `a`, `b` and `c` separately. Press Ctrl-U to clear the line.
-2. The counters appear about five seconds after startup or keyboard attachment. Reconnect the receiver to see them again.
-3. Look for three more `presses`, `keys down 0` and increasing `IRQ` reports. `Input   control` means a backup read supplied a key press. The driver keeps polling the interrupt endpoint and suppresses auto-repeat from backup reads. If typing fails, capture the receiver ID, input mode, report size and errors.
-
-## Troubleshooting
+1. **The green light blinks once a second.** The kernel runs, even if the screen stays dark.
+2. **The banner is complete.** Each line reports its part on its own: SD card, USB, Ethernet.
+3. **Files stay.** Type `write note hello`, then `reboot`, then `cat note`. The second start must not say `first start`.
+4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`.
+5. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
+6. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
+7. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
 
 | What you see | What to try |
 | --- | --- |
-| `no keyboard detected` | Plug a simple wired keyboard directly into another port and allow a second for detection. Some gaming keyboards have a BIOS or boot mode. |
-| `waiting for link` | Allow a few seconds for negotiation. Check the cable and router port. Type `net` again. |
-| `waiting for DHCP` | Check that the router offers DHCP. The Pi retries in the background. After a cable change it requests a fresh address. |
-| `Ethernet unavailable` or USB errors | Take a photo of the startup lines, including device and error counts. Keep [`pciex4_reset=0`](https://www.raspberrypi.com/documentation/computers/config_txt.html#pciex4_reset) so the kernel can use the bootloader’s onboard PCIe link. |
-| Blank display | Connect the monitor before power-on and check the input. Once Capybara starts, two repeating ACT flashes mean the filesystem test passed and three mean it failed. Firmware flashes before kernel startup have separate meanings. Keep [`os_check=0`](https://www.raspberrypi.com/documentation/computers/config_txt.html#os_check) in `config.txt`. |
+| No picture and no blinking light | The firmware did not start the kernel. Write the card again. On a Pi 5, update its [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration). |
+| No picture, blinking light | Connect the monitor to HDMI0 before the power. The serial line has the same output. |
+| `no SD card`, `SD card I/O failed` | Try another card. |
+| `SD card without a partition for Capybara` | Write the image to the card. Copied files alone are not enough. |
+| `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
+| `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
+| The board stops after an error | It stays off on purpose, with the message on the screen. Disconnect the power to start again. |
 
-An optional [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) lets another computer display the same shell and send keystrokes. Use 115200 baud, 8 data bits, no parity, one stop bit and no flow control. The Pi 5 uses the dedicated three-pin UART connector between the HDMI ports. A [Raspberry Pi Debug Probe](https://www.raspberrypi.com/documentation/microcontrollers/debug-probe.html) has a matching cable.
+A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-## Implementation and tests
+There is no Wi-Fi, Bluetooth, audio, USB storage, NVMe or clock with a battery. Keys follow the US layout.
 
-The [board code](../kernel/pi) runs on one core and shares the [shell](../internal/shell), [WFS1](../internal/fs), [USB device code](../internal/usb) and [IPv4 stack](../internal/netstack). It uses the two xHCI controllers and Cadence GEM on [RP1](https://www.raspberrypi.com/documentation/computers/io-controllers.html). The [board device tree](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/arch/arm64/boot/dts/broadcom/bcm2712-rpi-5-b.dts) documents the wiring.
+## Speed
 
-The [image builder](../cmd/piimage) creates an MBR and a FAT32 partition. It also writes the boot files under `build/pi5/boot/`. The Pi 5 has its firmware in an EEPROM, so the card holds only the kernel, its configuration and a license notice.
+- The kernel asks the firmware for the fastest clock at startup. The firmware still slows down a board that gets too hot, so use a cooler.
+- While the card is busy with one guest, the others and the shell go on. Only the program that reads or writes waits.
+- Output for the screen and the serial line waits in a buffer. A guest that prints more than the line carries is slowed down, and nothing is lost.
+- The CPUs move the data to and from the card themselves, at 50 MHz on four lines. This limits the card to less than 25 MB/s. Faster modes and DMA would come next. QEMU's Pi 4 has no DMA for the card, so they need a real board.
 
-| Command | Coverage |
-| --- | --- |
-| `go test ./...` | Image layout, RAM disk, USB descriptors, HID boot and Logi Bolt reports, control transfer recovery, USB Ethernet frames, DHCP leases, TCP listeners, DNS decoding and RP1 memory ranges |
-| `make run-pi5` | Interactive shell in QEMU |
-| `make test-pi5` | Builds the image, then runs three test machines: `raspi3b` for ARM64 startup, the raw image and the firmware framebuffer, `virt` for xHCI with a keyboard and Ethernet, in the standard and the USB test build, and `xlnx-zcu102` for GEM Ethernet. |
+## Run and test without a board
 
-[QEMU’s Raspberry Pi models](https://www.qemu.org/docs/master/system/arm/raspi.html) do not include the Pi 5. These tests bypass the firmware. A real board is needed to verify the complete boot path, the PCIe state the firmware leaves, USB timing, physical Ethernet links, HDMI modes, ACT LED and UART wiring.
+`task run:pi4` boots the base card on QEMU's `raspi4b`, and `task run:pi4:debian` the one with Debian. Each keeps a copy of its card next to the image, for example `build/pi/capybara-base-run.img`. Delete the copy to start with a new card. `poweroff` ends QEMU.
 
-### Emulated Pi 5
-
-`PI5_QEMU` names a QEMU with a `raspi5b` machine. With it, `make run-pi5 PI5_QEMU=<path>` runs the Pi 5’s own `kernel8.img`, and `make test-pi5 PI5_QEMU=<path>` also tests it: UART10, the framebuffer, PCIe, and RP1’s USB and Ethernet.
-
-Such a QEMU can be built from these third-party sources (GPL-2.0-or-later):
+QEMU has no Pi 5. `task run:pi5` and `task test:pi5` need a modified one, whose path is in `PI5_QEMU`. It can be built from these third-party sources (GPL-2.0-or-later):
 
 1. [rpi5_machine](https://github.com/hatter6822/rpi5_machine) at `3548a769`, with its QEMU 11.1.1 submodule.
 2. The base patches, RP1 model and QEMU patches in `os/emulator` of [ElixirSSI](https://github.com/jordanhubbard/ElixirSSI) at `49bf27f4`. Its `build-qemu.sh` shows the order. The script needs GNU tools, so on a Mac apply the patches by hand.
 3. In `hw/misc/rp1.c`, `phy-addr` changed from 0 to 1. The Ethernet PHY has address 0 on a Compute Module 5 and 1 on a Pi 5.
 
-The PCIe state at startup is that project’s assumption about the firmware, not a dump from a board. Attach USB devices to one of the two controllers only: this QEMU aborts when both have a device of the same kind.
+On a Mac, configure it with `--disable-pvg --disable-nettle --disable-gnutls --disable-gcrypt`. Attach USB devices to one of the two controllers only: this QEMU aborts when both have a device of the same kind.
+
+## Implementation and tests
+
+The [image builder](../cmd/piimage) writes an MBR, a FAT32 partition of 256 MiB with the boot files, and Capybara's partition behind it. `go run ./cmd/disk` reads and changes that partition in an image like any other disk of Capybara.
+
+Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) moves its parts to where the kernel expects them and finds out which board it is on.
+
+| Part | Raspberry Pi 4 | Raspberry Pi 5 |
+| --- | --- | --- |
+| [SD card](../kernel/sdhci_arm64.go) | EMMC2 | SDIO1 |
+| Ethernet | [GENET](../kernel/genet_arm64.go) | [Cadence GEM](../kernel/gem_arm64.go) in RP1 |
+| [USB](../internal/usb) | VL805 behind [PCIe](../kernel/pcie_arm64.go) | the two controllers in RP1 |
+| Serial line | PL011 on pins 14 and 15 | UART10 |
+
+| Command | Coverage |
+| --- | --- |
+| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture |
+| `go test ./...` | Image layout, USB descriptors and reports, text screen, network stack |
+| `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
+
+The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. These are the most likely places for surprises on a board.
+
+### The earlier shell
+
+`make pi5-shell` builds a small shell for the Pi 5 only, with files in RAM, no guests and no `wget`. If USB fails on a board, `make pi5-usb` builds a variant that keeps printing the USB counters on the screen. Both run on one CPU and share the USB, Ethernet and shell code with the main kernel.

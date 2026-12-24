@@ -12,11 +12,10 @@ func TestBootPartition(t *testing.T) {
 		{"kernel8.img", bytes.Repeat([]byte("Arm64"), 600)},
 		{"config.txt", []byte("kernel=kernel8.img\n")},
 	}
-	disk, err := fat32(files)
+	disk, err := fat32(files, 64<<20/sector, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const sector = 512
 	u16 := binary.LittleEndian.Uint16
 	u32 := binary.LittleEndian.Uint32
 	first := int(u32(disk[454:]))

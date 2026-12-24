@@ -16,6 +16,7 @@ import (
 
 type image struct {
 	file     *os.File
+	first    uint64 // on an SD card for a Raspberry Pi, see block.CardStart
 	sectors  uint64
 	readOnly bool
 }
@@ -26,21 +27,31 @@ func (d image) Read(sector uint64, dst []byte) bool {
 	if !block.Valid(d.sectors, sector, len(dst)) {
 		return false
 	}
-	n, err := d.file.ReadAt(dst, int64(sector)*block.SectorSize)
+	n, err := d.file.ReadAt(dst, int64(d.first+sector)*block.SectorSize)
 	return err == nil && n == len(dst)
 }
 func (d image) Write(sector uint64, src []byte) bool {
 	if d.readOnly || !block.Valid(d.sectors, sector, len(src)) {
 		return false
 	}
-	n, err := d.file.WriteAt(src, int64(sector)*block.SectorSize)
+	n, err := d.file.WriteAt(src, int64(d.first+sector)*block.SectorSize)
 	return err == nil && n == len(src)
 }
 func (d image) Flush() bool { return d.file.Sync() == nil }
 
 func open(f *os.File, readOnly bool) (image, error) {
 	info, err := f.Stat()
-	return image{f, uint64(info.Size()) / block.SectorSize, readOnly}, err
+	if err != nil {
+		return image{}, err
+	}
+	d := image{file: f, sectors: uint64(info.Size()) / block.SectorSize, readOnly: readOnly}
+	var sector [block.SectorSize]byte
+	if d.Read(0, sector[:]) {
+		if first := block.CardStart(sector[:]); first < d.sectors {
+			d.first, d.sectors = first, d.sectors-first
+		}
+	}
+	return d, nil
 }
 
 // create makes a disk of a number of MiB. Zero is one without volumes.
@@ -55,7 +66,7 @@ func create(path string, mib uint64) error {
 	if err := f.Truncate(int64(sectors) * block.SectorSize); err != nil {
 		return err
 	}
-	d := image{f, sectors, false}
+	d := image{file: f, sectors: sectors}
 	result := fs.Format(d)
 	if result == fs.OK && mib != 0 {
 		result = new(fs.Store).Format(d)
@@ -91,15 +102,15 @@ func grow(path string, mib uint64) error {
 		return fmt.Errorf("mount %s: %s", path, result)
 	}
 	sectors := mib << 20 / block.SectorSize
-	if sectors < d.sectors {
-		return fmt.Errorf("%s has %d MiB already", path, d.sectors*block.SectorSize>>20)
+	if sectors < d.first+d.sectors {
+		return fmt.Errorf("%s has %d MiB already", path, (d.first+d.sectors)*block.SectorSize>>20)
 	}
 	had := d.sectors >= fs.StoreSectors
 	if err := f.Truncate(int64(sectors) * block.SectorSize); err != nil {
 		return err
 	}
-	d.sectors = sectors
-	if !had {
+	d.sectors = sectors - d.first
+	if !had || new(fs.Store).Blank(d) {
 		if result := new(fs.Store).Format(d); result != fs.OK {
 			return fmt.Errorf("volumes: %s", result)
 		}

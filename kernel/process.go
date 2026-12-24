@@ -179,6 +179,13 @@ const guestOverhead = 512 << 20
 // launch loads a user program: the network utility for a command, or else a
 // guest. It runs once the scheduler gets to it.
 func launch(name, config, cmd, arg []byte) *process {
+	lockStore() // for its image and disks
+	p := newProcess(name, config, cmd, arg)
+	unlockStore()
+	return p
+}
+
+func newProcess(name, config, cmd, arg []byte) *process {
 	slot := 0
 	for processes[slot] != nil {
 		if slot++; slot == maxProcesses {
@@ -242,10 +249,10 @@ func (p *process) prepare(cmd, arg []byte) string {
 			return "Unable to load the image. See volume for those on the disk."
 		}
 		base, size, limit = p.image.addr, p.image.size, p.image.size
-	case string(p.config.Kind) == "debian" && load32(bootMode) != bootDebian:
-		return "Start Capybara with task run:debian to load the Debian image."
+	case string(p.config.Kind) == "debian" && bundledGuest() != "debian":
+		return "This image has no Debian."
 	case size == 0:
-		return "Start Capybara with task run:roomette to load Roomette."
+		return "This image has no guest. See volume for those on the disk."
 	}
 	for _, name := range p.config.Disks[:p.config.DiskCount] {
 		index, err := store.Find(name)
@@ -310,6 +317,9 @@ func step() {
 	}
 	now := counter()
 	deadline := now + frequency()/100
+	if c.index == 0 {
+		pollDevices(now, &deadline)
+	}
 	var next *process
 	for i := 1; i <= maxProcesses; i++ {
 		p := processes[(c.turn+i)%maxProcesses]

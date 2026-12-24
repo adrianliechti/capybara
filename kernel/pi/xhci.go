@@ -13,7 +13,8 @@ import (
 //
 // 00000  DCBAA, ERST, scratchpad pointers and control transfer buffer
 // 01000  command ring        02000  event ring     03000  input context
-// 04000  output contexts     10000  scratchpads    20000  per-slot rings/data
+// 04000  output contexts     20000  per-slot rings/data
+// 60000  scratchpads
 const (
 	xSlots   = 16
 	xStride  = 0x80000
@@ -70,7 +71,7 @@ func (x *xhci) init(base, mem, offset uintptr) bool {
 	hcs1, hcs2, hcc := read(base+4), read(base+8), read(base+16)
 	slots, ports := min(hcs1&255, uint32(xSlots)), hcs1>>24
 	scratch := hcs2>>27 | (hcs2>>16)&0x3e0
-	if slots == 0 || ports == 0 || ports > 32 || scratch > 16 || offset>>32 != 0 && hcc&1 == 0 {
+	if slots == 0 || ports == 0 || ports > 32 || scratch > 32 || offset>>32 != 0 && hcc&1 == 0 {
 		return false
 	}
 	x.ctx = 32
@@ -90,7 +91,7 @@ func (x *xhci) init(base, mem, offset uintptr) bool {
 	if scratch != 0 {
 		x.pointer(mem, mem+0x200)
 		for i := uintptr(0); i < uintptr(scratch); i++ {
-			x.pointer(mem+0x200+i*8, mem+0x10000+i*4096)
+			x.pointer(mem+0x200+i*8, mem+0x60000+i*4096)
 		}
 	}
 	x.cmd = xring{base: mem + 0x1000, cycle: 1}

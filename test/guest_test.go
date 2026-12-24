@@ -16,7 +16,7 @@ import (
 func TestGuest(t *testing.T) {
 	kind := os.Getenv("TEST_GUEST")
 	if kind == "" {
-		t.Skip("optional Linux boot, run task test:roomette or task test:debian")
+		t.Skip("optional Linux boot, run make test-roomette or test-debian")
 	}
 	path := filepath.Join(t.TempDir(), "capybara.img")
 	image(t, "create", path)
@@ -41,7 +41,7 @@ func TestGuest(t *testing.T) {
 		machine = "x86_64"
 	}
 	guestPrompt := "linux# "
-	if kind == "debian" || kind == "wingman" {
+	if kind == "debian" {
 		guestPrompt = "debian# "
 	}
 	banner := m.until(guestPrompt)
@@ -67,7 +67,7 @@ func TestGuest(t *testing.T) {
 	check("uname -srm", machine)
 	check("tty", "/dev/hvc0")
 	check("echo abc >/tmp/file && cat /tmp/file", "\nabc\n")
-	if kind == "debian" || kind == "wingman" {
+	if kind == "debian" {
 		check("cat /etc/os-release", "Debian GNU/Linux")
 		check("echo \"$BASH_VERSION\"", "release")
 	}
@@ -75,16 +75,6 @@ func TestGuest(t *testing.T) {
 		checkGuestNetwork(t, kind, check)
 	} else {
 		check("test ! -d /sys/class/net/eth0 && echo offline", "\noffline\n")
-	}
-	if kind == "wingman" {
-		check("pwd", "\n/workspace\n")
-		check("command -v wingman", "\n/run/tools/wingman\n")
-		check("bwrap --unshare-user --ro-bind / / -- /bin/echo sandbox-ready", "\nsandbox-ready\n")
-		check("test -z \"$WINGMAN_TOKEN$WINGMAN_URL\" && echo unset", "\nunset\n")
-		check("wingman --help", "wingman exec")
-		if os.Getenv("NETWORK") == "on" {
-			testGateway(t, check)
-		}
 	}
 	m.send("date -u +%s")
 	log := readShell()
@@ -115,18 +105,13 @@ func TestGuest(t *testing.T) {
 	}
 
 	m.expect("write host persistent", "")
-	m.send("roomette")
-	busyboxArch := "aarch64"
-	if os.Getenv("TEST_ARCH") == "amd64" {
-		busyboxArch = "x86_64"
+	other := map[string]string{"roomette": "debian", "debian": "roomette"}[kind]
+	m.expect(other, "This image has no guest of that name. See help.\n")
+	m.send(kind)
+	if banner := m.until(guestPrompt); !strings.Contains(banner, machine) {
+		t.Fatalf("restarted guest: %s", banner)
 	}
-	if banner := m.until("linux# "); !strings.Contains(banner, busyboxArch) {
-		t.Fatalf("restarted BusyBox architecture: %s", banner)
-	}
-	m.send("test ! -e /tmp/file && echo fresh")
-	if got := m.until("linux# "); !strings.Contains(got, "\nfresh\n") {
-		t.Fatal(got)
-	}
+	check("test ! -e /tmp/file && echo fresh", "\nfresh\n")
 	if _, err := m.in.Write([]byte{29}); err != nil {
 		t.Fatal(err)
 	}

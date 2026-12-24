@@ -2,14 +2,14 @@
 
 ## Architecture
 
-This diagram covers the QEMU targets. The [Raspberry Pi kernels](raspberry-pi.md) share the shell, block interface, WFS1, IPv4 stack and Go runtime. They use board-specific startup code, a framebuffer, a RAM disk, USB keyboard input and wired Ethernet.
+This diagram covers the QEMU targets. The [Raspberry Pi 4 and 5](raspberry-pi.md) run the same kernel with their own startup code and drivers, and add a screen and USB keyboards.
 
 Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The kernel lends the console to one user program at a time while others keep running. Arrows point from a caller to the component it uses.
 
 ```mermaid
 flowchart TD
     subgraph guest["Optional Linux guest"]
-        apps["BusyBox or Debian Bash · optional wingman CLI"]
+        apps["BusyBox or Debian Bash"]
         linux["WebAssembly Linux kernel · temporary filesystem"]
         apps --> linux
     end
@@ -89,7 +89,9 @@ User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or
 
 [A process has as many CPUs](../kernel/cpu.go) as its configuration asks for, from start to end. The kernel picks those with the fewest guests. Threads of one process run in parallel on them. One of these CPUs is the home of the process: it wakes blocked threads and removes the process, after all others have left its address space. When a mapping goes away, ARM64 invalidates it on every CPU with one instruction. AMD64 interrupts the CPUs that run the same process and waits until they have entered the kernel.
 
-One lock guards the kernel. A CPU holds it except while it runs user code or sleeps. CPU 0 receives the device interrupts and runs the shell, network utility and management service. It wakes another CPU with an interrupt when input or network data arrives for one of its processes. Disk requests are synchronous and hold the lock, so heavy disk traffic of one guest delays system calls of the others.
+One lock guards the kernel. A CPU holds it except while it runs user code or sleeps. CPU 0 receives the device interrupts and runs the shell, network utility and management service. It wakes another CPU with an interrupt when input or network data arrives for one of its processes.
+
+The lock is not held while [the disk works for a process](../kernel/disk.go), which can take a tenth of a second on an SD card. The data goes through a buffer of the CPU. Reads, and writes to space that a volume already has, may overlap. What changes the volume store takes turns, and a process that closes a volume or discards a range first waits for the requests on it. `make test-processes` has threads do all of this at once and checks that a system call stays fast beside a slow disk. The shell's own files and the loading of a guest's image still hold the lock.
 
 ## PC startup
 
@@ -121,18 +123,7 @@ Capybara was the first Roomette backend. Roomette's `accel/kvm` runs the same gu
 
 Direct execution is limited to a single virtual CPU and trusted guest builds. It charges timer slices against Linux's run budget, so the instruction count is approximate. Single-step execution uses the interpreter. ARM64 direct mode advertises no SVE. AMD64 direct mode targets 64-bit user code and preserves vector state through AVX. This prototype does not reproduce every optional instruction, debug facility or feature register of the translated CPU.
 
-Run `task test:mmu` or `ARCH=amd64 task test:mmu` to execute the same two [Linux probes](../test/mmu/probe.go) in both modes. With shadow page tables they run once with changes between translation and direct execution and once without, beside a program that rewrites its own code. The checks cover breakpoint delivery, syscall routing, private and shared mappings, atomic copy-on-write, protected memory, fixed-address replacement, clocks, timers and a memory checksum. Twenty processes also take turns while Linux replaces pages that they share. A separate boot disables the shadow syscall and checks that a request for direct execution reports an error. Elapsed times are observations, never pass criteria.
-
-### Measuring CLI startup
-
-With Roomette’s `Config.Accelerator` interface on an Apple M4 Max, the first `wingman --help` after a fresh boot took the following median elapsed times. The build used Go 1.27.5 and QEMU 11.2.0. Each pair used the same CLI and virtual CPU, with networking off.
-
-| Target and QEMU accelerator | Boots per mode | Software MMU | Shadow MMU |
-| --- | ---: | ---: | ---: |
-| ARM64 · HVF | 5 | 0.621 s | 0.177 s |
-| AMD64 · TCG | 3 | 18.973 s | 3.563 s |
-
-To reproduce, run `NETWORK=off ARCH=arm64 MMU=software task run:wingman`. At the Debian prompt, run `time wingman --help >/dev/null` once and record the `real` time. Exit Linux, power off Capybara and repeat with `MMU=shadow`. Set `ARCH=amd64` for the second pair. These measurements exclude boot time and describe this one workload. TCG emulates the entire AMD64 CPU on this Mac. The results say little about AMD64 on KVM or about other applications.
+Run `make test-mmu` or `ARCH=amd64 make test-mmu` to execute the same two [Linux probes](../test/mmu/probe.go) in both modes. With shadow page tables they run once with changes between translation and direct execution and once without, beside a program that rewrites its own code. The checks cover breakpoint delivery, syscall routing, private and shared mappings, atomic copy-on-write, protected memory, fixed-address replacement, clocks, timers and a memory checksum. Twenty processes also take turns while Linux replaces pages that they share. A separate boot disables the shadow syscall and checks that a request for direct execution reports an error. Elapsed times are observations, never pass criteria.
 
 ## Storage
 
@@ -142,15 +133,15 @@ WFS1 occupies 8,208 sectors. [The encoder](../internal/fs/layout.go) uses explic
 
 A mutation writes the new contents to a free extent and flushes the device before publishing a new directory snapshot to the inactive slot. A second flush completes the commit. Rename and removal only change the directory. Mount selects the newest structurally valid snapshot with a matching checksum. Reads verify file data separately. After an ambiguous write or flush error, Capybara disables further writes until remount. This design assumes the device honors flush requests. It has no partitions, directories, timestamps, permissions or secure erase.
 
-[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots like WFS1's directory. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
+[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots like WFS1's directory. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A new chunk still has data of an earlier owner. The store remembers how far the volume has filled it, and reads the rest as zeros. A file that is written in order therefore goes to the disk once, and only what stays empty gets zeros. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
 
 ## Networking
 
 The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. The kernel's lock serializes all calls into [the Go network stack](../internal/netstack).
 
-The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. The QEMU and PC targets have 128 socket slots and the Pi has 16, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
+The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. The kernel has 128 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
-The Pi targets use DHCP and accept no connections. A user program on the other targets can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
+The Raspberry Pi and PC targets get their address by DHCP. A user program can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages at most one WFS1 file and filters control characters for direct terminal output.
 
@@ -160,6 +151,6 @@ The optional build cross-compiles [the launcher](../guest/main.go) as a static G
 
 Capybara implements a small subset of the Linux syscall ABI for its processes. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads for each process, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
 
-With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. With the [CLI option](../guest/wingman.go), Roomette also serves a read-only VirtIO filesystem containing the executable and a pinned Bubblewrap package. Debian starts at a Bash prompt in a temporary project directory. Environment variables for the agent are set inside that shell.
+With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets.
 
-This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Running arbitrary applications directly on Capybara and running Roomette on the Raspberry Pi targets remain unsupported.
+This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Running arbitrary applications directly on Capybara remains unsupported.

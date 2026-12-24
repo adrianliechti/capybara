@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,43 +35,6 @@ func checkGuestNetwork(t *testing.T, kind string, check func(string, string)) {
 		check("wget -qO- "+guestURL(server), "\nserved by the host\n")
 	} else {
 		check("curl -fsS --max-time 10 "+guestURL(server), "\nserved by the host\n")
-	}
-}
-
-func testGateway(t *testing.T, check func(string, string)) {
-	t.Helper()
-	var authenticated atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
-		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			t.Errorf("request: %v", err)
-			return
-		}
-		switch r.URL.Path {
-		case "/v1/models":
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"object":"list","data":[{"id":"gpt-5.4","object":"model"}]}`)
-		case "/v1/responses":
-			if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer disposable-test" {
-				http.Error(w, "missing test authorization", http.StatusUnauthorized)
-				return
-			}
-			authenticated.Store(true)
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, `data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"local gateway replied","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":3}}}
-
-data: [DONE]
-
-`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	check("export WINGMAN_URL="+guestURL(server)+" WINGMAN_TOKEN=disposable-test", "")
-	check("WINGMAN_MODEL=gpt-5.4 WINGMAN_CALLER=e2e wingman exec hello", "local gateway replied")
-	if !authenticated.Load() {
-		t.Fatal("the local gateway received no authenticated request")
 	}
 }
 

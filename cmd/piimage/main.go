@@ -35,8 +35,16 @@ func run(args []string) error {
 		return save(args[2], raw)
 	case len(args) == 2 && args[0] == "image":
 		return image(args[1])
+	case (len(args) == 5 || len(args) == 7) && args[0] == "card":
+		var kind, guest string
+		if len(args) == 7 {
+			kind, guest = args[5], args[6]
+		}
+		return card(args[1], args[2], args[3], args[4], kind, guest)
 	}
-	return errors.New("usage: piimage kernel input.elf kernel.img | piimage image build-dir")
+	return errors.New(`usage: piimage kernel input.elf kernel.img
+       piimage image build-dir
+       piimage card kernel.elf nettool.elf firmware-dir card.img [roomette|debian guest.elf]`)
 }
 
 // Publish only complete outputs, including after an interrupted build.

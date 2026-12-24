@@ -4,7 +4,7 @@ package main
 
 import "github.com/adrianliechti/capybara/internal/piboot"
 
-const rc = 0x1000120000
+const rc = ioBase + 0x1000120000
 
 func pcieRead(reg uintptr) uint32 { return read(rc + reg) }
 
@@ -30,15 +30,14 @@ func rp1Windows() (uintptr, uintptr) {
 		write(cfg+4, read(cfg+4)&0xffff|6) // memory space and bus mastering
 		barrier()
 	}
-	return uintptr(base), uintptr(dma)
+	if base == 0 {
+		return 0, 0
+	}
+	return ioBase + uintptr(base), uintptr(dma)
 }
 
-func initIO() {
-	base, offset := rp1Windows()
-	if base == 0 {
-		text("RP1 unavailable. Check pciex4_reset=0 in config.txt.\n")
-		return
-	}
+// powerUSB turns on the ports.
+func powerUSB(base uintptr) {
 	// GPIO42 and GPIO43 select VBUS1 power and overcurrent sensing.
 	// Keep the board's independent USB current limit unchanged.
 	for pin := uintptr(8); pin <= 9; pin++ { // bank 2 starts at GPIO34
@@ -48,15 +47,6 @@ func initIO() {
 		write(ctrl, read(ctrl)&^0x3f01f|2)
 	}
 	barrier()
-	for i := range controllers {
-		if !controllers[i].init(base+0x200000+uintptr(i)*0x100000, xMemory+uintptr(i)*xStride, offset) {
-			text("USB controller ")
-			number(uint32(i))
-			text(" unavailable\n")
-		}
-	}
-	resetPHY(base)
-	startGEM(base+0x100000, offset, 1, boardMAC())
 }
 
 // RP1 GPIO 32 (bank 1, bit 4) is the active-low PHY reset line. Use

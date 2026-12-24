@@ -67,6 +67,11 @@ func power(function uint32) {
 	}
 }
 
+func consoleRoom() int { return 1 << 20 }
+
+// crashed ends the machine after a message.
+func crashed() { power(systemOff) }
+
 func cmos(index byte) byte {
 	outb(0x70, index)
 	return inb(0x71)

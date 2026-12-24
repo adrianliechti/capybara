@@ -12,7 +12,7 @@ import (
 func TestGuestMMU(t *testing.T) {
 	mode := os.Getenv("TEST_MMU")
 	if mode == "" {
-		t.Skip("run task test:mmu")
+		t.Skip("run make test-mmu")
 	}
 	m := boot(t)
 	log := m.until(prompt)

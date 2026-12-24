@@ -50,7 +50,9 @@ const (
 	kernelImage = rootTable + 4*pageSize // its first 2 MiB
 	directRoot  = rootTable + 5*pageSize
 	directL1    = rootTable + 6*pageSize
-	kernelEnd   = rootTable + 7*pageSize
+	kernelLow   = rootTable + 7*pageSize // for a Raspberry Pi
+	kernelHigh  = rootTable + 8*pageSize
+	kernelEnd   = rootTable + 9*pageSize
 )
 
 func sections() (text, rodata, data, end uintptr)

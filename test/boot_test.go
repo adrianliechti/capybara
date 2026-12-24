@@ -31,9 +31,7 @@ type machine struct {
 func boot(t *testing.T, opts ...string) *machine {
 	t.Helper()
 	timeout := 90 * time.Second
-	if os.Getenv("TEST_GUEST") == "wingman" || os.Getenv("TEST_BENCH") != "" {
-		// The agent loads a large static Go program through two levels
-		// of emulation on hosts without hardware acceleration.
+	if os.Getenv("TEST_BENCH") != "" {
 		timeout = 4 * time.Minute
 	}
 	if d, err := time.ParseDuration(os.Getenv("TEST_TIMEOUT")); err == nil {
@@ -74,7 +72,7 @@ func (m *machine) until(end string) string {
 	// A machine that says nothing for this long hangs. Give a test that
 	// waits for it an answer before its deadline.
 	quiet := 60 * time.Second
-	if os.Getenv("TEST_GUEST") == "wingman" || os.Getenv("TEST_BENCH") != "" {
+	if os.Getenv("TEST_BENCH") != "" {
 		quiet = 2 * time.Minute
 	}
 	stall := time.AfterFunc(quiet, func() { m.cmd.Process.Kill() })
@@ -127,6 +125,15 @@ func (m *machine) stop() {
 
 func image(t *testing.T, args ...string) string {
 	t.Helper()
+	if os.Getenv("TEST_BOARD") != "" && args[0] == "create" {
+		// A card has the boot files first. QEMU wants a power of two.
+		card(t, "base", args[1])
+		size := "1024"
+		if len(args) == 3 {
+			size = "32768"
+		}
+		args = []string{"grow", args[1], size}
+	}
 	data, err := exec.Command(os.Getenv("DISK_TOOL"), args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("disk %v: %v, %s", args, err, data)
@@ -145,6 +152,9 @@ func checkKernel(t *testing.T, banner string) {
 func onNVMe() bool { return strings.HasPrefix(os.Getenv("TEST_DISK"), "nvme") }
 
 func diskArgs(path string) []string {
+	if os.Getenv("TEST_BOARD") != "" {
+		return []string{"-drive", "if=sd,format=raw,file=" + path}
+	}
 	device := os.Getenv("TEST_DISK")
 	if device == "" {
 		device = "virtio-blk-device"
@@ -194,6 +204,9 @@ func TestCRUD(t *testing.T) {
 	}
 	if got := image(t, "check", path); got != "WFS1 OK, 1 files verified\n" {
 		t.Fatal(got)
+	}
+	if os.Getenv("TEST_BOARD") != "" {
+		return // QEMU has no cards with write protection
 	}
 	m = withDisk(t, path+",readonly=on")
 	m.expect("cat big", "error: file not found\n")

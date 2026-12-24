@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -192,6 +193,108 @@ func scribble(name string) error {
 	}
 }
 
+// race has threads use one volume at the same time, each in its own part,
+// while others close a volume under those that write to it.
+func race(name, large, small string) error {
+	fd, errno := openVolume(name)
+	if errno != 0 {
+		return errno
+	}
+	const part = 64 << 10
+	var all sync.WaitGroup
+	failed := make(chan error, 16)
+	for id := range uintptr(6) {
+		all.Go(func() {
+			data, back := make([]byte, part), make([]byte, part)
+			for n := range uintptr(60) {
+				// Neighbours share chunks of 1 MiB, but not their halves.
+				at := (n%5*3+id/2)<<20 + id%2<<19 + n%3*part
+				for i := range data {
+					data[i] = byte(uintptr(i)*(id+3) + n)
+				}
+				if errno := call(syscall.SYS_PWRITE64, fd, uintptr(unsafe.Pointer(&data[0])), part, at, 0, 0); errno != 0 {
+					failed <- fmt.Errorf("write: %v", errno)
+					return
+				}
+				switch n % 4 {
+				case 0:
+					if errno := call(syscall.SYS_FDATASYNC, fd, 0, 0, 0, 0, 0); errno != 0 {
+						failed <- fmt.Errorf("sync: %v", errno)
+						return
+					}
+				case 1: // zeros in the middle, and a whole chunk of its own
+					clear(data[4096:12288])
+					e1 := call(syscall.SYS_FALLOCATE, fd, 3, at+4096, 8192, 0, 0)
+					e2 := call(syscall.SYS_FALLOCATE, fd, 3, (20+id)<<20, 1<<20, 0, 0)
+					if e1 != 0 || e2 != 0 {
+						failed <- fmt.Errorf("punch: %v, %v", e1, e2)
+						return
+					}
+				case 2:
+					call(syscall.SYS_PWRITE64, fd, uintptr(unsafe.Pointer(&data[0])), part, (20+id)<<20, 0, 0)
+				}
+				if errno := call(syscall.SYS_PREAD64, fd, uintptr(unsafe.Pointer(&back[0])), part, at, 0, 0); errno != 0 {
+					failed <- fmt.Errorf("read: %v", errno)
+					return
+				}
+				if string(data) != string(back) {
+					failed <- fmt.Errorf("thread %d read something else in round %d", id, n)
+					return
+				}
+			}
+		})
+	}
+	var shared atomic.Uintptr
+	shared.Store(1 << 20)
+	var done atomic.Bool
+	var others sync.WaitGroup
+	for range 3 {
+		others.Go(func() {
+			data := make([]byte, part)
+			for n := uintptr(0); !done.Load(); n++ { // which may fail
+				call(syscall.SYS_PWRITE64, shared.Load(), uintptr(unsafe.Pointer(&data[0])), part, n*7%60<<20, 0, 0)
+			}
+		})
+	}
+	for n := range 300 {
+		fd, errno := openVolume([]string{large, small}[n%2])
+		if errno != 0 {
+			failed <- fmt.Errorf("open in round %d: %v", n, errno)
+			break
+		}
+		shared.Store(fd)
+		runtime.Gosched()
+		if errno := call(syscall.SYS_CLOSE, fd, 0, 0, 0, 0, 0); errno != 0 {
+			failed <- fmt.Errorf("close: %v", errno)
+			break
+		}
+	}
+	done.Store(true)
+	others.Wait()
+	all.Wait()
+	call(syscall.SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
+}
+
+// latency has the kernel do next to nothing, many times.
+func latency() {
+	var worst, sum time.Duration
+	const calls = 400
+	for range calls {
+		begin := time.Now()
+		call(syscall.SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0)
+		took := time.Since(begin)
+		worst, sum = max(worst, took), sum+took
+		time.Sleep(time.Millisecond)
+	}
+	fmt.Println("mean", (sum / calls).Microseconds(), "worst", worst.Microseconds())
+}
+
 // crowd has threads on all CPUs share memory while it comes and goes.
 func crowd(rounds int) error {
 	const pages = 64
@@ -327,6 +430,15 @@ func main() {
 			} else {
 				fmt.Println("disk survived")
 			}
+		case "race":
+			names := strings.Fields(arg)
+			if err := race(names[0], names[1], names[2]); err != nil {
+				fmt.Println("FAIL:", err)
+			} else {
+				fmt.Println("race over")
+			}
+		case "latency":
+			latency()
 		case "scribble":
 			fmt.Println("FAIL:", scribble(arg))
 		case "echo":

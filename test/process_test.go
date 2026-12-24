@@ -80,7 +80,7 @@ func bootGuests(t *testing.T, guestPrompt string) (*machine, int) {
 // Two Linux guests take turns, and the end of one leaves the other alone.
 func TestTwoGuests(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "roomette" {
-		t.Skip("run task test:processes")
+		t.Skip("run make test-processes")
 	}
 	t.Parallel()
 	const linux = "linux# "
@@ -121,7 +121,7 @@ func TestTwoGuests(t *testing.T) {
 // Guests end at many points of their startup, some after a complete boot.
 func TestGuestCycles(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "roomette" {
-		t.Skip("run task test:processes")
+		t.Skip("run make test-processes")
 	}
 	t.Parallel()
 	m, free := bootGuests(t, "linux# ")
@@ -146,7 +146,7 @@ func TestGuestCycles(t *testing.T) {
 
 func TestHostileProcess(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
-		t.Skip("run task test:processes")
+		t.Skip("run make test-processes")
 	}
 	const probe = "probe> "
 	m, free := bootGuests(t, probe)
@@ -204,7 +204,7 @@ func TestHostileProcess(t *testing.T) {
 func TestParallelProcesses(t *testing.T) {
 	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
 	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
-		t.Skip("run task test:processes with CPUS=2 or more")
+		t.Skip("run make test-processes with CPUS=2 or more")
 	}
 	const probe = "probe> "
 	m, free := bootGuests(t, probe)
@@ -259,7 +259,7 @@ func TestParallelProcesses(t *testing.T) {
 // Nobody else's data, memory or disk space changes.
 func TestHostileVolumes(t *testing.T) {
 	if os.Getenv("TEST_GUEST") != "probe" {
-		t.Skip("run task test:processes")
+		t.Skip("run make test-processes")
 	}
 	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
@@ -286,6 +286,19 @@ func TestHostileVolumes(t *testing.T) {
 		t.Fatalf("removed a volume in use: %q", got)
 	}
 	m.expect("kill 1", "")
+	m.expect("volume create w 64", "")
+	m.expect("volume create s 1", "")
+	m.expect("write b.vm cpus=4 disk=v disk=w disk=s", "")
+	m.send("start b")
+	m.until(prompt)
+	m.attach(1, probe)
+	for range 3 {
+		m.ask(probe, "race v w s", "race over\n")
+	}
+	m.detach()
+	m.expect("kill 1", "")
+	m.expect("volume rm w", "")
+	m.expect("volume rm s", "")
 	for i := range 20 {
 		m.send("start a")
 		m.until(prompt)
@@ -312,11 +325,55 @@ func TestHostileVolumes(t *testing.T) {
 	}
 }
 
+// An SD card may take long for a write. Only the one who writes waits.
+func TestSlowDisk(t *testing.T) {
+	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
+	if os.Getenv("TEST_GUEST") != "probe" || cpus < 3 {
+		t.Skip("run make test-processes with CPUS=3 or more")
+	}
+	const probe = "probe> "
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	m := boot(t, diskArgs(path+",throttling.iops-total=40")...)
+	checkKernel(t, m.until(probe))
+	m.key(stopKey)
+	m.until(prompt)
+	m.expect("volume create v 64", "")
+	m.expect("write slow.vm disk=v", "")
+	mean := func() int {
+		m.attach(1, probe)
+		m.send("latency")
+		got := regexp.MustCompile(`mean (\d+) worst (\d+)`).FindStringSubmatch(m.until(probe))
+		if got == nil {
+			t.Fatal("no latency")
+		}
+		m.detach()
+		n, _ := strconv.Atoi(got[1])
+		t.Logf("a system call takes %s us, at most %s us", got[1], got[2])
+		return n
+	}
+	m.send("start roomette")
+	m.until(prompt)
+	mean()
+	m.send("start slow")
+	m.until(prompt)
+	m.send("attach 2")
+	m.send("scribble v")
+	m.until("scribbling\n")
+	m.detach()
+	if n := mean(); n > 2000 {
+		t.Errorf("a system call takes %d us while another process writes", n)
+	}
+	m.expect("kill 2", "")
+	m.expect("kill 1", "")
+	m.stop()
+}
+
 // One process uses several CPUs, for the threads that share its memory.
 func TestProcessOnSeveralCPUs(t *testing.T) {
 	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
 	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
-		t.Skip("run task test:processes with CPUS=2 or more")
+		t.Skip("run make test-processes with CPUS=2 or more")
 	}
 	const probe = "probe> "
 	path := filepath.Join(t.TempDir(), "disk.img")
@@ -369,7 +426,7 @@ func TestProcessOnSeveralCPUs(t *testing.T) {
 func TestGuestOnSeveralCPUs(t *testing.T) {
 	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
 	if os.Getenv("TEST_GUEST") != "roomette" || cpus < 2 {
-		t.Skip("run task test:processes with CPUS=2 or more")
+		t.Skip("run make test-processes with CPUS=2 or more")
 	}
 	const linux = "linux# "
 	path := filepath.Join(t.TempDir(), "disk.img")

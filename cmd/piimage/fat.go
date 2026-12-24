@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/adrianliechti/capybara/internal/block"
 	"strings"
 )
 
@@ -38,50 +39,55 @@ func shortNames(files []bootFile) ([]string, error) {
 	return names, nil
 }
 
-// Fixed 64 MiB MBR disk, one FAT32 partition at 1 MiB. One sector per
-// cluster keeps the cluster count above the FAT32 minimum of 65,525.
-// Only the short names in the boot manifest are needed.
-func fat32(files []bootFile) ([]byte, error) {
+const (
+	sector    = 512
+	signature = block.CardSignature
+)
+
+// fat32 returns an MBR disk of a number of sectors, with one FAT32 partition
+// at 1 MiB. The size of a cluster has to keep their count above the FAT32
+// minimum of 65,525. Only the short names in the boot manifest are needed.
+func fat32(files []bootFile, total, perCluster int) ([]byte, error) {
 	const (
-		sector     = 512
-		first      = 2048
-		total      = (64 << 20) / sector
-		reserved   = 32
-		fatSectors = 993
-		fatStart   = first + reserved
-		root       = fatStart + 2*fatSectors
-		clusters   = total - root
+		first    = 2048
+		reserved = 32
+		fatStart = first + reserved
 	)
+	fatSectors := ((total-fatStart)/perCluster + 2 + sector/4 - 1) / (sector / 4)
+	root := fatStart + 2*fatSectors
+	clusters := (total - root) / perCluster
+	if clusters < 65525 || clusters >= 0x0ffffff5 {
+		return nil, fmt.Errorf("a FAT32 partition cannot have %d clusters", clusters)
+	}
+	cluster := perCluster * sector
 	names, err := shortNames(files)
 	if err != nil {
 		return nil, err
 	}
 	le := binary.LittleEndian
 	disk := make([]byte, total*sector)
-	le.PutUint32(disk[440:], 0x50493201)
+	le.PutUint32(disk[440:], signature)
 	part := disk[446:462]
-	// Bootable FAT32 LBA, with CHS at 255 heads and 63 sectors per track.
-	copy(part, []byte{0x80, 32, 33, 0, 0x0c, 40, 32, 8})
-	le.PutUint32(part[8:], first)
-	le.PutUint32(part[12:], total-first)
+	partition(part, 0x0c, first, total-first)
+	part[0] = 0x80 // bootable
 	le.PutUint16(disk[510:], 0xaa55)
 
 	boot := disk[first*sector:][:sector]
 	copy(boot, "\xeb\x58\x90MSDOS5.0")
 	le.PutUint16(boot[11:], sector)
-	boot[13] = 1
+	boot[13] = byte(perCluster)
 	le.PutUint16(boot[14:], reserved)
 	boot[16], boot[21] = 2, 0xf8
 	le.PutUint16(boot[24:], 63)
 	le.PutUint16(boot[26:], 255)
 	le.PutUint32(boot[28:], first)
-	le.PutUint32(boot[32:], total-first)
-	le.PutUint32(boot[36:], fatSectors)
+	le.PutUint32(boot[32:], uint32(total-first))
+	le.PutUint32(boot[36:], uint32(fatSectors))
 	le.PutUint32(boot[44:], 2) // root directory
 	le.PutUint16(boot[48:], 1) // FSInfo
 	le.PutUint16(boot[50:], 6) // backup boot sector
 	boot[64], boot[66] = 0x80, 0x29
-	le.PutUint32(boot[67:], 0x50493201)
+	le.PutUint32(boot[67:], signature)
 	const label = "CAPYBARA   "
 	copy(boot[71:], label+"FAT32   ")
 	le.PutUint16(boot[510:], 0xaa55)
@@ -95,7 +101,7 @@ func fat32(files []bootFile) ([]byte, error) {
 	dir[11] = 8
 	next := 3
 	for i, file := range files {
-		count := (len(file.data) + sector - 1) / sector
+		count := (len(file.data) + cluster - 1) / cluster
 		if next+count > clusters+2 {
 			return nil, fmt.Errorf("%s exceeds the boot partition", file.name)
 		}
@@ -108,7 +114,7 @@ func fat32(files []bootFile) ([]byte, error) {
 		le.PutUint16(entry[20:], uint16(next>>16))
 		le.PutUint16(entry[26:], uint16(next))
 		le.PutUint32(entry[28:], uint32(len(file.data)))
-		copy(disk[(root+next-2)*sector:], file.data)
+		copy(disk[root*sector+(next-2)*cluster:], file.data)
 		for last := next + count - 1; next < last; next++ {
 			le.PutUint32(fat[next*4:], uint32(next+1))
 		}
@@ -129,4 +135,21 @@ func fat32(files []bootFile) ([]byte, error) {
 	copy(disk[(first+6)*sector:], boot)
 	copy(disk[(first+7)*sector:], info)
 	return disk, nil
+}
+
+// partition fills an entry of the MBR, with CHS at 255 heads and 63 sectors
+// per track.
+func partition(entry []byte, kind byte, first, sectors int) {
+	chs := func(p []byte, lba int) {
+		c, h, s := lba/(255*63), lba/63%255, lba%63+1
+		if c > 1023 {
+			c, h, s = 1023, 254, 63
+		}
+		p[0], p[1], p[2] = byte(h), byte(s|c>>8<<6), byte(c)
+	}
+	chs(entry[1:], first)
+	chs(entry[5:], first+sectors-1)
+	entry[4] = kind
+	binary.LittleEndian.PutUint32(entry[8:], uint32(first))
+	binary.LittleEndian.PutUint32(entry[12:], uint32(sectors))
 }

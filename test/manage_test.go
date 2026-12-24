@@ -33,7 +33,7 @@ func freePort(t *testing.T) int {
 func TestManagement(t *testing.T) {
 	elf := os.Getenv("TEST_IMAGE")
 	if elf == "" || os.Getenv("NETWORK") != "on" {
-		t.Skip("run task test:management")
+		t.Skip("run make test-management")
 	}
 	const debian = "debian# "
 	dir := t.TempDir()

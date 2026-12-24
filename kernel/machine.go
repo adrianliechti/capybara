@@ -8,8 +8,23 @@ import (
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
-// startGuest runs the guest that NAME.vm describes. Without such a file,
-// roomette and debian are the ones that the boot loader supplied.
+// bundledGuest is the one that the boot loader brought, or nothing.
+func bundledGuest() string {
+	kind := load32(bootMode)
+	if kind == 0 {
+		kind = load32(bootGuestKind)
+	}
+	switch {
+	case load32(bootGuestSize) == 0:
+		return ""
+	case kind == bootDebian:
+		return "debian"
+	}
+	return "roomette"
+}
+
+// startGuest runs the guest that NAME.vm describes. Without such a file, the
+// bundled one can run by its name.
 func startGuest(name []byte, attach bool) bool {
 	var file [fs.MaxName]byte
 	var config []byte
@@ -19,10 +34,13 @@ func startGuest(name []byte, attach bool) bool {
 	switch {
 	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file):
 		config = data
-	case string(name) == "roomette":
-		config = []byte("guest=roomette")
-	case string(name) == "debian":
-		config = []byte("guest=debian")
+	case len(name) != 0 && string(name) == bundledGuest():
+		if config = []byte("guest=roomette"); name[0] == 'd' {
+			config = []byte("guest=debian")
+		}
+	case string(name) == "roomette" || string(name) == "debian":
+		printText("This image has no guest of that name. See help.\n")
+		return false
 	default:
 		printText("no file ")
 		printBytes(name)

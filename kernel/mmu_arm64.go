@@ -36,6 +36,7 @@ const (
 )
 
 func initMemory() {
+	findBoard()
 	text, rodata, data, end := sections()
 	if end > rootTable {
 		power(systemOff) // the kernel overlaps its translation tables
@@ -63,6 +64,12 @@ func initMemory() {
 		}
 	}
 	bootTable(directRoot)[0] = directL1 | tableDesc
+	if onPi() {
+		mapPi()
+		enableMMU(rootTable, directRoot)
+		addPiRAM()
+		return
+	}
 	bootTable(directL1)[0] = device
 	bootTable(directL1)[1] = kernelRAM | tableDesc
 	for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {

@@ -21,6 +21,7 @@ type Shell struct {
 	Network      func(cmd, arg, file []byte)
 	Machine      func(cmd, args []byte) Action // guests, where the kernel has them
 	USB          func()
+	Guest        string                   // the one that came with the kernel
 	Standalone   bool                     // devices with a local filesystem and no machine actions
 	Exec         func(line []byte) Action // runs lines elsewhere, see cmd/capy
 	line         [MaxLine]byte
@@ -189,7 +190,6 @@ const networkHelp = `  net                 show network configuration and counte
 `
 
 const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
-  roomette, debian    start a guest and use its console (Ctrl-T detaches)
   start NAME          start the guest that the file NAME.vm describes
   ps, mem             list processes, show memory
   attach ID, kill ID  use the console of a process, end it
@@ -295,7 +295,7 @@ func (s *Shell) execute(line []byte) Action {
 		case s.Machine == nil:
 			s.text("unavailable on this console\n")
 		case !free && (extra || needs != (len(name) != 0)):
-			s.text("usage: roomette, debian, start GUEST, ps, mem, log NAME, attach ID or kill ID\n")
+			s.text("usage: start GUEST, ps, mem, log NAME, attach ID or kill ID\n")
 		default:
 			return s.Machine(cmd, args)
 		}
@@ -316,6 +316,14 @@ func (s *Shell) execute(line []byte) Action {
 			if s.Standalone {
 				s.text("  clear, help\n")
 			} else {
+				if s.Guest != "" {
+					s.text("  ")
+					s.text(s.Guest)
+					for range 20 - len(s.Guest) {
+						s.Put(' ')
+					}
+					s.text("start this guest and use its console (Ctrl-T detaches)\n")
+				}
 				s.text(machineHelp)
 			}
 			s.text(editingHelp)

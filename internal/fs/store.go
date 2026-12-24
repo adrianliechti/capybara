@@ -49,8 +49,15 @@ type Store struct {
 	free     int
 	next     int // where to look for a free chunk
 	readOnly bool
-	zeros    [block.MaxTransfer]byte
-	scratch  [block.SectorSize]byte
+	// The chunk that was assigned last. Behind end the disk still has data
+	// of an earlier owner, which reads as zeros. Data that arrives in order
+	// then goes to the disk only once. Flush fills the rest.
+	open struct {
+		chunk uint32
+		end   int
+	}
+	zeros   [block.MaxTransfer]byte
+	scratch [block.SectorSize]byte
 }
 
 // Handle is an open volume. Only one can be writable at a time, which the
@@ -69,6 +76,13 @@ func (h *Handle) ID() uint32 { return h.id }
 
 // Mapped tells whether the disk has data for an offset.
 func (s *Store) Mapped(h *Handle, offset uint64) bool { return h.chunks[offset/ChunkSize] != 0 }
+
+// Settled tells whether a write at an offset changes nothing but the data.
+// Such writes, and all reads, may run at the same time.
+func (s *Store) Settled(h *Handle, offset uint64) bool {
+	c := h.chunks[offset/ChunkSize]
+	return c != 0 && c != s.open.chunk
+}
 
 func u64(p []byte) uint64       { return uint64(u32(p)) | uint64(u32(p[4:]))<<32 }
 func put64(p []byte, n uint64)  { put32(p, uint32(n)); put32(p[4:], uint32(n>>32)) }
@@ -110,6 +124,25 @@ func (s *Store) Format(d block.Device) Result {
 		}
 	}
 	return OK
+}
+
+// Blank says whether a disk has room for volumes and nothing in the place of
+// their table.
+func (s *Store) Blank(d block.Device) bool {
+	if s.dev != nil || StoreChunks(d.Sectors()) == 0 {
+		return false
+	}
+	for i := range s.tables {
+		if !d.Read(tableSector+uint64(i*pageSectors), s.tables[i][:]) {
+			return false
+		}
+		for _, b := range s.tables[i] {
+			if b != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Store) seal(p *page, generation uint64) {
@@ -173,7 +206,7 @@ func (s *Store) Mount(d block.Device, memory []byte) Result {
 	}
 	s.dev, s.readOnly, s.owners = d, d.ReadOnly(), memory[:n*8]
 	clear(s.dirty[:])
-	s.changed, s.next, s.free = false, 0, 0
+	s.changed, s.next, s.free, s.open.chunk = false, 0, 0, 0
 	for i := range n {
 		if o := s.owner(i); o == 0 || s.index(uint32(o>>32)) < 0 {
 			// Left over from a deleted volume, or never used.
@@ -204,6 +237,9 @@ func (s *Store) index(id uint32) int {
 }
 
 func (s *Store) setOwner(i int, owner uint64) {
+	if owner == 0 && s.open.chunk == uint32(i)+1 {
+		s.open.chunk = 0
+	}
 	put64(s.owners[i*8:], owner)
 	sector := i / ownersPerSector
 	s.dirty[sector/64] |= 1 << uint(sector%64)
@@ -390,11 +426,17 @@ func (s *Store) Read(h *Handle, offset uint64, b []byte) Result {
 	}
 	for len(b) > 0 {
 		n := part(offset, len(b))
-		if c := h.chunks[offset/ChunkSize]; c == 0 {
-			clear(b[:n])
-		} else if !s.dev.Read(chunkSector(c, offset), b[:n]) {
+		c := h.chunks[offset/ChunkSize]
+		have := n
+		if c == 0 {
+			have = 0
+		} else if c == s.open.chunk {
+			have = min(max(s.open.end-int(offset%ChunkSize), 0), n)
+		}
+		if have != 0 && !s.dev.Read(chunkSector(c, offset), b[:have]) {
 			return IOError
 		}
+		clear(b[have:n])
 		offset += uint64(n)
 		b = b[n:]
 	}
@@ -417,12 +459,18 @@ func (s *Store) Write(h *Handle, offset uint64, b []byte) Result {
 		c := h.chunks[offset/ChunkSize]
 		if c == 0 {
 			var err Result
-			if c, err = s.assign(h, offset, n); err != OK {
+			if c, err = s.assign(h, offset); err != OK {
 				return err
 			}
 		}
-		if !s.dev.Write(chunkSector(c, offset), b[:n]) {
+		from := int(offset % ChunkSize)
+		if c == s.open.chunk && !s.fill(from) || !s.dev.Write(chunkSector(c, offset), b[:n]) {
 			return IOError
+		}
+		if c == s.open.chunk {
+			if s.open.end = max(s.open.end, from+n); s.open.end == ChunkSize {
+				s.open.chunk = 0
+			}
 		}
 		offset += uint64(n)
 		b = b[n:]
@@ -430,36 +478,45 @@ func (s *Store) Write(h *Handle, offset uint64, b []byte) Result {
 	return OK
 }
 
-// assign gives a volume a chunk whose old contents nobody can read: all but
-// the n bytes that the caller writes next become zeros.
-func (s *Store) assign(h *Handle, offset uint64, n int) (uint32, Result) {
+// assign gives a volume a chunk, which becomes the open one.
+func (s *Store) assign(h *Handle, offset uint64) (uint32, Result) {
 	if s.free == 0 {
 		return 0, Full
+	}
+	if !s.finish() {
+		return 0, IOError
 	}
 	count := len(s.owners) / 8
 	for s.owner(s.next) != 0 {
 		s.next = (s.next + 1) % count
 	}
 	c := uint32(s.next) + 1
-	from := int(offset % ChunkSize)
-	for at := 0; at < ChunkSize; {
-		if at == from {
-			at += n
-			continue
-		}
-		size := min(block.MaxTransfer, ChunkSize-at)
-		if at < from {
-			size = min(size, from-at)
-		}
-		if !s.dev.Write(chunkSector(c, uint64(at)), s.zeros[:size]) {
-			return 0, IOError
-		}
-		at += size
-	}
 	s.setOwner(s.next, uint64(h.id)<<32|offset/ChunkSize)
 	h.chunks[offset/ChunkSize] = c
 	s.free--
+	s.open.chunk, s.open.end = c, 0
 	return c, OK
+}
+
+// fill writes zeros to the open chunk, up to the place of the next data.
+func (s *Store) fill(end int) bool {
+	for s.open.end < end {
+		n := min(block.MaxTransfer, end-s.open.end)
+		if !s.dev.Write(chunkSector(s.open.chunk, uint64(s.open.end)), s.zeros[:n]) {
+			return false
+		}
+		s.open.end += n
+	}
+	return true
+}
+
+// finish fills the rest of the open chunk.
+func (s *Store) finish() bool {
+	if s.open.chunk != 0 && !s.fill(ChunkSize) {
+		return false
+	}
+	s.open.chunk = 0
+	return true
 }
 
 // Discard frees the whole chunks in a range.
@@ -492,7 +549,7 @@ func (s *Store) Flush() Result {
 	if s.readOnly {
 		return ReadOnly
 	}
-	if !s.dev.Flush() {
+	if !s.finish() || !s.dev.Flush() {
 		return IOError
 	}
 	if !s.changed {

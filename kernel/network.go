@@ -190,7 +190,13 @@ func printNetwork() {
 	}
 	printText("  mtu 1500\nIPv4  ")
 	printIP(network.Address)
-	printText("/24  gateway ")
+	put('/')
+	bits := uint64(0)
+	for mask := network.Mask; mask != 0; mask <<= 1 {
+		bits++
+	}
+	printNumber(bits)
+	printText("  gateway ")
 	printIP(network.Gateway)
 	printText("  DNS ")
 	printIP(network.DNS)

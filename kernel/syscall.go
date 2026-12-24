@@ -176,7 +176,8 @@ func (p *process) call(t *thread) uint64 {
 			p.closeSocket(a, i)
 		}
 		if f := p.volume(a); f != nil {
-			f.index = 0
+			f.settle()
+			f.index, f.held = 0, false
 		}
 		return 0
 	case 63:
@@ -220,10 +221,18 @@ func (p *process) call(t *thread) uint64 {
 			}
 			return c
 		}
+		if attached == p && len(data) != 0 {
+			// A serial line is slower than a guest, which then has to wait.
+			if data = data[:min(len(data), consoleRoom()/2)]; len(data) == 0 {
+				t.status, t.deadline = sleeping, counter()+p.hz/500
+				thisCPU().yield = true
+				return ^uint64(3) // EINTR
+			}
+		}
 		for _, ch := range data {
 			p.emit(ch)
 		}
-		return c
+		return uint64(len(data))
 	case 79: // fstatat
 		return p.statInfo(p.infoData(b), c)
 	case 80: // fstat
