@@ -128,6 +128,7 @@ func TestHang(t *testing.T) {
 	if got := m.until(prompt); !strings.Contains(got, "read  64 MiB") {
 		t.Fatal(got)
 	}
+	time.Sleep(2 * time.Second) // the kernel keeps the console once a second
 	start = time.Now()
 	m.send("crash hang")
 	got := m.again()
