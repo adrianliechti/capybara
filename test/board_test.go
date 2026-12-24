@@ -56,7 +56,7 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 	m := boot(t, append(diskArgs(path), opts...)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
-	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822", "Ethernet  /  10.0.2.15"} {
+	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS2 mounted, first start, volumes 3830 MiB, free 3829", "Ethernet  /  10.0.2.15"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("no %q in %s", want, banner)
 		}
@@ -74,7 +74,7 @@ func TestBoardBase(t *testing.T) {
 	m.expect("write note kept", "")
 	m.expect("volume create disk 1000", "")
 	m.send("reboot")
-	if got := m.until(prompt); strings.Contains(got, "first start") || !strings.Contains(got, "volumes 3822 MiB") {
+	if got := m.until(prompt); strings.Contains(got, "first start") || !strings.Contains(got, "volumes 3830 MiB") {
 		t.Fatal(got)
 	}
 	m.expect("cat note", "kept\n")

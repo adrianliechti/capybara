@@ -305,7 +305,7 @@ func getVolume(w http.ResponseWriter, r *http.Request) {
 	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
 	switch {
 	case errors.Is(err, syscall.EBUSY):
-		fail(w, http.StatusConflict, fmt.Errorf("volume %s is in use", name))
+		fail(w, http.StatusConflict, fmt.Errorf("volume %s is in use, export a clone of it", name))
 		return
 	case err != nil:
 		fail(w, http.StatusNotFound, fmt.Errorf("no volume %s", name))

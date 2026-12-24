@@ -6,32 +6,40 @@ import "github.com/adrianliechti/capybara/internal/block"
 // disks and images of virtual machines. A volume takes space in chunks of
 // 1 MiB as it is written. What was never written reads as zeros.
 //
-// The disk has an owner for each physical chunk: the volume's unique number
-// and the chunk's place in it. One atomic sector write assigns a chunk, after
-// its data is durable. A number is never used again, so the chunks of a
-// deleted volume are free without touching their owners.
+// Every volume has a map of its chunks. A clone starts with a copy of the map
+// and so shares all chunks. A volume that writes to a shared chunk gets a copy
+// of it first.
+//
+// A chunk enters a map with the write of one sector, after its data is
+// durable. A volume comes and goes with a write of the table. The disk has no
+// list of free chunks. Mount counts how many maps have each of them.
 const (
 	ChunkSize    = 1 << 20
 	chunkSectors = ChunkSize / block.SectorSize
 
 	tableSector = 8 * chunkSectors // two snapshots of the volume table
-	ownerSector = 9 * chunkSectors // 8 bytes for each chunk, up to 1 TiB
-	dataSector  = 17 * chunkSectors
-	MaxChunks   = (dataSector - ownerSector) * ownersPerSector
+	dataSector  = 9 * chunkSectors
+	MaxChunks   = 1 << 20 // 1 TiB
 
-	ownersPerSector = block.SectorSize / 8
-	storeMagic      = 0x31534f56 // "VOS1"
-	MaxVolumes      = pageRecords
-	MaxVolumeName   = 32
+	// A map has 4 bytes for each MiB of its volume: one plus the physical
+	// chunk, or zero. It takes whole chunks, so 1 MiB for up to 256 GiB.
+	mapPlaces    = ChunkSize / 4
+	piecePlaces  = block.MaxTransfer / 4
+	sectorPlaces = block.SectorSize / 4
 
-	// StoreSectors is the smallest disk with a volume store.
-	StoreSectors = dataSector + chunkSectors
+	storeMagic    = 0x32534f56 // "VOS2"
+	MaxVolumes    = pageRecords
+	MaxVolumeName = 32
+
+	// StoreSectors is the smallest disk with a volume store. The shell's
+	// files need a map and a chunk.
+	StoreSectors = dataSector + 2*chunkSectors
 )
 
 // The table is a page, with a CRC, a magic number
 // and a generation, then the next unique number. A record is a name length,
 // a kind, two reserved bytes, the unique number, the length in bytes as
-// uint64, 16 reserved bytes and the name.
+// uint64, the chunks of the map as four uint32 like those in it, and the name.
 type VolumeKind uint8
 
 const (
@@ -46,12 +54,15 @@ type Store struct {
 	dev      block.Device
 	tables   [2]page
 	active   int
-	owners   []byte // as on the disk
-	dirty    [(dataSector - ownerSector + 63) / 64]uint64
-	changed  bool // some owner is newer in memory
+	chunks   int             // that the disk has
+	users    []byte          // two for each chunk, see hold
+	buffer   []byte          // for one transfer
+	used     [MaxVolumes]int // chunks with data
 	free     int
 	next     int // where to look for a free chunk
 	readOnly bool
+	changes  [256]change // that the maps on the disk do not have yet
+	changed  int
 	// The chunk that was assigned last. Behind end the disk still has data
 	// of an earlier owner, which reads as zeros. Data that arrives in order
 	// then goes to the disk only once. Flush fills the rest.
@@ -63,28 +74,45 @@ type Store struct {
 	scratch [block.SectorSize]byte
 }
 
+// A change gives a place of a volume another chunk. The disk says until the
+// next flush that the volume has the old one, which therefore stays in use.
+// Nobody writes to it, and no other volume gets it.
+type change struct{ volume, place, chunk, old uint32 }
+
+// nearby tells whether two changes are in the same sector of a map.
+func (c change) nearby(o change) bool {
+	return c.volume == o.volume && c.place/sectorPlaces == o.place/sectorPlaces
+}
+
 // Handle is an open volume. Only one can be writable at a time, which the
 // caller ensures.
 type Handle struct {
 	index  int
 	id     uint32
 	size   uint64
-	chunks []uint32 // one plus the physical chunk, or zero
+	chunks []uint32 // like the map
 }
 
 func (h *Handle) Size() uint64 { return h.size }
 
-// ID is the volume's unique number, until Clear.
+// ID is the volume's unique number.
 func (h *Handle) ID() uint32 { return h.id }
 
 // Mapped tells whether the disk has data for an offset.
 func (s *Store) Mapped(h *Handle, offset uint64) bool { return h.chunks[offset/ChunkSize] != 0 }
 
+// Shared tells whether another volume has the same chunk for an offset, or
+// had it until a change that is not durable yet.
+func (s *Store) Shared(h *Handle, offset uint64) bool {
+	c := h.chunks[offset/ChunkSize]
+	return c != 0 && s.count(c) > 1
+}
+
 // Settled tells whether a write at an offset changes nothing but the data.
 // Such writes, and all reads, may run at the same time.
 func (s *Store) Settled(h *Handle, offset uint64) bool {
 	c := h.chunks[offset/ChunkSize]
-	return c != 0 && c != s.open.chunk
+	return c != 0 && c != s.open.chunk && s.count(c) == 1
 }
 
 func u64(p []byte) uint64       { return uint64(u32(p)) | uint64(u32(p[4:]))<<32 }
@@ -92,6 +120,14 @@ func put64(p []byte, n uint64)  { put32(p, uint32(n)); put32(p[4:], uint32(n>>32
 func (r record) id() uint32     { return u32(r[4:]) }
 func (r record) length() uint64 { return u64(r[8:]) }
 func (r record) title() []byte  { return r[32 : 32+int(r[0])] }
+
+// mapped returns the part of a record with the chunk that has a place's map.
+func (r record) mapped(place int) []byte { return r[16+place/mapPlaces*4:][:4] }
+
+// sector is where the map has a place.
+func (r record) sector(place int) uint64 {
+	return chunkSector(u32(r.mapped(place)), uint64(place)*4)
+}
 
 // StoreChunks is the number of chunks that a disk of this size has.
 func StoreChunks(sectors uint64) int {
@@ -101,21 +137,17 @@ func StoreChunks(sectors uint64) int {
 	return int(min((sectors-dataSector)/chunkSectors, MaxChunks))
 }
 
-// Format writes an empty table. The unique numbers of an earlier store
-// could come back, so it also clears all owners.
+// StoreMemory is what Mount needs for a number of chunks.
+func StoreMemory(chunks int) int { return block.MaxTransfer + 2*chunks }
+
+// Format writes an empty table.
 func (s *Store) Format(d block.Device) Result {
 	s.dev = nil
-	n := StoreChunks(d.Sectors())
-	if n == 0 {
+	if StoreChunks(d.Sectors()) == 0 {
 		return TooSmall
 	}
 	if d.ReadOnly() {
 		return ReadOnly
-	}
-	for i := 0; i < n; i += block.MaxTransfer / 8 {
-		if !d.Write(ownerSector+uint64(i/ownersPerSector), s.zeros[:]) {
-			return IOError
-		}
 	}
 	p := &s.tables[0]
 	clear(p[:])
@@ -167,6 +199,11 @@ func validTable(p *page) bool {
 			r.id() == 0 || r.id() >= u32(p[16:]) {
 			return false
 		}
+		for at := 0; at < TableSize(r.length()); at += mapPlaces {
+			if u32(r.mapped(at)) == 0 {
+				return false
+			}
+		}
 		for j := range i {
 			if o := p.entry(j); o[0] != 0 && (o.id() == r.id() || same(o.title(), r.title())) {
 				return false
@@ -176,8 +213,8 @@ func validTable(p *page) bool {
 	return true
 }
 
-// Mount reads the table and the owners into the caller's memory, which needs
-// 8 bytes for each chunk of the disk, rounded up to block.MaxTransfer.
+// Mount reads the table and all maps. It keeps the caller's memory, see
+// StoreMemory.
 func (s *Store) Mount(d block.Device, memory []byte) Result {
 	s.dev = nil
 	n := StoreChunks(d.Sectors())
@@ -198,25 +235,26 @@ func (s *Store) Mount(d block.Device, memory []byte) Result {
 	if !goodA || goodB && int64(b.generation()-a.generation()) > 0 {
 		s.active = 1
 	}
-	size := (n*8 + block.MaxTransfer - 1) &^ (block.MaxTransfer - 1)
-	if len(memory) < size {
+	if len(memory) < StoreMemory(n) {
 		return TooLarge
 	}
-	for at := 0; at < size; at += block.MaxTransfer {
-		if !d.Read(ownerSector+uint64(at/block.SectorSize), memory[at:at+block.MaxTransfer]) {
+	s.buffer, s.users = memory[:block.MaxTransfer], memory[block.MaxTransfer:StoreMemory(n)]
+	clear(s.users)
+	s.chunks, s.free, s.next = n, n, 0
+	s.readOnly, s.changed, s.open.chunk = d.ReadOnly(), 0, 0
+	for i := range MaxVolumes {
+		r := s.table().entry(i)
+		if r[0] == 0 {
+			continue
+		}
+		for at := 0; at < TableSize(r.length()); at += mapPlaces {
+			s.hold(u32(r.mapped(at)), mapUser)
+		}
+		if !s.tally(d, r, i, true) {
 			return IOError
 		}
 	}
-	s.dev, s.readOnly, s.owners = d, d.ReadOnly(), memory[:n*8]
-	clear(s.dirty[:])
-	s.changed, s.next, s.free, s.open.chunk = false, 0, 0, 0
-	for i := range n {
-		if o := s.owner(i); o == 0 || s.index(uint32(o>>32)) < 0 {
-			// Left over from a deleted volume, or never used.
-			put64(s.owners[i*8:], 0)
-			s.free++
-		}
-	}
+	s.dev = d
 	return OK
 }
 
@@ -225,28 +263,66 @@ func (s *Store) ReadOnly() bool { return s.readOnly }
 
 // Free returns the bytes that no volume uses yet.
 func (s *Store) Free() uint64  { return uint64(s.free) * ChunkSize }
-func (s *Store) Total() uint64 { return uint64(len(s.owners)/8) * ChunkSize }
+func (s *Store) Total() uint64 { return uint64(s.chunks) * ChunkSize }
 
-func (s *Store) table() *page       { return &s.tables[s.active] }
-func (s *Store) owner(i int) uint64 { return u64(s.owners[i*8:]) }
+func (s *Store) table() *page { return &s.tables[s.active] }
 
-func (s *Store) index(id uint32) int {
-	for i := range MaxVolumes {
-		if r := s.table().entry(i); r[0] != 0 && r.id() == id {
-			return i
-		}
+// mapUser stands for the volume that has a chunk with a map.
+const mapUser = MaxVolumes
+
+// count returns how many volumes have a chunk. The disk may be too small for
+// what a damaged map says.
+func (s *Store) count(c uint32) int {
+	if int(c) > s.chunks {
+		return 0
 	}
-	return -1
+	return int(s.users[(c-1)*2])
 }
 
-func (s *Store) setOwner(i int, owner uint64) {
-	if owner == 0 && s.open.chunk == uint32(i)+1 {
-		s.open.chunk = 0
+// hold adds a volume to those that have a chunk. Next to their number is the
+// XOR of their slots, which for a single one tells who it is.
+func (s *Store) hold(c uint32, volume int) {
+	if int(c) > s.chunks || s.count(c) == MaxVolumes {
+		s.readOnly = true // the map is damaged
+		return
 	}
-	put64(s.owners[i*8:], owner)
-	sector := i / ownersPerSector
-	s.dirty[sector/64] |= 1 << uint(sector%64)
-	s.changed = true
+	u := s.users[(c-1)*2:]
+	if u[0] == 0 {
+		s.free--
+	}
+	u[0]++
+	u[1] ^= byte(volume)
+}
+
+func (s *Store) release(c uint32, volume int) {
+	u := s.users[(c-1)*2:]
+	u[0]--
+	u[1] ^= byte(volume)
+	if u[0] == 0 {
+		s.free++
+	}
+}
+
+// tally reads a volume's map to hold or release all its chunks.
+func (s *Store) tally(d block.Device, r record, volume int, hold bool) bool {
+	s.used[volume] = 0
+	n := TableSize(r.length())
+	for at := 0; at < n; at += piecePlaces {
+		if !d.Read(r.sector(at), s.buffer) {
+			return false
+		}
+		for i := range min(n-at, piecePlaces) {
+			if c := u32(s.buffer[i*4:]); c == 0 {
+				continue
+			} else if hold {
+				s.hold(c, volume)
+				s.used[volume]++
+			} else {
+				s.release(c, volume)
+			}
+		}
+	}
+	return true
 }
 
 // Volume describes a slot of the table. An unused one has no name.
@@ -258,12 +334,18 @@ func (s *Store) Volume(i int) (name []byte, kind VolumeKind, size, used uint64) 
 	if r[0] == 0 {
 		return
 	}
-	for c := range len(s.owners) / 8 {
-		if uint32(s.owner(c)>>32) == r.id() {
-			used += ChunkSize
+	return r.title(), VolumeKind(r[1]), r.length(), uint64(s.used[i]) * ChunkSize
+}
+
+// Common returns how much of what a volume uses others have as well.
+func (s *Store) Common(i int) uint64 {
+	n := s.used[i]
+	for c := uint32(1); int(c) <= s.chunks; c++ {
+		if s.count(c) == 1 && int(s.users[(c-1)*2+1]) == i {
+			n--
 		}
 	}
-	return r.title(), VolumeKind(r[1]), r.length(), used
+	return uint64(max(n, 0)) * ChunkSize
 }
 
 // Find returns the slot of a volume, but not of the one for files.
@@ -285,22 +367,23 @@ func (s *Store) edit() *page {
 	return next
 }
 
+// commitTable makes the table of edit the one that counts, after all that it
+// needs is durable.
 func (s *Store) commitTable() Result {
 	next := 1 - s.active
 	p := &s.tables[next]
 	s.seal(p, s.table().generation()+1)
-	if !s.dev.Write(tableSector+uint64(next*pageSectors), p[:]) || !s.dev.Flush() {
-		s.readOnly = true // see Volume.commit
-		return IOError
+	if !s.dev.Flush() || !s.dev.Write(tableSector+uint64(next*pageSectors), p[:]) || !s.dev.Flush() {
+		return s.broken()
 	}
 	s.active = next
 	return OK
 }
 
-func takeID(p *page) uint32 {
-	id := u32(p[16:])
-	put32(p[16:], id+1)
-	return id
+// broken ends all changes until the next mount, see Volume.broken.
+func (s *Store) broken() Result {
+	s.readOnly = true
+	return IOError
 }
 
 // openFiles opens the volume for files, which is as large as the disk.
@@ -312,13 +395,17 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 		}
 	}
 	if index < 0 {
-		if err := s.add([]byte(filesName), FilesVolume, s.Total()); err != OK {
+		if err := s.add([]byte(filesName), FilesVolume, s.Total(), nil); err != OK {
 			return err
 		}
 		return s.openFiles(h, chunks)
 	}
 	if s.table().entry(index).length() < s.Total() && !s.readOnly {
-		put64(s.edit().entry(index)[8:], s.Total())
+		r := s.edit().entry(index)
+		put64(r[8:], s.Total())
+		if err := s.reserve(r); err != OK {
+			return err
+		}
 		if err := s.commitTable(); err != OK {
 			return err
 		}
@@ -328,26 +415,39 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 
 // Create adds a volume that reads as zeros.
 func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
-	if i, err := s.Find(name); err == NoVolume {
-		return err
-	} else if i >= 0 {
-		return Exists
+	if !s.Mounted() {
+		return NoVolume
 	}
-	if string(name) == filesName || kind == FilesVolume {
+	if kind == FilesVolume {
 		return BadName
 	}
-	return s.add(name, kind, size)
+	return s.add(name, kind, size, nil)
 }
 
-func (s *Store) add(name []byte, kind VolumeKind, size uint64) Result {
-	if s.readOnly {
-		return ReadOnly
+// Clone adds a volume with the contents of another, also of one that is open.
+// Nobody may write to that one meanwhile. All that was written is durable
+// then.
+func (s *Store) Clone(source, name []byte) Result {
+	i, err := s.Find(source)
+	if err != OK {
+		return err
 	}
-	if !validName(name) || len(name) > MaxVolumeName {
+	r := s.table().entry(i)
+	return s.add(name, VolumeKind(r[1]), r.length(), r)
+}
+
+func (s *Store) add(name []byte, kind VolumeKind, size uint64, source record) Result {
+	if _, err := s.Find(name); err == OK {
+		return Exists
+	}
+	if !validName(name) || len(name) > MaxVolumeName || kind != FilesVolume && string(name) == filesName {
 		return BadName
 	}
 	if size == 0 || size > MaxChunks*ChunkSize {
 		return TooLarge
+	}
+	if err := s.Flush(); err != OK {
+		return err
 	}
 	for i := range MaxVolumes {
 		if s.table().entry(i)[0] != 0 {
@@ -360,22 +460,56 @@ func (s *Store) add(name []byte, kind VolumeKind, size uint64) Result {
 		r := p.entry(i)
 		clear(r)
 		r[0], r[1] = byte(len(name)), byte(kind)
-		put32(r[4:], takeID(p))
+		put32(r[4:], u32(p[16:]))
+		put32(p[16:], u32(p[16:])+1)
 		put64(r[8:], size)
 		copy(r[32:], name)
+		if err := s.reserve(r); err != OK {
+			return err
+		}
+		s.used[i] = 0
+		if source != nil && !s.copyMap(r, source, i) {
+			return IOError
+		}
 		return s.commitTable()
 	}
 	return Full
 }
 
-// drop frees the chunks of a volume whose number is no longer in the table.
-func (s *Store) drop(id uint32) {
-	for i := range len(s.owners) / 8 {
-		if uint32(s.owner(i)>>32) == id {
-			s.setOwner(i, 0)
-			s.free++
+// reserve gives a volume what is missing of its map, with zeros. What an
+// error leaves behind is free again after the next mount.
+func (s *Store) reserve(r record) Result {
+	n := TableSize(r.length())
+	if s.free < (n+mapPlaces-1)/mapPlaces {
+		return NoSpace
+	}
+	for at := 0; at < n; at += mapPlaces {
+		if u32(r.mapped(at)) != 0 {
+			continue
+		}
+		c := s.take(mapUser)
+		put32(r.mapped(at), c)
+		for offset := uint64(0); offset < ChunkSize; offset += block.MaxTransfer {
+			if !s.dev.Write(chunkSector(c, offset), s.zeros[:]) {
+				return IOError
+			}
 		}
 	}
+	return OK
+}
+
+// copyMap has a new volume hold the chunks of another one, whose map on the
+// disk is complete.
+func (s *Store) copyMap(r, source record, volume int) bool {
+	if !s.tally(s.dev, source, volume, true) {
+		return false
+	}
+	for at := 0; at < TableSize(r.length()); at += piecePlaces {
+		if !s.dev.Read(source.sector(at), s.buffer) || !s.dev.Write(r.sector(at), s.buffer) {
+			return false
+		}
+	}
+	return true
 }
 
 // Remove deletes a volume that is not open.
@@ -384,22 +518,27 @@ func (s *Store) Remove(name []byte) Result {
 	if err != OK {
 		return err
 	}
-	if s.readOnly {
-		return ReadOnly
+	if err := s.Flush(); err != OK {
+		return err
 	}
-	id := s.table().entry(i).id()
 	clear(s.edit().entry(i))
 	if err := s.commitTable(); err != OK {
 		return err
 	}
-	s.drop(id)
+	// The older table still has the volume. If its map cannot be read, the
+	// next mount frees the chunks.
+	r := s.tables[1-s.active].entry(i)
+	s.tally(s.dev, r, i, false)
+	for at := 0; at < TableSize(r.length()); at += mapPlaces {
+		s.release(u32(r.mapped(at)), mapUser)
+	}
 	return OK
 }
 
 // TableSize is the memory that Open needs for a volume, in uint32.
 func TableSize(size uint64) int { return int((size + ChunkSize - 1) / ChunkSize) }
 
-// Open finds the chunks of a volume. The handle keeps the memory.
+// Open reads the map of a volume. The handle keeps the memory.
 func (s *Store) Open(h *Handle, i int, memory []uint32) Result {
 	if !s.Mounted() {
 		return NoVolume
@@ -413,32 +552,19 @@ func (s *Store) Open(h *Handle, i int, memory []uint32) Result {
 		return TooLarge
 	}
 	*h = Handle{index: i, id: r.id(), size: r.length(), chunks: memory[:n]}
-	clear(h.chunks)
-	for c := range len(s.owners) / 8 {
-		if o := s.owner(c); uint32(o>>32) == h.id && int(uint32(o)) < n {
-			h.chunks[uint32(o)] = uint32(c) + 1
+	for at := 0; at < n; at += piecePlaces {
+		if !s.dev.Read(r.sector(at), s.buffer) {
+			return IOError
+		}
+		for j := range min(n-at, piecePlaces) {
+			h.chunks[at+j] = u32(s.buffer[j*4:])
 		}
 	}
-	return OK
-}
-
-// Clear makes the whole volume read as zeros again.
-func (s *Store) Clear(h *Handle) Result {
-	if s.readOnly {
-		return ReadOnly
+	for _, c := range s.changes[:s.changed] {
+		if int(c.volume) == i {
+			h.chunks[c.place] = c.chunk
+		}
 	}
-	p := s.edit()
-	if u32(p[16:]) == ^uint32(0) {
-		return Full
-	}
-	id := takeID(p)
-	put32(p.entry(h.index)[4:], id)
-	if err := s.commitTable(); err != OK {
-		return err
-	}
-	s.drop(h.id)
-	h.id = id
-	clear(h.chunks)
 	return OK
 }
 
@@ -490,11 +616,11 @@ func (s *Store) Write(h *Handle, offset uint64, b []byte) Result {
 	for len(b) > 0 {
 		n := part(offset, len(b))
 		c := h.chunks[offset/ChunkSize]
-		if c == 0 {
-			var err Result
-			if c, err = s.assign(h, offset); err != OK {
+		if c == 0 || s.count(c) != 1 {
+			if err := s.Claim(h, offset); err != OK {
 				return err
 			}
+			c = h.chunks[offset/ChunkSize]
 		}
 		from := int(offset % ChunkSize)
 		if c == s.open.chunk && !s.fill(from) || !s.dev.Write(chunkSector(c, offset), b[:n]) {
@@ -511,24 +637,59 @@ func (s *Store) Write(h *Handle, offset uint64, b []byte) Result {
 	return OK
 }
 
-// assign gives a volume a chunk, which becomes the open one.
-func (s *Store) assign(h *Handle, offset uint64) (uint32, Result) {
-	if s.free == 0 {
-		return 0, Full
+// Claim gives a volume a chunk of its own for an offset: a copy of a shared
+// one, or an empty one, which becomes the open one. Reads of the volume have to
+// end before it leaves a shared chunk, which others may change from then on.
+func (s *Store) Claim(h *Handle, offset uint64) Result {
+	if s.changed == len(s.changes) || s.free == 0 && s.changed != 0 {
+		// Make room for a change, and free the chunks that were replaced.
+		if err := s.Flush(); err != OK {
+			return err
+		}
 	}
-	if !s.finish() {
-		return 0, IOError
+	place := offset / ChunkSize
+	old := h.chunks[place]
+	switch {
+	case s.readOnly:
+		return ReadOnly
+	case old != 0 && s.count(old) == 1:
+		return OK
+	case s.free == 0:
+		return NoSpace
+	case old == 0 && !s.finish():
+		return IOError
 	}
-	count := len(s.owners) / 8
-	for s.owner(s.next) != 0 {
-		s.next = (s.next + 1) % count
+	c := s.take(h.index)
+	if old == 0 {
+		s.open.chunk, s.open.end = c, 0
+		s.used[h.index]++
+	} else if !s.copyChunk(c, old) {
+		s.release(c, h.index)
+		return IOError
+	}
+	s.changes[s.changed] = change{uint32(h.index), uint32(place), c, old}
+	s.changed++
+	h.chunks[place] = c
+	return OK
+}
+
+// take returns one of the free chunks.
+func (s *Store) take(volume int) uint32 {
+	for s.count(uint32(s.next)+1) != 0 {
+		s.next = (s.next + 1) % s.chunks
 	}
 	c := uint32(s.next) + 1
-	s.setOwner(s.next, uint64(h.id)<<32|offset/ChunkSize)
-	h.chunks[offset/ChunkSize] = c
-	s.free--
-	s.open.chunk, s.open.end = c, 0
-	return c, OK
+	s.hold(c, volume)
+	return c
+}
+
+func (s *Store) copyChunk(to, from uint32) bool {
+	for at := uint64(0); at < ChunkSize; at += block.MaxTransfer {
+		if !s.dev.Read(chunkSector(from, at), s.buffer) || !s.dev.Write(chunkSector(to, at), s.buffer) {
+			return false
+		}
+	}
+	return true
 }
 
 // fill writes zeros to the open chunk, up to the place of the next data.
@@ -554,59 +715,108 @@ func (s *Store) finish() bool {
 
 // Discard frees the whole chunks in a range.
 func (s *Store) Discard(h *Handle, offset, size uint64) Result {
-	if s.readOnly {
-		return ReadOnly
-	}
 	if offset > h.size || size > h.size-offset {
 		return IOError
 	}
-	freed := false
-	for i := (offset + ChunkSize - 1) / ChunkSize; (i+1)*ChunkSize <= offset+size; i++ {
-		if c := h.chunks[i]; c != 0 {
-			s.setOwner(int(c-1), 0)
-			h.chunks[i] = 0
-			s.free++
-			freed = true
+	return s.drop(h, int((offset+ChunkSize-1)/ChunkSize), int((offset+size)/ChunkSize))
+}
+
+// Clear makes the whole volume read as zeros again.
+func (s *Store) Clear(h *Handle) Result { return s.drop(h, 0, len(h.chunks)) }
+
+// drop takes chunks out of a volume's map. They are free, unless others have
+// them, once the disk does not say any more that they are the volume's.
+func (s *Store) drop(h *Handle, first, last int) Result {
+	if s.readOnly {
+		return ReadOnly
+	}
+	for first < last && h.chunks[first] == 0 {
+		first++
+	}
+	for first < last && h.chunks[last-1] == 0 {
+		last--
+	}
+	if first >= last {
+		return OK
+	}
+	if s.changed != 0 {
+		// After this, the handle has what the map on the disk has.
+		if err := s.Flush(); err != OK {
+			return err
 		}
 	}
-	if freed {
-		// Another volume may get the chunk next. The disk must not say any
-		// more that it is this one's.
-		return s.Flush()
+	r := s.table().entry(h.index)
+	for at := first &^ (sectorPlaces - 1); at < last; {
+		n := min((last-at+sectorPlaces-1)&^(sectorPlaces-1), piecePlaces-at%piecePlaces)
+		b := s.buffer[:n*4]
+		clear(b)
+		for i := range n {
+			if place := at + i; place < first || place >= last && place < len(h.chunks) {
+				put32(b[i*4:], h.chunks[place])
+			}
+		}
+		if !s.dev.Write(r.sector(at), b) {
+			return s.broken()
+		}
+		at += n
+	}
+	if !s.dev.Flush() {
+		return s.broken()
+	}
+	for i, c := range h.chunks[first:last] {
+		if c != 0 {
+			s.release(c, h.index)
+			h.chunks[first+i] = 0
+			s.used[h.index]--
+		}
 	}
 	return OK
 }
 
-// Flush makes all volumes durable: the data first, then the owners.
+// Flush makes all volumes durable: the data first, then the maps.
 func (s *Store) Flush() Result {
 	if s.readOnly {
 		return ReadOnly
 	}
-	if !s.finish() || !s.dev.Flush() {
+	if !s.finish() {
 		return IOError
 	}
-	if !s.changed {
+	if !s.dev.Flush() {
+		return s.broken()
+	}
+	if s.changed == 0 {
 		return OK
 	}
-	for i := range s.dirty {
-		for bit := uint(0); s.dirty[i] != 0; bit++ {
-			if s.dirty[i]&(1<<bit) == 0 {
-				continue
+	changes := s.changes[:s.changed]
+	for i, c := range changes {
+		done := false
+		for _, o := range changes[:i] {
+			done = done || o.nearby(c)
+		}
+		if done {
+			continue
+		}
+		at := s.table().entry(int(c.volume)).sector(int(c.place))
+		if !s.dev.Read(at, s.scratch[:]) {
+			return IOError
+		}
+		for _, o := range changes[i:] {
+			if o.nearby(c) {
+				put32(s.scratch[o.place%sectorPlaces*4:], o.chunk)
 			}
-			sector := i*64 + int(bit)
-			at := sector * block.SectorSize
-			clear(s.scratch[:])
-			copy(s.scratch[:], s.owners[at:])
-			if !s.dev.Write(ownerSector+uint64(sector), s.scratch[:]) {
-				return IOError
-			}
-			s.dirty[i] &^= 1 << bit
+		}
+		if !s.dev.Write(at, s.scratch[:]) {
+			return IOError
 		}
 	}
 	if !s.dev.Flush() {
-		s.readOnly = true
-		return IOError
+		return s.broken()
 	}
-	s.changed = false
+	for _, c := range changes {
+		if c.old != 0 {
+			s.release(c.old, int(c.volume))
+		}
+	}
+	s.changed = 0
 	return OK
 }

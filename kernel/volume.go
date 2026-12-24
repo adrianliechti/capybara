@@ -38,8 +38,7 @@ func mountStore() {
 	if disk == nil || disk.Sectors() < fs.StoreSectors {
 		return
 	}
-	size := fs.StoreChunks(disk.Sectors()) * 8
-	n := (size + blockSize - 1) / blockSize
+	n := (fs.StoreMemory(fs.StoreChunks(disk.Sectors())) + blockSize - 1) / blockSize
 	memory := frames.Run(n)
 	if memory == 0 {
 		return
@@ -65,14 +64,15 @@ func mountStore() {
 	printNumber(store.Free() >> 20)
 }
 
-func volumeUser(index int) *process {
+// openFile returns the open file of a volume, if a process has one.
+func openFile(index int) *volumeFile {
 	for _, p := range processes {
 		if p == nil {
 			continue
 		}
 		for i := range p.volumes {
 			if p.volumes[i].index == index+1 {
-				return p
+				return &p.volumes[i]
 			}
 		}
 	}
@@ -111,7 +111,7 @@ func (p *process) findVolume(path uint64) uint64 {
 	if err != fs.OK {
 		return noEntry
 	}
-	if volumeUser(index) != nil {
+	if openFile(index) != nil {
 		return busy
 	}
 	for i := range p.volumes {
@@ -211,6 +211,8 @@ var zeros [block.MaxTransfer]byte
 func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
 	f.settle()
 	lockStore()
+	c := thisCPU()
+	c.away = true
 	result := uint64(badFD)
 	if f.index == 0 {
 		// Another thread closed it.
@@ -219,6 +221,7 @@ func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
 	} else {
 		result = p.punch(f, offset, size)
 	}
+	c.away = false
 	unlockStore()
 	f.held = false
 	return result
@@ -236,6 +239,10 @@ func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
 		if err := store.Discard(&f.Handle, first, last-first); err != fs.OK {
 			return storeError(err)
 		}
+	} else if size != 0 && (store.Shared(&f.Handle, offset) || store.Shared(&f.Handle, end-1)) {
+		// Zeros would need a copy of the chunk, and this is to free space.
+		// Roomette keeps the data then, or writes the zeros by itself.
+		return busy
 	} else {
 		first, last = end, end
 	}
@@ -316,12 +323,16 @@ func (img *guestImage) release() {
 
 func volumeCommand(args []byte) {
 	lockStore()
+	c := thisCPU()
+	c.away = true
 	manageVolumes(args)
+	c.away = false
 	unlockStore()
 }
 
 func manageVolumes(args []byte) {
-	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES or volume rm NAME\n"
+	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES,\n" +
+		"volume clone NAME NEW or volume rm NAME\n"
 	op, name, size, ok := words3(args)
 	if !ok {
 		printText(usage)
@@ -362,6 +373,12 @@ func manageVolumes(args []byte) {
 			return
 		}
 		err = store.Create(name, fs.DiskVolume, mib<<20)
+	case "clone":
+		if len(size) == 0 {
+			printText(usage)
+			return
+		}
+		err = cloneVolume(name, size)
 	case "rm":
 		if len(name) == 0 || len(size) != 0 {
 			printText(usage)
@@ -369,7 +386,7 @@ func manageVolumes(args []byte) {
 		}
 		var index int
 		if index, err = store.Find(name); err == fs.OK {
-			if volumeUser(index) != nil {
+			if openFile(index) != nil {
 				printText("error: volume is in use\n")
 				return
 			}
@@ -384,6 +401,22 @@ func manageVolumes(args []byte) {
 		printText(err.String())
 		put('\n')
 	}
+}
+
+// cloneVolume may copy the disk of a guest that runs. It holds off the
+// guest's requests for a moment, so that the clone has all that the guest wrote
+// before, as after a loss of power.
+func cloneVolume(name, clone []byte) fs.Result {
+	index, err := store.Find(name)
+	if err != fs.OK {
+		return err
+	}
+	f := holdVolume(index)
+	err = store.Clone(name, clone)
+	if f != nil {
+		f.held = false
+	}
+	return err
 }
 
 // parseNumber returns zero for anything but a number up to limit.
@@ -430,7 +463,13 @@ func listVolumes() {
 		printNumber((size + 1<<20 - 1) >> 20)
 		printText(" MiB, ")
 		printNumber(used >> 20)
-		printText(" used\n")
+		printText(" used")
+		if common := store.Common(i); common != 0 {
+			printText(", ")
+			printNumber(common >> 20)
+			printText(" of it shared")
+		}
+		put('\n')
 	}
 	printText("free   ")
 	printNumber(store.Free() >> 20)

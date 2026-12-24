@@ -60,7 +60,7 @@ func mount(v *Volume, d block.Device) Result {
 	}
 	n := StoreChunks(d.Sectors())
 	s := new(Store)
-	if n == 0 || s.Mount(d, make([]byte, n*8+block.MaxTransfer)) != OK {
+	if n == 0 || s.Mount(d, make([]byte, StoreMemory(n))) != OK {
 		return OK
 	}
 	return v.Extend(s, make([]uint64, n*ExtendWords), make([]uint32, n))
@@ -278,12 +278,12 @@ func TestLimits(t *testing.T) {
 
 func TestFullDisk(t *testing.T) {
 	t.Parallel()
-	v, d := large(t, 6)
+	v, d := large(t, 8)
 	keep := noise(100000, 3)
 	want(t, v.Write([]byte("keep"), keep, false), OK)
-	empty := v.FreeBytes()
 	// A volume takes some of the same space.
 	want(t, v.store.Create([]byte("disk"), DiskVolume, 2*ChunkSize), OK)
+	empty := v.FreeBytes()
 	disk := openStore(t, v.store, "disk")
 	want(t, v.store.Write(disk, 0, make([]byte, 512)), OK)
 	if got := v.FreeBytes(); got != empty-ChunkSize {
@@ -301,6 +301,13 @@ func TestFullDisk(t *testing.T) {
 		t.Fatal(got)
 	}
 	want(t, v.Write([]byte("more"), []byte{1}, false), NoSpace)
+	// Volumes can take the last space while a file is written.
+	for c := range v.handle.chunks {
+		if !v.mapped(c) {
+			want(t, v.transfer(homeBlocks+c*chunkBlocks, 0, make([]byte, BlockSize), true), NoSpace)
+			break
+		}
+	}
 	want(t, v.Touch([]byte("empty")), OK)
 	want(t, mount(v, d), OK)
 	content(t, v, "big", all)
@@ -337,7 +344,7 @@ func TestStreaming(t *testing.T) {
 	v := new(Volume)
 	want(t, mount(v, d), OK)
 	name, all := []byte("big"), noise(20<<20+77, 9)
-	before := d.written
+	before, free := d.written, v.store.Free()
 	want(t, v.Create(name, false), OK)
 	for rest := all; len(rest) > 0; {
 		n := min(len(rest), 32<<10+len(rest)%1000)
@@ -364,7 +371,7 @@ func TestStreaming(t *testing.T) {
 	v.Abort()
 	content(t, v, "big", all)
 	want(t, v.Remove(name), OK)
-	if v.store.Free() != v.store.Total() {
+	if v.store.Free() != free {
 		t.Fatal("the store did not get its space back")
 	}
 }
@@ -642,6 +649,19 @@ func TestGrow(t *testing.T) {
 	if got := v.FreeBytes(); got != empty+ChunkSize {
 		t.Fatal(got, empty)
 	}
+	// From 256 GiB on, the map of the files has a second chunk.
+	d.sectors = dataSector + 300<<10*chunkSectors
+	want(t, mount(v, d), OK)
+	far := uint64(299 << 30)
+	want(t, v.store.Write(&v.handle, far, data[:BlockSize]), OK)
+	want(t, v.store.Flush(), OK)
+	audit(t, v.store)
+	want(t, mount(v, d), OK)
+	audit(t, v.store)
+	if v.store.Mapped(&v.handle, far) || v.store.Free() != v.store.Total()-2*ChunkSize {
+		t.Fatal("space without a file is not free again")
+	}
+	content(t, v, "dir/a", data)
 }
 
 // Cut the power after any request. All that was done is there, and what was
@@ -660,7 +680,7 @@ func TestPowerLoss(t *testing.T) {
 func powerLoss(t *testing.T, seed uint64) {
 	paths := []string{"a", "b", "c", "dir", "dir/a", "dir/b", "dir/sub", "dir/sub/c"}
 	r := rand.New(rand.NewPCG(seed, 11))
-	d := newFlaky(5)
+	d := newFlaky(6)
 	if seed%3 == 0 {
 		d.sectors = Sectors // without a store
 	}
@@ -767,7 +787,7 @@ func powerLoss(t *testing.T, seed uint64) {
 			delete(model, p)
 		}
 	}
-	if len(model) == 0 && v.store != nil && v.store.Free() != v.store.Total() {
+	if len(model) == 0 && v.store != nil && v.store.Free() != v.store.Total()-ChunkSize { // for the map
 		t.Fatalf("seed %d: chunks are lost", seed)
 	}
 }

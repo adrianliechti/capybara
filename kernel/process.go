@@ -260,7 +260,7 @@ func (p *process) prepare(cmd, arg []byte) string {
 		if err != fs.OK {
 			return "A disk of the configuration does not exist. See volume."
 		}
-		if volumeUser(index) != nil {
+		if openFile(index) != nil {
 			return "A disk of the configuration is in use."
 		}
 	}
@@ -287,7 +287,9 @@ func (p *process) remove() {
 	p.deactivate()
 	p.evacuate()
 	for i := range p.volumes {
-		if f := &p.volumes[i]; f.chunks != 0 {
+		f := &p.volumes[i]
+		f.settle() // the shell may be cloning it
+		if f.chunks != 0 {
 			p.freeBlock(f.chunks)
 			f.chunks = 0
 		}

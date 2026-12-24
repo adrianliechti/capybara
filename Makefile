@@ -336,7 +336,7 @@ test-debian: guest-debian all $(BUILD)/disk
 # The guest is on the disk. The boot loader supplies only the kernel.
 test-storage: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run ^TestStorage$$ -count=1 -v ./test
+		go test -tags=integration -run '^(TestStorage|TestClones)$$' -count=1 -v ./test
 
 test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
@@ -352,9 +352,9 @@ test-pc:
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestCloneOnFullDisk)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
 # binaries out of the interactive BusyBox and Debian images.

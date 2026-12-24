@@ -195,7 +195,7 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   ps, mem             list processes, show memory
   attach ID, kill ID  use the console of a process, end it
   log NAME            show the last output of a guest, also after its end
-  volume              list, create and remove disks of guests
+  volume              list, create, clone and remove disks of guests
   api [on|off]        show, start or stop remote management over HTTPS
   clear, help, reboot, poweroff
 `

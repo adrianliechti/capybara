@@ -364,6 +364,10 @@ func TestSlowDisk(t *testing.T) {
 	if n := mean(); n > 2000 {
 		t.Errorf("a system call takes %d us while another process writes", n)
 	}
+	m.expect("volume clone v c", "")
+	if n := mean(); n > 2000 {
+		t.Errorf("a system call takes %d us while another process copies chunks", n)
+	}
 	m.expect("kill 2", "")
 	m.expect("kill 1", "")
 	m.stop()

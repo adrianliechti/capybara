@@ -16,9 +16,10 @@ import (
 // the memory of the process may change meanwhile. The process itself stays,
 // see evacuate.
 //
-// Reads, and writes to space that a volume has already, run at the same time.
-// A process that closes a volume or gives back space waits for them. All that
-// changes the store, and all that the shell does with it, has storeBusy.
+// Reads, and writes to space that a volume has for itself, run at the same
+// time. Who closes a volume, takes chunks away from it or clones it waits for
+// them first. All that changes the store, and all that the shell does with it,
+// has storeBusy.
 type sharedDisk struct {
 	block.Device
 	turn struct{ next, serving uint32 }
@@ -101,6 +102,43 @@ func (f *volumeFile) settle() {
 	}
 }
 
+// holdVolume settles the volume of a process, if one has it open. The caller has
+// storeBusy, and has it again afterwards. Nobody can open the volume then. A
+// file that is held stays, since its process waits before it closes it or ends.
+func holdVolume(index int) *volumeFile {
+	for {
+		f := openFile(index)
+		if f == nil {
+			return nil
+		}
+		unlockStore() // which requests may wait for
+		if !f.held {
+			f.settle()
+			lockStore()
+			return f
+		}
+		breathe()
+		lockStore()
+	}
+}
+
+// claim gives a volume a chunk of its own instead of one that clones have as
+// well.
+func (f *volumeFile) claim(offset uint64) fs.Result {
+	f.settle()
+	lockStore()
+	c := thisCPU()
+	c.away = true
+	err := fs.OK
+	if f.index != 0 && f.Valid(offset, block.SectorSize) && store.Shared(&f.Handle, offset) {
+		err = store.Claim(&f.Handle, offset)
+	}
+	c.away = false
+	unlockStore()
+	f.held = false
+	return err
+}
+
 // transfer copies whole sectors, and possibly fewer than wanted.
 func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool) uint64 {
 	if size == 0 {
@@ -130,6 +168,12 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 		}
 		if f.index == 0 || !f.Valid(offset+done, int(n)) {
 			return badFD // closed by another thread, and maybe opened again
+		}
+		if write && store.Shared(&f.Handle, offset+done) {
+			if err := f.claim(offset + done); err != fs.OK {
+				return storeError(err)
+			}
+			continue
 		}
 		var err fs.Result
 		f.requests++

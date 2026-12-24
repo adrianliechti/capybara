@@ -91,7 +91,7 @@ User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or
 
 One lock guards the kernel. A CPU holds it except while it runs user code or sleeps. CPU 0 receives the device interrupts and runs the shell, network utility and management service. It wakes another CPU with an interrupt when input or network data arrives for one of its processes.
 
-The lock is not held while [the disk works for a process](../kernel/disk.go), which can take a tenth of a second on an SD card. The data goes through a buffer of the CPU. Reads, and writes to space that a volume already has, may overlap. What changes the volume store takes turns, and a process that closes a volume or discards a range first waits for the requests on it. `make test-processes` has threads do all of this at once and checks that a system call stays fast beside a slow disk. The shell's own files and the loading of a guest's image still hold the lock.
+The lock is not held while [the disk works for a process](../kernel/disk.go), which can take a tenth of a second on an SD card. The data goes through a buffer of the CPU. Reads, and writes to space that a volume has for itself, may overlap. What changes the volume store takes turns. Whoever closes or clones a volume, discards a range or replaces a shared chunk first waits for the requests on that volume. `make test-processes` has threads do all of this at once and checks that a system call stays fast beside a slow disk. The shell's own files and the loading of a guest's image still hold the lock.
 
 ## PC startup
 
@@ -145,7 +145,17 @@ A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A n
 
 [The tests](../internal/fs/fs_test.go) cut the power after random requests of random changes, and at each step of a change to a file with many extents. They then compare all files with what they should be.
 
-[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A new chunk still has data of an earlier owner. The store remembers how far the volume has filled it, and reads the rest as zeros. A file that is written in order therefore goes to the disk once, and only what stays empty gets zeros. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
+[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed copies. From 9 MiB on, the disk is divided into chunks of 1 MiB. Each volume has a map with 4 bytes for each MiB of its size, which name the chunk with the data. The map is in chunks itself, and the table names those.
+
+A volume takes a chunk on the first write to it and returns it when the guest discards the range. A new chunk still has data of an earlier owner. The store remembers how far the volume has filled it, and reads the rest as zeros. A file that is written in order therefore goes to the disk once, and only what stays empty gets zeros. A flush first commits the data and then the sectors of the maps that changed, so after a power loss a volume has everything that the guest flushed.
+
+**A clone is a copy of the map.** The store flushes everything, copies the map and then writes the table, which makes the new volume appear at once or not at all. The first write to a chunk that is in several maps copies the chunk and changes the map of that volume, again with one sector.
+
+Nothing on the disk counts the users of a chunk. Mount reads all maps and counts them, in 2 bytes of memory for each chunk, so a power loss can neither lose a chunk nor free one too early. While it runs, the store counts a volume as a user of both the old and the new chunk until the map with the new one is durable. Until then nobody writes to the old chunk or gets it for something else. An error while a volume is created or cloned can leave some space in use until the next mount.
+
+Discarding a part of a shared chunk would need space for a copy. `fallocate` then returns `EBUSY`, and Roomette leaves the data as it is. Volumes have no checksums of their data. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
+
+[The tests](../internal/fs/store_test.go) cut the power after random requests, or let one fail, while several generations of clones are written, discarded and removed. They compare every sector with what it may be, and the counts with all maps.
 
 ## Networking
 
