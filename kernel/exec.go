@@ -261,6 +261,7 @@ func (p *process) replace(t *thread, img *guestImage, data, path []byte, a *argu
 	p.execing = true
 	p.deactivate()
 	p.evacuate()
+	p.releaseDisplay()
 	p.closeFiles(true)
 	p.memory.release()
 	if p.image != nil {

@@ -19,7 +19,7 @@ import (
 func TestDoom(t *testing.T) {
 	disk := os.Getenv("TEST_DOOM")
 	if disk == "" {
-		t.Skip("run make test-doom with DOOM_SRC and IWAD")
+		t.Skip("run make test-doom-web with DOOM_SRC and IWAD")
 	}
 	url := nativeForward(t)
 	m := withDisk(t, disk)

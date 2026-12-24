@@ -23,12 +23,12 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("address=10.1.2.3/8")); err != "" || c.Network != (Network{true, 0x0a010203, 0xff000000, 0}) {
 		t.Fatal(err, c.Network)
 	}
-	if err := c.Parse([]byte("image=program guest=native files=app-data arg=-a arg=x=y env=PORT=12 env=EMPTY=")); err != "" ||
-		string(c.Kind) != "native" || string(c.Files) != "app-data" || c.ArgCount != 2 || string(c.Args[1]) != "x=y" ||
+	if err := c.Parse([]byte("image=program guest=native display=on files=app-data arg=-a arg=x=y env=PORT=12 env=EMPTY=")); err != "" ||
+		string(c.Kind) != "native" || !c.Display || string(c.Files) != "app-data" || c.ArgCount != 2 || string(c.Args[1]) != "x=y" ||
 		c.EnvCount != 2 || !c.HasEnv([]byte("PORT")) || c.HasEnv([]byte("POR")) || string(c.Env[1]) != "EMPTY=" {
 		t.Fatal(err, c)
 	}
-	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Display || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -45,6 +45,8 @@ func TestParse(t *testing.T) {
 		"forward=80:65536":                   "HOST:GUEST",
 		"files=one files=two":                "one volume",
 		"files=usb":                          "one volume",
+		"display=on":                         "guest=native",
+		"guest=native display=auto":          "display",
 		"files=home":                         "guest=native",
 		"guest=roomette arg=one":             "guest=native",
 		"env=1BAD=1":                         "NAME=value",

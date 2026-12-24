@@ -54,7 +54,16 @@ func sendSerial() {
 
 // flushConsole shows everything before the machine stops.
 func flushConsole() {
-	for drawScreen() {
+	// A slow disk operation may flush the serial line while another
+	// CPU is presenting a frame. Leave that display to its owner.
+	if pixels.base != 0 && !pixels.drawing && (window.owner == nil || dying != 0) {
+		if pixels.restore || window.owner != nil {
+			pixels.clear()
+			pixels.restore = false
+		}
+		for drawScreen() {
+		}
+		pixels.present()
 	}
 	q := &serialQueue
 	for start := counter(); !q.broken && (q.head != q.tail || !serialIdle()) && counter()-start < 4*frequency(); {

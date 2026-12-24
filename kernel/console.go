@@ -131,6 +131,7 @@ func serialPut(ch byte) {
 	if ch == '\n' && !sentCR {
 		serialPut('\r')
 	}
+	showText(ch)
 	serialWrite(ch)
 	tail.Put(ch)
 	sentCR = ch == '\r'

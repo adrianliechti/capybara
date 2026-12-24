@@ -31,8 +31,11 @@ func initDisplay() bool {
 	}
 	p := &pixels
 	// Some firmware reports 32 bits but has a pitch for 16.
-	p.half = message[20] == 16 || pitch < 4*uint64(width)
-	p.swapped = message[24] == 1
+	p.Half = message[20] == 16 || pitch < 4*uint64(width)
+	if base%4 != 0 || pitch%2 != 0 || !p.Half && pitch%4 != 0 {
+		return false
+	}
+	p.Swapped = message[24] == 1
 	mapUncached(base, size)
 	p.start(direct(uintptr(base)), int(width), int(height), int(pitch))
 	return true

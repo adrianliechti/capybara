@@ -166,12 +166,13 @@ PI5_QEMU ?=
 PI_IMAGE ?= base
 PI_CARD = $(PI)/capybara-$(PI_IMAGE)
 PI_NIC := -nic user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
-PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC) -kernel $(PI_CARD)/kernel8.img
-run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
-run-pi4 test-pi4: PI_MACHINE := -M raspi4b
-run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
+PI_BOARD_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC)
+PI_FLAGS = $(PI_BOARD_FLAGS) -kernel $(PI_CARD)/kernel8.img
+run-pi4 test-pi4 test-doom-pi4: PI_QEMU := qemu-system-aarch64
+run-pi4 test-pi4 test-doom-pi4: PI_MACHINE := -M raspi4b
+run-pi5 test-pi5 test-doom-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 # The firmware of a real board leaves the link to RP1 down.
-run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
+run-pi5 test-pi5 test-doom-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
@@ -221,7 +222,10 @@ GUEST := $(filter-out %_test.go,$(wildcard internal/guest/*.go))
 $(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $(GUEST)
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a $(LIB)/display.a
+
+$(LIB)/display.a: internal/display/display.go internal/display/surface.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/display -o $@ $(filter %.go,$^)
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
@@ -389,46 +393,106 @@ debian: guest-debian
 roomette debian: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
+# A local display on QEMU's virt and microvm machines. A board gets its
+# framebuffer from firmware and its input from USB.
+QEMU_DISPLAY ?= $(if $(filter Darwin,$(shell uname -s)),cocoa,gtk)
+VIRTIO_DISPLAY := -device virtio-gpu-device,xres=640,yres=480 -device virtio-keyboard-device -device virtio-mouse-device
+# Playback is optional. Do not ask QEMU for a capture stream.
+QEMU_AUDIO ?= $(firstword $(filter coreaudio pipewire pa alsa sdl,$(shell $(QEMU) -audiodev help 2>/dev/null)))
+VIRTIO_SOUND = $(if $(filter-out none,$(QEMU_AUDIO)),$(findstring virtio-sound-device,$(shell $(QEMU) -device help 2>/dev/null)))
+DISPLAY_AUDIO = $(if $(VIRTIO_SOUND),-audiodev $(QEMU_AUDIO)$(comma)id=effects -device virtio-sound-device$(comma)streams=1$(comma)audiodev=effects)
+.PHONY: run-display
+run-display: all $(DISK)
+	$(QEMU) $(subst -display none,-display $(QEMU_DISPLAY),$(QEMUFLAGS)) $(VIRTIO_DISPLAY) $(DISPLAY_AUDIO) $(DRIVE)
+
 # Linux Doom as a native application. Work on a copy, with the original
 # engine, IWAD and persistent game disks outside version control.
 DOOM_SRC ?= $(if $(wildcard .doom/linuxdoom-1.10),.doom,../doom)
 IWAD ?= .doom/doom1.wad
 DOOM_PORT ?= 8182
 DOOM_CC ?= $(or $(realpath .doom/ziglang/zig),zig) cc -target $(if $(filter arm64,$(ARCH)),aarch64,x86_64)-linux-musl
+DOOM_DISPLAY ?= local
+DOOM_NAME = $(basename $(notdir $(lastword $(IWAD))))
+ifeq ($(DOOM_DISPLAY),web)
+DOOM_DIR := $(BUILD)/.doom-web
+DOOM_ELF := $(BUILD)/doom-web.elf
+DOOM_VM := guest/doom/web.vm
+DOOM_DISK ?= .doom/$(ARCH)/$(DOOM_NAME).img
+DOOM_TAGS := doom,doomweb
+DOOM_TEST := TestDoom
+else ifeq ($(DOOM_DISPLAY),local)
 DOOM_DIR := $(BUILD)/.doom
-DOOM_DISK ?= .doom/$(ARCH)/$(basename $(notdir $(lastword $(IWAD)))).img
-DOOM_IMAGE = sh guest/doom/image.sh $(BUILD)/disk $(BUILD)/doom.elf "$(IWAD)"
+DOOM_ELF := $(BUILD)/doom.elf
+DOOM_VM := guest/doom/doom.vm
+DOOM_DISK ?= .doom/$(ARCH)/$(DOOM_NAME)-local.img
+DOOM_TAGS := doom
+DOOM_TEST := TestDoomLocal
+DOOM_DEVICES := $(VIRTIO_DISPLAY)
+DOOM_SOUND = $(VIRTIO_SOUND)
+else
+$(error DOOM_DISPLAY must be local or web)
+endif
+DOOM_IMAGE = sh guest/doom/image.sh $(BUILD)/disk $(DOOM_ELF) "$(IWAD)"
 
-.PHONY: doom-elf doom-image doom test-doom
+.PHONY: doom-elf doom-image doom doom-web test-doom test-doom-web
 doom-elf: | $(BUILD)
 	@test -f "$(DOOM_SRC)/linuxdoom-1.10/d_main.c" || { echo 'Set DOOM_SRC to the id-Software/DOOM checkout. See docs/doom.md'; exit 1; }
-	mkdir -p $(DOOM_DIR)/web
+	mkdir -p $(DOOM_DIR)
 	cp "$(DOOM_SRC)"/linuxdoom-1.10/*.[ch] $(DOOM_DIR)/
 	cd $(DOOM_DIR) && rm i_main.c i_net.c i_sound.c i_video.c
 	patch -s -f -F 0 -d $(DOOM_DIR) -p1 < guest/doom/linuxdoom.patch
-	cp guest/doom/*.[ch] guest/doom/main.go $(DOOM_DIR)/
+	cp guest/doom/*.[ch] guest/doom/*.go $(DOOM_DIR)/
+ifeq ($(DOOM_DISPLAY),web)
+	mkdir -p $(DOOM_DIR)/web
 	cp guest/doom/web/* web/public/icon.svg $(DOOM_DIR)/web/
+endif
 	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=1 CC="$(DOOM_CC)" \
 		CGO_CFLAGS="-O2 -fcommon -fsigned-char -fwrapv -fno-strict-aliasing" \
-		go build -tags doom,netgo,osusergo -trimpath -ldflags="-s -w -linkmode=external -extldflags=-static" \
-		-o $(BUILD)/doom.elf ./$(DOOM_DIR)
+		go build -tags $(DOOM_TAGS),netgo,osusergo -trimpath -ldflags="-s -w -linkmode=external -extldflags=-static" \
+		-o $(DOOM_ELF) ./$(DOOM_DIR)
 
 doom-image: doom-elf $(BUILD)/disk
-	$(DOOM_IMAGE) "$(DOOM_DISK)"
+	$(DOOM_IMAGE) "$(DOOM_DISK)" $(DOOM_VM)
 
-ifeq ($(NETWORK),on)
+doom-web test-doom-web:
+	$(MAKE) DOOM_DISPLAY=web $(@:-web=)
+
+ifeq ($(DOOM_DISPLAY)-$(NETWORK),web-off)
+doom test-doom:
+	@echo 'The browser display needs NETWORK=on'; exit 1
+else
 doom: doom-image
+ifeq ($(DOOM_DISPLAY),web)
 	@echo "Open http://127.0.0.1:$(DOOM_PORT)/ after Capybara starts doom."
 	$(MAKE) run DISK="$(DOOM_DISK)" HOSTFWD="$(HOSTFWD)$(comma)hostfwd=tcp:127.0.0.1:$(DOOM_PORT)-:8182"
+else
+	$(MAKE) run-display DISK="$(DOOM_DISK)"
+endif
 
 test-doom: all doom-elf $(BUILD)/disk
 	@set -e; tmp=$$(mktemp -d "$(BUILD_ABS)/test-doom.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
-		$(DOOM_IMAGE) "$$tmp/doom.img"; \
-		$(TEST_ENV) TEST_DOOM="$$tmp/doom.img" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestDoom$$' -count=1 -v ./test
+		$(DOOM_IMAGE) "$$tmp/doom.img" $(DOOM_VM); \
+		$(TEST_ENV) TEST_DOOM="$$tmp/doom.img" TEST_IWAD="$(DOOM_NAME)" TEST_DOOM_SOUND="$(DOOM_SOUND)" QEMUFLAGS="$(QEMUFLAGS) $(DOOM_DEVICES)" \
+		go test -tags=integration -run '^$(DOOM_TEST)$$' -count=1 -v ./test
+endif
+
+# One self-contained card boots on both boards. Tests use a fresh copy.
+DOOM_CARD = $(PI)/capybara-$(DOOM_NAME).img
+.PHONY: pi-doom test-doom-pi4 test-doom-pi5
+ifeq ($(ARCH)-$(DOOM_DISPLAY)-$(NETWORK),arm64-local-on)
+pi-doom: pi-base doom-elf $(BUILD)/disk
+	$(DOOM_IMAGE) "$(DOOM_CARD)" $(DOOM_VM) $(PI)/capybara-base.img
+	@echo "DOOM SD card image: $(DOOM_CARD)"
+
+test-doom-pi4 test-doom-pi5: pi-base doom-elf $(BUILD)/disk
+	@set -e; tmp=$$(mktemp -d "$(BUILD_ABS)/test-doom.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+		$(DOOM_IMAGE) "$$tmp/doom.img" $(DOOM_VM) $(PI)/capybara-base.img; \
+		TEST_ARCH=arm64 TEST_CPUS=4 TEST_BOARD=$(@:test-doom-%=%) TEST_TIMEOUT=4m NETWORK=on TEST_IWAD="$(DOOM_NAME)" \
+		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" TEST_DOOM="$$tmp/doom.img" QEMUFLAGS="$(PI_MACHINE) $(PI_BOARD_FLAGS)" \
+		go test -tags=integration -run '^TestDoomLocal$$' -count=1 -v ./test
 else
-doom test-doom:
-	@echo 'The DOOM display needs NETWORK=on'; exit 1
+pi-doom test-doom-pi4 test-doom-pi5:
+	@echo 'The DOOM SD card uses ARCH=arm64 DOOM_DISPLAY=local NETWORK=on'; exit 1
 endif
 
 .PHONY: test test-roomette test-debian test-storage test-management test-addresses

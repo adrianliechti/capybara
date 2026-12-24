@@ -19,6 +19,7 @@
 _Static_assert(TICKS_PER_SECOND == TICRATE, "Display rate differs from game rate");
 
 static controls input;
+static int needs_input = 1;
 static frame video;
 int displaytic;
 
@@ -55,7 +56,6 @@ void I_NetCmd(void) { I_Error("Only single-player games are supported"); }
 void I_InitGraphics(void)
 {
     I_SetPalette(W_CacheLumpName("PLAYPAL", PU_CACHE));
-    puts("DOOM ready on port 8182");
     display(NULL, &input);
     displaytic = 1;
 }
@@ -75,8 +75,24 @@ void I_FinishUpdate(void)
 {
     I_ReadScreen(video.pixels);
     mix(&video);
-    display(&video, &input);
+    // During a melt the engine draws many frames without reading input.
+    // Leave local events in the queue until a game tic can use them.
+    display(&video, needs_input ? &input : NULL);
+    needs_input = 0;
     displaytic++;
+}
+
+// Draw only on the completed copy, leaving the engine's screen intact.
+void cheat_prompt(const char *code)
+{
+    extern void M_WriteText(int x, int y, char *string);
+    char prompt[64];
+    snprintf(prompt, sizeof(prompt), "CHEAT > %.16s_\nENTER TO SEND    ESC TO CANCEL", code);
+    byte *old = screens[0];
+    screens[0] = video.pixels;
+    memset(video.pixels, 0, 29 * SCREENWIDTH);
+    M_WriteText(6, 5, prompt);
+    screens[0] = old;
 }
 
 void I_StartFrame(void) {}
@@ -94,6 +110,7 @@ void I_StartTic(void)
     static byte held[256];
     static int buttons;
     byte down[256] = {0};
+    needs_input = 1;
 
     // Release missing keys, then post presses in typing order. Movement
     // aliases belong in G_BuildTiccmd so they never interrupt cheat codes.

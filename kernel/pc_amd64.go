@@ -264,6 +264,8 @@ func pollDevices(now uint64, deadline *uint64) {
 		if nicPolled && link != nil {
 			*deadline = min(*deadline, now+frequency()/1000)
 		}
+	} else {
+		pollVirtioDisplay(now, deadline)
 	}
 }
 

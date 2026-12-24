@@ -103,23 +103,27 @@ type rootHub struct {
 const MaxPorts = 64
 
 type Bus struct {
-	roots              [8]rootHub
-	nextScan           uint32
-	devices            [32]Device
-	Count, Errors      int
-	Keyboard, Ethernet *Device
-	HID                KeyboardStats
-	keys               Keyboard
-	report             [64]byte
-	next, nextProbe    uint32
-	jammed             bool // the keyboard's endpoint has stopped
-	lastIRQ            uint32
-	scratch            [1024]byte
+	roots                     [8]rootHub
+	nextScan                  uint32
+	devices                   [32]Device
+	Count, Errors             int
+	Keyboard, Mouse, Ethernet *Device
+	mouseReport               [64]byte
+	mouseNext                 uint32
+	mouseButtons              byte
+	HID                       KeyboardStats
+	keys                      Keyboard
+	report                    [64]byte
+	next, nextProbe           uint32
+	jammed                    bool // the keyboard's endpoint has stopped
+	lastIRQ                   uint32
+	scratch                   [1024]byte
 }
 
 const (
 	hub = iota + 1
 	keyboard
+	mouse
 	ecm
 	storage
 )
@@ -269,6 +273,13 @@ func (b *Bus) enumerate(d *Device) bool {
 			}
 			b.Keyboard = d
 		}
+	case mouse:
+		if b.Mouse == nil {
+			if d.controlTransfer(0x21, 11, 0, uint16(d.iface), nil) != 0 { // SET_PROTOCOL, boot
+				return false
+			}
+			b.Mouse = d
+		}
 	case ecm:
 		if b.Ethernet == nil {
 			b.Ethernet = d
@@ -307,6 +318,10 @@ func (d *Device) selectConfig(buf []byte) bool {
 				return true
 			case desc[5] == 3 && desc[6] == 1 && desc[7] == 1 && alt == 0:
 				kind = keyboard
+			case desc[5] == 3 && desc[6] == 1 && desc[7] == 2 && alt == 0 && buf[4] == 1:
+				// We configure one interface per device. Leave composite
+				// receivers to the keyboard driver.
+				kind = mouse
 			case desc[5] == 2 && desc[6] == 6:
 				cdc = true
 				d.control = iface
@@ -332,8 +347,9 @@ func (d *Device) selectConfig(buf []byte) bool {
 			if d.Speed == Super && len(buf)-i >= 6 && buf[i+1] == 0x30 {
 				ep.Burst = min(buf[i+2], 15) // from the companion that follows
 			}
-			if kind == keyboard {
-				if ep.Type == Interrupt && ep.Address&128 != 0 && ep.Packet >= 8 && ep.Packet <= 64 {
+			if kind == keyboard || kind == mouse {
+				if ep.Type == Interrupt && ep.Address&128 != 0 && ep.Packet <= 64 &&
+					(ep.Packet >= 8 || kind == mouse && ep.Packet >= 3) {
 					d.kind, d.iface, d.In = kind, iface, ep
 					return true
 				}
@@ -468,8 +484,12 @@ func (b *Bus) drop(d *Device) bool {
 	}
 	if d == b.Keyboard {
 		b.Keyboard = nil
-		b.keys, b.jammed = Keyboard{layout: b.keys.layout}, false
+		b.keys.update(0, nil, 0, nil) // release physical keys on unplug
+		b.keys, b.jammed = Keyboard{layout: b.keys.layout, Handle: b.keys.Handle}, false
 		b.HID = KeyboardStats{}
+	}
+	if d == b.Mouse {
+		b.Mouse, b.mouseButtons, b.mouseNext = nil, 0, 0
 	}
 	if free {
 		b.release(d)
@@ -544,6 +564,37 @@ func (b *Bus) CheckPorts(now uint32) {
 	}
 }
 
+// Poll at most once per millisecond. At high speed bInterval is an
+// exponent for an interval measured in 125 microsecond units.
+func (d *Device) interval() uint32 {
+	n := uint32(d.In.Interval)
+	if d.Speed >= High {
+		n = (1 << (min(max(n, 1), 11) - 1)) / 8
+	}
+	return max(1, n)
+}
+
+// Pointer returns the current buttons and any relative motion since the
+// last poll. A boot mouse may be silent while a button is held.
+func (b *Bus) Pointer(now uint32) (buttons byte, dx, dy int8) {
+	d := b.Mouse
+	if d != nil && (b.mouseNext == 0 || int32(now-b.mouseNext) >= 0) {
+		b.mouseNext = now + d.interval()
+		buf := b.mouseReport[:d.In.Packet]
+		n := d.Host.Transfer(d, &d.In, buf, false)
+		if n >= 3 && n <= len(buf) {
+			b.mouseButtons = buf[0] & 7
+			return b.mouseButtons, int8(buf[1]), int8(buf[2])
+		}
+		if n == Stalled || n == Failed {
+			b.mouseButtons = 0
+			b.mouseNext = now + 500
+			d.clear(&d.In)
+		}
+	}
+	return b.mouseButtons, 0, 0
+}
+
 // Keys looks for input of the keyboard. With brief it never waits for a device,
 // so that it can run while something else here does.
 func (b *Bus) Keys(now uint32, feed func(byte), brief bool) {
@@ -556,14 +607,11 @@ func (b *Bus) Keys(now uint32, feed func(byte), brief bool) {
 		b.nextProbe = now + 1500
 	}
 	if int32(now-b.next) >= 0 {
-		interval := uint32(d.In.Interval)
-		if d.Speed >= High {
-			interval = (1 << (min(max(interval, 1), 11) - 1)) / 8
-		}
+		interval := d.interval()
 		if b.HID.Control {
 			interval = 12
 		}
-		b.next = now + max(interval, 1)
+		b.next = now + interval
 		b.pollKeyboard(now, feed, brief)
 	}
 	// Bolt is asked for a report every 100 ms. If those stop, an old

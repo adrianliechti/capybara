@@ -30,6 +30,11 @@ tasks:
     cmds:
       - make -s pi
 
+  build:pi:doom:
+    desc: Build the DOOM SD card for Pi 4 and Pi 5 with your own IWAD
+    cmds:
+      - make -s ARCH=arm64 pi-doom
+
   build:capy:
     desc: Build capy, which manages Capybara from another computer, as build/capy
     cmds:
@@ -51,11 +56,17 @@ tasks:
       - make -s ARCH=arm64 run
 
   run:arm64:doom:
-    desc: Play DOOM on ARM64 with a local IWAD and the browser as the display
+    desc: Play DOOM in a QEMU window on ARM64 with your own IWAD
     aliases: [run:doom]
     interactive: true
     cmds:
       - make -s ARCH=arm64 doom
+
+  run:doom:web:
+    desc: Play DOOM with the optional browser display
+    interactive: true
+    cmds:
+      - make -s doom-web
 
   run:arm64:roomette:
     desc: Boot Linux on ARM64 with a BusyBox shell
@@ -76,7 +87,7 @@ tasks:
       - make -s ARCH=amd64 run
 
   run:amd64:doom:
-    desc: Play DOOM on AMD64 with a local IWAD and the browser as the display
+    desc: Play DOOM in a QEMU window on AMD64 with your own IWAD
     interactive: true
     cmds:
       - make -s ARCH=amd64 doom
@@ -141,6 +152,11 @@ tasks:
     desc: Test the shell, files, network and tools on this computer and in QEMU
     cmds:
       - make -s test
+
+  test:doom:
+    desc: Test DOOM with VirtIO and your own IWAD
+    cmds:
+      - make -s test-doom
 
   test:arm64:
     desc: Run all test suites on ARM64

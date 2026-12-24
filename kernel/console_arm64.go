@@ -73,6 +73,8 @@ func initConsole() {
 	initInterrupts()
 	if onPi() {
 		initDisplay()
+	} else {
+		initVirtioDisplay()
 	}
 }
 
@@ -85,7 +87,6 @@ var serialRoom int
 
 func serialWrite(ch byte) {
 	if onPi() {
-		showText(ch)
 		queueSerial(ch)
 		return
 	}

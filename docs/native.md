@@ -114,6 +114,24 @@ start app
 - For access from the QEMU host, also start QEMU with `make run ARCH=arm64 DISK=apps.img FORWARD=8080`. Listen on `0.0.0.0:8080`. A native service on the shared address listens on the first port in `forward=HOST:GUEST`. Use the same number on both sides. Roomette handles any translation to an inner Linux guest.
 - Without `files=` each launch gets a private sparse 64 MiB RAM filesystem. `files=home` mounts a volume on the main disk exclusively for this process family. It can hold 8 to 4096 MiB. Capybara formats a completely unallocated volume on first use and refuses occupied volumes with an unrecognized format. Raw `disk=` attachments use a separate interface and cannot double as `files=`.
 
+## Local display and input
+
+A native program can request the screen with `guest=native image=program display=on`. Start a graphical QEMU console with `make run-display DISK=apps.img`. The [DOOM port](doom.md) uses this interface unchanged on QEMU and on the Pi. The kernel selects a VirtIO GPU and input devices in the VM, or a firmware framebuffer and USB devices on a board.
+
+The [Go client](../internal/display/client_linux.go) wraps Capybara syscall `0x4344`. Its arguments are the operation number and the two values in the table. Only the initial process of an authorized application can open the screen. While it owns the screen, physical input goes to the application. The serial line remains available for the shell.
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| 1 · Open | width, height | Exclusive access. Both dimensions must fit the screen and the frame must fit in one 2 MiB block charged to the process. |
+| 2 · Present | pixel address, byte length | Submit exactly width × height tightly packed little-endian `0x00RRGGBB` pixels. The kernel centers an integer enlargement and converts to the device format. Retry or skip a frame on `EAGAIN`. |
+| 3 · Read | event address, event capacity | Read up to 128 queued events without blocking. The return value is the number of events. |
+| 4 · Close | 0, 0 | Release the screen and restore the text console. Exit and exec also release it. |
+| 5 · Play | sample address, stereo frame count | Queue 1–512 pairs of signed 16-bit samples, left then right, at 11025 Hz. Returns `ENODEV` without an audio driver or `EAGAIN` when full. |
+
+Each [event](../internal/display/display.go) is a 16-bit kind, a 16-bit code and a signed 32-bit value. Keys use physical USB HID usages. Mouse buttons use 0 for left, 1 for right and 2 for middle. Both report 1 on press and 0 on release. Relative motion uses axis 0 for X and 1 for Y. On `Reset`, release all held keys and buttons because events were lost. Ctrl-] stops an unresponsive owner.
+
+A display driver supplies the [surface](../internal/display/surface.go) dimensions, stride, channel order and color depth. A driver that needs an explicit transfer also supplies a flush function. The native application sees the same pixels and events either way. Only kernel-owned memory is exposed to the devices.
+
 ## Linux ABI coverage
 
 The primary checks are the guest programs [in Go](../test/native/main.go), [in Rust](../test/native/main.rs) and [the Bun tests](../test/native_test.go). They exercise the ABI from ordinary Linux executables under QEMU. The table summarizes the paths and limits relevant to those runtimes.

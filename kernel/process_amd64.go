@@ -348,7 +348,7 @@ func (r *registers) syscallNumber() uint64 {
 		return 20 // epoll_create1
 	case 318:
 		return 278 // getrandom
-	case sysShadow, sysControl:
+	case sysShadow, sysControl, sysDisplay:
 		return r.x[8]
 	}
 	return unsupported

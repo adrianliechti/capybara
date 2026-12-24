@@ -38,7 +38,7 @@ func initDisplay() {
 	if base == 0 {
 		return
 	}
-	pixels.swapped = load32(bootSwapped) == 1
+	pixels.Swapped = load32(bootSwapped) == 1
 	pixels.start(base, int(width), int(height), int(pitch))
 }
 

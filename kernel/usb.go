@@ -4,7 +4,7 @@ package main
 
 import "github.com/adrianliechti/capybara/internal/usb"
 
-// The USB ports, with a keyboard and disks. The drivers are in internal/usb and
+// The USB ports, with a keyboard, a mouse and disks. The drivers are in internal/usb and
 // kernel/pi.
 
 var devices usb.Bus
@@ -37,6 +37,7 @@ func startUSB() {
 	if !usbStarted {
 		usbStarted = true
 		usbReady = startControllers()
+		devices.Input().Handle = graphicalUSBKey
 	}
 }
 
@@ -78,7 +79,9 @@ func pollUSB(now uint64) {
 			}
 		}
 	}
+	buttons, dx, dy := devices.Pointer(uint32(milliseconds()))
 	takeBack()
+	graphicalPointer(buttons, dx, dy)
 	if !look {
 		return
 	}
@@ -136,9 +139,19 @@ func pollWaiting() {
 	unlock()
 }
 
+// USB reports arrive while CPU 0 has dropped the kernel lock.
+func graphicalUSBKey(usage byte, down bool) bool {
+	lock()
+	captured := graphicalKey(usage, down)
+	unlock()
+	return captured
+}
+
 func routeKey(ch byte) {
 	lock()
-	route(ch)
+	if window.owner == nil {
+		route(ch)
+	}
 	unlock()
 }
 

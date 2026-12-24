@@ -1,4 +1,4 @@
-// Both Capybara targets are little-endian. Each /frame exchanges one
+// Both Capybara targets are little-endian. Each game tic exchanges one
 // snapshot of the controls for a palette, pixels and a tic of stereo PCM.
 #ifndef CAPYBARA_PORT_H
 #define CAPYBARA_PORT_H
@@ -22,6 +22,7 @@ typedef struct {
 
 int read_all(int fd, void *buffer, int length);
 void mix(frame *out);
+void cheat_prompt(const char *code);
 void run(int argc, char **argv);
 
 #endif

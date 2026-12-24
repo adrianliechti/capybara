@@ -3,6 +3,9 @@ package usb
 // Keyboard tracks usages across reports. A boot keyboard has six slots,
 // while the Bolt keyboard bitmap can represent 112 simultaneous usages.
 type Keyboard struct {
+	// Handle consumes physical transitions before character translation.
+	// Returning true directs a key exclusively to the graphical application.
+	Handle       func(usage byte, down bool) bool
 	held         [112]byte
 	count        int
 	mods, repeat byte
@@ -58,10 +61,47 @@ func (k *Keyboard) boltReport(data []byte, now uint32, feed func(byte)) int {
 	return k.update(data[0], keys[:n], now, feed)
 }
 
-func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) int {
-	k.mods = mods
-	if !contains(keys, k.repeat) {
+// Input lets the VirtIO keyboard use the same physical keys, layout
+// and repeat behavior as a keyboard on the board's USB bus.
+func (b *Bus) Input() *Keyboard { return &b.keys }
+
+// Key processes one physical transition, including modifier changes.
+func (k *Keyboard) Key(key byte, down bool, now uint32, feed func(byte)) {
+	if key >= 224 && key < 232 {
+		mask := byte(1 << (key - 224))
+		if down {
+			k.mods |= mask
+		} else {
+			k.mods &^= mask
+		}
+	}
+	if !down && key == k.repeat {
 		k.repeat = 0
+	}
+	if k.Handle != nil && k.Handle(key, down) {
+		k.repeat = 0
+		return
+	}
+	if !down || key >= 224 {
+		return
+	}
+	if key == 57 {
+		k.caps = !k.caps
+	} else if k.press(key, feed) {
+		k.repeat, k.next = key, now+450
+	}
+}
+
+func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) int {
+	for i := byte(0); i < 8; i++ {
+		if (k.mods^mods)&(1<<i) != 0 {
+			k.Key(224+i, mods&(1<<i) != 0, now, feed)
+		}
+	}
+	for _, key := range k.held[:k.count] {
+		if key != 0 && !contains(keys, key) {
+			k.Key(key, false, now, feed)
+		}
 	}
 	pressed := 0
 	for i, key := range keys {
@@ -69,13 +109,7 @@ func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) i
 			continue
 		}
 		pressed++
-		if key == 57 {
-			k.caps = !k.caps
-			continue
-		}
-		if k.press(key, feed) {
-			k.repeat, k.next = key, now+450
-		}
+		k.Key(key, true, now, feed)
 	}
 	k.count = copy(k.held[:], keys)
 	return pressed

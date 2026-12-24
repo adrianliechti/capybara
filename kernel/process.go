@@ -266,6 +266,7 @@ func (p *process) remove() {
 	}
 	p.deactivate()
 	p.evacuate()
+	p.releaseDisplay()
 	for _, q := range processes {
 		if q != nil && q.parent == p.pid && q.deathSignal != 0 {
 			q.queueSignal(nil, q.deathSignal, signalInfo{value: p.pid})

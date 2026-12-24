@@ -1,7 +1,8 @@
 //go:build doom
 
-// DOOM runs in a single native Capybara process. The browser is its display,
-// keyboard and mouse. Build this file with the C engine using make doom.
+// DOOM runs as one native Capybara process. The platform code exchanges
+// one complete game frame for a snapshot of the controls at each tic.
+// During a transition the engine can draw without requesting input.
 package main
 
 /*
@@ -13,39 +14,39 @@ package main
 import "C"
 
 import (
-	"embed"
-	"fmt"
-	"io"
-	"io/fs"
-	"log"
-	"net"
-	"net/http"
 	"os"
-	"runtime"
 	"time"
 	"unsafe"
+
+	"github.com/adrianliechti/capybara/guest/doom/input"
 )
 
-//go:embed web
-var pages embed.FS
+type gameFrame struct {
+	Palette [256][3]byte
+	Pixels  [200][320]byte
+	Sound   [C.SAMPLE_RATE / C.TICKS_PER_SECOND][2]int16
+}
+
+type frontend interface {
+	exchange(frame *gameFrame, readInput bool) input.State
+}
 
 var (
-	input  = make(chan [C.sizeof_controls]byte)
-	output = make(chan []byte)
+	_      [C.sizeof_controls]byte = [unsafe.Sizeof(input.State{})]byte{}
+	_      [C.sizeof_frame]byte    = [unsafe.Sizeof(gameFrame{})]byte{}
+	screen frontend
 	next   time.Time
 )
 
-// display hands the last completed frame to the browser and waits for
-// input for the next one. With no browser the game stays put and uses no
-// CPU. The engine also calls this during the wipe between levels.
-//
 //export display
 func display(f *C.frame, keys *C.controls) {
-	if f != nil {
-		output <- C.GoBytes(unsafe.Pointer(f), C.sizeof_frame)
+	if screen == nil {
+		screen = openDisplay()
 	}
-	state := <-input
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(keys)), len(state)), state[:])
+	state := screen.exchange((*gameFrame)(unsafe.Pointer(f)), keys != nil)
+	if keys != nil {
+		*(*input.State)(unsafe.Pointer(keys)) = state
+	}
 	const tick = time.Second / C.TICKS_PER_SECOND
 	if time.Until(next) < -tick {
 		next = time.Now()
@@ -54,52 +55,13 @@ func display(f *C.frame, keys *C.controls) {
 	next = next.Add(tick)
 }
 
-func frame(w http.ResponseWriter, r *http.Request) {
-	var state [C.sizeof_controls]byte
-	if r.ContentLength != int64(len(state)) || r.Header.Get("Content-Type") != "application/octet-stream" {
-		http.Error(w, "Expected a snapshot of the controls", http.StatusBadRequest)
-		return
-	}
-	if _, err := io.ReadFull(r.Body, state[:]); err != nil {
-		http.Error(w, "Incomplete controls", http.StatusBadRequest)
-		return
-	}
-	// The engine takes exactly one input before publishing its next frame.
-	// Once accepted we must collect that frame even if the browser leaves.
-	select {
-	case <-r.Context().Done():
-		return
-	case input <- state:
-	}
-	pixels := <-output
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Capybara-Arch", runtime.GOARCH)
-	w.Header().Set("Content-Length", fmt.Sprint(len(pixels)))
-	w.Write(pixels)
+func prompt(code string) {
+	var text [17]byte
+	copy(text[:], code)
+	C.cheat_prompt((*C.char)(unsafe.Pointer(&text[0])))
 }
 
 func main() {
-	ln, err := net.Listen("tcp4", ":8182")
-	if err != nil {
-		log.Fatal(err)
-	}
-	files, err := fs.Sub(pages, "web")
-	if err != nil {
-		log.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(files))
-	mux.HandleFunc("POST /frame", frame)
-	server := http.Server{
-		Handler:        http.NewCrossOriginProtection().Handler(mux),
-		ReadTimeout:    5 * time.Second,
-		WriteTimeout:   10 * time.Second,
-		IdleTimeout:    30 * time.Second,
-		MaxHeaderBytes: 8 << 10,
-	}
-	go func() { log.Fatal(server.Serve(ln)) }()
-
 	// The engine keeps argv for its entire lifetime.
 	args := make([]*C.char, len(os.Args)+1)
 	for i, arg := range os.Args {

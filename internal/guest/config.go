@@ -34,6 +34,7 @@ type Config struct {
 	EnvCount     int
 	Memory       int // MiB
 	CPUs         int
+	Display      bool // allow exclusive use of the local screen and input devices
 	Autostart    bool
 	Restart      bool // after an error
 	Disks        [MaxDisks][]byte
@@ -131,6 +132,11 @@ func (c *Config) Parse(text []byte) string {
 			if c.CPUs, ok = number(value, 1, MaxCPUs); !ok {
 				return "cpus must be 1 to 16"
 			}
+		case "display":
+			if string(value) != "on" && string(value) != "off" {
+				return "display must be on or off"
+			}
+			c.Display = string(value) == "on"
 		case "autostart":
 			if string(value) != "on" && string(value) != "off" {
 				return "autostart must be on or off"
@@ -178,8 +184,11 @@ func (c *Config) Parse(text []byte) string {
 				return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 			}
 		default:
-			return "unknown key, expected image, guest, files, arg, env, memory, cpus, disk, forward, network, address, autostart or restart"
+			return "unknown key, expected image, guest, files, arg, env, display, memory, cpus, disk, forward, network, address, autostart or restart"
 		}
+	}
+	if c.Display && string(c.Kind) != "native" {
+		return "display requires guest=native"
 	}
 	if c.Files != nil && c.HasDisk(c.Files) {
 		return "a volume cannot be both files and disk"

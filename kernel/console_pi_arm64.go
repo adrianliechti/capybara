@@ -22,6 +22,7 @@ func queuesSerial() bool { return onPi() }
 // scheduler's next look forward.
 func pollDevices(now uint64, deadline *uint64) {
 	if !onPi() {
+		pollVirtioDisplay(now, deadline)
 		return
 	}
 	second := frequency()

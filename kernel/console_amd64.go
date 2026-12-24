@@ -32,6 +32,9 @@ func initConsole() {
 	outb(serial+2, 0xc7)
 	outb(serial+4, 0xb) // OUT2 connects the interrupt
 	initInterrupts()    // enables the one for received data
+	if !onPC() {
+		initVirtioDisplay()
+	}
 }
 
 // All bits are set where a PC has no serial port.
@@ -50,7 +53,6 @@ var serialRoom int
 
 func serialWrite(ch byte) {
 	if onPC() {
-		showText(ch)
 		queueSerial(ch)
 		return
 	}

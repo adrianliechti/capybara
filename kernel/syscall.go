@@ -215,6 +215,8 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	x := &t.x
 	a, b, c, d := x[0], x[1], x[2], x[3]
 	switch n {
+	case sysDisplay:
+		return p.displayCall(a, b, c)
 	case sysShadow: // Capybara guest execution
 		return p.shadowCall(t)
 	case 73:

@@ -21,6 +21,8 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 `make pi-base` builds only the first and needs neither checkout.
 
+For a dedicated [DOOM card](doom.md#raspberry-pi-4-and-5), use `task build:pi:doom` with your own engine source and IWAD. It uses the base image, the HDMI framebuffer, a USB keyboard and an optional USB boot mouse. The game takes the screen on startup. Quit with F10 and Y to reach the setup questions. This game image has passed tests on both emulated boards. It still needs a physical boot test on each board.
+
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 

@@ -126,17 +126,9 @@ func (d *queue) fail() {
 
 func (d *queue) negotiate(id, wanted uint32) string {
 	for i := uintptr(0); i < virtioSlots; i++ {
-		d.base = virtioBase + i*0x200
-		if d.read(0) == 0x74726976 && d.read(8) == id {
-			if d.read(4) != 2 {
-				d.base = 0
-				return "legacy VirtIO transport"
-			}
-			if !d.setup(wanted) {
-				d.fail()
-				return "VirtIO negotiation failed"
-			}
-			return ""
+		base := virtioBase + i*0x200
+		if virtioID(base) == id {
+			return d.startAt(base, wanted)
 		}
 	}
 	d.base = 0
@@ -147,6 +139,28 @@ func (d *queue) negotiate(id, wanted uint32) string {
 		return "no VirtIO block device"
 	}
 	return "no VirtIO RNG"
+}
+
+// An input device can occur more than once. Let a driver enumerate all
+// matching MMIO slots and initialize each device at its own address.
+func virtioID(base uintptr) uint32 {
+	if load32(base) != 0x74726976 {
+		return 0
+	}
+	return load32(base + 8)
+}
+
+func (d *queue) startAt(base uintptr, wanted uint32) string {
+	d.base = base
+	if d.read(4) != 2 {
+		d.base = 0
+		return "legacy VirtIO transport"
+	}
+	if !d.setup(wanted) {
+		d.fail()
+		return "VirtIO negotiation failed"
+	}
+	return ""
 }
 
 func (d *queue) setup(wanted uint32) bool {
