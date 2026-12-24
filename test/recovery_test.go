@@ -200,7 +200,7 @@ func TestRestart(t *testing.T) {
 	off := func() {
 		t.Helper()
 		time.Sleep(2500 * time.Millisecond)
-		m.expect("ps", "ID  NAME      CPU ms  MEMORY KiB  CPU\n")
+		m.expect("ps", "ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n")
 		if got := m.free(); got != free {
 			t.Fatalf("%d KiB are free, %d before", got, free)
 		}
