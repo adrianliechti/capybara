@@ -180,6 +180,7 @@ func TestTimmyTooBig(t *testing.T) {
 	m.until(box)
 	m.ask(box, "stat -c %s 0 399", "\n1048576\n1048576\n")
 	m.send("exit")
-	m.until("Roomette exited with status 0\n" + prompt)
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
 	m.stop()
 }
