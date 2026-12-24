@@ -134,7 +134,11 @@ func TestRust(t *testing.T) {
 	image(t, "create", path, "128")
 	image(t, "import-image", path, "program", elf)
 	tools := filepath.Join(t.TempDir(), "tools.img")
-	diskTool(t, "create", tools, "32")
+	if root := os.Getenv("TEST_RUST_ROOT"); root != "" {
+		diskTool(t, "--native", "create", tools, "32", root)
+	} else {
+		diskTool(t, "create", tools, "32")
+	}
 	image(t, "--native", "mkdir", tools, "bin")
 	image(t, "--native", "put", tools, os.Getenv("TEST_NATIVE"), "bin/helper")
 	image(t, "import", path, "tools", tools)
@@ -156,6 +160,24 @@ func TestRust(t *testing.T) {
 		t.Fatalf("free memory changed from %d KiB to %d KiB", free, got)
 	}
 	m.stop()
+}
+
+func runNative(t *testing.T, m *machine, free int, want string) {
+	t.Helper()
+	m.send("start app")
+	got := m.until(prompt)
+	if !strings.Contains(got, "Started process") {
+		t.Fatal(got)
+	}
+	exit := m.until(prompt)
+	m.send("log app")
+	log := m.until(prompt)
+	if !strings.Contains(exit, "app exited with status 0") || !strings.Contains(log, "abi ok\n"+want+" disk\nfiles ok\npaths ok\nmappings ok\npipes ok\nexec ok\nsignals ok\npreemption ok\nprofile ok\nUnix sockets ok\nnetwork ok\nhttps ok\nnative ok") {
+		t.Fatalf("native exit %s\nlog %s", exit, log)
+	}
+	if got := m.free(); got != free {
+		t.Fatalf("free memory changed from %d KiB to %d KiB", free, got)
+	}
 }
 
 func TestNative(t *testing.T) {
@@ -257,29 +279,12 @@ func TestNative(t *testing.T) {
 			t.Fatal(text)
 		}
 	}
-	run := func(want string) {
-		t.Helper()
-		m.send("start app")
-		got := m.until(prompt)
-		if !strings.Contains(got, "Started process") {
-			t.Fatal(got)
-		}
-		exit := m.until(prompt)
-		m.send("log app")
-		log := m.until(prompt)
-		if !strings.Contains(exit, "app exited with status 0") || !strings.Contains(log, "abi ok\n"+want+" disk\nfiles ok\npaths ok\nmappings ok\npipes ok\nexec ok\nsignals ok\npreemption ok\nprofile ok\nUnix sockets ok\nnetwork ok\nhttps ok\nnative ok") {
-			t.Fatalf("native exit %s\nlog %s", exit, log)
-		}
-		if got := m.free(); got != free {
-			t.Fatalf("free memory changed from %d KiB to %d KiB", free, got)
-		}
-	}
 	m.expect("write app.vm image=program guest=native", "")
-	run("fresh")
-	run("fresh")
+	runNative(t, m, free, "fresh")
+	runNative(t, m, free, "fresh")
 	m.expect("write app.vm image=program guest=native files=home cpus=4", "")
-	run("fresh")
-	run("existing")
+	runNative(t, m, free, "fresh")
+	runNative(t, m, free, "existing")
 	m.expect("cat private", "hidden\n")
 	m.stop()
 	home := filepath.Join(t.TempDir(), "home.img")

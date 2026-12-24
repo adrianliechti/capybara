@@ -4,21 +4,25 @@ const (
 	MachineARM64 = 183
 	MachineAMD64 = 62
 	MaxImageSize = 1 << 30 // kernel image volume table
-	// Static PIEs relocate themselves. Keep their entire image in the
-	// second executable window, above the devices and below kernel RAM.
-	pieBase  = 0x10000000
-	imageEnd = 0x40000000
+	// Executables and interpreters read from a native files volume.
+	MaxExecSize = 288 << 20
+	// Keep both objects above the devices and below kernel RAM. Only
+	// programs that request an interpreter reserve the upper 128 MiB.
+	pieBase    = 0x10000000
+	interpBase = 0x38000000
+	imageEnd   = 0x40000000
+	maxLoads   = 8 // per ELF object
 )
 
-// Image describes a static little-endian 64-bit ELF. File bytes remain
-// in the loader's staging area, so faults can populate pages on demand.
+// Image describes a little-endian ELF64 program and its optional interpreter.
+// Both files must remain alive while their pages can fault in.
 type Image struct {
-	Entry uint64
-	// PHDR is the virtual address of the program headers, when mapped.
-	// Static C runtimes use these to locate the initial TLS template.
-	PHDR, PHNum uint64
-	segments    [8]segment
-	count       int
+	Entry, PHDR, PHNum uint64 // main program, even when an interpreter starts first
+	Interpreter        []byte // absolute PT_INTERP path without its terminator
+	Base, Start        uint64 // interpreter load bias and initial PC
+	machine            uint64
+	segments           [2 * maxLoads]segment
+	count              int
 }
 
 type segment struct {
@@ -65,13 +69,13 @@ func (r ImageResult) String() string {
 	case badMachine:
 		return "wrong CPU architecture"
 	case badType:
-		return "expected ET_EXEC or a static PIE"
+		return "expected ET_EXEC or ET_DYN"
 	case badHeaders:
 		return "invalid program header table"
 	case interpreter:
-		return "PT_INTERP requires a dynamic loader"
+		return "invalid PT_INTERP or nested interpreter"
 	case badDynamic:
-		return "only static PIEs with mapped headers and DF_1_PIE may have a dynamic table"
+		return "invalid dynamic table, unmapped headers or missing PIE flag"
 	case sharedLibrary:
 		return "requires a shared library"
 	case badAlignment:
@@ -95,7 +99,30 @@ func (r ImageResult) String() string {
 // CheckMachine initializes img on success. The returned image refers
 // directly to the original file bytes.
 func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
-	img.count, img.PHDR, img.PHNum, img.Entry = 0, 0, 0, 0
+	*img = Image{machine: machine}
+	return img.parse(file, false)
+}
+
+// AddInterpreter validates an independent, self-relocating ET_DYN object.
+// Only publish the additional mappings after every check has succeeded.
+func (img *Image) AddInterpreter(file []byte) ImageResult {
+	if img.Start == 0 || len(img.Interpreter) == 0 || img.Base != 0 {
+		return interpreter
+	}
+	ld := Image{machine: img.machine}
+	if r := ld.parse(file, true); r != ImageOK {
+		return r
+	}
+	for i := 0; i < ld.count; i++ {
+		img.segments[img.count] = ld.segments[i]
+		img.count++
+	}
+	img.Base, img.Start = interpBase, ld.Entry
+	return ImageOK
+}
+
+func (img *Image) parse(file []byte, loader bool) ImageResult {
+	machine := img.machine
 	if len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
 		u32(file[20:]) != 1 || u16(file[52:]) != 64 || u16(file[54:]) != 56 {
 		return badELF
@@ -107,8 +134,14 @@ func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 	var dynamic []byte
 	switch u16(file[16:]) {
 	case 2: // ET_EXEC
-	case 3: // ET_DYN with DF_1_PIE, checked below
+		if loader {
+			return badType
+		}
+	case 3: // ET_DYN
 		bias = pieBase
+		if loader {
+			bias = interpBase
+		}
 	default:
 		return badType
 	}
@@ -126,10 +159,21 @@ func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 		p := file[offset+i*56:]
 		switch u32(p) {
 		case 3: // PT_INTERP
-			return interpreter
+			pos, size := u64(p[8:]), u64(p[32:])
+			if loader || img.Interpreter != nil || size < 3 || size > 4096 || pos > length || size > length-pos ||
+				file[pos] != '/' || file[pos+size-1] != 0 {
+				return interpreter
+			}
+			img.Interpreter = file[pos : pos+size-1]
+			for _, b := range img.Interpreter {
+				if b == 0 {
+					return interpreter
+				}
+			}
+			continue
 		case 2: // PT_DYNAMIC
 			pos, addr, size := u64(p[8:]), u64(p[16:]), u64(p[32:])
-			if bias == 0 || dynamic != nil || addr >= imageEnd-bias ||
+			if dynamic != nil || addr >= imageEnd-bias ||
 				size < 16 || size%16 != 0 || size > u64(p[40:]) || pos > length || size > length-pos {
 				return badDynamic
 			}
@@ -154,7 +198,7 @@ func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 			limit = imageEnd
 		}
 		switch {
-		case img.count == len(img.segments):
+		case img.count == maxLoads:
 			return tooManySegments
 		case start%Page != pos%Page:
 			return badAlignment
@@ -188,11 +232,20 @@ func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 		img.segments[img.count] = segment{start, start + Length(memsz), prot, file[pos : pos+filesz]}
 		img.count++
 	}
-	if bias != 0 {
+	if img.Interpreter != nil {
+		for _, seg := range img.segments[:img.count] {
+			if seg.end > interpBase {
+				return badWindow
+			}
+		}
+	} else if bias == 0 && dynamic != nil {
+		return badDynamic
+	}
+	if bias != 0 || img.Interpreter != nil {
 		if img.PHDR == 0 {
 			return badDynamic
 		}
-		if r := img.staticPIE(dynamicAddr, dynamic); r != ImageOK {
+		if r := img.checkDynamic(dynamicAddr, dynamic, loader); r != ImageOK {
 			return r
 		}
 	}
@@ -204,13 +257,14 @@ func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 	if !entryInText || img.Entry%alignment != 0 || prot&Exec == 0 || (img.Entry%Page)+alignment > uint64(len(data)) {
 		return badEntry
 	}
+	img.Start = img.Entry
 	return ImageOK
 }
 
 // Only accept a dynamic table that is actually mapped at the advertised
-// address. The startup code uses the relocated AT_PHDR and AT_ENTRY to
-// find its load bias. The kernel never resolves symbols or loads libraries.
-func (img *Image) staticPIE(addr uint64, table []byte) ImageResult {
+// address. Standalone PIEs and the interpreter must relocate themselves.
+// The interpreter resolves the main program's dependencies in user space.
+func (img *Image) checkDynamic(addr uint64, table []byte, loader bool) ImageResult {
 	if len(table) == 0 {
 		return badDynamic
 	}
@@ -223,12 +277,14 @@ func (img *Image) staticPIE(addr uint64, table []byte) ImageResult {
 		for len(table) >= 16 {
 			switch u64(table) {
 			case 0: // DT_NULL
-				if !pie {
+				if !loader && img.Interpreter == nil && !pie {
 					return badDynamic
 				}
 				return ImageOK
 			case 1, 0x7ffffffd, 0x7fffffff: // DT_NEEDED, DT_AUXILIARY, DT_FILTER
-				return sharedLibrary
+				if img.Interpreter == nil {
+					return sharedLibrary
+				}
 			case 0x6ffffffb: // DT_FLAGS_1
 				pie = u64(table[8:])&0x08000000 != 0
 			}

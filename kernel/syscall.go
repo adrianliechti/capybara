@@ -346,8 +346,8 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.mincore(a, b, c)
 	case 261:
 		return p.prlimit(a, b, c, d)
-	case 123: // sched_getaffinity
-		return p.affinity(a, b, c)
+	case 120, 121, 123: // sched_getscheduler, sched_getparam, sched_getaffinity
+		return p.scheduling(n, uint64(uint32(a)), b, c)
 	case 124:
 		thisCPU().yield = true
 		return 0

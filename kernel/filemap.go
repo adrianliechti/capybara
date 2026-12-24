@@ -17,9 +17,20 @@ type fileMapping struct {
 	shared           *sharedMemory
 }
 
+// A dynamic linker can install several separate mappings per library.
+// Leave room for an interpreter with many extension modules.
+const maxFileMappings = 256
+
 type fileMappings struct {
-	maps  [32]fileMapping
+	maps  [maxFileMappings]fileMapping
 	count int
+}
+
+// Loaders reserve a library's entire virtual span before replacing parts
+// with fixed mappings. The last partial page is zero-filled. A whole page
+// beyond the snapshot must fault until the loader replaces it.
+func (f *fileMapping) pastEOF(va uint64) bool {
+	return f != nil && f.shared == nil && (va&^pageMask)-f.base >= uint64(len(f.data))
 }
 
 func (m *fileMappings) mapping(va uint64) *fileMapping {
@@ -102,34 +113,78 @@ func (m *fileMappings) forget(start, end uint64) {
 	}
 }
 
-// snapshot copies from a file while its mount is locked. The same
-// allocator backs private file mappings and executables read from disk.
+// A dynamic linker often maps a whole file before remapping individual
+// segments. Reuse an immutable snapshot within the same process family
+// while the mount is unchanged. Old mappings survive a write or unlink.
+type fileSnapshot struct {
+	guestImage
+	number, revision int
+	offset           uint64
+}
+
+// Several children can exec at once. Leave room for all their mappings,
+// both pairs of program and interpreter during exec, and open /proc/self/exe
+// descriptions that keep an earlier image alive.
+type fileSnapshots struct {
+	slots [maxProcesses*(maxFileMappings+4) + volumeBase]fileSnapshot
+	used  int // only search the prefix that has ever been occupied
+}
+
+// The caller holds the mount lock through the lookup and the read.
 func (p *process) snapshot(id int, offset, size uint64) (*guestImage, []byte, uint64) {
-	blocks := int((size + blockMask) / blockSize)
-	bytes := uint64(blocks) * blockSize
-	if size == 0 || bytes+p.app.charged > p.limit {
-		return nil, nil, noMemory
-	}
-	for i := range p.app.images {
-		img := &p.app.images[i]
-		if img.users != 0 {
+	d := p.app.disk
+	revision := d.Revision()
+	s := &p.app.sources
+	var free *fileSnapshot
+	for i := range s.slots[:s.used] {
+		old := &s.slots[i]
+		if old.users == 0 {
+			free = old
 			continue
 		}
-		addr := frames.Run(blocks)
-		if addr == 0 {
+		if old.number != id || old.revision != revision || offset < old.offset {
+			continue
+		}
+		if at := offset - old.offset; at < old.size && size <= old.size-at {
+			old.users++
+			return &old.guestImage, physicalMemory(old.addr+at, size), 0
+		}
+	}
+	if free == nil {
+		if s.used == len(s.slots) {
 			return nil, nil, noMemory
 		}
-		*img = guestImage{addr: addr, size: size, blocks: blocks, users: 1, account: p.app}
-		p.app.charged += bytes
-		data := physicalMemory(addr, size)
-		n, why := p.app.disk.ReadBytes(id, offset, data)
-		if why != fs.OK || n != len(data) {
-			img.release()
-			return nil, nil, inputOutput
-		}
-		return img, data, 0
+		free = &s.slots[s.used]
+		s.used++
 	}
-	return nil, nil, tooManyFiles
+	// Small library segments only need a few consecutive 4 KiB pages.
+	bytes := vm.Length(size)
+	if bytes >= blockSize {
+		bytes = (bytes + blockMask) &^ blockMask
+	}
+	if bytes == 0 || bytes+p.app.charged > p.limit {
+		return nil, nil, noMemory
+	}
+	var addr uint64
+	if bytes < blockSize {
+		addr = frames.PageRun(int(bytes / pageSize))
+	} else {
+		addr = frames.Run(int(bytes / blockSize))
+	}
+	if addr == 0 {
+		return nil, nil, noMemory
+	}
+	free.number, free.revision, free.offset = id, revision, offset
+	img := &free.guestImage
+	*img = guestImage{addr: addr, size: size, allocated: bytes, users: 1, account: p.app}
+	p.app.charged += bytes
+	data := physicalMemory(addr, size)
+	n, why := d.ReadBytes(id, offset, data)
+	if why != fs.OK || n != len(data) {
+		img.release()
+		return nil, nil, inputOutput
+	}
+	return img, data, 0
 }
 
 func (p *process) mapSource(f *description, offset, size uint64) (*guestImage, []byte, uint64) {
@@ -142,8 +197,8 @@ func (p *process) mapSource(f *description, offset, size uint64) (*guestImage, [
 	switch f.kind {
 	case executableFile, bundleFile:
 		length := uint64(len(f.program))
-		if offset >= length || size > vm.Length(length-offset) {
-			return nil, nil, invalid
+		if offset >= length {
+			return nil, nil, 0
 		}
 		if f.image != nil {
 			f.image.users++
@@ -155,8 +210,8 @@ func (p *process) mapSource(f *description, offset, size uint64) (*guestImage, [
 		d.lock()
 		var img *guestImage
 		var data []byte
-		err := invalid
-		if length := p.statData(f).size; offset < length && size <= vm.Length(length-offset) {
+		var err uint64
+		if length := p.statData(f).size; offset < length {
 			img, data, err = p.snapshot(f.id, offset, min(length-offset, size))
 		}
 		d.unlock()

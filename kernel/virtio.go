@@ -80,7 +80,7 @@ type virtioDisk struct {
 		sector       uint64
 	}
 	status uint32 // device writes just the low byte
-	buf    [block.MaxTransfer]byte
+	dma    uint64 // physical address in the reserved disk block
 }
 
 func (d *queue) read(reg uintptr) uint32         { return load32(d.base + reg) }
@@ -224,9 +224,9 @@ func (d *virtioDisk) request(op uint32, sector uint64, data []byte) bool {
 		if op == reqRead {
 			flags |= descWrite
 		} else {
-			copy(d.buf[:], data)
+			copy(physicalMemory(d.dma, uint64(len(data))), data)
 		}
-		d.desc[1] = descriptor{uint64(uintptr(unsafe.Pointer(&d.buf))), uint32(len(data)), flags, 2}
+		d.desc[1] = descriptor{d.dma, uint32(len(data)), flags, 2}
 	}
 
 	length, ok := d.submit()
@@ -237,7 +237,7 @@ func (d *virtioDisk) request(op uint32, sector uint64, data []byte) bool {
 		if length != uint32(len(data))+1 {
 			return false
 		}
-		copy(data, d.buf[:])
+		copy(data, physicalMemory(d.dma, uint64(len(data))))
 	}
 	return true
 }

@@ -30,30 +30,45 @@ func (p *process) sysinfo(addr uint64) uint64 {
 	return 0
 }
 
-func (p *process) affinity(id, size, addr uint64) uint64 {
-	if size < 8 || size%8 != 0 {
+// All threads use the normal scheduling policy and priority zero. A thread
+// ID outside the calling application is invisible, as with tgkill.
+func (p *process) scheduling(call, id, arg, addr uint64) uint64 {
+	if int32(id) < 0 || call == 121 && arg == 0 {
 		return invalid
 	}
+	if call == 123 && (uint32(arg) < 8 || arg%8 != 0) {
+		return invalid
+	}
+	target := p
 	if id != 0 && id != p.pid {
-		found := false
+		target = nil
 		for _, q := range processes {
-			if q != nil && q.app == p.app {
+			if q != nil && !q.exited && q.app == p.app {
 				for i := range q.threads[:q.threadEnd] {
 					if t := &q.threads[i]; t.tid == id && t.status != unused {
-						found = true
+						target = q
 					}
 				}
 			}
 		}
-		if !found {
+		if target == nil {
 			return noProcess
 		}
+	}
+	switch call {
+	case 120:
+		return 0 // SCHED_OTHER
+	case 121:
+		if !p.putInt(arg, 0) { // struct sched_param.sched_priority
+			return badAddress
+		}
+		return 0
 	}
 	dst := p.words(addr, 1, vm.Write)
 	if dst == nil {
 		return badAddress
 	}
-	dst[0] = 1<<uint(p.cpuTotal()&63) - 1
+	dst[0] = 1<<uint(target.cpuTotal()&63) - 1
 	return 8
 }
 

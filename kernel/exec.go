@@ -99,7 +99,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 
 func (p *process) startThread(t *thread) {
 	t.status, t.tid = runnable, p.pid
-	t.sp, t.pc, t.pstate = stackBase, p.exe.Entry, initialFlags
+	t.sp, t.pc, t.pstate = stackBase, p.exe.Start, initialFlags
 	t.initFP()
 }
 
@@ -145,7 +145,7 @@ func (m *memory) makeStack(a *arguments, aux *auxiliaryVector, path []byte) bool
 	*aux = auxiliaryVector{
 		3, m.exe.PHDR, 4, 56, 5, m.exe.PHNum, // AT_PHDR, AT_PHENT, AT_PHNUM
 		6, vm.Page, // AT_PAGESZ
-		7, 0, // AT_BASE (no interpreter)
+		7, m.exe.Base, // AT_BASE, zero on a static launch
 		11, 0, 12, 0, 13, 0, 14, 0, // uid, euid, gid, egid
 		17, 100, 23, 0, // AT_CLKTCK, AT_SECURE
 		31, execName, // AT_EXECFN
@@ -191,10 +191,42 @@ func (p *process) executable(path []byte) (*guestImage, []byte, uint64) {
 	if st.mode&0111 == 0 {
 		return nil, nil, accessDenied
 	}
-	if st.size < 64 || st.size > elfLimit-elfBase {
+	if st.size < 64 || st.size > vm.MaxExecSize {
 		return nil, nil, badExecutable
 	}
 	return p.snapshot(f.id, 0, st.size)
+}
+
+// A PT_INTERP path uses the same root, symlink rules and executable checks
+// as execve. The kernel reads both objects before replacing the old address
+// space. Shared libraries are opened later by the interpreter in user mode.
+func (p *process) loadInterpreter(m *memory) uint64 {
+	name := m.exe.Interpreter
+	if len(name) == 0 {
+		return 0
+	}
+	d := p.app.disk
+	if !p.native() || d == nil {
+		return noEntry
+	}
+	var raw, out [fs.MaxPath]byte
+	if len(name) > len(raw) {
+		return longName
+	}
+	d.lock()
+	path, err := p.walkPath(atCWD, raw[:], copy(raw[:], name), out[:], true, false)
+	var data []byte
+	if err == 0 {
+		m.interp, data, err = p.executable(path)
+	}
+	d.unlock()
+	if err != 0 {
+		return err
+	}
+	if m.exe.AddInterpreter(data) != vm.ImageOK {
+		return badExecutable
+	}
+	return 0
 }
 
 func (p *process) execve(t *thread, filename, argv, envp uint64) uint64 {
@@ -234,20 +266,23 @@ func (p *process) execve(t *thread, filename, argv, envp uint64) uint64 {
 	if string(path) == "/proc/self/exe" {
 		path = p.programPath[:p.programLen]
 	}
-	err = p.replace(t, img, program, path, &a)
-	if err != 0 && img != nil {
-		img.release()
-	}
-	return err
+	return p.replace(t, img, program, path, &a)
 }
 
+// The new address space owns the executable and its interpreter, including
+// on failure while the caller's original address space is still active.
 func (p *process) replace(t *thread, img *guestImage, data, path []byte, a *arguments) uint64 {
+	fresh := memory{account: p.app, image: img}
 	if a.used+len(path) >= len(a.data) {
+		fresh.release()
 		return argumentListTooLong
 	}
 	var aux auxiliaryVector
-	fresh := memory{account: p.app}
 	if err := fresh.load(data, p.slot, p.limit); err != 0 {
+		fresh.release()
+		return err
+	}
+	if err := p.loadInterpreter(&fresh); err != 0 {
 		fresh.release()
 		return err
 	}
@@ -264,10 +299,7 @@ func (p *process) replace(t *thread, img *guestImage, data, path []byte, a *argu
 	p.evacuate()
 	p.closeFiles(true)
 	p.memory.release()
-	if p.image != nil {
-		p.image.release()
-	}
-	p.memory, p.image, p.program, p.auxv = fresh, img, data, aux
+	p.memory, p.program, p.auxv = fresh, data, aux
 	p.programLen = copy(p.programPath[:], path)
 	mask, pending := t.mask, t.pending
 	for sig, a := range p.actions {

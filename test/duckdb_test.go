@@ -41,7 +41,11 @@ func TestDuckDB(t *testing.T) {
 	dir := t.TempDir()
 	path, files := filepath.Join(dir, "duckdb.img"), filepath.Join(dir, "database.img")
 	image(t, "create", path, "256")
-	diskTool(t, "create", files, "128")
+	if root := os.Getenv("TEST_DUCKDB_ROOT"); root != "" {
+		diskTool(t, "--native", "create", files, "128", root)
+	} else {
+		diskTool(t, "create", files, "128")
+	}
 	image(t, "import-image", path, "program", elf)
 	for _, name := range []string{"write.sql", "read.sql"} {
 		image(t, "--native", "put", files, filepath.Join("native/duckdb", name), name)

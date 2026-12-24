@@ -44,9 +44,10 @@ func (c *clock) nanoseconds(ticks uint64) uint64 {
 }
 
 const (
-	vdsoData = 0x200 // clock, also in vdso_*.s
-	vdsoCode = 0x240
-	vdsoSize = 0x100
+	vdsoData    = 0x200 // clock, also in vdso_*.s
+	vdsoCode    = 0x240
+	vdsoSize    = 0x100
+	vdsoStrings = "\x00" + vdsoName + "\x00" + vdsoVersion + "\x00linux-vdso.so.1\x00"
 )
 
 // vdsoImage is the part of an ELF shared object that finds one function.
@@ -66,7 +67,7 @@ type vdsoImage struct {
 		kind, flags                                         uint32
 		offset, address, physical, fileSize, memSize, align uint64
 	}
-	dynamic [5]struct{ tag, value uint64 }
+	dynamic [10]struct{ tag, value uint64 }
 	symbols [2]struct {
 		name        uint32
 		info, other byte
@@ -76,13 +77,13 @@ type vdsoImage struct {
 	// One bucket with the one symbol.
 	buckets, chains, bucket uint32
 	chain                   [2]uint32
-	_                       uint32
+	versym                  [2]uint16
 	version                 struct {
 		version, flags, index, count uint16
 		hash, aux, next              uint32
 		name, nextName               uint32
 	}
-	strings [32]byte
+	strings [len(vdsoStrings)]byte
 }
 
 // The image, the clock and the code must not overlap.
@@ -117,14 +118,22 @@ func (p *memory) mapVDSO() bool {
 	d[1].tag, d[1].value = 6, uint64(unsafe.Offsetof(v.symbols))          // DT_SYMTAB
 	d[2].tag, d[2].value = 4, uint64(unsafe.Offsetof(v.buckets))          // DT_HASH
 	d[3].tag, d[3].value = 0x6ffffffc, uint64(unsafe.Offsetof(v.version)) // DT_VERDEF
+	d[4].tag, d[4].value = 0x6ffffffd, 1                                  // DT_VERDEFNUM
+	d[5].tag, d[5].value = 0x6ffffff0, uint64(unsafe.Offsetof(v.versym))  // DT_VERSYM
+	d[6].tag, d[6].value = 10, uint64(len(vdsoStrings))                   // DT_STRSZ
+	d[7].tag, d[7].value = 11, uint64(unsafe.Sizeof(v.symbols[0]))        // DT_SYMENT
+	d[8].tag, d[8].value = 14, uint64(3+len(vdsoName)+len(vdsoVersion))   // DT_SONAME
 	symbol := &v.symbols[1]
 	symbol.name, symbol.info, symbol.section = 1, 0x12, 1 // global function
 	symbol.value, symbol.size = vdsoCode, vdsoSize
 	v.buckets, v.chains, v.bucket = 1, 2, 1
-	// A single unnamed base version applies to the whole object.
-	v.version.version, v.version.flags, v.version.index, v.version.count = 1, 1, 1, 1
+	// The dynamic linker also loads the vDSO. Its version definition and
+	// the corresponding index on the clock symbol must agree.
+	v.version.version, v.version.index, v.version.count = 1, 2, 1
+	v.versym[1] = v.version.index
+	v.version.hash, v.version.name = vdsoHash, uint32(2+len(vdsoName))
 	v.version.aux = uint32(unsafe.Offsetof(v.version.name))
-	copy(v.strings[1:], vdsoName)
+	copy(v.strings[:], vdsoStrings)
 	*(*clock)(unsafe.Pointer(page + vdsoData)) = system
 	copy(raw(uint64(page+vdsoCode), vdsoSize), raw(uint64(vdsoFunction()), vdsoSize))
 	installRestorer(page)

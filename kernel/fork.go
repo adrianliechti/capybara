@@ -142,8 +142,8 @@ func (p *process) stopPeers() {
 }
 
 // The child gets its own page tables and a snapshot of resident user
-// private pages, including partially protected and huge mappings. Shared
-// pages stay with the object inherited through fileMappings.
+// private pages, including partially protected and huge mappings. Borrowed
+// pages stay with the shared memory object or file snapshot inherited below.
 func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 	for i, entry := range pageTable(src) {
 		if entry == 0 {
@@ -169,7 +169,7 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 		size := uint64(pageSize)
 		var fresh uintptr
 		switch {
-		case shift == 12 && entry&sharedPage != 0:
+		case shift == 12 && entry&borrowedPages != 0:
 			*out = entry &^ aliased
 			continue
 		case shift == 12:
@@ -270,6 +270,14 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	syncGuestCode()
 	invalidateSpace(q.asid)
 	q.fileMappings.inherit(&p.fileMappings)
+	q.image = p.image
+	if q.image != nil {
+		q.image.users++
+	}
+	q.interp = p.interp
+	if q.interp != nil {
+		q.interp.users++
+	}
 	// libc fork uses CLONE_CHILD_SETTID and CLONE_CHILD_CLEARTID.
 	// Only store the IDs after the snapshot, in their respective address
 	// spaces. Nothing is visible to the scheduler until setup succeeds.
@@ -286,10 +294,6 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	}
 	q.processInfo = p.processInfo
 	q.actions = p.actions
-	q.image = p.image
-	if q.image != nil {
-		q.image.users++
-	}
 	q.app, q.network, q.poller = p.app, p.network, p.poller
 	q.app.refs++
 	for _, d := range q.fds[:q.top] {

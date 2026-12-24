@@ -40,7 +40,11 @@ var (
 	zeros, download []byte
 )
 
-var _ [blockSize - (maxCPUs+1)*block.MaxTransfer - fs.MaxSize]byte
+// Reserve a separate transfer buffer for the VirtIO device. It must
+// remain dedicated to the queue even if a request times out.
+const diskDMA = (maxCPUs+1)*block.MaxTransfer + fs.MaxSize
+
+var _ [blockSize - diskDMA - block.MaxTransfer]byte
 
 func initDiskBuffers() {
 	page := frames.Block()
@@ -48,12 +52,13 @@ func initDiskBuffers() {
 		panicText("no memory")
 	}
 	diskBuffers = direct(uintptr(page))
-	// The entire block is reserved. Behind the per-CPU buffers there
-	// is room for a zero sector range and the shell's network output.
+	// The entire block is reserved. After the per-CPU buffers come the
+	// zero sector range, the shell's network output and the DMA buffer.
 	const start = maxCPUs * block.MaxTransfer
 	zeros = bytesOf(diskBuffers+start, block.MaxTransfer)
 	clear(zeros)
 	download = bytesOf(diskBuffers+start+block.MaxTransfer, fs.MaxSize)
+	virtioBlock.dma = page + diskDMA
 }
 
 // diskBuffer is for one transfer of this CPU.

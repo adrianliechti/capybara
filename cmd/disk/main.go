@@ -58,6 +58,13 @@ func open(f *os.File, readOnly bool) (image, error) {
 
 // create makes a disk of a number of MiB. Zero is one without volumes.
 func create(path string, mib uint64) error {
+	return createImage(path, mib, "")
+}
+
+func createImage(path string, mib uint64, root string) error {
+	if root != "" && (mib < 8 || mib > 4096) {
+		return errors.New("native volume size must be between 8 and 4096 MiB")
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".capybara-*")
 	if err != nil {
 		return err
@@ -70,11 +77,16 @@ func create(path string, mib uint64) error {
 	}
 	d := image{file: f, sectors: sectors}
 	result := fs.Format(d)
-	if result == fs.OK && mib != 0 {
+	if result == fs.OK && mib != 0 && (root == "" || sectors >= fs.StoreSectors) {
 		result = new(fs.Store).Format(d)
 	}
 	if result != fs.OK {
 		return fmt.Errorf("format %s: %s", path, result)
+	}
+	if root != "" {
+		if err := packNative(d, root); err != nil {
+			return err
+		}
 	}
 	// Publish only the completed image and never replace an existing file.
 	return os.Link(f.Name(), path)
@@ -219,6 +231,10 @@ func put(v *fs.Volume, source, name string) error {
 		return err
 	}
 	defer src.Close()
+	return putFile(v, src, name, make([]byte, 1<<20))
+}
+
+func putFile(v *fs.Volume, src *os.File, name string, buf []byte) error {
 	var result fs.Result
 	if v.UnixNames {
 		info, err := src.Stat()
@@ -229,7 +245,6 @@ func put(v *fs.Volume, source, name string) error {
 	} else {
 		result = v.Create([]byte(name), false)
 	}
-	buf := make([]byte, 1<<20)
 	for result == fs.OK {
 		n, err := src.Read(buf)
 		if n > 0 {
@@ -250,29 +265,43 @@ func put(v *fs.Volume, source, name string) error {
 	return nil
 }
 
-// checkImage applies the kernel's ELF checks without importing or running
-// the file. Runtime dependencies such as system calls need a separate test.
-func checkImage(path, target string) error {
-	if target != "" && target != "arm64" && target != "amd64" {
-		return fmt.Errorf("unknown target %q, use arm64 or amd64", target)
-	}
+func readImage(path string, loader bool) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() < 64 {
-		return fmt.Errorf("%s: expected an ELF64 executable", path)
+		return nil, fmt.Errorf("%s: expected an ELF64 executable", path)
+	}
+	if loader && info.Size() > vm.MaxExecSize {
+		return nil, fmt.Errorf("%s: interpreter exceeds the %d MiB limit", path, vm.MaxExecSize>>20)
 	}
 	if info.Size() > vm.MaxImageSize {
-		return fmt.Errorf("%s: program image exceeds the 1 GiB limit", path)
+		return nil, fmt.Errorf("%s: program image exceeds the 1 GiB limit", path)
+	}
+	if loader && info.Mode().Perm()&0111 == 0 {
+		return nil, fmt.Errorf("%s: interpreter needs execute permission", path)
 	}
 	data := make([]byte, info.Size())
 	if _, err := io.ReadFull(f, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// Use the kernel's ELF parser. Only read files explicitly supplied by the
+// caller. In particular, PT_INTERP names a guest path, never a host path.
+func checkImage(path, target, interpreter string) error {
+	if target != "" && target != "arm64" && target != "amd64" {
+		return fmt.Errorf("unknown target %q, use arm64 or amd64", target)
+	}
+	data, err := readImage(path, false)
+	if err != nil {
 		return err
 	}
 	machine := uint64(binary.LittleEndian.Uint16(data[18:]))
@@ -280,17 +309,43 @@ func checkImage(path, target string) error {
 	if result := img.CheckMachine(data, machine); result != vm.ImageOK {
 		return fmt.Errorf("%s: %s", path, result)
 	}
-	arch, kind := "arm64", "static executable"
+	arch, kind, linkage := "arm64", "executable", "static"
 	if machine == vm.MachineAMD64 {
 		arch = "amd64"
 	}
 	if target != "" && arch != target {
 		return fmt.Errorf("%s: built for %s, requested %s", path, arch, target)
 	}
-	if binary.LittleEndian.Uint16(data[16:]) == 3 {
-		kind = "static PIE"
+	if len(img.Interpreter) > fs.MaxPath {
+		return fmt.Errorf("%s: interpreter path exceeds %d bytes", path, fs.MaxPath)
 	}
-	fmt.Printf("%s: %s %s, %d bytes, entry %#x\n", path, arch, kind, len(data), img.Entry)
+	if binary.LittleEndian.Uint16(data[16:]) == 3 {
+		kind = "PIE"
+	}
+	if interpreter != "" {
+		if img.Interpreter == nil {
+			return fmt.Errorf("%s: static program has no PT_INTERP", path)
+		}
+		ld, err := readImage(interpreter, true)
+		if err != nil {
+			return err
+		}
+		if result := img.AddInterpreter(ld); result != vm.ImageOK {
+			return fmt.Errorf("%s: %s", interpreter, result)
+		}
+	}
+	if img.Interpreter != nil {
+		linkage = "dynamic"
+	}
+	fmt.Printf("%s: %s %s %s, %d bytes, entry %#x\n", path, arch, linkage, kind, len(data), img.Entry)
+	if img.Interpreter != nil {
+		fmt.Printf("interpreter %q", img.Interpreter)
+		if interpreter != "" {
+			fmt.Printf(" (checked %s, starts at %#x)", interpreter, img.Start)
+		}
+		fmt.Println()
+		printLibraries(data)
+	}
 	return nil
 }
 
@@ -415,7 +470,8 @@ func listVolumes(d image) error {
 
 const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
-       disk check-image FILE [arm64|amd64]
+       disk check-image FILE [arm64|amd64 [INTERPRETER]]
+       disk --native create IMAGE MIB DIRECTORY
        disk volumes IMAGE
        disk [--native] {ls|check} IMAGE
        disk [--native] cat IMAGE NAME
@@ -434,16 +490,26 @@ func run(args []string) error {
 	if len(args) > 1 {
 		op = args[0]
 	}
+	if native && op == "create" && len(args) == 4 && args[3] != "" {
+		mib, err := strconv.ParseUint(args[2], 10, 32)
+		if err != nil {
+			return err
+		}
+		return createImage(args[1], mib, args[3])
+	}
 	if native && op != "ls" && op != "check" && op != "cat" && op != "mkdir" && op != "put" {
 		return errors.New(usage)
 	}
 	switch {
-	case op == "check-image" && (len(args) == 2 || len(args) == 3):
-		var target string
-		if len(args) == 3 {
+	case op == "check-image" && len(args) <= 4:
+		var target, interpreter string
+		if len(args) >= 3 {
 			target = args[2]
 		}
-		return checkImage(args[1], target)
+		if len(args) == 4 {
+			interpreter = args[3]
+		}
+		return checkImage(args[1], target, interpreter)
 	case op == "create" && len(args) == 2:
 		return create(args[1], 0)
 	case (op == "create" || op == "grow") && len(args) == 3:

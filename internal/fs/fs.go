@@ -111,6 +111,10 @@ type Volume struct {
 func (v *Volume) Mounted() bool  { return v.dev != nil }
 func (v *Volume) ReadOnly() bool { return v.readOnly }
 
+// Revision changes whenever the volume's file handles are invalidated.
+// Compare it only on the same Volume, with the mount locked.
+func (v *Volume) Revision() int { return v.changes }
+
 // Damaged tells whether entries are missing because the disk lost them. The
 // volume is then read-only.
 func (v *Volume) Damaged() bool { return v.damaged }

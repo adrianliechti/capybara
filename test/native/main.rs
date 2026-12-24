@@ -1,4 +1,4 @@
-// A standard-library-only musl application. No Capybara-specific bindings.
+// A standard-library-only application for both musl and glibc.
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};

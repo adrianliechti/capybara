@@ -15,7 +15,8 @@ const (
 	uncached   = 1 << 4
 	largePage  = 1 << 7
 	aliased    = 1 << 9  // ignored by the CPU
-	sharedPage = 1 << 10 // owned by sharedMemory, not by this page table
+	sharedPage = 1 << 10 // owned by sharedMemory
+	filePage   = 1 << 11 // read-only page of a file snapshot
 	noExec     = 1 << 63
 	tableDesc  = present | writePage | userAccess
 )

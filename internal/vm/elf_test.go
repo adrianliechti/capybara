@@ -164,6 +164,8 @@ func TestProtectImage(t *testing.T) {
 
 func FuzzELF(f *testing.F) {
 	f.Add(sampleELF())
+	f.Add(samplePIE())
+	f.Add(sampleDynamic())
 	f.Fuzz(func(t *testing.T, file []byte) {
 		var img Image
 		if img.Parse(file) {
@@ -196,31 +198,35 @@ func TestELFMachine(t *testing.T) {
 	}
 }
 
+func samplePIE() []byte {
+	le := binary.LittleEndian
+	const dynamic = 256
+
+	b := sampleELF()
+	le.PutUint16(b[16:], 3)
+	le.PutUint16(b[56:], 2)
+	le.PutUint64(b[24:], Page)
+	load := b[64:]
+	le.PutUint64(load[8:], 0)
+	le.PutUint64(load[16:], 0)
+	le.PutUint64(load[32:], Page+4)
+	le.PutUint64(load[48:], 65536)
+	d := b[64+56:]
+	le.PutUint32(d, 2)
+	le.PutUint64(d[8:], dynamic)
+	le.PutUint64(d[16:], dynamic)
+	le.PutUint64(d[32:], 32)
+	le.PutUint64(d[40:], 32)
+	le.PutUint64(b[dynamic:], 0x6ffffffb)
+	le.PutUint64(b[dynamic+8:], 0x8000001)
+	return b
+}
+
 func TestStaticPIE(t *testing.T) {
 	le := binary.LittleEndian
 	const dynamic = 256
-	build := func() []byte {
-		b := sampleELF()
-		le.PutUint16(b[16:], 3)
-		le.PutUint16(b[56:], 2)
-		le.PutUint64(b[24:], Page)
-		load := b[64:]
-		le.PutUint64(load[8:], 0)
-		le.PutUint64(load[16:], 0)
-		le.PutUint64(load[32:], Page+4)
-		le.PutUint64(load[48:], 65536)
-		d := b[64+56:]
-		le.PutUint32(d, 2)
-		le.PutUint64(d[8:], dynamic)
-		le.PutUint64(d[16:], dynamic)
-		le.PutUint64(d[32:], 32)
-		le.PutUint64(d[40:], 32)
-		le.PutUint64(b[dynamic:], 0x6ffffffb)
-		le.PutUint64(b[dynamic+8:], 0x8000001)
-		return b
-	}
 	var img Image
-	if !img.Parse(build()) || img.Entry != pieBase+Page || img.PHDR != pieBase+64 || img.PHNum != 2 {
+	if !img.Parse(samplePIE()) || img.Entry != pieBase+Page || img.PHDR != pieBase+64 || img.PHNum != 2 {
 		t.Fatal("static PIE entry or program headers", img.Entry, img.PHDR, img.PHNum)
 	}
 	if prot, data := img.Lookup(img.Entry); prot != Read|Exec || string(data) != "abcd" {
@@ -256,10 +262,118 @@ func TestStaticPIE(t *testing.T) {
 			le.PutUint64(b[64+16:], pieBase)
 		},
 	} {
-		b := build()
+		b := samplePIE()
 		corrupt(b)
 		if img.Parse(b) {
 			t.Errorf("accepted %s", name)
 		}
+	}
+}
+
+func sampleDynamic() []byte {
+	b := samplePIE()
+	le := binary.LittleEndian
+	le.PutUint16(b[56:], 3)
+	p := b[176:]
+	le.PutUint32(p, 3) // PT_INTERP
+	le.PutUint64(p[8:], 352)
+	le.PutUint64(p[32:], uint64(copy(b[352:], "/lib/ld.so\x00")))
+	le.PutUint64(b[256:], 1) // DT_NEEDED instead of DF_1_PIE
+	return b
+}
+
+func TestDynamicELF(t *testing.T) {
+	le := binary.LittleEndian
+	loader := samplePIE()
+	le.PutUint64(loader[256:], 0) // The loader needn't be marked PIE.
+	copy(loader[Page:], "ldso")
+	for _, base := range []uint64{0x10000, pieBase} {
+		b := sampleDynamic()
+		if base != pieBase {
+			le.PutUint16(b[16:], 2) // ET_EXEC
+			le.PutUint64(b[24:], base+Page)
+			le.PutUint64(b[64+16:], base)
+			le.PutUint64(b[120+16:], base+256)
+		}
+		var img Image
+		if r := img.CheckMachine(b, MachineARM64); r != ImageOK {
+			t.Fatal(r)
+		}
+		if string(img.Interpreter) != "/lib/ld.so" || img.Base != 0 {
+			t.Fatal("bad interpreter request")
+		}
+		if r := img.AddInterpreter(loader); r != ImageOK {
+			t.Fatal(r)
+		}
+		if img.Entry != base+Page || img.PHDR != base+64 || img.PHNum != 3 || img.Base != interpBase || img.Start != interpBase+Page {
+			t.Fatalf("wrong startup addresses: entry %#x, headers %#x (%d), base %#x, pc %#x", img.Entry, img.PHDR, img.PHNum, img.Base, img.Start)
+		}
+		for addr, want := range map[uint64]string{img.Entry: "abcd", img.Start: "ldso"} {
+			if prot, data := img.Lookup(addr); prot != Read|Exec || string(data) != want {
+				t.Errorf("at %#x: prot %d, data %q", addr, prot, data)
+			}
+		}
+		if img.AddInterpreter(loader) == ImageOK {
+			t.Fatal("accepted a second interpreter")
+		}
+		if !img.Parse(sampleELF()) || img.Start != img.Entry || img.Base != 0 || img.Interpreter != nil || img.AddInterpreter(loader) == ImageOK {
+			t.Fatal("interpreter survived a static exec")
+		}
+	}
+}
+
+func TestBadDynamicELF(t *testing.T) {
+	le := binary.LittleEndian
+	for name, corrupt := range map[string]func([]byte){
+		"relative":       func(b []byte) { b[352] = '.' },
+		"interior NUL":   func(b []byte) { b[356] = 0 },
+		"no terminator":  func(b []byte) { b[362] = 'x' },
+		"short":          func(b []byte) { le.PutUint64(b[176+32:], 2) },
+		"bad path range": func(b []byte) { le.PutUint64(b[176+8:], ^uint64(0)) },
+		"oversize":       func(b []byte) { le.PutUint64(b[176+32:], 4097) },
+		"duplicate": func(b []byte) {
+			le.PutUint16(b[56:], 4)
+			copy(b[232:288], b[176:232])
+		},
+		"no dynamic table":      func(b []byte) { le.PutUint32(b[120:], 0) },
+		"unterminated":          func(b []byte) { le.PutUint64(b[272:], 5) },
+		"interpreter collision": func(b []byte) { le.PutUint64(b[64+40:], interpBase-pieBase+1) },
+	} {
+		b := sampleDynamic()
+		corrupt(b)
+		var img Image
+		if img.Parse(b) || img.AddInterpreter(samplePIE()) == ImageOK {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestBadInterpreter(t *testing.T) {
+	le := binary.LittleEndian
+	var img Image
+	if !img.Parse(sampleDynamic()) {
+		t.Fatal("invalid fixture")
+	}
+	for name, corrupt := range map[string]func([]byte){
+		"ET_EXEC":                func(b []byte) { le.PutUint16(b[16:], 2) },
+		"recursive":              func(b []byte) { copy(b, sampleDynamic()) },
+		"different architecture": func(b []byte) { le.PutUint16(b[18:], MachineAMD64) },
+		"dependency":             func(b []byte) { le.PutUint64(b[256:], 1) },
+		"unmapped table":         func(b []byte) { le.PutUint64(b[120+16:], 8192) },
+		"entry in BSS":           func(b []byte) { le.PutUint64(b[24:], Page+4) },
+		"writable code":          func(b []byte) { b[68] = 7 },
+		"kernel overlap":         func(b []byte) { le.PutUint64(b[64+40:], imageEnd-interpBase+1) },
+	} {
+		b := samplePIE()
+		corrupt(b)
+		if img.AddInterpreter(b) == ImageOK {
+			t.Fatalf("accepted %s", name)
+		}
+		if prot, _ := img.Lookup(interpBase); prot != 0 || img.Base != 0 || img.Start != img.Entry || img.count != 1 {
+			t.Fatalf("partial interpreter mapping after %s", name)
+		}
+	}
+	if r := img.AddInterpreter(samplePIE()); r != ImageOK {
+		t.Fatal(r)
 	}
 }

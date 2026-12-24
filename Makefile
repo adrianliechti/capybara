@@ -421,6 +421,16 @@ test-rust: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust.elf" TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestRust$$' -count=1 -v ./test
 
+$(BUILD)/rust-dynamic/main: test/native/rust.Dockerfile test/native/main.rs
+	docker buildx build --platform linux/$(ARCH) -f $< --output type=local,dest="$(@D)" test/native
+	touch "$@"
+
+.PHONY: test-rust-dynamic
+test-rust-dynamic: native-test-program $(BUILD)/disk $(BUILD)/rust-dynamic/main
+	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust-dynamic/main" TEST_RUST_ROOT="$(BUILD_ABS)/rust-dynamic/root" \
+		TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestRust$$' -count=1 -v ./test
+
 # A static BusyBox: Debian's for AMD64, whose hash comes from trixie's signed
 # package index, and a musl build for ARM64. BUSYBOX_ELF can supply either
 # binary locally.
@@ -458,6 +468,25 @@ endif
 test-busybox: all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestBusyBox$$' -count=1 -v ./test
+
+# Supplying a prebuilt fixture directory skips the container build.
+LIBC ?= musl
+ifndef DYNAMIC_DIR
+DYNAMIC_DIR := $(BUILD)/dynamic-$(LIBC)
+$(DYNAMIC_DIR)/pie: $(wildcard test/native/dynamic/*)
+	@case "$(LIBC)" in musl|glibc) ;; *) echo "Use LIBC=musl or glibc"; exit 1 ;; esac
+	docker buildx build --platform linux/$(ARCH) --build-arg LIBC=$(LIBC) \
+		--output type=local,dest="$(DYNAMIC_DIR)" test/native/dynamic
+	touch "$@"
+endif
+# A pure Go PIE still uses an interpreter. Use the same path with either
+# fixture so the tests do not depend on the build host's default libc.
+GO_PIE_FLAGS := -buildmode=pie -ldflags="-I /lib/loader.so"
+.PHONY: test-dynamic
+test-dynamic: all $(BUILD)/disk $(DYNAMIC_DIR)/pie
+	$(TARGET) $(NATIVE_GO) build -trimpath $(GO_PIE_FLAGS) -o "$(BUILD)/native-pie.elf" test/native/main.go
+	$(TEST_ENV) TEST_DYNAMIC="$(abspath $(DYNAMIC_DIR))" TEST_GO_PIE="$(BUILD_ABS)/native-pie.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDynamic$$' -count=1 -v ./test
 
 # Build each demo beside its destination. The final link installs only a
 # finished disk and never replaces an existing one, even on concurrent runs.
@@ -520,10 +549,59 @@ test-python: all $(PYTHON_LIBRARY)
 		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-4m}" \
 		go test -tags=integration -run '^TestPython$$' -count=1 -v ./test
 
-test-python-stdlib: all $(CPYTHON)/library.img $(NATIVE_BUSYBOX)
-	$(TEST_ENV) TEST_PYTHON_STDLIB="$(abspath $(CPYTHON))" TEST_APPLETS="$(abspath $(NATIVE_BUSYBOX))" \
-		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-13m}" QEMUFLAGS="$(QEMUFLAGS)" \
+# The GNU interpreter loads its own extension modules and the DuckDB wheel.
+DYNAMIC_PYTHON := $(BUILD)/python-dynamic
+$(DYNAMIC_PYTHON)/library.img: test/native/python/dynamic.py test/native/python/pack.py test/native/python/Dockerfile $(BUILD)/disk
+	mkdir -p "$(@D)"
+	set -e; tmp=$$(mktemp -d "$(@D)/stage.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+		docker buildx build --platform linux/$(ARCH) --output type=local,dest="$$tmp/root" test/native/python; \
+		python3 -B test/native/python/dynamic.py $(ARCH) "$(@D)" "$$tmp"; \
+		$(BUILD)/disk --native create "$$tmp/files" 176 "$$tmp/root"; \
+		mv "$$tmp/python.elf" "$(@D)/python.elf"; mv "$$tmp/files" "$@"
+
+.PHONY: python-dynamic-demo test-python-dynamic
+python-dynamic-demo: $(BUILD)/python-dynamic-demo.img
+	@echo "Run make ARCH=$(ARCH) run-base DISK=$<, then attach python"
+
+$(BUILD)/python-dynamic-demo.img: | $(DYNAMIC_PYTHON)/library.img
+	$(call demo_start,256,$(DYNAMIC_PYTHON)/python.elf); \
+		$(call demo_finish,python,library,$(DYNAMIC_PYTHON)/library.img)
+
+test-python-dynamic: all $(DYNAMIC_PYTHON)/library.img
+	$(TEST_ENV) TEST_PYTHON="$(abspath $(DYNAMIC_PYTHON))" TEST_PYTHON_DYNAMIC=1 \
+		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-4m}" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestPython$$' -count=1 -v ./test
+
+.PHONY: test-python-dynamic-stdlib
+test-python-stdlib: PYTHON_RUNTIME := $(CPYTHON)
+test-python-dynamic-stdlib: PYTHON_RUNTIME := $(DYNAMIC_PYTHON)
+test-python-dynamic-stdlib: PYTHON_TESTS := $(abspath $(CPYTHON))
+test-python-dynamic-stdlib: $(DYNAMIC_PYTHON)/library.img
+test-python-stdlib test-python-dynamic-stdlib: all $(CPYTHON)/library.img $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_PYTHON_STDLIB="$(abspath $(PYTHON_RUNTIME))" TEST_PYTHON_TESTS="$(PYTHON_TESTS)" \
+		TEST_APPLETS="$(abspath $(NATIVE_BUSYBOX))" TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-13m}" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestPythonStdlib$$' -count=1 -timeout=15m -v ./test
+
+# Use the published musl CLI and install its dependencies on the private disk.
+DYNAMIC_DUCKDB := $(BUILD)/duckdb-dynamic
+$(DYNAMIC_DUCKDB)/duckdb: test/native/duckdb/Dockerfile
+	docker buildx build --platform linux/$(ARCH) --target cli-musl \
+		--output type=local,dest="$(DYNAMIC_DUCKDB)" test/native/duckdb
+	touch "$@"
+
+.PHONY: duckdb-dynamic-demo test-duckdb-dynamic
+duckdb-dynamic-demo: $(BUILD)/duckdb-dynamic-demo.img
+	@echo "Run make ARCH=$(ARCH) run-base DISK=$<, then attach duckdb"
+
+$(BUILD)/duckdb-dynamic-demo.img: | $(DYNAMIC_DUCKDB)/duckdb $(BUILD)/disk
+	$(call demo_start,256,$(DYNAMIC_DUCKDB)/duckdb); \
+		$(BUILD)/disk --native create "$$tmp/database" 128 "$(DYNAMIC_DUCKDB)/root"; \
+		$(call demo_finish,duckdb,database,$$tmp/database)
+
+test-duckdb-dynamic: all $(BUILD)/disk $(DYNAMIC_DUCKDB)/duckdb
+	$(TEST_ENV) TEST_DUCKDB="$(abspath $(DYNAMIC_DUCKDB))/duckdb" TEST_DUCKDB_ROOT="$(abspath $(DYNAMIC_DUCKDB))/root" \
+		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-4m}" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDuckDB$$' -count=1 -v ./test
 
 # Optional statically linked CLI and SQL logic test runner. Supply the
 # executables from test/native/duckdb/Dockerfile or a matching local build.
@@ -573,11 +651,15 @@ test-bun: all $(BUILD)/disk
 
 # Run upstream test programs in user mode. No third-party sources are
 # vendored here. The Go tests use their own timezone data on the guest.
-.PHONY: test-go-stdlib test-rust-stdlib test-bun-upstream
-test-go-stdlib: all $(BUILD)/disk
-	mkdir -p $(BUILD)/go-stdlib
-	$(TARGET) $(NATIVE_GO) test -c -trimpath -tags=timetzdata -o $(BUILD)/go-stdlib/ os os/exec os/signal syscall net time runtime
-	$(TEST_ENV) TEST_GO_STDLIB="$(BUILD_ABS)/go-stdlib" TEST_GOROOT="$$($(NATIVE_GO) env GOROOT)" \
+.PHONY: test-go-stdlib test-go-dynamic-stdlib test-rust-stdlib test-bun-upstream
+GO_SUITE = $(BUILD)/$(@:test-%=%)
+test-go-dynamic-stdlib: GO_TEST_FLAGS := $(GO_PIE_FLAGS)
+test-go-dynamic-stdlib: GO_LOADER := $(abspath $(DYNAMIC_DIR))/root/lib/loader.so
+test-go-dynamic-stdlib: $(DYNAMIC_DIR)/pie
+test-go-stdlib test-go-dynamic-stdlib: all $(BUILD)/disk
+	mkdir -p $(GO_SUITE)
+	$(TARGET) $(NATIVE_GO) test -c -trimpath $(GO_TEST_FLAGS) -tags=timetzdata -o $(GO_SUITE)/ os os/exec os/signal syscall net time runtime
+	$(TEST_ENV) TEST_GO_STDLIB="$(abspath $(GO_SUITE))" TEST_GO_LOADER="$(GO_LOADER)" TEST_GOROOT="$$($(NATIVE_GO) env GOROOT)" \
 		TEST_APPLETS="$(abspath $(BUSYBOX_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
 		TEST_TIMEOUT="$${TEST_TIMEOUT:-$(if $(TEST_LONG),30m,90s)}" \
 		go test -tags=integration -run '^TestGoStdlib$$' -count=1 -timeout=35m -v ./test
@@ -598,6 +680,17 @@ test-rust-stdlib: all $(BUILD)/disk
 		--target $(RUST_TARGET) --message-format=json-render-diagnostics >$(RUST_SUITE)/artifacts.jsonl
 	$(TEST_ENV) TEST_RUST_STDLIB="$(BUILD_ABS)/rust-stdlib/artifacts.jsonl" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestRustStdlib$$' -count=1 -v ./test
+
+DYNAMIC_RUST_SUITE := $(BUILD)/rust-dynamic-stdlib
+$(DYNAMIC_RUST_SUITE)/artifacts.jsonl: test/native/rust.Dockerfile test/native/rust-stdlib/Cargo.toml test/native/rust-stdlib/Cargo.lock Makefile
+	docker buildx build --platform linux/$(ARCH) -f $< --target stdlib --build-arg TESTS="$(RUST_CASES)" \
+		--output type=local,dest="$(@D)" test/native
+	touch "$@"
+
+.PHONY: test-rust-dynamic-stdlib
+test-rust-dynamic-stdlib: all $(BUILD)/disk $(DYNAMIC_RUST_SUITE)/artifacts.jsonl
+	$(TEST_ENV) TEST_RUST_STDLIB="$(abspath $(DYNAMIC_RUST_SUITE))/artifacts.jsonl" TEST_RUST_ROOT="$(abspath $(DYNAMIC_RUST_SUITE))/root" \
+		QEMUFLAGS="$(QEMUFLAGS)" go test -tags=integration -run '^TestRustStdlib$$' -count=1 -v ./test
 
 test-bun-upstream: all $(BUILD)/disk
 	@test -f "$(BUN_ELF)" && test -d "$(BUN_SRC)/test/js" || { echo 'Set BUN_ELF and BUN_SRC to the static executable and matching source tree'; exit 1; }

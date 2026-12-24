@@ -422,18 +422,33 @@ func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
 	return 0
 }
 
-// guestImage is a launcher in RAM, for all processes that run it.
+// guestImage holds a launcher or a snapshot of a private file. Large
+// images use whole blocks. Small snapshots share a block with other pages.
 type guestImage struct {
-	account *application
-	store   *volumeStore
-	id      uint32
-	addr    uint64
-	size    uint64
-	blocks  int
-	users   int
+	account   *application
+	store     *volumeStore
+	id        uint32
+	addr      uint64
+	size      uint64
+	allocated uint64
+	users     int
 }
 
 var images [maxProcesses]guestImage
+
+// A snapshot is immutable and already charged to the application. Borrow
+// complete pages directly, including across fork. A short last page still
+// needs a private zero-filled tail. Never borrow from an unrelated image.
+func (img *guestImage) readOnlyPage(src []byte) uintptr {
+	if img == nil || img.account == nil || len(src) != pageSize {
+		return 0
+	}
+	page := uintptr(unsafe.Pointer(&src[0])) - directMap
+	if page&pageMask != 0 || uint64(page) < img.addr || uint64(page)+pageSize > img.addr+img.size {
+		return 0
+	}
+	return page
+}
 
 // loadImage reads a volume with a program, unless a running guest has it.
 func loadImage(name []byte) *guestImage {
@@ -475,7 +490,7 @@ func (store *volumeStore) loadImage(name []byte) *guestImage {
 	if addr == 0 {
 		return nil
 	}
-	*img = guestImage{store: store, id: h.ID(), addr: addr, size: h.Size(), blocks: n, users: 1}
+	*img = guestImage{store: store, id: h.ID(), addr: addr, size: h.Size(), allocated: uint64(n) * blockSize, users: 1}
 	showConsole() // this can take a minute on a slow card
 	if store.Read(&h, 0, physicalMemory(addr, size)) != fs.OK {
 		img.release()
@@ -491,9 +506,17 @@ func (img *guestImage) release() {
 		return
 	}
 	if img.account != nil {
-		img.account.charged -= uint64(img.blocks) * blockSize
+		img.account.charged -= img.allocated
 	}
-	releaseRun(img.addr, img.blocks)
+	if img.allocated >= blockSize {
+		releaseRun(img.addr, int(img.allocated/blockSize))
+		return
+	}
+	for offset := uint64(0); offset < img.allocated; offset += pageSize {
+		if !frames.ReleasePage(img.addr + offset) {
+			panicText("released an unused file page")
+		}
+	}
 }
 
 func volumeCommand(args []byte) {

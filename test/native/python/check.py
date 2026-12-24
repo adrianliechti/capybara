@@ -1,4 +1,4 @@
-"""Exercise the static interpreter, its bundled modules and the private disk."""
+"""Exercise the interpreter, its bundled modules and the private disk."""
 
 import asyncio
 import errno

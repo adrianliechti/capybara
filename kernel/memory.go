@@ -65,6 +65,8 @@ type memory struct {
 	fileMappings
 	account *application // a single physical memory allowance across fork
 	exe     vm.Image
+	image   *guestImage // nil if the boot loader supplied it
+	interp  *guestImage // snapshot supplying the interpreter's demand-paged segments
 	space   vm.Space
 	shadow  shadowMMU
 	root    uintptr
@@ -78,6 +80,8 @@ type memory struct {
 const (
 	blockSize = vm.BlockSize
 	blockMask = blockSize - 1
+	// These pages belong to the backing object, not the page table.
+	borrowedPages = sharedPage | filePage
 )
 
 func (m *memory) allocateBlock() uintptr {
@@ -148,6 +152,14 @@ func (m *memory) load(image []byte, slot int, limit uint64) uint64 {
 // release returns all frames. No CPU may use the address space any more.
 func (m *memory) release() {
 	m.shadow.release(m)
+	if m.image != nil {
+		m.image.release()
+		m.image = nil
+	}
+	if m.interp != nil {
+		m.interp.release()
+		m.interp = nil
+	}
 	m.forget(0, vm.Limit)
 	if m.root != 0 {
 		m.freeTable(m.root, 39)
@@ -166,7 +178,7 @@ func (m *memory) freeTable(addr uintptr, shift uint) {
 		pa := uintptr(entry & physMask)
 		switch {
 		case shift == 12:
-			if entry&sharedPage == 0 {
+			if entry&borrowedPages == 0 {
 				m.freePage(pa)
 			}
 		case isTable(entry):
@@ -295,6 +307,9 @@ func (m *memory) fault(va, access uint64) bool {
 	} else {
 		prot = m.space.Protection(va)
 		f = m.mapping(va)
+		if f.pastEOF(va) {
+			return false
+		}
 	}
 	if prot&access == 0 {
 		return false
@@ -312,10 +327,22 @@ func (m *memory) fault(va, access uint64) bool {
 		pa = f.shared.page(va-f.base, m.limit)
 		flags |= sharedPage
 	} else {
-		pa = m.allocate()
+		img := m.image
 		if f != nil {
 			at := (va &^ pageMask) - f.base
 			src = f.data[at:min(at+pageSize, uint64(len(f.data)))]
+			img = f.image
+		} else if m.exe.Base != 0 && va >= m.exe.Base {
+			img = m.interp
+		}
+		if prot&vm.Write == 0 {
+			pa = img.readOnlyPage(src)
+		}
+		if pa != 0 {
+			flags |= filePage
+			src = nil
+		} else {
+			pa = m.allocate()
 		}
 	}
 	if pa == 0 {
@@ -393,15 +420,18 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 				*entry = 0
 				m.freeBlock(uintptr(pa))
 			case discard:
-				owned := *entry&sharedPage == 0
+				owned := *entry&borrowedPages == 0
 				*entry = 0
 				if owned {
 					m.freePage(uintptr(pa))
 				}
 			case block:
 				*entry = pa | toBlock(permissions(prot))
+			case *entry&filePage != 0 && prot&vm.Write != 0:
+				// Refault privately before allowing writes to a borrowed page.
+				*entry = 0
 			default:
-				*entry = pa | permissions(prot) | *entry&sharedPage
+				*entry = pa | permissions(prot) | *entry&borrowedPages
 			}
 		}
 		addr = next
