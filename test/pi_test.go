@@ -83,7 +83,18 @@ func controlSocket(t *testing.T) string {
 // control returns a function that has QEMU execute a command.
 func control(t *testing.T, path string) func(name string, args map[string]any) {
 	t.Helper()
+	command := query(t, path)
+	return func(name string, args map[string]any) { t.Helper(); command(name, args) }
+}
+
+// query is the same for a command whose result matters.
+func query(t *testing.T, path string) func(name string, args map[string]any) json.RawMessage {
+	t.Helper()
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	for i := 0; err != nil && i < 100; i++ { // QEMU may have just started
+		time.Sleep(50 * time.Millisecond)
+		conn, err = net.DialTimeout("unix", path, 2*time.Second)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +106,7 @@ func control(t *testing.T, path string) func(name string, args map[string]any) {
 	if err := in.Decode(&hello); err != nil {
 		t.Fatal(err)
 	}
-	command := func(name string, args map[string]any) {
+	command := func(name string, args map[string]any) json.RawMessage {
 		t.Helper()
 		limit()
 		if err := out.Encode(map[string]any{"execute": name, "arguments": args}); err != nil {
@@ -110,7 +121,7 @@ func control(t *testing.T, path string) func(name string, args map[string]any) {
 				t.Fatalf("%s: %s", name, result["error"])
 			}
 			if result["return"] != nil {
-				return
+				return result["return"]
 			}
 		}
 	}

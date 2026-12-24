@@ -257,6 +257,7 @@ func (u *unit) leave() bool {
 	if u.volume.Mounted() {
 		u.store.unmount()
 	}
+	forgetUpdates(&u.sharedDisk)
 	u.disk.Close()
 	clear(bytesOf(uintptr(unsafe.Pointer(u)), unsafe.Sizeof(*u)))
 	return true

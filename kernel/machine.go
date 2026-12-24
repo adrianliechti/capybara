@@ -171,6 +171,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		crashCommand(args)
 	case "date":
 		dateCommand(args)
+	case "update":
+		updateCommand(args)
 	case "log":
 		printLog(arg)
 	case "roomette", "debian":

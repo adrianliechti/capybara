@@ -35,6 +35,9 @@ const usage = `usage: capy guests                 list what runs
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
                                    write web.vm image=debian disk=web forward=8080:80
+       capy update                 show the versions of Capybara itself
+       capy update FILE            send a new one, and wait whether it works
+       capy update switch          go back to the other one
 
 Set CAPYBARA to the address that Capybara's command api prints.`
 
@@ -271,7 +274,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "console" && len(args) == 1 ||
+	valid := op == "guests" && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	if !valid {
 		return errors.New(usage)
@@ -289,6 +292,8 @@ func run(args []string) error {
 		return c.importVolume(args[1], args[2])
 	case "export":
 		return c.exportVolume(args[1], args[2])
+	case "update":
+		return c.update(args[1:])
 	case "console":
 		return c.terminal(args[1:])
 	case "start", "stop":

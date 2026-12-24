@@ -445,6 +445,7 @@ func serve(port string) error {
 	mux.HandleFunc("PUT /v1/images/{name}", putImage)
 	mux.HandleFunc("PUT /v1/volumes/{name}", putVolume)
 	mux.HandleFunc("GET /v1/volumes/{name}", getVolume)
+	handleUpdates(mux)
 	mux.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		if err != nil {

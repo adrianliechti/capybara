@@ -69,7 +69,7 @@ BOARD_DIR := $(KERNEL_DIR)/$(BOARD)
 RAW := $(BUILD)/$(NAME)
 IMAGE := $(BUILD)/capybara-$(BOARD).img
 PIIMAGE := $(BUILD)/piimage
-$(PIIMAGE): $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) go.mod $(TOOLCHAIN)
+$(PIIMAGE): $(filter-out %_test.go,$(wildcard cmd/piimage/*.go internal/bootimage/*.go internal/update/*.go)) go.mod $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/piimage
 
 $(RAW): $(BUILD)/kernel.elf $(PIIMAGE)

@@ -101,11 +101,17 @@ func mountVolume(d block.Device) string {
 }
 
 func powerAction(action shell.Action) {
+	if action == shell.Reboot {
+		tryNext()
+	}
 	keep(recovery.Ended)
 	if action == shell.PowerOff {
 		printText("Powering off.\n")
 		power(systemOff)
 	}
 	printText("Rebooting.\n")
+	if updates.try != 0 {
+		tellFirmware()
+	}
 	power(systemReset)
 }

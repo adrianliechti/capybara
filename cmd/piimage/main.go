@@ -10,7 +10,8 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
+
+	"github.com/adrianliechti/capybara/internal/bootimage"
 )
 
 func main() {
@@ -32,36 +33,19 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return save(args[2], raw)
+		return bootimage.Save(args[2], raw)
 	case len(args) == 2 && args[0] == "image":
 		return image(args[1])
-	case (len(args) == 5 || len(args) == 7) && args[0] == "card":
+	case (len(args) == 6 || len(args) == 8) && args[0] == "card":
 		var kind, guest string
-		if len(args) == 7 {
-			kind, guest = args[5], args[6]
+		if len(args) == 8 {
+			kind, guest = args[6], args[7]
 		}
-		return card(args[1], args[2], args[3], args[4], kind, guest)
+		return card(args[1], args[2], args[3], args[4], args[5], kind, guest)
 	}
 	return errors.New(`usage: piimage kernel input.elf kernel.img
        piimage image build-dir
-       piimage card kernel.elf nettool.elf firmware-dir card.img [roomette|debian guest.elf]`)
-}
-
-// Publish only complete outputs, including after an interrupted build.
-func save(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".piimage-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+       piimage card VERSION kernel.elf nettool.elf firmware-dir card.img [roomette|debian guest.elf]`)
 }
 
 // The firmware jumps to byte zero of a flat binary. Reserve the page before

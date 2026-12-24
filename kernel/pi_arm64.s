@@ -8,6 +8,7 @@
 //
 //	128 bytes of the kernel    136, 144 network utility: offset, bytes
 //	152, 160 guest: the same   168 kind of guest
+//	176 slot, checksum         see internal/update
 //
 // This runs wherever it was loaded, with the MMU off. It moves everything to
 // the addresses that QEMU's loader would use and then starts the kernel.
@@ -17,6 +18,21 @@ TEXT piStart(SB),NOSPLIT|NOFRAME,$0
 	TST $0xffff, R0
 	BNE park
 	CALL leaveEL2<>(SB)
+
+	// The watchdog looks after this too, see watchdog_arm64.go.
+	MRS MIDR_EL1, R0
+	UBFX $4, R0, $12, R0
+	MOVD $0xfe100000, R1
+	CMP $0xd08, R0
+	BEQ dog
+	MOVD $0x107d200000, R1
+dog:
+	MOVD $0x5a0f0000, R0 // 15 s
+	MOVW R0, 0x24(R1)
+	MOVWU 0x1c(R1), R0
+	AND $0xffffcf, R0
+	ORR $0x5a000020, R0
+	MOVW R0, 0x1c(R1)
 
 	// The firmware's caches may still hold lines of the target.
 	MOVD 160(R20), R4
@@ -60,6 +76,10 @@ info:
 	MOVW R0, 24(R1) // CPUs
 	MOVD 168(R20), R0
 	MOVW R0, 48(R1) // bootGuestKind
+	MOVD 176(R20), R0
+	MOVW R0, 52(R1) // bootSlot
+	LSR $32, R0
+	MOVW R0, 56(R1) // bootSum
 
 	// These writes went around the caches. Nothing in there may be older.
 	CALL invalidate<>(SB)

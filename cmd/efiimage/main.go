@@ -1,6 +1,6 @@
 // Command efiimage writes a UEFI program that contains the compiled loader
-// kernel/amd64/efi.c, the kernel and the network utility. Like cmd/bootrom
-// it needs no host linker.
+// kernel/amd64/efi.c, the kernel and the network utility, and the image of a
+// drive with it. Like cmd/bootrom it needs no host linker.
 package main
 
 import (
@@ -11,6 +11,10 @@ import (
 	"log"
 	"os"
 	"strings"
+
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/update"
 )
 
 const (
@@ -126,20 +130,22 @@ func build(object, kernel, tool []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := payload(kernel, tool)
-	if err != nil {
-		return nil, err
-	}
-	var mark [8]byte
-	binary.LittleEndian.PutUint64(mark[:], marker)
-	field := bytes.Index(code, mark[:])
-	if field < 0 || bytes.Count(code, mark[:]) != 1 {
-		return nil, fmt.Errorf("the loader has no place for the payload's address")
-	}
 	codeSize := align(len(code), page)
-	binary.LittleEndian.PutUint64(code[field:], uint64(codeSize-field))
+	var data []byte
+	if kernel != nil {
+		if data, err = payload(kernel, tool); err != nil {
+			return nil, err
+		}
+		var mark [8]byte
+		binary.LittleEndian.PutUint64(mark[:], marker)
+		field := bytes.Index(code, mark[:])
+		if field < 0 || bytes.Count(code, mark[:]) != 1 {
+			return nil, fmt.Errorf("the loader has no place for the payload's address")
+		}
+		binary.LittleEndian.PutUint64(code[field:], uint64(codeSize-field))
+	}
 	code = append(code, make([]byte, codeSize-len(code))...)
-	data = append(data, make([]byte, align(len(data), page)-len(data))...)
+	data = append(data, make([]byte, max(align(len(data), page), page)-len(data))...)
 
 	h := new(bytes.Buffer)
 	w := func(v ...any) {
@@ -170,24 +176,50 @@ func build(object, kernel, tool []byte) ([]byte, error) {
 	return append(append(h.Bytes(), code...), data...), nil
 }
 
+// disk makes the image of a drive for a PC, and the file for an update of one.
+// The loader kernel/amd64/choose.c starts the program in one of two slots.
+func disk(object []byte, version string, program []byte) (image, slot []byte, err error) {
+	loader, err := build(object, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	const head = update.HeadSectors * block.SectorSize
+	slot = append(make([]byte, head), program...)
+	slot = append(slot, make([]byte, align(len(slot), block.SectorSize)-len(slot))...)
+	if len(slot) > update.SlotSectors*block.SectorSize || !update.Seal(slot, "pc", version, 0, update.A) {
+		return nil, nil, fmt.Errorf("version %q does not fit", version)
+	}
+	files := []bootimage.File{{Name: "efi/boot/bootx64.efi", Data: loader}}
+	image, err = bootimage.Disk(files, bootimage.EFI, bootimage.Slot, slot)
+	return image, slot, err
+}
+
 func main() {
 	log.SetFlags(0)
-	if len(os.Args) != 5 {
-		log.Fatal("usage: efiimage efi.o kernel.elf nettool.elf BOOTX64.EFI")
-	}
-	var files [3][]byte
-	for i := range files {
-		b, err := os.ReadFile(os.Args[1+i])
+	read := func(path string) []byte {
+		b, err := os.ReadFile(path)
 		if err != nil {
 			log.Fatal(err)
 		}
-		files[i] = b
+		return b
 	}
-	image, err := build(files[0], files[1], files[2])
-	if err != nil {
-		log.Fatal(err)
+	save := func(path string, data []byte, err error) {
+		if err == nil {
+			err = bootimage.Save(path, data)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(os.Args[4], image, 0644); err != nil {
-		log.Fatal(err)
+	switch args := os.Args[1:]; {
+	case len(args) == 5 && args[0] == "disk":
+		image, slot, err := disk(read(args[2]), args[1], read(args[3]))
+		save(strings.TrimSuffix(args[4], ".img")+".update", slot, err)
+		save(args[4], image, err)
+	case len(args) == 4:
+		image, err := build(read(args[0]), read(args[1]), read(args[2]))
+		save(args[3], image, err)
+	default:
+		log.Fatal("usage: efiimage efi.o kernel.elf nettool.elf BOOTX64.EFI\n       efiimage disk VERSION choose.o BOOTX64.EFI disk.img")
 	}
 }

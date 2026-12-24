@@ -99,6 +99,19 @@ func TestManagement(t *testing.T) {
 			t.Fatalf("%v: %q, want %q", err, out, tc.want)
 		}
 	}
+	if os.Getenv("TEST_BOARD") == "" { // it did not start from its disk
+		const none = "there is nothing to update"
+		if out := do("update"); !strings.HasPrefix(out, "version  ") || !strings.Contains(out, none) {
+			t.Fatal(out)
+		}
+		if out, err := try(env, "", "update", elf); err == nil || !strings.Contains(out, none) {
+			t.Fatalf("%v: %q", err, out)
+		}
+		m.send("update switch")
+		if got := m.until(prompt); !strings.Contains(got, none) {
+			t.Fatal(got)
+		}
+	}
 
 	begin := time.Now()
 	do("image", "debian", elf)

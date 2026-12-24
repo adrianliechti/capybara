@@ -277,7 +277,12 @@ func initStorage() (block.Device, string) {
 	if pci == 0 {
 		return &drive, "no NVMe drive"
 	}
-	return &drive, drive.init(pci.open(16<<10), 0)
+	msg := drive.init(pci.open(16<<10), 0)
+	if msg == "" {
+		drive.place = uint32(uintptr(pci)-acpi.ecam)>>12 + 1
+		drive.behindBoot()
+	}
+	return &drive, msg
 }
 
 // flushData has nothing to do. The devices of a PC see its caches.
@@ -290,10 +295,13 @@ func initLink() string {
 	return intel.init()
 }
 
-// Everything here has an interrupt, and cmd/disk formats the disk.
+// Everything here has an interrupt.
 func pollDevices(uint64, *uint64) {}
 func pollWaiting()                {}
-func newCard() bool               { return false }
+
+// newCard says whether this is the first start from a drive with the image of a
+// PC's disk, which cannot know its size.
+func newCard() bool { return drive.first != 0 && store.Blank(disk) }
 
 // startRandom prepares randomBytes.
 func startRandom() {

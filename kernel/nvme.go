@@ -39,6 +39,7 @@ type nvmeDrive struct {
 	memory     uint64  // where the drive sees the pages below
 	admin, io  nvmeQueue
 	first      uint64 // sector of the disk, on a drive with partitions
+	place      uint32 // where a PC has it: bus, device and function, plus one
 	sectors    uint64
 	readOnly   bool
 	most       int // bytes in one request
@@ -172,9 +173,43 @@ func (d *nvmeDrive) Flush() bool {
 }
 
 func (d *nvmeDrive) Read(sector uint64, dst []byte) bool {
-	if !block.Valid(d.sectors, sector, len(dst)) {
+	return block.Valid(d.sectors, sector, len(dst)) && d.read(d.first+sector, dst)
+}
+
+func (d *nvmeDrive) Write(sector uint64, src []byte) bool {
+	return !d.readOnly && block.Valid(d.sectors, sector, len(src)) && d.write(d.first+sector, src)
+}
+
+// Size and Whole also have what is in front of the disk.
+func (d *nvmeDrive) Size() uint64 { return d.first + d.sectors }
+
+func (d *nvmeDrive) Whole(sector uint64, data []byte, write bool) bool {
+	switch {
+	case !block.Valid(d.Size(), sector, len(data)):
+		return false
+	case write:
+		return !d.readOnly && d.write(sector, data)
+	}
+	return d.read(sector, data)
+}
+
+// behindBoot leaves out the boot files of a drive with the image of a card or
+// of a PC's disk.
+func (d *nvmeDrive) behindBoot() bool {
+	var sector [block.SectorSize]byte
+	if !d.Read(0, sector[:]) {
+		d.sectors = 0 // nobody should format it now
 		return false
 	}
+	first := block.CardStart(sector[:])
+	if first == 0 || first >= d.sectors {
+		return false
+	}
+	d.first, d.sectors = first, d.sectors-first
+	return true
+}
+
+func (d *nvmeDrive) read(sector uint64, dst []byte) bool {
 	for len(dst) > 0 {
 		n := min(len(dst), d.most)
 		if !d.transfer(nvmeRead, sector, n) {
@@ -187,10 +222,7 @@ func (d *nvmeDrive) Read(sector uint64, dst []byte) bool {
 	return true
 }
 
-func (d *nvmeDrive) Write(sector uint64, src []byte) bool {
-	if d.readOnly || !block.Valid(d.sectors, sector, len(src)) {
-		return false
-	}
+func (d *nvmeDrive) write(sector uint64, src []byte) bool {
 	for len(src) > 0 {
 		n := copy(d.buffer[:d.most], src)
 		flushData(uintptr(unsafe.Pointer(d.buffer)), uintptr(n))
@@ -203,7 +235,6 @@ func (d *nvmeDrive) Write(sector uint64, src []byte) bool {
 }
 
 func (d *nvmeDrive) transfer(op uint32, sector uint64, size int) bool {
-	sector += d.first
 	first := d.memory + 0x10000
 	second := uint64(0)
 	if size > pageSize {

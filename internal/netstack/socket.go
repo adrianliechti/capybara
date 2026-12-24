@@ -155,6 +155,12 @@ func (s *Stack) find(proto byte, port uint16) *Socket {
 	return nil
 }
 
+// Listens tells whether a program accepts connections to a port.
+func (s *Stack) Listens(port uint16) bool {
+	c := s.find(TCP, port)
+	return c != nil && c.state == listening
+}
+
 func (s *Stack) Local(i int) Endpoint {
 	return Endpoint{s.Address, s.sockets[i].port}
 }

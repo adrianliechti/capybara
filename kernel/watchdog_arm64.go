@@ -49,8 +49,8 @@ func stopWatchdog() {
 func watchdogFired() bool { return onPi() && load32(powerBlock()+pmStatus)&pmFired != 0 }
 
 // keptMemory is where a record survives a reset, if the board leaves its
-// memory alone. The firmware puts the file with the kernel from 512 KiB on, so
-// one with a guest of more than 165 MiB takes this place.
+// memory alone. The firmware puts the file with the kernel from 512 KiB on, and
+// a slot has no room for one that gets here.
 func keptMemory() uintptr {
 	if onPi() {
 		return crashMemory

@@ -36,8 +36,14 @@ TEXT_ADDR := 0x40081000
 endif
 # The build date is where a machine without a clock starts, and no time server
 # may set an earlier one.
-KERNEL_LDFLAGS = -X main.built=$${SOURCE_DATE_EPOCH:-$$(date +%s)}
+KERNEL_LDFLAGS = -X main.built=$${SOURCE_DATE_EPOCH:-$$(date +%s)} -X main.version=$(VERSION)
+# What an update shows: the date of the commit and its name, and a mark if
+# somebody has changed files since.
+VERSION ?= $(or $(shell git log -1 --format=%cs-%h --abbrev=9 2>/dev/null)$(if $(shell git status --porcelain --untracked-files=no 2>/dev/null),-changed),unknown)
 include kernel/go.mk
+UPDATE := $(filter-out %_test.go,$(wildcard internal/update/*.go))
+# What the tools for images need.
+IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) internal/recovery/recovery.go
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
 ifeq ($(ARCH),arm64)
@@ -73,6 +79,7 @@ ifeq ($(PLATFORM),pc)
 # A PC that boots through UEFI, with an NVMe drive and an Intel 82574L.
 EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
 BOOT := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
+EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device qemu-xhci -device usb-storage,drive=efi,bootindex=0
 MEMORY := 4096
 MACHINE += -machine q35 -nodefaults
 else
@@ -82,8 +89,7 @@ endif
 ifeq ($(PLATFORM),pc)
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
-	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) \
-	-drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device qemu-xhci -device usb-storage,drive=efi,bootindex=0
+	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK)
 else
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
@@ -147,7 +153,7 @@ pi-base: PI_GUEST :=
 pi-roomette: PI_GUEST = roomette $(BUILD)/roomette.elf
 pi-debian: PI_GUEST = debian $(BUILD)/debian.elf
 pi-base pi-roomette pi-debian: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
-	$(PI)/piimage card $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUEST)
+	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUEST)
 	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
 
 # The boards as far as QEMU has them. Only a modified one has a Pi 5, see
@@ -164,7 +170,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang|TestGuestAddresses
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang|TestGuestAddresses|TestUpdate.*
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -172,10 +178,11 @@ run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 
 test-pi4 test-pi5: pi $(BUILD)/disk
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
+		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
-		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=20m -v ./test
+		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=40m -v ./test
 
-$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
+$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
 	go build -trimpath -o $@ ./cmd/piimage
 
@@ -215,6 +222,13 @@ USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
 
+$(BUILD)/kernel.elf: $(LIB)/update.a $(BUILD)/.version
+$(LIB)/update.a: $(UPDATE) $(LIB)/fs.a $(LIB)/recovery.a
+	$(COMPILE) -p $(MODULE)/internal/update -o $@ $(UPDATE)
+
+$(BUILD)/.version: force | $(BUILD)
+	@echo "$(VERSION)" | cmp -s - $@ || echo "$(VERSION)" > $@
+
 $(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
 
@@ -236,11 +250,19 @@ $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
 	go run ./cmd/bootrom $(BUILD)/reset.o $(BUILD)/kernel.elf $@
 
-$(BUILD)/efi/EFI/BOOT/BOOTX64.EFI: kernel/amd64/efi.c cmd/efiimage/main.go $(BUILD)/kernel.elf $(BUILD)/nettool.elf
+EFI_CC = $(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
+	-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar
+$(BUILD)/efi/EFI/BOOT/BOOTX64.EFI: kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(BUILD)/kernel.elf $(BUILD)/nettool.elf
 	mkdir -p $(@D)
-	$(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
-		-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar -o $(BUILD)/efi.o $<
+	$(EFI_CC) -o $(BUILD)/efi.o $<
 	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
+
+# The drive of a PC that starts by itself and takes updates.
+.PHONY: pc
+pc: $(BUILD)/capybara-pc.img
+$(BUILD)/capybara-pc.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE) $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
+	$(EFI_CC) -o $(BUILD)/choose.o $<
+	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI $@
 
 $(BUILD)/disk: cmd/disk/main.go internal/block/block.go $(FS) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
@@ -254,9 +276,9 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(BUILD)/nettool/nettool.go $(BUILD)/nettool/manager.go
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
 	@test $$(wc -c < $@) -le 16773120
 
 # An existing disk never depends on build timestamps.
@@ -364,6 +386,13 @@ test-addresses: guest all $(BUILD)/disk
 .PHONY: test-pc
 test-pc:
 	$(MAKE) PLATFORM=pc test test-storage test-management test-addresses
+
+# Updates of a PC that starts from its own drive. The boards of test-pi4 and
+# test-pi5 have the same tests.
+.PHONY: test-updates
+test-updates: all pc $(BUILD)/disk
+	$(TEST_ENV) TEST_UPDATE="$(BUILD_ABS)/capybara-pc" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" QEMUFLAGS="$(subst $(EFI_STICK),,$(QEMUFLAGS))" \
+		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=60m -v ./test
 
 # Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes

@@ -153,6 +153,8 @@ build/capy run volume rm backup
 
 `guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
 
+`update` replaces [Capybara itself](#update-capybara).
+
 The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token and key, type `api off`, remove `api.token`, `api.key` and `api.pin`, and type `api on`.
 
 | Request | Effect |
@@ -164,13 +166,54 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
 | `PUT /v1/volumes/NAME` | Store a gzip-compressed disk, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME` | Return a volume in the same form |
+| `GET /v1/update` | The versions of Capybara, and whether one was taken back |
+| `PUT /v1/update` | Store another version and restart with it |
+| `POST /v1/update/switch` | Restart with the version that does not run |
 | `POST /v1/command` | Run a line in the shell |
+
+## Update Capybara
+
+A Raspberry Pi and a PC that starts from its own drive have room for two versions of Capybara. An update replaces the one that does not run. If the new version does not work, the machine goes back to the old one by itself, so nobody has to be there.
+
+```sh
+make pi-debian                                   # or: make PLATFORM=pc pc
+build/capy update build/pi/capybara-debian.update
+```
+
+`capy` waits, and says how it ended:
+
+```text
+Sending version 2026-12-24-1a2b3c4d5, 73 MiB.
+The machine starts again with version 2026-12-24-1a2b3c4d5.
+Version 2026-12-24-1a2b3c4d5 runs. It stays if it works for a minute.
+Version 2026-12-24-1a2b3c4d5 works and stays.
+```
+
+- The machine checks the whole update on its disk before it starts from it. One for another kind of machine, or a damaged one, changes nothing.
+- A new version starts once. It stays after it has worked for a minute, with its files, and with the network and the management service if that is on. After a crash, a hang, a loss of power or a restart before that, the old version starts again. It also does if the new one does not work within five minutes.
+- `capy update` and the shell's `update` show both versions, and which one was taken back last and why.
+- `capy update switch`, or `update switch` in the shell, goes back by hand. The other version has to work for a minute too.
+- Files, volumes and guests stay as they are. **A version that changes the format of the disk cannot be taken back**, because the old one does not read it. Its notes have to say so.
+- The guests end when the machine restarts, like after a loss of power. Those with `autostart=on` start again.
+- An update has no signature, since whoever has the token controls the machine anyway.
+- On QEMU's `virt` and `microvm`, and on a PC that starts from a USB stick, there is nothing to update. Start the new kernel instead.
+
+The version is the date and name of the commit, with `-changed` if files differ from it. `make VERSION=NAME` sets another one.
+
+If neither version starts, connect the card or drive to a computer. This puts a version there and keeps files and volumes. **Check the name of the device first**, since the command writes to it:
+
+```sh
+go build -o build/disk ./cmd/disk
+sudo build/disk update /dev/DEVICE build/pi/capybara-debian.update
+```
 
 ## Run on a PC
 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
 
+A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc.img` from `make PLATFORM=pc pc` on its NVMe drive. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
+
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
-- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone. `disk format nvme` prepares an empty one for the next start, and `disk format nvme erase` one that has data, **which is lost**.
+- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold the image above, or one that `cmd/disk create` made. Capybara leaves an unknown drive alone. `disk format nvme` prepares an empty one for the next start, and `disk format nvme erase` one that has data, **which is lost**.
 - The only supported network controller is the 82574L. Capybara gets its address by DHCP.
 - The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.

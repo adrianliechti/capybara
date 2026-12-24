@@ -24,7 +24,7 @@ const (
 	longest = 60
 	healthy = 10 * 60
 
-	magic = 0x4352415348763031
+	magic = 0x4352415348763032
 )
 
 // Record is in memory that a reset leaves alone. All versions of the kernel
@@ -37,6 +37,8 @@ type Record struct {
 	Message    uint32 // where the message of the crash starts in it
 	Time       uint64 // seconds since 1970
 	Ran        uint64 // seconds
+	Slot       uint32 // where the version that ran is, see internal/update
+	Try        uint32 // the slot that it asked the next start to try
 	Text       [MaxText]byte
 }
 
@@ -47,6 +49,7 @@ func (r *Record) checksum() uint64 {
 	add(uint64(r.Size)<<32 | uint64(r.Message))
 	add(r.Time)
 	add(r.Ran)
+	add(uint64(r.Slot)<<32 | uint64(r.Try))
 	for _, b := range r.Text {
 		add(uint64(b))
 	}
