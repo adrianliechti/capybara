@@ -17,6 +17,7 @@ const MaxLine = 1024
 
 type Shell struct {
 	FS           *fs.Volume
+	Find         func(path []byte) (*fs.Volume, []byte) // for several disks, instead of FS
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
 	Machine      func(cmd, args []byte) Action // guests, where the kernel has them
@@ -196,11 +197,15 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   attach ID, kill ID  use the console of a process, end it
   log NAME            show the last output of a guest, also after its end
   volume              list, create and remove disks of guests
-  nvme [format]       show an NVMe drive, or erase it for Capybara
-  disk [test [MIB]]   show the disk or card, measure its speed
+  disk                list the disks, test the speed, format one for Capybara
   api [on|off]        show, start or stop remote management over HTTPS
   date [sync]         show the time (UTC) and its source, ask the server now
   clear, help, reboot, poweroff
+`
+
+const diskHelp = `
+Files and volumes on a USB disk of Capybara have its name before them, as in
+ls usb: or cat usb:dir/name or volume create usb:backup 4096 or df usb:
 `
 
 const editingHelp = `
@@ -209,21 +214,33 @@ like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
+// at returns the disk of a path, or nil, and the path there.
+func (s *Shell) at(path []byte) (*fs.Volume, []byte) {
+	if s.Find != nil {
+		return s.Find(path)
+	}
+	return s.FS, path
+}
+
 func (s *Shell) list(dir []byte) fs.Result {
-	number, err := s.FS.Directory(dir)
+	volume, dir := s.at(dir)
+	if volume == nil {
+		return fs.NoVolume
+	}
+	number, err := volume.Directory(dir)
 	if err == fs.NotDirectory {
-		if file, err := s.FS.Stat(dir); err == fs.OK {
+		if file, err := volume.Stat(dir); err == fs.OK {
 			s.entry(file)
 		}
 		return fs.OK
 	} else if err != fs.OK {
 		return err
 	}
-	entry, ok := s.FS.Next(number, nil)
+	entry, ok := volume.Next(number, nil)
 	if !ok {
 		s.text("(empty)\n")
 	}
-	for ; ok; entry, ok = s.FS.Next(number, entry.Name) {
+	for ; ok; entry, ok = volume.Next(number, entry.Name) {
 		s.entry(entry)
 	}
 	return fs.OK
@@ -242,11 +259,12 @@ func (s *Shell) entry(e fs.Info) {
 	s.Put('\n')
 }
 
-func (s *Shell) usage() fs.Result {
-	if !s.FS.Mounted() {
+func (s *Shell) usage(disk []byte) fs.Result {
+	volume, _ := s.at(disk)
+	if volume == nil || !volume.Mounted() {
 		return fs.NoVolume
 	}
-	count, limit, total := s.FS.Usage()
+	count, limit, total := volume.Usage()
 	s.text("WFS2  ")
 	s.number(count)
 	s.Put('/')
@@ -254,14 +272,14 @@ func (s *Shell) usage() fs.Result {
 	s.text(" files, ")
 	s.number(int(total))
 	s.text(" bytes used, ")
-	if free := int(s.FS.FreeBytes() >> 10); free < 10<<10 {
+	if free := int(volume.FreeBytes() >> 10); free < 10<<10 {
 		s.number(free)
 		s.text(" KiB free")
 	} else {
 		s.number(free >> 10)
 		s.text(" MiB free")
 	}
-	if s.FS.ReadOnly() {
+	if volume.ReadOnly() {
 		s.text(" (read-only)")
 	}
 	s.Put('\n')
@@ -270,8 +288,16 @@ func (s *Shell) usage() fs.Result {
 
 // rename moves a file into a directory if there is one of the new name.
 func (s *Shell) rename(old, name []byte) fs.Result {
-	if _, err := s.FS.Directory(name); err != fs.OK {
-		return s.FS.Rename(old, name)
+	volume, old := s.at(old)
+	other, name := s.at(name)
+	if volume == nil || other == nil {
+		return fs.NoVolume
+	}
+	if volume != other {
+		return fs.OtherDisk
+	}
+	if _, err := volume.Directory(name); err != fs.OK {
+		return volume.Rename(old, name)
 	}
 	var path [MaxLine]byte
 	base := len(old)
@@ -283,7 +309,7 @@ func (s *Shell) rename(old, name []byte) fs.Result {
 		n += copy(path[n:], "/")
 	}
 	n += copy(path[n:], old[base:])
-	return s.FS.Rename(old, path[:n])
+	return volume.Rename(old, path[:n])
 }
 
 // Run executes one command. The caller has checked that it is a line.
@@ -298,7 +324,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill", "volume", "nvme", "disk", "log", "api", "date":
+		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "attach", "kill", "volume", "disk", "log", "api", "date":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -331,8 +357,8 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "volume", "nvme", "disk", "api", "date":
-		free := string(cmd) == "volume" || string(cmd) == "nvme" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" // check their own arguments
+	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "volume", "disk", "api", "date":
+		free := string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
 		case s.Machine == nil:
@@ -348,7 +374,13 @@ func (s *Shell) execute(line []byte) Action {
 			return Continue
 		}
 		result = s.list(name)
-	case "help", "df", "clear", "poweroff", "reboot":
+	case "df":
+		if extra {
+			s.text("usage: df [DISK]\n")
+			return Continue
+		}
+		result = s.usage(name)
+	case "help", "clear", "poweroff", "reboot":
 		if len(name) != 0 {
 			s.text("error: unexpected argument\n")
 			return Continue
@@ -375,9 +407,10 @@ func (s *Shell) execute(line []byte) Action {
 				}
 				s.text(machineHelp)
 			}
+			if s.Find != nil {
+				s.text(diskHelp)
+			}
 			s.text(editingHelp)
-		case "df":
-			result = s.usage()
 		case "clear":
 			s.text("\x1b[2J\x1b[H")
 		case "poweroff":
@@ -390,7 +423,12 @@ func (s *Shell) execute(line []byte) Action {
 			s.text("usage: write NAME [TEXT] or append NAME TEXT\n")
 			return Continue
 		}
-		result = s.FS.Write(name, rest, cmd[0] == 'a')
+		volume, name := s.at(name)
+		if volume == nil {
+			result = fs.NoVolume
+			break
+		}
+		result = volume.Write(name, rest, cmd[0] == 'a')
 	case "mv":
 		dst, more := word(rest)
 		if len(dst) == 0 || len(trim(more)) != 0 {
@@ -405,10 +443,15 @@ func (s *Shell) execute(line []byte) Action {
 			s.text(" NAME\n")
 			return Continue
 		}
+		volume, name := s.at(name)
+		if volume == nil {
+			result = fs.NoVolume
+			break
+		}
 		switch cmd[0] {
 		case 'c':
 			var buf []byte
-			buf, result = s.FS.Read(name)
+			buf, result = volume.Read(name)
 			if result == fs.OK || result == fs.TooLarge {
 				s.bytes(buf)
 				if len(buf) == 0 || buf[len(buf)-1] != '\n' {
@@ -416,18 +459,18 @@ func (s *Shell) execute(line []byte) Action {
 				}
 			}
 			if result == fs.TooLarge {
-				file, _ := s.FS.Stat(name)
+				file, _ := volume.Stat(name)
 				s.text("(the first 65536 of ")
 				s.number(int(file.Size))
 				s.text(" bytes)\n")
 				result = fs.OK
 			}
 		case 'r':
-			result = s.FS.Remove(name)
+			result = volume.Remove(name)
 		case 't':
-			result = s.FS.Touch(name)
+			result = volume.Touch(name)
 		case 'm':
-			result = s.FS.MakeDirectory(name)
+			result = volume.MakeDirectory(name)
 		}
 	default:
 		s.text("unknown command, try help\n")

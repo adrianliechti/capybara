@@ -54,13 +54,14 @@ func (e *Ethernet) Send(frame []byte) bool {
 		return false
 	}
 	d := e.device
-	if d.Host.Transfer(d, &d.Out, frame) != len(frame) {
+	if d.Host.Transfer(d, &d.Out, frame, true) != len(frame) {
+		d.clear(&d.Out)
 		return false
 	}
 	// ECM delimits frames with a short packet. Send a ZLP for exact
 	// multiples of the endpoint's maximum packet size.
 	if len(frame)&(int(d.Out.Packet)-1) == 0 {
-		return d.Host.Transfer(d, &d.Out, nil) == 0
+		return d.Host.Transfer(d, &d.Out, nil, true) == 0
 	}
 	return true
 }
@@ -68,7 +69,7 @@ func (e *Ethernet) Send(frame []byte) bool {
 // Receive borrows the completed packet until the next call.
 func (e *Ethernet) Receive() []byte {
 	d := e.device
-	n := d.Host.Transfer(d, &d.In, e.rx[:])
+	n := d.Host.Transfer(d, &d.In, e.rx[:], false)
 	if n < 14 || n > 1514 {
 		return nil
 	}

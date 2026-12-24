@@ -1,0 +1,442 @@
+//go:build integration
+
+package test
+
+import (
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// usbPorts returns two USB 3 ports of the board. A Pi 4 needs a controller for
+// that, which stands for its VL805. Without a port, QEMU would put a slow hub
+// before a device.
+func usbPorts() (ports [2]string, opts []string) {
+	if os.Getenv("TEST_BOARD") == "pi4" {
+		return [2]string{"bus=xhci.0,port=1", "bus=xhci.0,port=2"}, []string{"-device", "qemu-xhci,id=xhci,bus=pcie.1"}
+	}
+	return [2]string{"bus=usb-bus.0,port=1", "bus=usb-bus.1,port=1"}, nil
+}
+
+// twoSticks connects two disks. The emulated Pi 5 aborts if both controllers
+// have a device of the same kind, so there both are behind a hub.
+func twoSticks(first, second, extra string) []string {
+	ports, opts := usbPorts()
+	if os.Getenv("TEST_BOARD") == "pi5" {
+		opts = append(opts, "-device", "usb-hub,"+ports[0])
+		ports = [2]string{ports[0] + ".1", ports[0] + ".2"}
+	}
+	opts = append(append(opts, usbNode("stick", first, "")...), usbNode("other", second, extra)...)
+	return append(opts, "-device", "usb-storage,id=stick,drive=stick-data,"+ports[0], "-device", "usb-storage,drive=other-data,"+ports[1])
+}
+
+// usbNode is what a USB disk holds. It stays when the disk is pulled out.
+func usbNode(id, path, extra string) []string {
+	return []string{"-blockdev", "driver=raw,node-name=" + id + "-data,file.driver=file,file.filename=" + path + extra}
+}
+
+// usbStick connects a disk to a port of the board.
+func usbStick(path string) []string {
+	ports, opts := usbPorts()
+	opts = append(opts, usbNode("stick", path, "")...)
+	return append(opts, "-device", "usb-storage,drive=stick-data,"+ports[0])
+}
+
+// usbImage makes a disk that Capybara has prepared.
+func usbImage(t *testing.T, path, mib string) {
+	t.Helper()
+	if out, err := exec.Command(os.Getenv("DISK_TOOL"), "create", path, mib).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// partitioned makes a disk with one partition that starts with "keep me", and
+// returns a check that nothing changed.
+func partitioned(t *testing.T, path string, size int64) func() {
+	t.Helper()
+	unchanged := foreignDrive(t, path, size)
+	head, first := make([]byte, 512), make([]byte, 512)
+	copy(first, "keep me")
+	copy(head[440:], "sign")
+	head[446+4], head[510], head[511] = 7, 0x55, 0xaa
+	binary.LittleEndian.PutUint32(head[446+8:], 2048)
+	binary.LittleEndian.PutUint32(head[446+12:], uint32(size>>9)-2048)
+	put := func(a, b []byte) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		f.WriteAt(a, 0)
+		if _, err := f.WriteAt(b, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(head, first)
+	return func() {
+		t.Helper()
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		a, b := make([]byte, 512), make([]byte, 512)
+		f.ReadAt(a, 0)
+		if _, err := f.ReadAt(b, 1<<20); err != nil || string(a) != string(head) || string(b) != string(first) {
+			t.Fatal("the partition or its table changed", err)
+		}
+		put(first, make([]byte, 512))
+		unchanged() // the rest is as foreignDrive left it
+		put(head, first)
+	}
+}
+
+const (
+	linux    = "linux# "
+	mounted  = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, WFS2 mounted, volumes 1007 MiB, free "
+	stranger = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n"
+	fromCard = "card    3839 MiB, Capybara's disk, in use"
+)
+
+// appears waits for a message of the kernel, and then for the prompt.
+func (m *machine) appears(message string) {
+	m.t.Helper()
+	m.until(message)
+	m.until(prompt)
+}
+
+// A disk with other data stays as it is until somebody confirms that it can go.
+// From then on it has files and volumes next to those of the card.
+func TestBoardUSBDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stick.img")
+	unchanged := partitioned(t, path, 1<<30)
+	m, _ := bootCard(t, "base", usbStick(path)...)
+	m.appears(stranger)
+	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, not Capybara's")
+	m.expect("ls usb:", "error: no filesystem mounted\n")
+	m.expect("write usb:note text", "error: no filesystem mounted\n")
+	m.expect("volume create usb:data 10", "error: there is no such disk of Capybara\n")
+	m.expect("volume create usb 10", "error: there is no such disk of Capybara\n")
+	m.expect("disk format usb2", "error: no such disk\n")
+	m.expect("disk format usb yes", "usage: disk format NAME erase\n")
+	m.expect("disk format usb", "usb has 1024 MiB and is not empty:\n  1023 MiB\n"+
+		"Everything on it would be lost. If that is right: disk format usb erase\n")
+	m.send("reboot")
+	m.until(prompt)
+	m.appears(stranger)
+	unchanged()
+	m.expect("write note card", "")
+	m.expect("volume create data 20", "")
+	m.expect("disk format usb erase", "WFS2 mounted, volumes 1007 MiB, free 1007\n"+
+		"The names of its files and volumes start with usb:\n")
+	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's")
+	m.expect("write usb:note stick", "")
+	m.expect("mkdir usb:etc", "")
+	m.expect("mv usb:note usb:etc", "")
+	m.expect("mv note usb:etc", "error: it is on another disk\n")
+	line := strings.Repeat("0123456789", 100)
+	for range 70 {
+		m.expect("append usb:long "+line, "")
+	}
+	m.expect("volume create usb:data 100", "")
+	m.expect("volume create usb:data 100", "error: destination already exists\n")
+	m.send("reboot")
+	m.until(prompt)
+	m.appears(mounted + "1006\n")
+	m.expect("cat note", "card\n")
+	m.expect("cat usb:etc/note", "stick\n")
+	m.expect("ls usb:", "dir  etc/\n70000  long\n")
+	m.send("volume")
+	got := m.until(prompt)
+	for _, want := range []string{"\ndisk   data  20 MiB", "\ndisk   usb:data  100 MiB", "\nfree   3822 of 3822 MiB\n", "\nfree   usb:  1006 of 1007 MiB\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %q in %s", want, got)
+		}
+	}
+	m.expect("volume rm usb:data", "")
+	m.expect("disk format usb", "usb has 1024 MiB and is not empty. It has files and volumes of Capybara.\n"+
+		"Everything on it would be lost. If that is right: disk format usb erase\n")
+	m.expect("cat usb:etc/note", "stick\n")
+	m.expect("volume create usb:data 10", "")
+	m.stop()
+	if got := image(t, "cat", path, "long"); got != strings.Repeat(line, 70) {
+		t.Fatal(len(got))
+	}
+	if got := image(t, "check", path); got != "WFS2 OK, 2 files verified\n" {
+		t.Fatal(got)
+	}
+
+	// It can also start again without anything.
+	m, _ = bootCard(t, "base", usbStick(path)...)
+	m.appears(mounted + "1006\n")
+	m.expect("disk format usb erase", "WFS2 mounted, volumes 1007 MiB, free 1007\n"+
+		"The names of its files and volumes start with usb:\n")
+	m.expect("ls usb:", "(empty)\n")
+	m.send("volume")
+	if got := m.until(prompt); strings.Contains(got, "usb:data") || !strings.Contains(got, "\nfree   usb:  1007 of 1007 MiB\n") {
+		t.Fatal(got)
+	}
+	m.expect("write usb:note again", "")
+	m.expect("volume create usb:data 10", "")
+	m.stop()
+	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
+		t.Fatal(got)
+	}
+}
+
+// A guest has a volume of the card and one of a USB disk. What it wrote there
+// survives a loss of power.
+func TestBoardUSBVolume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stick.img")
+	usbImage(t, path, "1024")
+	m, _ := bootCard(t, "roomette", usbStick(path)...)
+	m.appears(mounted + "1007\n")
+	free := m.free()
+	m.expect("volume create data 50", "")
+	m.expect("volume create usb:data 50", "")
+	m.expect("write both.vm guest=roomette cpus=2 disk=data disk=usb:data autostart=on", "")
+	m.expect("write other.vm guest=roomette disk=usb:data", "")
+	m.expect("write none.vm guest=roomette disk=usb2:data", "")
+	run := func(start string) {
+		t.Helper()
+		m.send(start)
+		if got := m.until(prompt); !strings.Contains(got, "Started process 1.") {
+			t.Fatal(got)
+		}
+		m.attach(1, linux)
+	}
+	run("start both")
+	m.ask(linux, "cat /sys/block/vda/size /sys/block/vdb/size", "102400\n102400\n")
+	m.ask(linux, "echo on-card | dd of=/dev/vda conv=fsync 2>/dev/null; echo on-stick | dd of=/dev/vdb conv=fsync 2>/dev/null", "")
+	// Much at once, with requests of several sizes.
+	m.ask(linux, "dd if=/dev/urandom of=/tmp/noise bs=1M count=20 2>/dev/null; dd if=/tmp/noise of=/dev/vdb bs=1M seek=5 conv=fsync 2>/dev/null; echo done", "\ndone\n")
+	m.ask(linux, "echo 3 >/proc/sys/vm/drop_caches; dd if=/dev/vdb bs=1M skip=5 count=20 2>/dev/null | cmp - /tmp/noise && echo same", "\nsame\n")
+	m.detach()
+	m.expect("volume rm usb:data", "error: volume is in use\n")
+	m.expect("disk format usb erase", "error: a guest uses the disk\n")
+	m.expect("start other", "A disk of the configuration is in use.\n")
+	m.expect("start none", "A disk of the configuration does not exist. See volume and disk.\n")
+	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's, used by both")
+	m.expect("write usb:note beside", "")
+	m.expect("kill 1", "")
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+
+	// The disk needs a moment after the start, and the guest waits for it.
+	run("reboot")
+	m.ask(linux, "head -c 8 /dev/vda; echo; head -c 9 /dev/vdb; echo", "\non-card\n\non-stick\n")
+	m.ask(linux, "echo synced | dd of=/dev/vdb bs=1M seek=40 conv=fsync 2>/dev/null", "")
+	if err := m.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	m.cmd.Wait()
+	out := filepath.Join(t.TempDir(), "volume")
+	image(t, "export", path, "data", out)
+	data, err := os.ReadFile(out)
+	if err != nil || len(data) != 50<<20 || string(data[:8]) != "on-stick" || string(data[40<<20:40<<20+6]) != "synced" {
+		t.Fatal("the volume lost data", len(data), err)
+	}
+	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
+		t.Fatal(got)
+	}
+}
+
+// One guest gets a whole disk, and sees its partitions.
+func TestBoardUSBWhole(t *testing.T) {
+	path, locked := filepath.Join(t.TempDir(), "stick.img"), filepath.Join(t.TempDir(), "locked.img")
+	unchanged := partitioned(t, path, 1<<30)
+	partitioned(t, locked, 64<<20)
+	m, _ := bootCard(t, "roomette", twoSticks(path, locked, ",read-only=on")...)
+	m.appears("not Capybara's, see disk\n")
+	m.send("disk")
+	list := m.until(prompt)
+	for !strings.Contains(list, " 64 MiB, QEMU") || !strings.Contains(list, " 1024 MiB, QEMU") {
+		time.Sleep(500 * time.Millisecond)
+		m.send("disk")
+		list = m.until(prompt)
+	}
+	first, second := "usb", "usb2"
+	if strings.Contains(list, "usb     64 MiB") {
+		first, second = second, first
+	}
+	m.expect("write whole.vm guest=roomette disk="+first+" disk="+second, "")
+	m.expect("write thief.vm guest=roomette disk="+first, "")
+	m.expect("write volume.vm guest=roomette disk="+first+":data", "")
+	m.send("start whole")
+	m.until("Started process 1.\n" + prompt)
+	m.attach(1, linux)
+	m.ask(linux, "cat /sys/block/vda/size /sys/block/vda/vda1/start /sys/block/vdb/ro", "\n2097152\n2048\n1\n")
+	m.ask(linux, "head -c 7 /dev/vda1; echo; head -c 7 /dev/vdb1; echo", "\nkeep me\nkeep me\n")
+	m.detach()
+	unchanged()
+	m.expect("start thief", "A disk of the configuration is in use.\n")
+	m.expect("start volume", "A disk of the configuration does not exist. See volume and disk.\n")
+	m.expect("disk format "+first+" erase", "error: a guest uses the disk\n")
+	m.send("disk")
+	if got := m.until(prompt); strings.Count(got, "not Capybara's, used by whole\n") != 2 {
+		t.Fatal(got)
+	}
+	m.attach(1, linux)
+	m.ask(linux, "echo changed | dd of=/dev/vda1 bs=1M seek=1022 conv=fsync 2>/dev/null; echo changed | dd of=/dev/vda1 seek=1 conv=fsync,notrunc 2>/dev/null", "")
+	m.ask(linux, "echo changed 2>/dev/null >/dev/vdb1 || echo refused", "refused")
+	m.send("exit")
+	m.until(prompt)
+	m.expect("disk format "+second+" erase", "error: the disk is write-protected\n")
+	m.send("start thief")
+	m.until("Started process 1.\n" + prompt)
+	m.stop()
+	data, err := os.ReadFile(path)
+	if err != nil || string(data[1<<20+512:1<<20+519]) != "changed" || string(data[1023<<20:1023<<20+7]) != "changed" {
+		t.Fatal("the data of the guest is not on the disk", err)
+	}
+}
+
+// A disk goes while a guest writes to it, first behind the hub of the keyboard
+// and then from a port of its own. Everything else continues, and the disk can
+// come again.
+func TestBoardUSBPull(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stick.img")
+	usbImage(t, path, "1024")
+	socket := controlSocket(t)
+	ports, opts := usbPorts()
+	opts = append(append(opts, usbNode("stick", path, "")...), "-qmp", "unix:"+socket+",server=on,wait=off",
+		"-device", "usb-hub,"+ports[0], "-device", "usb-kbd,"+ports[0]+".1")
+	var stick map[string]any
+	plug := func(port string) {
+		bus, port, _ := strings.Cut(strings.TrimPrefix(port, "bus="), ",port=")
+		stick = map[string]any{"driver": "usb-storage", "id": "stick", "bus": bus, "port": port, "drive": "stick-data"}
+	}
+	plug(ports[0] + ".2")
+	m, _ := bootCard(t, "roomette", opts...)
+	command := control(t, socket)
+	command("device_add", stick)
+	m.appears(mounted + "1007\n")
+	free := m.free()
+	m.expect("volume create usb:data 500", "")
+	m.expect("write usb:note kept", "")
+	m.expect("write web.vm guest=roomette disk=usb:data", "")
+	typed := func() {
+		t.Helper()
+		for _, key := range []string{"m", "e", "m", "ret"} {
+			command("send-key", map[string]any{"keys": []map[string]string{{"type": "qcode", "data": key}}, "hold-time": 30})
+			time.Sleep(60 * time.Millisecond)
+		}
+		if got := m.until(prompt); !strings.HasPrefix(got, "mem\n") {
+			t.Fatal(got)
+		}
+	}
+	for round := range 2 {
+		m.send("start web")
+		m.until("Started process 1.\n" + prompt)
+		m.attach(1, linux)
+		if round != 0 {
+			m.ask(linux, "head -c 6 /dev/vda; echo", "\nsynced\n")
+		}
+		m.ask(linux, "echo synced | dd of=/dev/vda conv=fsync 2>/dev/null", "")
+		m.ask(linux, "(while dd if=/dev/zero of=/dev/vda bs=1M seek=1 count=400 conv=fsync 2>/dev/null; do :; done; echo failed >/tmp/end) &", "")
+		m.detach()
+		// The keyboard and the shell work while the disk is busy.
+		typed()
+		m.expect("cat usb:note", "kept\n")
+		command("device_del", map[string]any{"id": "stick"})
+		m.appears("USB disk usb: it is gone.\n")
+		typed()
+		m.expect("cat usb:note", "error: no filesystem mounted\n")
+		m.send("volume")
+		if got := m.until(prompt); strings.Contains(got, "usb") {
+			t.Fatal(got)
+		}
+		m.drives(fromCard)
+		m.attach(1, linux)
+		m.ask(linux, "until [ -e /tmp/end ]; do sleep 1; done; cat /tmp/end", "\nfailed\n")
+		m.ask(linux, "dd if=/dev/vda of=/dev/null bs=1M skip=450 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
+		m.detach()
+		time.Sleep(500 * time.Millisecond) // QEMU is done with the old one
+		plug(ports[1])
+		command("device_add", stick)
+		m.appears("QEMU QEMU HARDDISK, WFS2 mounted, volumes 1007 MiB, free ")
+		m.expect("cat usb:note", "kept\n")
+		// The guest from before does not get the disk back.
+		m.attach(1, linux)
+		m.ask(linux, "dd if=/dev/vda of=/dev/null bs=1M skip=460 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
+		m.detach()
+		m.expect("kill 1", "")
+	}
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
+		t.Fatal(got)
+	}
+}
+
+// Without a card, the image of one also starts from a USB disk.
+func TestBoardUSBMain(t *testing.T) {
+	path, other := filepath.Join(t.TempDir(), "main.img"), filepath.Join(t.TempDir(), "other.img")
+	if os.Getenv("TEST_BOARD") == "" {
+		t.Skip("run make test-pi4 or test-pi5")
+	}
+	card(t, "base", path)
+	if err := os.Truncate(path, 4<<30); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := foreignDrive(t, other, 64<<20)
+	socket := controlSocket(t)
+	m := boot(t, append(twoSticks(path, other, ""), "-qmp", "unix:"+socket+",server=on,wait=off")...)
+	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822") {
+		t.Fatal(got)
+	}
+	m.appears("64 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n")
+	m.expect("write note kept", "")
+	m.expect("volume create data 20", "")
+	m.send("reboot")
+	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, volumes 3822 MiB, free 3822") {
+		t.Fatal(got)
+	}
+	m.appears("not Capybara's, see disk\n")
+	m.expect("cat note", "kept\n")
+	m.send("disk")
+	if got := m.until(prompt); !strings.Contains(got, "3839 MiB, QEMU QEMU HARDDISK, Capybara's disk, in use\n") {
+		t.Fatal(got)
+	}
+	command := control(t, socket)
+	command("device_del", map[string]any{"id": "stick"})
+	m.appears("it is gone. Connect it again and restart.\n")
+	m.expect("write note lost", "error: disk I/O failed\n")
+	m.expect("volume create more 20", "error: disk I/O failed\n")
+	m.stop()
+	unchanged()
+	if got := image(t, "cat", path, "note"); got != "kept" {
+		t.Fatal(got)
+	}
+}
+
+// Disks that Capybara cannot use get a message, and disturb nobody.
+func TestBoardUSBProblems(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stick.img")
+	unchanged := foreignDrive(t, path, 64<<20)
+	ports, controller := usbPorts()
+	for _, tc := range []struct {
+		want string
+		opts []string
+	}{
+		{"it does not have sectors of 512 bytes", []string{"-device", "usb-storage,drive=stick-data,logical_block_size=4096,physical_block_size=4096," + ports[0]}},
+		{"it only knows the protocol UAS, which is not supported", []string{"-device", "usb-uas,id=uas," + ports[0], "-device", "scsi-hd,bus=uas.0,drive=stick-data"}},
+	} {
+		opts := append(append([]string{}, controller...), usbNode("stick", path, "")...)
+		m, _ := bootCard(t, "base", append(opts, tc.opts...)...)
+		m.appears("USB disk usb: " + tc.want + ".\n")
+		m.drives(fromCard, "usb     not usable, "+tc.want)
+		m.expect("disk format usb erase", "error: no such disk\n")
+		m.expect("write note works", "")
+		m.stop()
+	}
+	unchanged()
+}

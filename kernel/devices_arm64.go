@@ -11,33 +11,45 @@ func initStorage() (block.Device, string) {
 		return &drive, ""
 	}
 	if onPi() {
-		return &card, card.init()
+		problem := card.init()
+		if problem != "" && findUSBDisk() {
+			return &units[mainUnit].disk, ""
+		}
+		return &card, problem
 	}
 	return &virtioBlock, virtioBlock.init()
 }
 
+// fixedDrive returns the name of a drive that is part of the machine. It has no
+// sectors if it is not there.
+func fixedDrive(i int) (string, block.Device) {
+	switch {
+	case !onPi() && i == 0:
+		return "virtio", &virtioBlock
+	case onPi() && i == 0:
+		if card.base == 0 {
+			card.init()
+		}
+		return "card", &card
+	case onPi() && i == 1:
+		return "nvme", &drive
+	}
+	return "", nil
+}
+
 func initLink() string {
+	if onPi() {
+		startUSB()
+		printUSB()
+	}
 	switch board {
 	case pi4:
-		if usb := startPCIe(); usb != 0 {
-			usbReady = controllers[0].init(usb, xMemory, ^uintptr(directMap)+1)
-		}
-		printUSB()
 		return pi4NIC.init()
 	case pi5:
 		base, bus := rp1Windows()
 		if base == 0 {
 			return "RP1 does not answer. Check pciex4_reset=0 in config.txt."
 		}
-		powerUSB(base)
-		for i := range controllers {
-			at := base + 0x200000 + uintptr(i)*0x100000
-			hostUSB(at)
-			if controllers[i].init(at, xMemory+uintptr(i)*xStride, bus-directMap) {
-				usbReady = true
-			}
-		}
-		printUSB()
 		startEthernetClock(base)
 		resetPHY(base)
 		return pi5NIC.init(base+0x100000, bus)
@@ -54,21 +66,23 @@ func diskName() string {
 	if usesNVMe() {
 		return "NVMe"
 	}
+	if usesUSB() {
+		return "USB disk"
+	}
 	if onPi() {
 		return "SD card"
 	}
 	return "VirtIO block"
 }
 
-func printDisk() {
-	printText(diskName())
-	if onPi() && !usesNVMe() { // which leaves the card alone
-		printText("  /  ")
+// describeDrive adds how a drive runs, if there is something to say.
+func describeDrive(d block.Device) {
+	if d == &card {
+		printText("        ")
 		card.describe()
+		printText("        ")
 		card.details()
-		return
 	}
-	put('\n')
 }
 
 func nicName() string {
@@ -134,6 +148,7 @@ func randomBytes(b []byte) bool {
 			}
 			continue
 		}
+		start = counter() // each word may take that long
 		word := load32(base + 0x20)
 		for range min(4, len(b)-i) {
 			b[i] = byte(word)

@@ -58,7 +58,7 @@ type process struct {
 	admin        bool // the management service
 	silent       bool // ends without a message
 	output       int
-	saving       bool // the output goes to a file
+	saving       *fs.Volume // where the output goes, to a file
 	exitCode     uint64
 	hz           uint64
 	started, ran uint64 // counter
@@ -179,13 +179,6 @@ const guestOverhead = 512 << 20
 // launch loads a user program: the network utility for a command, or else a
 // guest. It runs once the scheduler gets to it.
 func launch(name, config, cmd, arg []byte) *process {
-	lockStore() // for its image and disks
-	p := newProcess(name, config, cmd, arg)
-	unlockStore()
-	return p
-}
-
-func newProcess(name, config, cmd, arg []byte) *process {
 	slot := 0
 	for processes[slot] != nil {
 		if slot++; slot == maxProcesses {
@@ -254,12 +247,10 @@ func (p *process) prepare(cmd, arg []byte) string {
 		return "This image has no guest. See volume for those on the disk."
 	}
 	for _, name := range p.config.Disks[:p.config.DiskCount] {
-		index, err := store.Find(name)
-		if err != fs.OK {
-			return "A disk of the configuration does not exist. See volume."
-		}
-		if volumeUser(index) != nil {
+		if problem := diskProblem(name); problem == busy {
 			return "A disk of the configuration is in use."
+		} else if problem != 0 {
+			return "A disk of the configuration does not exist. See volume and disk."
 		}
 	}
 	if size > limit || !p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) {

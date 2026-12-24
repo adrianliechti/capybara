@@ -93,6 +93,8 @@ One lock guards the kernel. A CPU holds it except while it runs user code or sle
 
 The lock is not held while [the disk works for a process](../kernel/disk.go), which can take a tenth of a second on an SD card. The data goes through a buffer of the CPU. Reads, and writes to space that a volume already has, may overlap. What changes the volume store takes turns, and a process that closes a volume or discards a range first waits for the requests on it. `make test-processes` has threads do all of this at once and checks that a system call stays fast beside a slow disk. The shell's own files and the loading of a guest's image still hold the lock.
 
+A [USB disk](../kernel/units.go) can take many seconds for a request, or never answer because it was pulled. So nobody ever holds the lock while waiting for one. The [USB driver](../kernel/pi/xhci.go) has a lock of its own, which is also free while a CPU waits. CPU 0 still looks after the keyboard, console and network then. When a disk is gone, all requests fail at once. As soon as the last one has returned, CPU 0 closes its volumes and forgets it. A process that had one open gets errors for that descriptor.
+
 ## PC startup
 
 [`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme.go), which a Raspberry Pi 5 shares, and the [Intel 82574L](../kernel/e1000_amd64.go).

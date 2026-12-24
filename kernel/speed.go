@@ -12,26 +12,21 @@ import (
 
 const testVolume = "disk.test"
 
-// diskCommand shows the disk, or fills a temporary volume and reads it back.
-func diskCommand(args []byte) {
-	op, args := shell.Word(args)
+// testDisk fills a temporary volume and reads it back.
+func testDisk(args []byte) {
 	size, args := shell.Word(args)
 	mib := uint64(64)
 	if len(size) != 0 {
 		mib = parseNumber(size, uint64(len(imageChunks)))
 	}
-	switch {
-	case len(op) == 0:
-		printDisk()
-		return
-	case string(op) != "test" || mib == 0 || len(args) != 0:
-		printText("usage: disk or disk test [MIB], up to 1024\n")
+	if mib == 0 || len(args) != 0 {
+		printText("usage: disk test [MIB], up to 1024\n")
 		return
 	}
-	lockStore()
+	store.Lock()
 	// One that exists may be somebody's, or left from a test that was cut off.
 	if _, err := store.Find([]byte(testVolume)); err == fs.OK {
-		unlockStore()
+		store.Unlock()
 		printText("the test needs the name disk.test, see volume rm\n")
 		return
 	}
@@ -44,7 +39,7 @@ func diskCommand(args []byte) {
 			err = store.Open(&h, index, imageChunks[:])
 		}
 	}
-	unlockStore()
+	store.Unlock()
 	same := true
 	for _, write := range [...]bool{true, false} {
 		if err == fs.OK {
@@ -52,9 +47,9 @@ func diskCommand(args []byte) {
 		}
 	}
 	if created {
-		lockStore()
+		store.Lock()
 		store.Remove([]byte(testVolume))
-		unlockStore()
+		store.Unlock()
 	}
 	if err == fs.Full {
 		err = fs.NoSpace // for volumes
@@ -83,7 +78,7 @@ func measure(h *fs.Handle, size uint64, write bool, same *bool) fs.Result {
 				words[i] = scramble(seed + done + uint64(i))
 			}
 		}
-		lockStore()
+		store.Lock()
 		c.away = !capture.active // or others would print into the answer
 		start := counter()
 		var err fs.Result
@@ -97,7 +92,7 @@ func measure(h *fs.Handle, size uint64, write bool, same *bool) fs.Result {
 		}
 		ticks += counter() - start
 		c.away = false
-		unlockStore()
+		store.Unlock()
 		if err != fs.OK {
 			return err
 		}

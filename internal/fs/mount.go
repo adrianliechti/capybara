@@ -51,9 +51,11 @@ func validSuper(b []byte) bool {
 // Found tells whether a device has a volume. It uses the scratch space of one
 // that is not mounted yet.
 func (v *Volume) Found(d block.Device) bool {
-	return v.dev == nil && d.Sectors() >= Sectors && d.Read(0, v.staging[:2*BlockSize]) &&
-		(validSuper(v.staging[:]) || validSuper(v.staging[BlockSize:]))
+	return v.dev == nil && d.Sectors() >= Sectors && d.Read(0, v.staging[:2*BlockSize]) && Signed(v.staging[:])
 }
+
+// Signed tells the same about the first two blocks of a device.
+func Signed(b []byte) bool { return validSuper(b) || validSuper(b[BlockSize:]) }
 
 // Mount reads the table into the caller's memory. Files in the store are only
 // there after Extend.
@@ -128,6 +130,17 @@ func (v *Volume) readTable(d block.Device) bool {
 	}
 	return true
 }
+
+// Unmount lets go of a device, which may be gone already. A file that is being
+// written is lost.
+func (v *Volume) Unmount() {
+	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
+	v.draft.active = false
+	v.changes++
+}
+
+// Unmount lets go of a device. The caller has closed all volumes.
+func (s *Store) Unmount() { s.dev = nil }
 
 func (v *Volume) damage() { v.damaged, v.readOnly = true, true }
 

@@ -78,8 +78,8 @@ func pollDevices(now uint64, deadline *uint64) {
 		thisCPU().irqs |= irqSerial // should a board have another interrupt for it
 	}
 	card.watch()
-	if devices.Count != 0 || usbReady {
-		pollKeyboard()
+	if usbReady {
+		pollUSB(now)
 		*deadline = min(*deadline, now+second/125)
 	}
 	if screen.Changed && pixels.base != 0 {
@@ -108,23 +108,6 @@ func pollDevices(now uint64, deadline *uint64) {
 		*deadline = min(*deadline, now+pause)
 	}
 	setLight(now/second&1 == 0)
-}
-
-var usbReady bool // a controller runs, and a keyboard can still come
-
-func pollKeyboard() {
-	had := devices.Keyboard != nil
-	devices.PollKeys(uint32(milliseconds()), route)
-	if has := devices.Keyboard != nil; has == had {
-		return
-	} else if has {
-		printText("\nUSB keyboard connected.\n")
-	} else {
-		printText("\nUSB keyboard disconnected.\n")
-	}
-	if attached == nil && foreground == nil {
-		console.Redraw()
-	}
 }
 
 func printUSB() {
@@ -162,7 +145,12 @@ func read(addr uintptr) uint32 {
 }
 
 func write(addr uintptr, value uint32) { store32(addr, value) }
-func delayUS(us uint32)                { delayMicros(uint64(us)) }
+
+func delayUS(us uint32) {
+	for start := read(timer); read(timer)-start < us; {
+		serve()
+	}
+}
 
 func waitBits(addr uintptr, mask, want, timeout uint32) bool {
 	start := read(timer)
@@ -170,6 +158,7 @@ func waitBits(addr uintptr, mask, want, timeout uint32) bool {
 		if read(timer)-start >= timeout {
 			return false
 		}
+		serve()
 	}
 	return true
 }

@@ -3,8 +3,6 @@
 package main
 
 import (
-	"unsafe"
-
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/shell"
@@ -25,11 +23,12 @@ func main() {
 	initConsole()
 	startRandom()
 	initTime()
+	initDiskBuffers()
 	printText("\nCapybara OS  /  " + archName + "\n")
 	if d, msg := initStorage(); msg != "" {
 		printText(msg)
-	} else if err := mountVolume(d); err != fs.OK {
-		printText(err.String())
+	} else if msg := mountVolume(d); msg != "" {
+		printText(msg)
 	} else {
 		printText(diskName())
 		printText("  /  WFS2 mounted")
@@ -42,7 +41,7 @@ func main() {
 		if newCard() && store.Format(disk) == fs.OK {
 			printText(", first start")
 		}
-		mountStore()
+		store.mount()
 	}
 	put('\n')
 	if msg := initLink(); msg != "" {
@@ -58,6 +57,9 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	if len(units) != 0 {
+		console.Find = volumeOf
+	}
 	console.Guest = bundledGuest()
 	startCPUs()
 	initRemote()
@@ -67,6 +69,7 @@ func main() {
 	if load32(bootMode) == 0 || !startGuest(name[:n], true) {
 		console.Prompt()
 	}
+	greeted = true
 	for {
 		if action := console.Feed(get()); action == shell.PowerOff || action == shell.Reboot {
 			powerAction(action)
@@ -74,37 +77,13 @@ func main() {
 	}
 }
 
-func mountVolume(d block.Device) fs.Result {
-	disk = initDisk(d)
-	chunks := fs.StoreChunks(disk.Sectors())
-	const table = fs.Memory
-	n := (table + uint64(chunks)*(fs.ExtendWords*8+4) + blockSize - 1) / blockSize
-	at := frames.Run(int(n))
-	if at == 0 {
-		panicText("no memory")
-	}
-	memory := physicalMemory(at, n*blockSize)
-	volume.Guard = guardStore
-	if chunks != 0 {
-		words := unsafe.Pointer(&memory[table])
-		largeFiles.used = unsafe.Slice((*uint64)(words), chunks*fs.ExtendWords)
-		largeFiles.chunks = unsafe.Slice((*uint32)(unsafe.Add(words, chunks*fs.ExtendWords*8)), chunks)
-	}
-	return volume.Mount(disk, memory[:table])
-}
+// greeted is true once the shell or a guest has the console.
+var greeted bool
 
-// Files that are larger than 64 KiB are in the volume store.
-var largeFiles struct {
-	used   []uint64
-	chunks []uint32
-}
-
-func guardStore(on bool) {
-	if on {
-		lockStore()
-	} else {
-		unlockStore()
-	}
+func mountVolume(d block.Device) string {
+	drives.Device = d
+	disk = &drives
+	return store.mountFiles(disk, &volume)
 }
 
 func powerAction(action shell.Action) {

@@ -90,8 +90,8 @@ func TestBoardBase(t *testing.T) {
 func TestBoardDisk(t *testing.T) {
 	m, _ := bootCard(t, "base")
 	mode := map[string]string{
-		"pi4": "SD card  /  High Speed, 50 MHz, no DMA (the host has none)\n",
-		"pi5": "SD card  /  High Speed, 50 MHz, DMA, not faster: the card offers no 1.8 V\n",
+		"pi4": "        High Speed, 50 MHz, no DMA (the host has none)\n",
+		"pi5": "        High Speed, 50 MHz, DMA, not faster: the card offers no 1.8 V\n",
 	}[os.Getenv("TEST_BOARD")]
 	speed := regexp.MustCompile(`write 8 MiB, \d+ MB/s\nread  8 MiB, \d+ MB/s\n`)
 	for range 2 {
@@ -107,7 +107,7 @@ func TestBoardDisk(t *testing.T) {
 	}
 	m.expect("volume create disk.test 1", "")
 	m.expect("disk test 8", "the test needs the name disk.test, see volume rm\n")
-	m.expect("disk test 1025", "usage: disk or disk test [MIB], up to 1024\n")
+	m.expect("disk test 1025", "usage: disk test [MIB], up to 1024\n")
 	m.stop()
 }
 

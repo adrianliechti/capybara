@@ -16,6 +16,7 @@ const (
 	// that of a Pi 5 must not be touched.
 	uncachedStart = 2 << 20
 	xhciMemory    = 0x01200000 // see xMemory in pi/xhci.go
+	diskMemory    = 0x01400000 // for USB disks, one block that is cached
 	mailMemory    = 0x01800000
 	ringMemory    = 0x01c00000 // Ethernet
 	uncachedEnd   = 32 << 20
@@ -94,7 +95,7 @@ func mapPi() {
 	}
 	for at := uint64(uncachedStart); at < piLow; at += blockSize {
 		flags := uint64(cached)
-		if at < uncachedEnd {
+		if at < uncachedEnd && at != diskMemory {
 			flags = uncached
 		}
 		low[at>>21] = at | flags

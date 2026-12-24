@@ -14,7 +14,7 @@ volume create web 8192      a disk of 8 GiB, which takes space as it fills
 volume rm web               refused while a guest uses it
 ```
 
-`disk` shows the drive, and `disk test` measures its speed with a temporary volume.
+`disk` lists the drives of the machine, and `disk format NAME` makes one of them Capybara's. If it is not empty, the command shows what is on it and asks for another word, `erase`. A Raspberry Pi can also have [USB disks](raspberry-pi.md#use-usb-disks), whose volumes are called `usb:NAME`. `disk test` measures the speed of the main disk with a temporary volume.
 
 With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 
@@ -39,7 +39,7 @@ start web
 | `guest` | `roomette` or `debian`, for a program that QEMU's loader supplied |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
-| `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts |
+| `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
 | `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
 | `autostart` | `on` starts the guest with the machine |
 
@@ -98,6 +98,6 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
-- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone, unless you type `nvme format`, which erases it and makes it Capybara's disk from the next start on.
+- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone. `disk format nvme` prepares an empty one for the next start, and `disk format nvme erase` one that has data, **which is lost**.
 - The only supported network controller is the 82574L. Capybara gets its address by DHCP.
 - The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.

@@ -65,13 +65,20 @@ func (b *Bus) decodeKeys(now uint32, feed func(byte)) {
 	}
 }
 
-func (b *Bus) pollKeyboard(now uint32, feed func(byte)) {
+func (b *Bus) pollKeyboard(now uint32, feed func(byte), brief bool) {
 	d, stats := b.Keyboard, &b.HID
+	if b.jammed {
+		if brief {
+			return
+		}
+		b.jammed = false
+		d.clear(&d.In)
+	}
 	size := d.ReportSize()
 	stats.Polls++
 	// Always service the interrupt endpoint. Reading GET_REPORT alone
 	// can leave the receiver's interrupt queue stuck on the first key.
-	n := d.Host.Transfer(d, &d.In, b.report[:d.In.Packet])
+	n := d.Host.Transfer(d, &d.In, b.report[:d.In.Packet], false)
 	if n >= 0 {
 		stats.LastSize = n
 		if n >= size && n <= int(d.In.Packet) {
@@ -84,9 +91,13 @@ func (b *Bus) pollKeyboard(now uint32, feed func(byte)) {
 		}
 		stats.Short++
 	}
-	if n == Failed {
+	if n == Failed || n == Stalled {
+		b.jammed = true
 		stats.Errors++
 		b.keys.repeat = 0
+	}
+	if brief {
+		return
 	}
 	if !stats.Control {
 		// Behind a high-speed hub, control transfers to this full-speed

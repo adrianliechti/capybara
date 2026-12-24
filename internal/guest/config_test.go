@@ -40,3 +40,17 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestUSBDisk(t *testing.T) {
+	for name, want := range map[string]int{
+		"usb": 1, "usb2": 2, "usb9": 9, "": 0, "us": 0, "usb1": 0, "usb0": 0, "usb10": 0, "usba": 0, "data": 0, "usb:x": 0,
+	} {
+		if got := USBDisk([]byte(name)); got != want {
+			t.Errorf("%q is disk %d, not %d", name, want, got)
+		}
+	}
+	var c Config
+	if err := c.Parse([]byte("disk=usb disk=usb:data disk=usb2")); err != "" || c.DiskCount != 3 || !c.HasDisk([]byte("usb:data")) {
+		t.Fatal(err)
+	}
+}

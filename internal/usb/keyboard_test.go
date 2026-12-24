@@ -55,7 +55,7 @@ func (h *boltHost) Control(d *Device, r Request, b []byte) int {
 	return h.keyboardHost.Control(d, r, b)
 }
 
-func (h *boltHost) Transfer(d *Device, ep *Endpoint, b []byte) int {
+func (h *boltHost) Transfer(d *Device, ep *Endpoint, b []byte, _ bool) int {
 	if ep.Address != 0x81 || len(b) != 64 {
 		return Failed
 	}

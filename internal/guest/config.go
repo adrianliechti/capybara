@@ -121,6 +121,18 @@ func (c *Config) Parse(text []byte) string {
 	return ""
 }
 
+// USBDisk returns the number of a USB disk with this name, from one on, or zero.
+// The first is usb and the others usb2, usb3 and so on.
+func USBDisk(name []byte) int {
+	switch {
+	case len(name) == 3 && string(name) == "usb":
+		return 1
+	case len(name) == 4 && string(name[:3]) == "usb" && name[3] >= '2' && name[3] <= '9':
+		return int(name[3] - '0')
+	}
+	return 0
+}
+
 func (c *Config) HasDisk(name []byte) bool {
 	for _, disk := range c.Disks[:c.DiskCount] {
 		if string(disk) == string(name) {

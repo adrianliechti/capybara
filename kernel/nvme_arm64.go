@@ -183,7 +183,7 @@ func (d *nvmeDrive) find() string {
 	}
 	first := block.CardStart(sector[:])
 	if first == 0 || first >= d.sectors {
-		return "the NVMe drive is not Capybara's and stays as it is, see nvme"
+		return "the NVMe drive is not Capybara's and stays as it is, see disk"
 	}
 	d.first, d.sectors = first, d.sectors-first
 	return ""

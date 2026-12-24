@@ -6,7 +6,6 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/block"
-	"github.com/adrianliechti/capybara/internal/fs"
 )
 
 // The first namespace of an NVMe drive, one request at a time. Like the
@@ -217,58 +216,6 @@ func (d *nvmeDrive) transfer(op uint32, sector uint64, size int) bool {
 		second = d.memory + 0x5000
 	}
 	return d.command(&d.io, [6]uint32{op, 1, uint32(sector), uint32(sector >> 32), uint32(size/block.SectorSize - 1)}, first, second)
-}
-
-// nvmeCommand shows the drive, or makes all of it Capybara's disk. The next
-// start finds it.
-func nvmeCommand(args []byte) {
-	op, extra, _, ok := words3(args)
-	used := usesNVMe() && volume.Mounted()
-	switch {
-	case !ok || len(extra) != 0 || len(op) != 0 && string(op) != "format":
-		printText("usage: nvme or nvme format\n")
-	case drive.sectors == 0:
-		printText("no NVMe drive\n")
-	case len(op) == 0:
-		printNumber(drive.sectors >> 11)
-		if used {
-			printText(" MiB, in use\n")
-		} else {
-			printText(" MiB, not in use. nvme format erases it and makes it Capybara's disk.\n")
-		}
-	case used:
-		printText("error: the drive is in use\n")
-	default:
-		formatNVMe()
-	}
-}
-
-func formatNVMe() {
-	type scratch struct {
-		volume fs.Volume
-		store  fs.Store
-	}
-	var _ [blockSize - unsafe.Sizeof(scratch{})]byte
-	memory := frames.Block()
-	if memory == 0 {
-		printText("error: not enough memory\n")
-		return
-	}
-	b := physicalMemory(memory, blockSize)
-	clear(b)
-	s := (*scratch)(unsafe.Pointer(&b[0]))
-	err := s.volume.Format(&drive)
-	if err == fs.OK {
-		err = s.store.Format(&drive)
-	}
-	frames.ReleaseBlock(memory)
-	if err != fs.OK {
-		printText("error: ")
-		printText(err.String())
-		put('\n')
-		return
-	}
-	printText("The drive is Capybara's disk from the next start on.\n")
 }
 
 func field16(b []byte, at int) uint16 {

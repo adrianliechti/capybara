@@ -66,7 +66,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-There is no Wi-Fi, Bluetooth, audio or USB storage. Keys follow the US layout.
+There is no Wi-Fi, Bluetooth or audio. Keys follow the US layout.
 
 The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
 
@@ -77,19 +77,79 @@ Capybara can keep its files and volumes on an NVMe drive at the [PCIe connector]
 To use a drive, start from the card and type:
 
 ```text
-nvme                        size, and whether the drive is in use
-nvme format                 ERASES THE DRIVE and makes it Capybara's disk
+disk                        all drives, their size and what they are used for
+disk format nvme            makes an empty drive Capybara's disk
+disk format nvme erase      ERASES THE DRIVE, if it is not empty
 reboot
 ```
 
-The drive starts empty. Files and volumes on the card stay there, and come back when the drive is disconnected.
+The command without `erase` shows what would be lost. The drive starts without files. Files and volumes on the card stay there, and come back when the drive is disconnected.
 
-**To start without a card**, write the image of a card to the drive, for example with an adapter for USB and Raspberry Pi Imager. Capybara then finds its partition there and uses the rest of the drive for volumes. Loading the kernel from there is the job of the Pi's [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#boot-from-pcie), which only looks at NVMe if its settings say so, such as `BOOT_ORDER=0xf416`. Nobody has tried this part yet, since the emulator has no bootloader. A drive that `nvme format` prepared has no boot files and always needs the card.
+**To start without a card**, write the image of a card to the drive, for example with an adapter for USB and Raspberry Pi Imager. Capybara then finds its partition there and uses the rest of the drive for volumes. Loading the kernel from there is the job of the Pi's [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#boot-from-pcie), which only looks at NVMe if its settings say so, such as `BOOT_ORDER=0xf416`. Nobody has tried this part yet, since the emulator has no bootloader. A drive that `disk format nvme` prepared has no boot files and always needs the card.
 
 - The drive needs sectors of 512 bytes and has to be connected directly. Capybara does not look behind a PCIe switch, as on adapters for two drives.
 - The connector runs at its official speed, one lane of PCIe 2.0.
 - The bootloader detects an adapter that follows the HAT+ standard. Others may need `PCIE_PROBE=1` in its settings.
 - Without a drive, looking for one takes 0.2 seconds of the start.
+
+## Use USB disks
+
+Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 and 5, also behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four, at any time. So far this has only run on emulated boards, so try it with a disk that has nothing important. The shell says what it found:
+
+```text
+USB disk usb: 119276 MiB, SanDisk Ultra, not Capybara's, see disk
+```
+
+The first disk is called `usb`, the next ones `usb2` to `usb4`. With several disks, the names depend on the ports and the order in which you connect them, so look at `disk` first. **Capybara never changes a disk by itself.** You have two choices.
+
+**Add it to Capybara's own space.** `disk format usb` prepares an empty disk. If there is anything on it, the command only shows what, and `disk format usb erase` goes ahead. **That erases the whole disk.** From then on, its files and volumes have `usb:` before their names:
+
+```text
+volume create usb:backup 4096
+write usb:notes/today hello       after mkdir usb:notes
+ls usb:
+df usb:
+write web.vm guest=debian disk=web disk=usb:backup
+```
+
+`mv` does not move files from one disk to another. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
+
+**Give all of it to one guest.** With `disk=usb` in its file, a guest sees the disk with its partitions, and Linux can read what another computer wrote. This works for every disk that Capybara has not prepared. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
+
+- **Before you pull a disk**, end the guests that use it. Capybara writes its own files at once, but Linux in a guest does so later.
+- A disk that is pulled gives I/O errors to the guests that use it. Everything else goes on. After it is connected again, new guests can use it. A guest from before has to be started again.
+- At startup, a guest with `autostart=on` waits a few seconds for its USB disks, and up to 15 for one that is still starting.
+- A disk needs sectors of 512 bytes. A few large drives have 4096, and get a message.
+- Capybara speaks the USB protocol that all disks know, Bulk-Only Transport. The faster UAS is not supported. Drives with both work, and the few that only know UAS get a message.
+- **A disk without a command to empty its cache is taken to have none**, as Linux does. This is true for most sticks. One that has a cache and does not say so could lose what it confirmed last, if you pull it or the power fails.
+- Of a card reader with several slots, only the first works.
+
+If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files and volumes then have no prefix. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
+
+### Read an exFAT or FAT stick
+
+Sticks from a Mac, Windows or a camera have exFAT or FAT. The kernel of the Debian guest knows neither, but Debian has programs for both. Give the stick to the guest, and also a volume, so that the programs stay installed:
+
+```text
+volume create data 4096
+write files.vm guest=debian memory=1024 disk=data disk=usb
+start files
+attach 1
+```
+
+Then, in Debian:
+
+```sh
+grep vd /proc/partitions                         # the stick is the last disk, here vdc
+apt-get update
+apt-get install --no-install-recommends exfat-fuse fusefat
+mkdir -p /mnt/stick
+mount.exfat-fuse /dev/vdc1 /mnt/stick            # for exFAT
+fusefat -o rw+ /dev/vdc1 /mnt/stick              # or for FAT
+umount /mnt/stick                                # before you pull the stick
+```
+
+This was tried by hand on the emulated Pi 4, with the images of two sticks of 512 MB that a Mac had formatted. Debian read their files and wrote new ones. Afterwards the Mac found no errors, and the same data. The installation took some minutes there. `ntfs-3g` is the program for NTFS, but nobody has tried it here.
 
 ## Speed
 
@@ -130,6 +190,7 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 | Part | Raspberry Pi 4 | Raspberry Pi 5 |
 | --- | --- | --- |
 | [SD card](../kernel/sdhci_arm64.go) | EMMC2 | SDIO1 |
+| [USB disks](../internal/usb/disk.go) | on any port | on any port |
 | [NVMe](../kernel/nvme.go) | | behind the [PCIe connector](../kernel/nvme_arm64.go) |
 | Ethernet | [GENET](../kernel/genet_arm64.go) | [Cadence GEM](../kernel/gem_arm64.go) in RP1 |
 | [USB](../internal/usb) | VL805 behind [PCIe](../kernel/pcie_arm64.go) | the two controllers in RP1 |
@@ -137,12 +198,12 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector |
-| `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card |
-| `go test ./...` | Image layout, USB descriptors and reports, text screen, network stack |
+| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector |
+| `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card. `PI_DISK=usb` uses a USB disk, on both boards |
+| `go test ./...` | Image layout, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
 
-The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. For NVMe they also lack the electrical side of PCIe: the reference clock, the training of the link and the calibration of its resistors, which Capybara leaves to the firmware. These are the most likely places for surprises on a board.
+The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. For NVMe they also lack the electrical side of PCIe: the reference clock, the training of the link and the calibration of its resistors, which Capybara leaves to the firmware. For USB disks they have no hubs with USB 3, no real bus errors and no drive that takes seconds to start, so only the unit tests cover those. These are the most likely places for surprises on a board.
 
 For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 V. The [faster ways](../kernel/sdfast_arm64.go) are therefore the part to watch on a board:
 

@@ -116,6 +116,18 @@ func (m *machine) expect(command, result string) {
 	}
 }
 
+// drives checks lines in the list of the drives.
+func (m *machine) drives(want ...string) {
+	m.t.Helper()
+	m.send("disk")
+	got := m.until(prompt)
+	for _, line := range want {
+		if !strings.Contains(got, "\n"+line+"\n") {
+			m.t.Fatalf("no %q in %q", line, got)
+		}
+	}
+}
+
 func (m *machine) stop() {
 	m.t.Helper()
 	m.send("poweroff")
@@ -157,6 +169,9 @@ func diskArgs(path string) []string {
 	if os.Getenv("TEST_BOARD") != "" {
 		if onNVMe() {
 			return slotDrive(path, "")
+		}
+		if os.Getenv("TEST_DISK") == "usb" {
+			return usbStick(path)
 		}
 		return []string{"-drive", "if=sd,format=raw,file=" + path}
 	}

@@ -12,7 +12,8 @@ import (
 )
 
 // Volumes are the disks of guests. A process only finds those that its
-// configuration names, and each belongs to one process at a time.
+// configuration names, and each belongs to one process at a time. The names of
+// volumes on a USB disk start with its own, see units.go.
 const (
 	volumeBase   = 200 // file descriptors
 	transferMax  = 256 << 10
@@ -24,17 +25,67 @@ const (
 	noOperation  = ^uint64(94) // EOPNOTSUPP
 )
 
-var store fs.Store
+// volumeStore has the volumes of a disk, and its files, since the larger ones
+// are in the store too.
+type volumeStore struct {
+	fs.Store
+	disk   block.Device
+	files  *fs.Volume
+	unit   *unit // nil for the main disk
+	busy   bool
+	used   []uint64 // for files that are larger than 64 KiB
+	chunks []uint32
+	memory [2]uint64 // of the files and of the store
+	blocks [2]int
+}
+
+var store volumeStore // of the main disk
+
+func (s *volumeStore) Lock() {
+	for s.busy {
+		breathe()
+	}
+	s.busy = true
+}
+
+func (s *volumeStore) Unlock() { s.busy = false }
 
 type volumeFile struct {
 	fs.Handle
-	index    int // in the store, plus one. Zero is free.
+	store    *volumeStore // nil for a whole disk
+	unit     *unit        // the USB disk, or nil for the main one
+	index    int          // in the store, plus one. Zero is free.
 	chunks   uintptr
 	requests int  // under way without the kernel's lock
 	held     bool // a thread waits until there are none
 }
 
-func mountStore() {
+// mountFiles returns what went wrong, or nothing.
+func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
+	s.disk, s.files, files.Guard = d, files, s
+	chunks := fs.StoreChunks(d.Sectors())
+	const table = fs.Memory
+	n := (table + uint64(chunks)*(fs.ExtendWords*8+4) + blockSize - 1) / blockSize
+	at := frames.Run(int(n))
+	if at == 0 {
+		return "not enough memory"
+	}
+	s.memory[0], s.blocks[0] = at, int(n)
+	memory := physicalMemory(at, n*blockSize)
+	if chunks != 0 {
+		words := unsafe.Pointer(&memory[table])
+		s.used = unsafe.Slice((*uint64)(words), chunks*fs.ExtendWords)
+		s.chunks = unsafe.Slice((*uint32)(unsafe.Add(words, chunks*fs.ExtendWords*8)), chunks)
+	}
+	if err := files.Mount(d, memory[:table]); err != fs.OK {
+		s.unmount()
+		return err.String()
+	}
+	return ""
+}
+
+func (store *volumeStore) mount() {
+	disk := store.disk
 	if disk == nil || disk.Sectors() < fs.StoreSectors {
 		return
 	}
@@ -46,16 +97,15 @@ func mountStore() {
 	}
 	err := store.Mount(disk, physicalMemory(memory, uint64(n)*blockSize))
 	if err != fs.OK {
-		for i := range n {
-			frames.ReleaseBlock(memory + uint64(i)*blockSize)
-		}
+		releaseRun(memory, n)
 		if err != fs.Corrupt {
 			printText(", volumes: ")
 			printText(err.String())
 		}
 		return
 	}
-	if err := volume.Extend(&store, largeFiles.used, largeFiles.chunks); err != fs.OK {
+	store.memory[1], store.blocks[1] = memory, n
+	if err := store.files.Extend(&store.Store, store.used, store.chunks); err != fs.OK {
 		printText(", no space for large files: ")
 		printText(err.String())
 	}
@@ -65,13 +115,36 @@ func mountStore() {
 	printNumber(store.Free() >> 20)
 }
 
-func volumeUser(index int) *process {
+// unmount also works if the disk is gone. Nobody has a volume open.
+func (s *volumeStore) unmount() {
+	s.files.Unmount()
+	s.Unmount()
+	for i := range s.memory {
+		releaseRun(s.memory[i], s.blocks[i])
+		s.blocks[i] = 0
+	}
+	for i := range images {
+		if images[i].store == s {
+			images[i].store = nil // running guests keep theirs
+		}
+	}
+}
+
+func releaseRun(at uint64, blocks int) {
+	for i := range blocks {
+		if !frames.ReleaseBlock(at + uint64(i)*blockSize) {
+			panicText("released memory that is not in use")
+		}
+	}
+}
+
+func volumeUser(store *volumeStore, index int) *process {
 	for _, p := range processes {
 		if p == nil {
 			continue
 		}
 		for i := range p.volumes {
-			if p.volumes[i].index == index+1 {
+			if f := &p.volumes[i]; f.store == store && f.index == index+1 {
 				return p
 			}
 		}
@@ -79,16 +152,10 @@ func volumeUser(index int) *process {
 	return nil
 }
 
-func (p *process) openVolume(path uint64) uint64 {
-	lockStore()
-	fd := p.findVolume(path)
-	unlockStore()
-	return fd
-}
-
-func (p *process) findVolume(path uint64) uint64 {
+// openVolume returns noEntry for a path that is no volume's.
+func (p *process) openVolume(path, flags uint64) uint64 {
 	const prefix = uint64(len(guest.VolumePath))
-	var name [fs.MaxVolumeName + 1]byte
+	var name [fs.MaxVolumeName + 6]byte
 	head := p.user(path, prefix, vm.Read)
 	if head == nil || string(head) != guest.VolumePath {
 		return noEntry
@@ -107,31 +174,108 @@ func (p *process) findVolume(path uint64) uint64 {
 	if !p.admin && !p.config.HasDisk(name[:n]) {
 		return ^uint64(12) // EACCES
 	}
-	index, err := store.Find(name[:n])
-	if err != fs.OK {
-		return noEntry
+	store, _ := storeOf(name[:n])
+	if store == nil {
+		return p.open(name[:n], flags) // a whole disk, or none
 	}
-	if volumeUser(index) != nil {
-		return busy
+	store.Lock()
+	fd := p.open(name[:n], flags)
+	store.Unlock()
+	return fd
+}
+
+// findDisk returns what a name of a configuration stands for, or an error: a
+// volume or, without a store, a whole USB disk. The caller has the lock.
+func findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
+	if n := guest.USBDisk(name); n != 0 {
+		u = findUnit(n)
+		if u == nil || u.volume.Mounted() {
+			return nil, nil, 0, noEntry
+		}
+		if u.reserved || u.user() != nil {
+			return nil, nil, 0, busy
+		}
+		return nil, u, 0, 0
+	}
+	store, name = storeOf(name)
+	if store == nil {
+		return nil, nil, 0, noEntry
+	}
+	index, err := store.Find(name)
+	if err != fs.OK {
+		return nil, nil, 0, noEntry
+	}
+	if volumeUser(store, index) != nil {
+		return nil, nil, 0, busy
+	}
+	return store, store.unit, index, 0
+}
+
+// diskProblem tells whether a guest could have the disk.
+func diskProblem(name []byte) uint64 {
+	store, _ := storeOf(name)
+	if store != nil {
+		store.Lock()
+	}
+	_, _, _, problem := findDisk(name)
+	if store != nil {
+		store.Unlock()
+	}
+	return problem
+}
+
+func (p *process) open(name []byte, flags uint64) uint64 {
+	store, unit, index, problem := findDisk(name)
+	if problem != 0 {
+		return problem
+	}
+	if store == nil && p.admin {
+		return noEntry // the service only has to do with volumes
+	}
+	if store == nil && unit.ReadOnly() && flags&3 != 0 {
+		return readOnlyFS
 	}
 	for i := range p.volumes {
 		f := &p.volumes[i]
 		if f.index != 0 {
 			continue
 		}
-		if f.chunks == 0 {
-			if f.chunks = p.allocateBlock(); f.chunks == 0 {
-				return noMemory
+		if store != nil {
+			if f.chunks == 0 {
+				if f.chunks = p.allocateBlock(); f.chunks == 0 {
+					return noMemory
+				}
+			}
+			table := unsafe.Slice((*uint32)(unsafe.Pointer(direct(f.chunks))), blockSize/4)
+			if store.Open(&f.Handle, index, table) != fs.OK {
+				return inputOutput
 			}
 		}
-		table := unsafe.Slice((*uint32)(unsafe.Pointer(direct(f.chunks))), blockSize/4)
-		if store.Open(&f.Handle, index, table) != fs.OK {
-			return inputOutput
-		}
-		f.index = index + 1
+		f.store, f.unit, f.index = store, unit, index+1
 		return volumeBase + uint64(i)
 	}
 	return ^uint64(23) // EMFILE
+}
+
+// whole tells whether it is a disk and not a volume.
+func (f *volumeFile) whole() bool { return f.store == nil }
+
+// lost tells whether the disk was pulled. Nothing starts to use it any more.
+func (f *volumeFile) lost() bool { return f.unit != nil && f.unit.disk.Gone() }
+
+func (f *volumeFile) Size() uint64 {
+	if f.whole() {
+		return f.unit.Sectors() * block.SectorSize
+	}
+	return f.Handle.Size()
+}
+
+func (f *volumeFile) Valid(offset uint64, size int) bool {
+	if f.whole() {
+		return offset%block.SectorSize == 0 && size > 0 && size%block.SectorSize == 0 &&
+			offset <= f.Size() && uint64(size) <= f.Size()-offset
+	}
+	return f.Handle.Valid(offset, size)
 }
 
 func (p *process) volume(fd uint64) *volumeFile {
@@ -161,6 +305,9 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 	}
 	switch n {
 	case 46: // ftruncate. A volume keeps its size.
+		if f.whole() {
+			return invalid
+		}
 		if a > f.Size() {
 			return ^uint64(26) // EFBIG
 		}
@@ -169,7 +316,7 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 		}
 		return 0
 	case 47: // fallocate
-		if a != 3 { // FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
+		if a != 3 || f.whole() { // FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 			return noOperation
 		}
 		return p.shrink(f, false, b, c)
@@ -200,7 +347,7 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 		}
 		return done
 	case 82, 83: // fsync, fdatasync
-		return p.sync()
+		return f.sync()
 	}
 	return unsupported
 }
@@ -210,7 +357,12 @@ var zeros [block.MaxTransfer]byte
 // shrink gives back space of a volume, or all that it has.
 func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
 	f.settle()
-	lockStore()
+	if f.lost() {
+		f.held = false
+		return inputOutput
+	}
+	store := f.store
+	store.Lock()
 	result := uint64(badFD)
 	if f.index == 0 {
 		// Another thread closed it.
@@ -219,7 +371,7 @@ func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
 	} else {
 		result = p.punch(f, offset, size)
 	}
-	unlockStore()
+	store.Unlock()
 	f.held = false
 	return result
 }
@@ -229,6 +381,7 @@ func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
 	if offset > f.Size() || size > f.Size()-offset || (offset|size)%block.SectorSize != 0 {
 		return invalid
 	}
+	store := f.store
 	end := offset + size
 	first := (offset + fs.ChunkSize - 1) &^ (fs.ChunkSize - 1)
 	last := end &^ (fs.ChunkSize - 1)
@@ -255,6 +408,7 @@ func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
 
 // guestImage is a launcher in RAM, for all processes that run it.
 type guestImage struct {
+	store  *volumeStore
 	id     uint32
 	addr   uint64
 	size   uint64
@@ -266,6 +420,17 @@ var images [maxProcesses]guestImage
 
 // loadImage reads a volume with a program, unless a running guest has it.
 func loadImage(name []byte) *guestImage {
+	store, name := storeOf(name)
+	if store == nil {
+		return nil
+	}
+	store.Lock()
+	img := store.loadImage(name)
+	store.Unlock()
+	return img
+}
+
+func (store *volumeStore) loadImage(name []byte) *guestImage {
 	index, err := store.Find(name)
 	if err != fs.OK {
 		return nil
@@ -279,7 +444,7 @@ func loadImage(name []byte) *guestImage {
 	}
 	var img *guestImage
 	for i := range images {
-		if images[i].users != 0 && images[i].id == h.ID() {
+		if images[i].users != 0 && images[i].store == store && images[i].id == h.ID() {
 			images[i].users++
 			return &images[i]
 		}
@@ -293,7 +458,7 @@ func loadImage(name []byte) *guestImage {
 	if addr == 0 {
 		return nil
 	}
-	*img = guestImage{id: h.ID(), addr: addr, size: h.Size(), blocks: n, users: 1}
+	*img = guestImage{store: store, id: h.ID(), addr: addr, size: h.Size(), blocks: n, users: 1}
 	if store.Read(&h, 0, physicalMemory(addr, size)) != fs.OK {
 		img.release()
 		return nil
@@ -307,31 +472,39 @@ func (img *guestImage) release() {
 	if img.users--; img.users != 0 {
 		return
 	}
-	for i := range img.blocks {
-		if !frames.ReleaseBlock(img.addr + uint64(i)*blockSize) {
-			panicText("released an image that is not in use")
-		}
-	}
+	releaseRun(img.addr, img.blocks)
 }
 
 func volumeCommand(args []byte) {
-	lockStore()
-	manageVolumes(args)
-	unlockStore()
-}
-
-func manageVolumes(args []byte) {
-	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES or volume rm NAME\n"
 	op, name, size, ok := words3(args)
 	if !ok {
-		printText(usage)
+		op = []byte("?")
+	}
+	if len(op) == 0 {
+		store.Lock()
+		store.list(nil)
+		store.Unlock()
+		listUnitVolumes()
+		return
+	}
+	store, name := storeOf(name)
+	if store == nil {
+		printText("error: there is no such disk of Capybara\n")
+		return
+	}
+	store.Lock()
+	store.manage(op, name, size)
+	store.Unlock()
+}
+
+func (store *volumeStore) manage(op, name, size []byte) {
+	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES or volume rm NAME\n"
+	if store.unit == nil && op[0] == 'c' && guest.USBDisk(name) != 0 {
+		printText("error: a USB disk has this name\n")
 		return
 	}
 	err := fs.OK
 	switch string(op) {
-	case "":
-		listVolumes()
-		return
 	case "format":
 		if len(name) != 0 {
 			printText(usage)
@@ -341,11 +514,11 @@ func manageVolumes(args []byte) {
 			printText("error: there already are volumes\n")
 			return
 		}
-		if !volume.Mounted() {
+		if store.files == nil || !store.files.Mounted() {
 			err = fs.NoVolume
-		} else if err = store.Format(disk); err == fs.OK {
+		} else if err = store.Format(store.disk); err == fs.OK {
 			printText("formatted")
-			mountStore()
+			store.mount()
 			put('\n')
 		}
 	case "create-image": // the service writes it next
@@ -369,7 +542,7 @@ func manageVolumes(args []byte) {
 		}
 		var index int
 		if index, err = store.Find(name); err == fs.OK {
-			if volumeUser(index) != nil {
+			if volumeUser(store, index) != nil {
 				printText("error: volume is in use\n")
 				return
 			}
@@ -400,9 +573,12 @@ func parseNumber(b []byte, limit uint64) uint64 {
 	return n
 }
 
-func listVolumes() {
+// list has the name of the disk before those of its volumes.
+func (store *volumeStore) list(disk []byte) {
 	if !store.Mounted() {
-		printText("no volumes, see volume format\n")
+		if disk == nil {
+			printText("no volumes, see volume format\n")
+		}
 		return
 	}
 	for i := range fs.MaxVolumes {
@@ -413,6 +589,10 @@ func listVolumes() {
 		if kind == fs.FilesVolume {
 			if used != 0 {
 				printText("files  ")
+				if disk != nil {
+					printBytes(disk)
+					printText("  ")
+				}
 				printNumber(used >> 20)
 				printText(" MiB used by large files\n")
 			}
@@ -423,6 +603,7 @@ func listVolumes() {
 		} else {
 			printText("disk   ")
 		}
+		printBytes(disk)
 		for _, ch := range name {
 			put(ch)
 		}
@@ -433,6 +614,10 @@ func listVolumes() {
 		printText(" used\n")
 	}
 	printText("free   ")
+	if disk != nil {
+		printBytes(disk)
+		printText("  ")
+	}
 	printNumber(store.Free() >> 20)
 	printText(" of ")
 	printNumber(store.Total() >> 20)
