@@ -13,14 +13,19 @@ import (
 	"time"
 )
 
-// card copies the image of an SD card and leaves out its zeros.
 func card(t *testing.T, name, path string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(os.Getenv("TEST_CARDS"), "capybara-"+name+".img"))
+	copyImage(t, filepath.Join(os.Getenv("TEST_CARDS"), "capybara-"+name+".img"), path)
+}
+
+// copyImage leaves out zeros.
+func copyImage(t *testing.T, from, to string) {
+	t.Helper()
+	data, err := os.ReadFile(from)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(path)
+	f, err := os.Create(to)
 	if err != nil {
 		t.Fatal(err)
 	}

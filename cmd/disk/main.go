@@ -370,7 +370,8 @@ const usage = `usage: disk create IMAGE [MIB]
        disk cat IMAGE NAME
        disk put IMAGE FILE NAME
        disk {import|import-image} IMAGE VOLUME FILE
-       disk export IMAGE NAME FILE`
+       disk export IMAGE NAME FILE
+       disk update CARD FILE    a version of Capybara, if neither starts`
 
 func run(args []string) error {
 	op := ""
@@ -389,6 +390,8 @@ func run(args []string) error {
 			return grow(args[1], mib)
 		}
 		return create(args[1], mib)
+	case op == "update" && len(args) == 3:
+		return repair(args[1], args[2])
 	case op == "put" && len(args) == 4:
 		return put(args[1], args[2], args[3])
 	case op == "import" && len(args) == 4:

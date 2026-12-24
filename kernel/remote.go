@@ -132,6 +132,10 @@ func (p *process) control(t *thread) uint64 {
 		}
 		q.kick()
 		return n
+	case controlUpdate:
+		return p.receive(x[1], x[2], x[3], x[4], x[5])
+	case controlUpdateRecord:
+		return p.describeUpdate(x[1], x[2])
 	}
 	return invalid
 }

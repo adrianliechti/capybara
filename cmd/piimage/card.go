@@ -10,26 +10,27 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/adrianliechti/capybara/internal/block"
-	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/update"
 )
 
 const (
-	bootSectors = 257 << 20 / sector // of the first partition's end
-
 	ramStart  = 0x40080000 // where the kernel's file begins in memory
 	imageEnd  = 0x40200000
 	toolLimit = 0x41fff000 - 0x41000000
 	elfLimit  = 0x54000000 - 0x42000000
+
+	stamp = 176 // where the kernel finds its slot, in the first page
 )
 
-// card makes an SD card that starts Capybara on a Raspberry Pi 4 or 5.
-func card(kernel, tool, firmware, output, kind, guest string) error {
+// card makes an SD card that starts Capybara on a Raspberry Pi 4 or 5, and the
+// file for an update of one.
+func card(version, kernel, tool, firmware, output, kind, guest string) error {
 	image, err := bundle(kernel, tool, kind, guest)
 	if err != nil {
 		return err
 	}
-	files := []bootFile{{name: kernelName, data: image}}
+	files := []bootimage.File{{Name: kernelName, Data: image}}
 	for _, path := range []string{
 		"kernel/pi/config.txt",
 		"kernel/pi/notice.txt",
@@ -41,43 +42,34 @@ func card(kernel, tool, firmware, output, kind, guest string) error {
 		if err != nil {
 			return err
 		}
-		files = append(files, bootFile{filepath.Base(path), data})
+		files = append(files, bootimage.File{Name: filepath.Base(path), Data: data})
 	}
-	disk, err := fat32(files, bootSectors, 4)
+	slot, places, err := bootimage.FAT32("CAPYBOOT", files, update.SlotSectors, 2)
 	if err != nil {
 		return err
 	}
-	// The shell's files are ready. The kernel finds zeros where the volumes
-	// belong and formats them for the size of the card.
-	shell := make(memory, 9<<20)
-	if result := fs.Format(shell); result != fs.OK {
-		return errors.New(result.String())
+	if !update.Seal(slot, "pi", version, uint32(places[0]+stamp), update.A) {
+		return fmt.Errorf("version %q does not fit", version)
 	}
-	partition(disk[462:478], block.CardPartition, bootSectors, len(shell)/sector)
-	disk = append(disk, shell...)
+	disk, err := bootimage.Disk(nil, bootimage.FAT, bootimage.FAT, slot)
+	if err != nil {
+		return err
+	}
 
 	boot := strings.TrimSuffix(output, ".img")
 	if err := os.MkdirAll(boot, 0755); err != nil {
 		return err
 	}
-	for _, file := range files {
-		if err := save(filepath.Join(boot, file.name), file.data); err != nil {
+	for i, file := range files {
+		// The kernel has got its stamp.
+		if err := bootimage.Save(filepath.Join(boot, file.Name), slot[places[i]:][:len(file.Data)]); err != nil {
 			return err
 		}
 	}
-	return save(output, disk)
-}
-
-type memory []byte
-
-func (m memory) Sectors() uint64 { return uint64(len(m) / block.SectorSize) }
-func (m memory) ReadOnly() bool  { return false }
-func (m memory) Flush() bool     { return true }
-func (m memory) Read(at uint64, dst []byte) bool {
-	return block.Valid(m.Sectors(), at, len(dst)) && copy(dst, m[at*block.SectorSize:]) == len(dst)
-}
-func (m memory) Write(at uint64, src []byte) bool {
-	return block.Valid(m.Sectors(), at, len(src)) && copy(m[at*block.SectorSize:], src) == len(src)
+	if err := bootimage.Save(boot+".update", slot); err != nil {
+		return err
+	}
+	return bootimage.Save(output, disk)
 }
 
 // bundle makes the one file that the firmware loads. Its first page tells

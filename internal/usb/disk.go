@@ -190,11 +190,11 @@ func (k *Disk) Sectors() uint64 { return k.total - k.first }
 func (k *Disk) ReadOnly() bool  { return k.readOnly }
 
 func (k *Disk) Read(sector uint64, dst []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(0x28, sector, dst)
+	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(0x28, k.first+sector, dst)
 }
 
 func (k *Disk) Write(sector uint64, src []byte) bool {
-	return !k.readOnly && block.Valid(k.Sectors(), sector, len(src)) && k.move(0x2a, sector, src)
+	return !k.readOnly && block.Valid(k.Sectors(), sector, len(src)) && k.move(0x2a, k.first+sector, src)
 }
 
 // Flush empties the disk's cache. Most sticks do not know the command, and are
@@ -210,11 +210,21 @@ func (k *Disk) flush() bool {
 	return ok
 }
 
+// Size and Whole also have what Narrow leaves out.
+func (k *Disk) Size() uint64 { return k.total }
+
+func (k *Disk) Whole(sector uint64, data []byte, write bool) bool {
+	op := byte(0x28)
+	if write {
+		op = 0x2a
+	}
+	return !(write && k.readOnly) && block.Valid(k.total, sector, len(data)) && k.move(op, sector, data)
+}
+
 // move reads or writes sectors with the command for 32-bit addresses, or with
 // that for longer ones.
 func (k *Disk) move(op byte, sector uint64, data []byte) bool {
 	count := len(data) / block.SectorSize
-	sector += k.first
 	cdb := [16]byte{0: op, 7: byte(count >> 8), 8: byte(count)}
 	address := cdb[2:6]
 	if (sector+uint64(count)-1)>>32 != 0 {

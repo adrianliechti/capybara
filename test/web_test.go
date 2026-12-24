@@ -242,6 +242,13 @@ func TestWeb(t *testing.T) {
 		b.session = "Session " + in.Session
 	}
 	logIn(token)
+	var update struct{ Version, Problem string }
+	if b.get("/v1/update", &update); update.Version == "" || !strings.Contains(update.Problem, "nothing to update") {
+		t.Fatalf("%+v", update)
+	}
+	if code, _ := b.try("PUT", "/v1/update", "no kernel"); code != http.StatusForbidden {
+		t.Fatal("a session can replace the kernel:", code)
+	}
 	if code, _ := b.try("POST", "/v1/command", "cat api.token"); code != http.StatusForbidden {
 		t.Fatal("a session got the shell:", code)
 	}

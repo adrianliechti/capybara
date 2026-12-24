@@ -13,6 +13,8 @@ export function machinePage(main, _, leave) {
     let m;
     try {
       m = await api("GET", "/v1/machine");
+      m.update = await api("GET", "/v1/update");
+      m.leave = leave;
       show(top, "");
     } catch (e) {
       return show(top, error(e.message));
@@ -28,8 +30,8 @@ export function machinePage(main, _, leave) {
 
 const card = (title, ...content) => h("section", { class: "card" }, h("h2", {}, title), content);
 
-// Each part of the page gets the answer of GET /v1/machine. What updates need
-// belongs to the version.
+// Each part of the page gets the answer of GET /v1/machine, with that of
+// GET /v1/update in it.
 const sections = [overview, version, disks, network];
 
 function overview(m) {
@@ -64,7 +66,16 @@ function temperature({ measured, milli, slow, watched, fan }) {
 }
 
 function version(m) {
-  return card("Version", facts([["Kernel built", time(m.built)]]));
+  const u = m.update;
+  const trial = u.state === "trial";
+  return card("Version",
+    u.taken_back && h("p", { class: "notice bad" }, h("strong", {}, `Version ${u.taken_back} was taken back`), `: ${u.reason}`),
+    trial && h("p", { class: "notice" }, "This version is on trial. ", u.problem ? `It does not work yet: ${u.problem}.` : `It stays if it works for ${u.seconds_left} s more.`, " Otherwise the other one comes back."),
+    facts([
+      ["Runs now", u.version, h("span", { class: "hint" }, u.slot && `Slot ${u.slot}. `, "Built ", time(m.built))],
+      u.slot && ["Other version", u.other || "None", u.other && !trial && h("div", {}, button("Go to this version", () => power("switch", m.leave)))],
+      ["New versions", u.slot ? h("span", {}, "Install one with ", h("code", {}, "capy update FILE")) : h("span", { class: "quiet" }, "Not possible: " + u.problem)],
+    ]));
 }
 
 function disks(m) {
@@ -114,13 +125,14 @@ async function power(what, leave) {
     return tell("That did not work", e.message);
   }
   const again = guests.filter((g) => g.settings?.autostart).map((g) => g.name);
-  const reboot = what === "reboot";
-  dialog(reboot ? "Reboot the machine?" : "Power off the machine?", h("div", { class: "stack" },
+  const change = what === "switch", reboot = what === "reboot" || change;
+  dialog(change ? "Go to the other version?" : reboot ? "Reboot the machine?" : "Power off the machine?", h("div", { class: "stack" },
+    change && h("p", {}, "The machine starts again with it. It stays if it works for a minute. Otherwise this version comes back."),
     guests.length ? h("p", {}, h("strong", {}, `${list(guests.map((g) => g.name))} ${guests.length > 1 ? "end" : "ends"} at once, like after a loss of power.`), " What their Linux has not written to a disk is lost.") : h("p", {}, "No guest runs."),
     reboot ? guests.length > 0 && h("p", {}, again.length ? `${list(again)} ${again.length > 1 ? "start" : "starts"} again with the machine.` : "None of them starts again by itself.")
       : h("p", {}, "This page cannot switch the machine on again. Somebody has to do that at the machine."),
-    reboot && h("p", { class: "quiet" }, "You have to log in again afterwards.")), reboot ? "Reboot" : "Power off", async () => {
-    await api("POST", "/v1/machine/" + what);
+    reboot && h("p", { class: "quiet" }, "You have to log in again afterwards.")), change ? "Restart with it" : reboot ? "Reboot" : "Power off", async () => {
+    await api("POST", change ? "/v1/update/switch" : "/v1/machine/" + what);
     leave(reboot);
   }, true);
 }

@@ -117,6 +117,10 @@ func TestDisk(t *testing.T) {
 	if !k.Read(131072-101, dst[:512]) {
 		t.Fatal("the last sector")
 	}
+	// An update also needs what is in front.
+	if k.Size() != 131072 || !k.Whole(3, src, true) || p.data[3] == nil || !k.Whole(105, dst, false) || !bytes.Equal(src, dst) || k.Whole(131071, dst, false) {
+		t.Fatal("not the whole disk")
+	}
 }
 
 func TestEncode(t *testing.T) {

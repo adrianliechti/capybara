@@ -363,6 +363,7 @@ func serve(port string) error {
 	mux.HandleFunc("GET /v1/guests/{name}/console", site.Console(readConsole))
 	mux.HandleFunc("POST /v1/guests/{name}/console", writeConsole)
 	mux.HandleFunc("PUT /v1/images/{name}", putImage)
+	handleUpdates(mux)
 	mux.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 		if err != nil {

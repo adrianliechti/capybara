@@ -30,6 +30,9 @@ var crcTable [256]uint32
 // checksum is the IEEE CRC-32.
 func checksum(data []byte) uint32 { return update(0, data) }
 
+// Checksum continues one for others. It starts with zero.
+func Checksum(sum uint32, data []byte) uint32 { return update(sum, data) }
+
 // update continues a checksum. The kernel has no initialization of packages,
 // so the first use fills the table.
 func update(sum uint32, data []byte) uint32 {

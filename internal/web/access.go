@@ -137,9 +137,10 @@ func (s *Service) allow(w http.ResponseWriter, r *http.Request, token string) bo
 			http.Error(w, "The session is over. Log in again.", http.StatusUnauthorized)
 			return false
 		}
-		if r.URL.Path == "/v1/command" {
-			// The pages do not need the shell, which could show the token.
-			http.Error(w, "The shell needs the token.", http.StatusForbidden)
+		// The pages do not need the shell, which could show the token, nor another
+		// kernel, which could do anything.
+		if r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET" {
+			http.Error(w, "This needs the token.", http.StatusForbidden)
 			return false
 		}
 		return true

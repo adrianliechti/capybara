@@ -212,11 +212,22 @@ func (k *Disk) Sectors() uint64 { return k.total - k.first }
 func (k *Disk) ReadOnly() bool  { return false }
 
 func (k *Disk) Read(sector uint64, dst []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(readDMA, sector, dst)
+	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(readDMA, k.first+sector, dst)
 }
 
 func (k *Disk) Write(sector uint64, src []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(src)) && k.move(writeDMA, sector, src)
+	return block.Valid(k.Sectors(), sector, len(src)) && k.move(writeDMA, k.first+sector, src)
+}
+
+// Size and Whole also have what Narrow leaves out.
+func (k *Disk) Size() uint64 { return k.total }
+
+func (k *Disk) Whole(sector uint64, data []byte, write bool) bool {
+	code := byte(readDMA)
+	if write {
+		code = writeDMA
+	}
+	return block.Valid(k.total, sector, len(data)) && k.move(code, sector, data)
 }
 
 // Flush empties the disk's cache, which can have many megabytes.
@@ -233,7 +244,7 @@ func (k *Disk) Park() {
 
 func (k *Disk) move(code byte, sector uint64, data []byte) bool {
 	return k.run(Command{
-		Code: code, Sector: k.first + sector, Count: uint16(len(data) / block.SectorSize),
+		Code: code, Sector: sector, Count: uint16(len(data) / block.SectorSize),
 		Write: code == writeDMA, Seconds: 30,
 	}, data)
 }

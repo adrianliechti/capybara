@@ -98,7 +98,7 @@ A [USB or SATA disk](../kernel/units.go) can take many seconds for a request, or
 
 ## PC startup
 
-[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables.
+[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. It starts from a USB stick, or from a slot of a [disk with two versions](#updates). [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables.
 
 **The screen** is a picture in memory, whose address and size `efi.c` gets from UEFI's graphics protocol. [The console](../kernel/display.go) draws characters there, with the code that a Raspberry Pi uses for HDMI. It comes first, so that a problem with anything later is visible. The memory is mapped so that writes combine, or a full screen would take long. Output to COM1 waits in [a queue](../kernel/serial.go), because the line is slow. A PC without the port does without.
 
@@ -131,17 +131,44 @@ If the memory does not survive, the machine still starts again, but without a me
 
 `crash panic`, `crash exception` and `crash hang` provoke all this, each with the number of a CPU if it is not 0. `crash` alone shows the state. The command is not in `help`. The management service runs it for whoever has the token, who can switch the machine off or erase its volumes anyway.
 
-An update of the kernel that goes back to the version before can rely on this:
-
-- `lastEnd` says how the last run ended: `Ended` after `reboot` or `poweroff`, `Crashed`, `Running` after a hang or a sudden reset, and `Unknown` after power-on or if the memory did not survive. It is set before the disk is mounted. So `Unknown` must not count as a success.
-- `crashRow` counts the crashes in a row, over different versions too, as long as they agree on `recovery.Record`. Change its magic number along with its layout.
-- `byDog` says that the watchdog caused the reset. On a Pi the bit also stays after a `reboot`, so `lastEnd` comes first.
-- The watchdog runs from `initRecovery` on. A kernel that does not get there is not covered. On a Pi, [`kernel_watchdog_timeout`](https://www.raspberrypi.com/documentation/computers/config_txt.html) in `config.txt` has the firmware start the same watchdog before the kernel, and [`tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) starts another configuration only once, so any reset goes back. Neither is in use or tested yet.
-- Call `working()` in a long job on CPU 0 that does not use the disk. The power button and the fan depend on it too.
+Call `working()` in a long job on CPU 0 that does not use the disk. Change the magic number of `recovery.Record` along with its layout, since the version before may read it.
 
 **The fan of a Raspberry Pi 5** depends on the same signs of life. [`cool`](../kernel/health_arm64.go) sets its speed whenever the kernel feeds the watchdog. If the kernel hangs, the board starts again within 15 seconds, before it gets hot. Without a watchdog, and after a crash, the fan stays at full speed. The same goes for a sensor that fails. No temperature ever ends a guest or the machine. The firmware slows the CPU down at 80 °C and protects the chip by itself. [`internal/health`](../internal/health/health.go) has the steps of the fan, the presses of the power button and the warnings, with their tests.
 
 A guest that ends is the subject of [`revive.go`](../kernel/revive.go). Roomette's launcher passes on how its Linux ended: 0 after `poweroff`, 1 after `halt` or an error, 3 after `reboot`, and 253 after a kernel panic. 2 is a crash of Roomette, because Go's runtime uses that number, and 128 an end by Capybara's kernel, for a bad access or without memory.
+
+## Updates
+
+[`internal/update`](../internal/update) has the rules, the layout and the tests, with a loss of power at every write. [`kernel/update.go`](../kernel/update.go) finds the disk and decides about a version on trial. [How to use it](machines.md#update-capybara) is in the guide.
+
+The disk that a machine starts from has four partitions, on a Raspberry Pi and on a PC:
+
+| Partition | Size | Content |
+| --- | --- | --- |
+| 1 | 36 MiB | FAT32 with `autoboot.txt`, and on a PC the loader |
+| 2, 3 | 110 MiB each | Slots A and B, each with a complete version. On a Pi a FAT32 file system with the firmware, `config.txt` and the kernel, on a PC a UEFI program |
+| 4 | The rest | Files and volumes, unless they are on another disk |
+
+**One sector decides which slot starts**, the only one of `autoboot.txt`. A Pi's bootloader reads it as [its documentation](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt) describes. Its first line is for Capybara and the PC's loader. Everything that decides is one write of this sector, so a loss of power leaves the old or the new state. The kernel knows no FAT. It checks that the file is still where the image had it, and refuses updates if another computer has moved it.
+
+**A new version** goes to the slot that does not run:
+
+1. The first sectors of the slot are erased, so nothing starts from there.
+2. The rest arrives in parts of 64 KiB. [A header](../internal/update/layout.go) says for which kind of machine it is, how large it is, and has a CRC-32 of all of it.
+3. The kernel reads everything back from the disk and compares the checksum. Then it writes the first sectors, and the header last.
+4. It writes the sector that decides: the old slot starts, and the new one is on trial. Then the machine restarts.
+
+**The trial happens once.** On a Pi, the kernel sets the firmware's flag `tryboot` right before the reset. It is gone after the next start or without power. On a PC, the sector says `once`, and [the loader](../kernel/amd64/choose.c) removes that before it starts the new version. If it cannot, it starts the old one. So whatever ends the trial, the next start is the old version.
+
+**The new version keeps itself** after a minute without a gap in which CPU 0 was in its main loop, the files were mounted and writable and, if the management service is on, the network had an address and the service listened. If it does not get there within five minutes, it writes down what was missing and restarts into the old version. During a trial the file `crash.stop` does not count. A version that runs without being on trial, because the firmware found nothing else, keeps itself after a minute too.
+
+**The old version tells why it is back.** The [record](#recovery) of a crash also has the slot of the version that wrote it. So the reason is a crash with its message, a hang, a restart before the minute was over, or that the new version did not get as far as its kernel. Without a record, it says that the power was lost or the kernel did not start. It never takes this for a success.
+
+**The watchdog** also covers the time before the kernel's own start. On a Pi, the [first instructions](../kernel/pi_arm64.s) start it. On a PC, the loader does if there is a TCO. A PC without one stays off after a hang until somebody switches it off and on, and then starts the old version.
+
+**The disk that the machine started from** need not be the one with the files. The kernel has a stamp with its slot and the checksum, which `kernel8.img` contains and the PC's loader passes on. The disk with the same version in this slot is the one. For an NVMe drive in a PC, the loader also passes on where PCI has it. If two have it, updates are refused.
+
+The loader of a PC and the bootloader of a Pi are not part of an update.
 
 ## Guest memory and execution
 

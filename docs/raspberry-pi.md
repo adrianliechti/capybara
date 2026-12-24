@@ -21,7 +21,7 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 You need a board with at least 2 GB of RAM. The models with 1 GB show nothing, because the kernel is above the first GiB. The first start turns the rest of the card into space for volumes.
 
-**To update a card and keep its files and volumes**, copy the content of the folder with the image's name, such as `build/pi/capybara-debian/`, over the files on the card. A computer shows them as the drive `CAPYBARA`.
+**To update a Pi and keep its files and volumes**, send it the file next to the image, such as `build/pi/capybara-debian.update`, [over the network](machines.md#update-capybara). Do not copy files to the card. A computer shows drives called `CAPYBARA` and `CAPYBOOT`, and may offer to format the partition for the second version, which is empty at first. Decline that.
 
 ## First start on a board
 
@@ -206,7 +206,7 @@ On a Mac, configure it with `--disable-pvg --disable-nettle --disable-gnutls --d
 
 ## Implementation and tests
 
-The [image builder](../cmd/piimage) writes an MBR, a FAT32 partition of 256 MiB with the boot files, and Capybara's partition behind it. `go run ./cmd/disk` reads and changes that partition in an image like any other disk of Capybara.
+The [image builder](../cmd/piimage) writes an MBR, a small partition that decides which version starts, [two partitions for versions](kernel.md#updates) of 110 MiB each, and Capybara's partition behind them. A guest that does not fit belongs [on the disk](machines.md#prepare-the-disk). `go run ./cmd/disk` reads and changes that partition in an image like any other disk of Capybara.
 
 Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) moves its parts to where the kernel expects them and finds out which board it is on.
 
@@ -223,9 +223,9 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan |
+| `task test:pi4`, `task test:pi5` | All three cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan. [Updates](#updates) that work, crash, hang, are damaged or lose power |
 | `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card. `PI_DISK=usb` uses a USB disk, on both boards |
-| `go test ./...` | Image layout, presses and bounces of the button, steps of the fan, warnings, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
+| `go test ./...` | Image layout, updates with a loss of power at every write, presses and bounces of the button, steps of the fan, warnings, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
 
 The emulators skip the firmware and do not model caches, the timing of the card and the USB controller's own firmware. For NVMe they also lack the electrical side of PCIe: the reference clock, the training of the link and the calibration of its resistors, which Capybara leaves to the firmware. For USB disks they have no hubs with USB 3, no real bus errors and no drive that takes seconds to start, so only the unit tests cover those. These are the most likely places for surprises on a board.
@@ -246,7 +246,25 @@ For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 
 3. **The card is found after both**, although the kernel did not switch it back to 3.3 V after a hang.
 4. **`poweroff` keeps the board off**, for more than 15 seconds.
 
-A card with a guest of more than about 165 MiB overwrites the record, because the firmware loads the file with the kernel and this guest there. Such a guest belongs [on the disk](machines.md#prepare-the-disk).
+### Updates
+
+QEMU has no firmware. The tests therefore read the card like the [documentation](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt) says that the firmware does, with [a model of it](../test/firmware/firmware.go), and start the kernel that it chooses. Only a board can show that the real one agrees. This needs a bootloader that knows `tryboot_a_b`:
+
+| Board | Bootloader | Why |
+| --- | --- | --- |
+| Raspberry Pi 4 | From 2022-11-25 on | The first default release with it |
+| Raspberry Pi 5 | From 2023-12-14 on | Earlier ones know it, but mix up the number of the partition after a reset |
+
+`sudo rpi-eeprom-update` on Raspberry Pi OS shows the date and updates it. From 2025-08-13 on, the bootloader also tries the next partition if one has no boot files. On the first Pi 4 (revision 1.0 and 1.1), it keeps the flag for the trial in its EEPROM, which therefore must not be write-protected.
+
+Do this once on a board that you can reach, before you rely on it:
+
+1. **`update` shows the version and `slot A`.** If the disk that the machine started from is not there, the stamp in the kernel does not match the card.
+2. **`capy update` ends with `works and stays`**, and `update` shows slot B. If it says `did not get as far as its kernel`, the firmware has ignored the flag. Update the bootloader. A Pi 4 has been [reported](https://github.com/raspberrypi/firmware/issues/2038) to miss the flag now and then, and then the same update works the next time.
+3. **Disconnect the power during the minute of the trial.** The old version has to come back.
+4. **Type `crash hang` during a trial.** The old version has to come back after about 15 seconds, and `update` says why.
+
+For a machine that nobody can reach, also set `BOOT_WATCHDOG_TIMEOUT=60` in the [bootloader's settings](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration). It covers the time in which the firmware loads the kernel, which Capybara cannot watch.
 
 ### Power button, temperature and fan
 

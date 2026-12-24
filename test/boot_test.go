@@ -78,6 +78,9 @@ func (m *machine) until(end string) string {
 		// An emulated board takes long to read a guest's image from its card.
 		quiet = 2 * time.Minute
 	}
+	if os.Getenv("TEST_LONG") != "" {
+		quiet = 6 * time.Minute // an update may take five to give up
+	}
 	stall := time.AfterFunc(quiet, func() { m.cmd.Process.Kill() })
 	defer stall.Stop()
 	for len(out) < 256<<10 {

@@ -201,6 +201,7 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   disk                list the disks, test the speed, format one for Capybara
   api [on|off]        show, start or stop remote management over HTTPS
   date [sync]         show the time (UTC) and its source, ask the server now
+  update [switch]     show the versions of Capybara, start the other one
   clear, help, reboot, poweroff
 `
 
@@ -325,7 +326,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "date":
+		case "wget", "poweroff", "reboot", "roomette", "debian", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "date", "update":
 			s.text("unavailable on this board\n")
 			return Continue
 		}
@@ -358,8 +359,8 @@ func (s *Shell) execute(line []byte) Action {
 		} else {
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "temp", "volume", "disk", "api", "date":
-		free := string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" // check their own arguments
+	case "start", "attach", "kill", "log", "roomette", "debian", "ps", "mem", "temp", "volume", "disk", "api", "date", "update":
+		free := string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
 		case s.Machine == nil:

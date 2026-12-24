@@ -153,6 +153,8 @@ build/capy run volume rm backup
 
 `guests`, `stop`, `logs`, `run` and `web` complete the list. `make guest-debian` builds `build/debian.elf`.
 
+`update` replaces [Capybara itself](#update-capybara).
+
 The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token, except for the empty pages of the web interface. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token, key and certificate, type `api off`, remove `api.token`, `api.key`, `api.pin`, `api.cert` and `api.print`, and type `api on`.
 
 After ten wrong tokens from one address, that address can try one more every five seconds.
@@ -163,7 +165,7 @@ Open `https://ADDRESS:8443` in a browser on a computer or phone, with the addres
 
 - **Guests** shows what runs, creates a guest with its disk in one step, and changes the settings, which are the file `NAME.vm`. It also has the console of each guest.
 - **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `debian.elf`.
-- **Machine** shows the hardware, disks, network, time and the crash log, and it can reboot and power off.
+- **Machine** shows the hardware, disks, network, time, the crash log and the versions of Capybara. It can reboot, power off and go to the other version. Only `capy update` installs a new one.
 
 **The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
 
@@ -204,12 +206,53 @@ The pages use the same requests as `capy` and as your own programs. Send the hea
 | `GET /v1/machine` | Describe the machine |
 | `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
 | `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
+| `GET /v1/update` | The versions of Capybara, and whether one was taken back |
+| `PUT /v1/update` | Store another version and restart with it, with the token only |
+| `POST /v1/update/switch` | Restart with the version that does not run |
 | `POST /v1/session`, `DELETE` | Start a session with the token, or end it. A page sends `Authorization: Session ID` from then on |
 | `POST /v1/command` | Run a line in the shell, with the token only |
+
+## Update Capybara
+
+A Raspberry Pi and a PC that starts from its own drive have room for two versions of Capybara. An update replaces the one that does not run. If the new version does not work, the machine goes back to the old one by itself, so nobody has to be there.
+
+```sh
+make pi-debian                                   # or: make PLATFORM=pc pc
+build/capy update build/pi/capybara-debian.update
+```
+
+`capy` waits, and says how it ended:
+
+```text
+Sending version 2026-12-24-1a2b3c4d5, 73 MiB.
+The machine starts again with version 2026-12-24-1a2b3c4d5.
+Version 2026-12-24-1a2b3c4d5 runs. It stays if it works for a minute.
+Version 2026-12-24-1a2b3c4d5 works and stays.
+```
+
+- The machine checks the whole update on its disk before it starts from it. One for another kind of machine, or a damaged one, changes nothing.
+- A new version starts once. It stays after it has worked for a minute, with its files, and with the network and the management service if that is on. After a crash, a hang, a loss of power or a restart before that, the old version starts again. It also does if the new one does not work within five minutes.
+- `capy update` and the shell's `update` show both versions, and which one was taken back last and why.
+- `capy update switch`, or `update switch` in the shell, goes back by hand. The other version has to work for a minute too.
+- Files, volumes and guests stay as they are. **A version that changes the format of the disk cannot be taken back**, because the old one does not read it. Its notes have to say so.
+- The guests end when the machine restarts, like after a loss of power. Those with `autostart=on` start again.
+- An update has no signature, since whoever has the token controls the machine anyway.
+- On QEMU's `virt` and `microvm`, and on a PC that starts from a USB stick, there is nothing to update. Start the new kernel instead.
+
+The version is the date and name of the commit, with `-changed` if files differ from it. `make VERSION=NAME` sets another one.
+
+If neither version starts, connect the card or drive to a computer. This puts a version there and keeps files and volumes. **Check the name of the device first**, since the command writes to it:
+
+```sh
+go build -o build/disk ./cmd/disk
+sudo build/disk update /dev/DEVICE build/pi/capybara-debian.update
+```
 
 ## Run on a PC
 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
+
+A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc.img` from `make PLATFORM=pc pc` on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
 - The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard with US layout.

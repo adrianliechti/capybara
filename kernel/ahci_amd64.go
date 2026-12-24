@@ -279,14 +279,6 @@ func findSATADisk() bool {
 	return ahci.count != 0 && findMain(usbUnits, len(units), 300, takeSATA)
 }
 
-// share returns what the CPUs take turns with.
-func (u *unit) share() *sharedDisk {
-	if u.main {
-		return &drives
-	}
-	return &u.sharedDisk
-}
-
 // pollSATA runs on CPU 0. Others can have the kernel while it waits for disks.
 func pollSATA(now uint64) {
 	if ahci.count == 0 || now < ahci.next {

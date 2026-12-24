@@ -138,6 +138,12 @@ tasks:
     cmds:
       - make -s test-pc
 
+  test:updates:
+    desc: Update an emulated PC over the network, also with versions that do not work
+    cmds:
+      - make -s PLATFORM=pc test-updates
+      - make -s PLATFORM=pc DISK_DEVICE=ide-hd UPDATE_TESTS='^TestUpdate$$' test-updates
+
   test:pi4:
     desc: Test the SD cards on an emulated Raspberry Pi 4
     cmds:
@@ -151,7 +157,7 @@ tasks:
   test:all:
     desc: Run all tests, except for those on the Raspberry Pi 5
     cmds:
-      - for: ['test:arm64', 'test:amd64', 'test:pc', 'test:pi4']
+      - for: ['test:arm64', 'test:amd64', 'test:pc', 'test:updates', 'test:pi4']
         task: '{{.ITEM}}'
 
   # Other

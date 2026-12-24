@@ -80,6 +80,7 @@ func keep(state uint32) {
 	}
 	r.State, r.Row = state, crashRow
 	r.Ran, r.Time = now/1e9-startedAt, (now+system.wall)/1e9
+	r.Slot, r.Try = load32(bootSlot), updates.try
 	r.Take(&tail, from)
 	r.Seal()
 	writeBack(uintptr(unsafe.Pointer(r)), unsafe.Sizeof(*r))
@@ -116,9 +117,10 @@ func superviseMachine() {
 }
 
 // readStop looks for the file crash.stop. The table of files is in memory, so
-// this is no work for the disk.
+// this is no work for the disk. A new version on trial does not wait for
+// anybody, since the old one can go on.
 func readStop() {
-	if _, err := volume.Stat([]byte(crashStop)); (err == fs.OK) == stopped {
+	if _, err := volume.Stat([]byte(crashStop)); (err == fs.OK && !onTrial()) == stopped {
 		return
 	}
 	stopped = !stopped
@@ -274,6 +276,10 @@ func describeCrash() {
 	printText(" UTC, ")
 	printSpan(r.Ran * 1e9)
 	printText(" after its start")
+	if r.Slot != 0 {
+		printText(", in slot ")
+		put(slotName(int(r.Slot)))
+	}
 	if lastEnd == recovery.Crashed {
 		return
 	}

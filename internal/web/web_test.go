@@ -47,6 +47,7 @@ func TestAccess(t *testing.T) {
 		{s.session, "GET", "/v1/nothing", 404},
 		{s.session, "POST", "/v1/session", 403}, // a session cannot make itself longer
 		{s.session, "POST", "/v1/command", 403},
+		{s.session, "PUT", "/v1/update", 403},
 	} {
 		if code, body := s.as(c.authorization, c.method, c.path, ""); code != c.code {
 			t.Errorf("%s %s as %.12q: %d %q instead of %d", c.method, c.path, c.authorization, code, body, c.code)

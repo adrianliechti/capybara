@@ -1,39 +1,8 @@
 // The UEFI program that starts Capybara on a PC. cmd/efiimage puts it into a
 // PE file together with the kernel and the network utility. It has no
 // writable data of its own.
-typedef unsigned char u8;
-typedef unsigned short u16;
-typedef unsigned int u32;
-typedef unsigned long long u64;
-#define EFI __attribute__((ms_abi))
+#include "efi.h"
 
-struct table { u64 signature; u32 revision, size, crc, reserved; };
-struct output { void *reset; u64 (EFI *print)(struct output *, const u16 *); };
-struct boot_services {
-	struct table header;
-	void *raise_tpl, *restore_tpl;
-	u64 (EFI *allocate_pages)(u32 kind, u32 type, u64 pages, u64 *address);
-	void *free_pages;
-	u64 (EFI *get_memory_map)(u64 *size, void *map, u64 *key, u64 *entry_size, u32 *version);
-	u64 (EFI *allocate_pool)(u32 type, u64 size, void **buffer);
-	void *skipped[20];
-	u64 (EFI *exit_boot_services)(void *image, u64 key);
-	void *next_count;
-	u64 (EFI *stall)(u64 us);
-	u64 (EFI *set_watchdog)(u64 seconds, u64 code, u64 size, void *data);
-};
-struct config { u64 guid[2]; u64 address; };
-struct system_table {
-	struct table header;
-	void *vendor;
-	u64 revision;
-	void *in_handle, *in, *out_handle;
-	struct output *out;
-	void *err_handle, *err, *runtime;
-	struct boot_services *boot;
-	u64 count;
-	struct config *config;
-};
 struct descriptor { u32 type, pad; u64 start, virtual, pages, attributes; };
 
 // Written by cmd/efiimage. Offsets are from the start of this header.
@@ -51,8 +20,8 @@ enum {
 struct info {
 	u32 guest_size, mode, tool_size, gic, shadow, ram, cpus, platform;
 	u64 rsdp;
-	u32 trampoline, regions;
-	u64 reserved[2];
+	u32 trampoline, regions, guest_kind;
+	struct chosen from;
 	struct { u64 start, end; } region[MAX_REGIONS];
 	struct { u64 address; u32 width, height, pitch, swapped; } screen;
 };
@@ -113,9 +82,7 @@ static void zero(void *dst, u64 n)
 
 static u64 fail(struct system_table *st, const u16 *text)
 {
-	st->out->print(st->out, u"Capybara: ");
-	st->out->print(st->out, text);
-	st->out->print(st->out, u"\r\n");
+	say(st, text);
 	st->boot->stall(5000000);
 	return 1ull << 63 | 1;
 }
@@ -190,11 +157,12 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	info->tool_size = p->tool_size;
 	info->platform = 1;
 	info->trampoline = low;
-	for (u64 i = 0; i < st->count; i++)
-		if (st->config[i].guid[0] == 0x11d3e4f18868e871 && st->config[i].guid[1] == 0x81883cc7800022bc)
-			info->rsdp = st->config[i].address;
+	info->rsdp = configured(st, (struct guid)ACPI);
 	if (!info->rsdp)
 		return fail(st, u"no ACPI tables");
+	struct chosen *from = (void *)configured(st, (struct guid)CHOSEN);
+	if (from)
+		info->from = *from;
 
 	u8 *t = (u8 *)low;
 	copy(t, ADDRESS(trampoline), OFFSET(t_end));

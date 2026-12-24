@@ -218,6 +218,7 @@ func initStorage() (block.Device, string) {
 	problem := "no NVMe or SATA disk"
 	if pci := pciFind(nvmeClass); pci != 0 {
 		if problem = drive.init(pci.open(16<<10), 0); problem == "" {
+			drive.place = uint32(uintptr(pci)-acpi.ecam)>>12 + 1
 			problem = drive.find()
 		}
 	}
@@ -266,8 +267,15 @@ func pollDevices(now uint64, deadline *uint64) {
 	}
 }
 
-// Cmd/disk formats the disk.
-func newCard() bool { return false }
+// newCard says whether this is the first start from a disk with the image of a
+// PC's, which cannot know its size.
+func newCard() bool {
+	first := drive.first
+	if mainUnit >= 0 {
+		first = units[mainUnit].first
+	}
+	return first != 0 && store.Blank(disk)
+}
 
 // startRandom prepares randomBytes.
 func startRandom() {

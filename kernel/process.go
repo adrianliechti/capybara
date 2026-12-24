@@ -315,6 +315,7 @@ func step() {
 		superviseAPI()
 		superviseGuests()
 		superviseTime()
+		superviseUpdate()
 		serviceConsole()
 	}
 	now := counter()
