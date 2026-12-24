@@ -1,6 +1,7 @@
 //go:build ignore
 
-// One short-lived user program for the Capybara shell. No Linux VM,
+// The user program for the Capybara shell's network commands, and for remote
+// management in manager.go. No Linux VM,
 // external proxy, host files or host process are needed at runtime.
 package main
 
@@ -128,7 +129,11 @@ func main() {
 	if len(os.Args) != 3 {
 		os.Exit(2)
 	}
-	if err := command(os.Args[1], os.Args[2]); err != nil {
+	run := command
+	if os.Args[1] == "serve" {
+		run = func(_, port string) error { return serve(port) }
+	}
+	if err := run(os.Args[1], os.Args[2]); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}

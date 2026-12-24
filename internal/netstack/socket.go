@@ -114,9 +114,9 @@ func (s *Stack) find(proto byte, port uint16) *Socket {
 	if port != 0 {
 		for i := range s.sockets[:s.top] {
 			c := &s.sockets[i]
-			// A closing accepted connection still handles its own FINs,
-			// but must not prevent restarting the listener.
-			if c.proto == proto && c.port == port && !(c.passive && c.closed) {
+			// Accepted connections share the port of their listener, and
+			// must not prevent restarting it.
+			if c.proto == proto && c.port == port && !c.passive {
 				return c
 			}
 		}
@@ -147,14 +147,32 @@ func (s *Stack) ListenLocal(i int) int {
 	return 0
 }
 
+// Listen accepts TCP connections from anywhere. Up to backlog of them wait
+// for Accept. All connections of one listener take at most half the sockets.
+func (s *Stack) Listen(i, backlog int) int {
+	c := &s.sockets[i]
+	if c.proto != TCP || c.state != 0 && c.state != listening || c.state == listening && c.backlog == 0 {
+		return Invalid
+	}
+	if c.port == 0 {
+		s.Bind(i, Endpoint{})
+	}
+	c.state, c.backlog = listening, min(max(backlog, 1), 16)
+	return 0
+}
+
+// pendingTCP prefers a connection that Accept can return.
 func (s *Stack) pendingTCP(port uint16) int {
+	found := -1
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto == TCP && c.port == port && c.pending {
-			return i
+			if found = i; c.state == established && c.err == 0 {
+				break
+			}
 		}
 	}
-	return -1
+	return found
 }
 
 func (s *Stack) Accept(i int) (int, int) {
@@ -368,7 +386,7 @@ func (s *Stack) Shutdown(i int) int {
 func (s *Stack) Close(i int) {
 	c := &s.sockets[i]
 	if c.proto == TCP && c.state == listening {
-		if j := s.pendingTCP(c.port); j >= 0 {
+		for j := s.pendingTCP(c.port); j >= 0; j = s.pendingTCP(c.port) {
 			s.sockets[j].proto = 0
 		}
 	}

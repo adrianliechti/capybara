@@ -1,0 +1,315 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/shell"
+	"github.com/adrianliechti/capybara/internal/vm"
+)
+
+// The management service is a user process with a private system call. It
+// gives commands to a shell of its own, and reads and writes consoles. No
+// other process may use the call.
+const (
+	sysControl = 0x4350
+	apiPort    = 8443
+
+	controlList  = 0 // records, size -> bytes
+	controlRun   = 1 // line, length, output, size -> bytes
+	controlRead  = 2 // process, position, data, size -> bytes, position
+	controlWrite = 3 // process, data, size -> bytes
+
+	apiOn    = "api.on"    // the service runs, also after a reboot
+	apiToken = "api.token" // what its clients present
+	apiPin   = "api.pin"   // the hash of its key, for clients to compare
+)
+
+type guestRecord struct {
+	id, ran, used, logged uint64 // ran in ms, used and logged in bytes
+	name                  [48]byte
+}
+
+// endedLog keeps what a guest wrote last.
+type endedLog struct {
+	name   [48]byte
+	logged uint64
+	log    [consoleOutput]byte
+}
+
+var remote *struct {
+	output [64 << 10]byte
+	ended  [16]endedLog
+	next   int
+}
+
+var _ [blockSize - unsafe.Sizeof(*remote)]byte
+
+var (
+	capture struct {
+		active bool
+		size   int
+	}
+	caller      *process // whose command runs
+	remoteShell shell.Shell
+	remoteLine  [shell.MaxLine]byte
+
+	powerWanted shell.Action // after powerAt, for the answer to get out
+	powerAt     uint64
+	apiCheck    uint64
+)
+
+func initRemote() {
+	block := frames.Block()
+	if block == 0 {
+		panicText("no memory")
+	}
+	b := physicalMemory(block, blockSize)
+	clear(b)
+	remote = (*struct {
+		output [64 << 10]byte
+		ended  [16]endedLog
+		next   int
+	})(unsafe.Pointer(&b[0]))
+	remoteShell = shell.Shell{FS: &volume, Put: put, Machine: machineCommand, LineMode: true}
+}
+
+func (p *process) control(t *thread) uint64 {
+	if !p.admin {
+		return unsupported
+	}
+	x := &t.x
+	switch x[0] {
+	case controlList:
+		return p.listGuests(x[1], x[2])
+	case controlRun:
+		return p.runCommand(x[1], x[2], x[3], x[4])
+	case controlRead, controlWrite:
+		if x[1] < 1 || x[1] > maxProcesses || processes[x[1]-1] == nil {
+			return ^uint64(2) // ESRCH
+		}
+		q := processes[x[1]-1]
+		if x[0] == controlRead {
+			from := max(x[2], q.logged-min(q.logged, consoleOutput))
+			n := min(q.logged-min(q.logged, from), x[4])
+			dst := p.user(x[3], n, vm.Write)
+			if dst == nil && n != 0 {
+				return badAddress
+			}
+			for i := range dst {
+				dst[i] = q.log[(from+uint64(i))%consoleOutput]
+			}
+			t.second(from)
+			return n
+		}
+		n := min(x[3], consoleInput-(q.tail-q.head))
+		if n == 0 && x[3] != 0 {
+			return again
+		}
+		src := p.user(x[2], n, vm.Read)
+		if src == nil && n != 0 {
+			return badAddress
+		}
+		for _, ch := range src {
+			q.input[q.tail%consoleInput] = ch
+			q.tail++
+		}
+		return n
+	}
+	return invalid
+}
+
+func (p *process) listGuests(addr, size uint64) uint64 {
+	const record = uint64(unsafe.Sizeof(guestRecord{}))
+	n := uint64(0)
+	for i, q := range processes {
+		if q == nil {
+			continue
+		}
+		if n+record > size {
+			break
+		}
+		words := p.words(addr+n, record/8, vm.Write)
+		if words == nil {
+			return badAddress
+		}
+		r := (*guestRecord)(unsafe.Pointer(&words[0]))
+		*r = guestRecord{uint64(i + 1), q.ran / (q.hz / 1000), q.used, q.logged, q.name}
+		n += record
+	}
+	return n
+}
+
+func (p *process) runCommand(line, length, output, size uint64) uint64 {
+	if length > shell.MaxLine {
+		return invalid
+	}
+	src := p.user(line, length, vm.Read)
+	if src == nil {
+		return badAddress
+	}
+	text := remoteLine[:]
+	n := copy(text, src)
+	for _, ch := range text[:n] {
+		if ch < 32 || ch >= 127 {
+			return invalid
+		}
+	}
+	capture.active, capture.size, caller = true, 0, p
+	action := remoteShell.Run(text[:n])
+	if action == shell.PowerOff || action == shell.Reboot {
+		powerWanted, powerAt = action, counter()+frequency()/2
+	}
+	capture.active, caller = false, nil
+	// The command may have started or ended other processes.
+	p.activate()
+	count := min(uint64(capture.size), size)
+	dst := p.user(output, count, vm.Write)
+	if dst == nil && count != 0 {
+		return badAddress
+	}
+	copy(dst, remote.output[:count])
+	return count
+}
+
+// bury keeps the last output of a process that ends.
+func (p *process) bury() {
+	slot := remote.next
+	for i := range remote.ended {
+		if remote.ended[i].name == p.name {
+			slot = i // one log for each name
+		}
+	}
+	if slot == remote.next {
+		remote.next = (remote.next + 1) % len(remote.ended)
+	}
+	e := &remote.ended[slot]
+	e.name, e.logged = p.name, p.logged
+	copy(e.log[:], p.log[:])
+}
+
+func printLog(name []byte) {
+	var key [48]byte
+	copy(key[:], name)
+	show := func(log *[consoleOutput]byte, logged uint64) {
+		for at := logged - min(logged, consoleOutput); at < logged; at++ {
+			put(log[at%consoleOutput])
+		}
+		put('\n')
+	}
+	for _, p := range processes {
+		if p != nil && p.name == key {
+			show(&p.log, p.logged)
+			return
+		}
+	}
+	for i := range remote.ended {
+		if e := &remote.ended[i]; e.name == key && len(name) != 0 {
+			show(&e.log, e.logged)
+			return
+		}
+	}
+	printText("no output of ")
+	printBytes(name)
+	put('\n')
+}
+
+func hasFile(name string) bool {
+	_, err := volume.Read([]byte(name))
+	return err == fs.OK
+}
+
+func apiProcess() *process {
+	for _, p := range processes {
+		if p != nil && p.admin {
+			return p
+		}
+	}
+	return nil
+}
+
+// superviseAPI starts the service, again if it ended, and carries out a
+// delayed reboot.
+func superviseAPI() {
+	now := counter()
+	if powerAt != 0 && now >= powerAt {
+		powerAction(powerWanted)
+	}
+	if capture.active || foreground != nil || now < apiCheck {
+		return
+	}
+	apiCheck = now + 2*frequency()
+	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && apiProcess() == nil && hasFile(apiOn) {
+		capture.active, capture.size = true, 0 // no messages on the console
+		launch([]byte("api"), nil, []byte("serve"), []byte("8443"))
+		capture.active = false
+	}
+}
+
+func apiCommand(args []byte) {
+	op, extra := shell.Word(args)
+	if len(extra) != 0 {
+		op = []byte("?")
+	}
+	err := fs.OK
+	switch string(op) {
+	case "":
+	case "on":
+		if !hasFile(apiToken) {
+			var random [16]byte
+			var token [32]byte
+			if !randomBytes(random[:]) {
+				printText("error: no random numbers\n")
+				return
+			}
+			for i, b := range random {
+				token[2*i], token[2*i+1] = "0123456789abcdef"[b>>4], "0123456789abcdef"[b&15]
+			}
+			err = volume.Write([]byte(apiToken), token[:], false)
+		}
+		if err == fs.OK {
+			err = volume.Touch([]byte(apiOn))
+		}
+		apiCheck = 0
+	case "off":
+		if err = volume.Remove([]byte(apiOn)); err == fs.NotFound {
+			err = fs.OK
+		}
+		if p := apiProcess(); p != nil && err == fs.OK {
+			if p == caller {
+				p.exited = true
+			} else {
+				p.remove()
+			}
+		}
+	default:
+		printText("usage: api [on|off]\n")
+		return
+	}
+	if err != fs.OK {
+		printText("error: ")
+		printText(err.String())
+		put('\n')
+		return
+	}
+	if !hasFile(apiOn) {
+		printText("The management service is off. Start it with api on.\n")
+		return
+	}
+	if !hasFile(apiPin) {
+		printText("The management service starts. Type api for its address.\n")
+		return
+	}
+	// The secret is behind the fragment sign, which no program sends.
+	printText("CAPYBARA=https://")
+	printIP(network.Address)
+	printText(":8443#")
+	token, _ := volume.Read([]byte(apiToken))
+	printBytes(token)
+	put('.')
+	pin, _ := volume.Read([]byte(apiPin))
+	printBytes(pin)
+	put('\n')
+}

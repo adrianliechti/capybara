@@ -96,7 +96,15 @@ func findProcess(arg []byte) *process {
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
 	arg, _ := shell.Word(args)
+	if capture.active && (string(cmd) == "roomette" || string(cmd) == "debian" || string(cmd) == "attach") {
+		printText("unavailable on this console\n")
+		return shell.Continue
+	}
 	switch string(cmd) {
+	case "api":
+		apiCommand(args)
+	case "log":
+		printLog(arg)
 	case "roomette", "debian":
 		if startGuest(cmd, true) {
 			return shell.Attached
@@ -127,7 +135,11 @@ func machineCommand(cmd, args []byte) shell.Action {
 		}
 	case "kill":
 		if p := findProcess(arg); p != nil {
-			p.remove()
+			if p == caller {
+				p.exited, p.exitCode = true, 137 // it still runs this command
+			} else {
+				p.remove()
+			}
 		}
 	}
 	return shell.Continue

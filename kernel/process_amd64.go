@@ -145,6 +145,12 @@ func (r *registers) syscallNumber() uint64 {
 		return 198 // socket
 	case 42:
 		return 203 // connect
+	case 43:
+		return 202 // accept
+	case 50:
+		return 201 // listen
+	case 288:
+		return 242 // accept4
 	case 44:
 		return 206 // sendto
 	case 45:
@@ -193,8 +199,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 20 // epoll_create1
 	case 318:
 		return 278 // getrandom
-	case sysShadow:
-		return sysShadow
+	case sysShadow, sysControl:
+		return r.x[8]
 	}
 	return unsupported
 }

@@ -67,6 +67,7 @@ type options struct {
 	memory  int64
 	cpus    int
 	volumes []string
+	ports   [][2]string // of Capybara and the guest
 }
 
 func parse(text string) (options, error) {
@@ -83,6 +84,9 @@ func parse(text string) (options, error) {
 			o.cpus, err = strconv.Atoi(value)
 		case "disk":
 			o.volumes = append(o.volumes, value)
+		case "forward":
+			host, to, _ := strings.Cut(value, ":")
+			o.ports = append(o.ports, [2]string{host, to})
 		}
 		if err != nil {
 			return o, fmt.Errorf("%s: %w", word, err)
@@ -114,6 +118,15 @@ func run() error {
 		}
 		defer network.Close()
 		cfg.Network = network
+		for _, p := range o.ports {
+			port, err := strconv.ParseUint(p[1], 10, 16)
+			if err != nil {
+				return err
+			}
+			if err := network.Publish("tcp", "0.0.0.0:"+p[0], uint16(port)); err != nil {
+				return err
+			}
+		}
 	}
 	if o.debian {
 		if err := configureDebian(&cfg); err != nil {

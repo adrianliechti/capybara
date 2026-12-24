@@ -91,7 +91,7 @@ func (p *process) openVolume(path uint64) uint64 {
 		}
 		name[n] = b[0]
 	}
-	if !p.config.HasDisk(name[:n]) {
+	if !p.admin && !p.config.HasDisk(name[:n]) {
 		return ^uint64(12) // EACCES
 	}
 	index, err := store.Find(name[:n])
@@ -317,7 +317,7 @@ func (img *guestImage) release() {
 }
 
 func volumeCommand(args []byte) {
-	const usage = "usage: volume, volume format, volume create NAME MIB or volume rm NAME\n"
+	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES or volume rm NAME\n"
 	op, name, size, ok := words3(args)
 	if !ok {
 		printText(usage)
@@ -344,15 +344,15 @@ func volumeCommand(args []byte) {
 			mountStore()
 			put('\n')
 		}
-	case "create":
-		mib := uint64(0)
-		for _, ch := range size {
-			if ch < '0' || ch > '9' || mib > 1<<20 {
-				mib = 0
-				break
-			}
-			mib = mib*10 + uint64(ch-'0')
+	case "create-image": // the service writes it next
+		bytes := parseNumber(size, elfLimit-elfBase)
+		if bytes == 0 {
+			printText("error: an image has up to 288 MiB\n")
+			return
 		}
+		err = store.Create(name, fs.ImageVolume, bytes)
+	case "create":
+		mib := parseNumber(size, 1<<20)
 		if mib == 0 || mib > blockSize/4 { // see volumeFile.chunks
 			printText("error: size must be 1 to 524288 MiB\n")
 			return
@@ -380,6 +380,20 @@ func volumeCommand(args []byte) {
 		printText(err.String())
 		put('\n')
 	}
+}
+
+// parseNumber returns zero for anything but a number up to limit.
+func parseNumber(b []byte, limit uint64) uint64 {
+	n := uint64(0)
+	for _, ch := range b {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		if n = n*10 + uint64(ch-'0'); n > limit {
+			return 0
+		}
+	}
+	return n
 }
 
 func listVolumes() {

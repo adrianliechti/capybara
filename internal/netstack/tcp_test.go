@@ -323,3 +323,79 @@ func TestTCPListenRecovery(t *testing.T) {
 		}
 	}
 }
+
+// Several clients at once, more than the backlog, and a restart with a
+// connection that is still open.
+func TestTCPListen(t *testing.T) {
+	s, w := host(15)
+	l := open(t, s, TCP)
+	if s.Bind(l, Endpoint{Port: 80}) != 0 || s.Listen(l, 2) != 0 || s.ListenLocal(l) != Invalid {
+		t.Fatal("listen")
+	}
+	client := func(i int) *peer {
+		p := &peer{t: t, s: s, w: w, fd: l, remote: Endpoint{0x08080808, uint16(1000 + i)}, mac: MAC{2, 0, 0, 0, 0, 2}, seq: 100, window: 65535}
+		s.neighbors[0] = neighbor{s.Gateway, p.mac, 1 << 40} // not on the local network
+		return p
+	}
+	connect := func(i int) *peer {
+		p := client(i)
+		p.send(syn, nil)
+		p.ack = u32(p.take(syn | ack)[4:]) + 1
+		p.seq++
+		p.send(ack, nil)
+		return p
+	}
+	a, b := connect(0), connect(1)
+	c := client(2)
+	c.send(syn, nil)
+	if len(w.frames) != 0 {
+		t.Fatal("exceeded the backlog")
+	}
+	if s.Events(l) != Readable {
+		t.Fatal("listener is not readable")
+	}
+	fds := map[uint16]int{}
+	for range 2 {
+		i, err := s.Accept(l)
+		if err != 0 {
+			t.Fatal(err)
+		}
+		peer, _ := s.Peer(i)
+		fds[peer.Port] = i
+	}
+	if _, err := s.Accept(l); err != Again || s.Events(l) != 0 {
+		t.Fatal("accepted a third connection")
+	}
+	for i, p := range []*peer{a, b} {
+		p.send(ack|psh, []byte{'a' + byte(i)})
+		p.take(ack)
+		var got [4]byte
+		if n, _, err := s.Read(fds[p.remote.Port], got[:]); err != 0 || n != 1 || got[0] != 'a'+byte(i) {
+			t.Fatal("connections are mixed up")
+		}
+	}
+	s.Close(l)
+	l = open(t, s, TCP)
+	if s.Bind(l, Endpoint{Port: 80}) != 0 || s.Listen(l, 16) != 0 {
+		t.Fatal("a connection blocks the port")
+	}
+	// One listener never gets all sockets.
+	accepted := 2
+	for i := 10; i < 10+MaxSockets; i++ {
+		p := client(i)
+		p.send(syn, nil)
+		if len(w.frames) == 0 {
+			break
+		}
+		p.ack = u32(p.take(syn | ack)[4:]) + 1
+		p.seq++
+		p.send(ack, nil)
+		if _, err := s.Accept(l); err != 0 {
+			t.Fatal(err)
+		}
+		accepted++
+	}
+	if accepted != MaxSockets/2 {
+		t.Fatalf("%d connections of one listener", accepted)
+	}
+}

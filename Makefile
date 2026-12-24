@@ -68,7 +68,12 @@ QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-global virtio-mmio.force-legacy=false -device virtio-rng-device
 ifeq ($(NETWORK),on)
 NETTOOL := $(BUILD)/nettool.elf
-QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off \
+# Ports of this computer's loopback interface that lead to Capybara.
+API_PORT ?=
+FORWARD ?=
+comma := ,
+HOSTFWD := $(if $(API_PORT),$(comma)hostfwd=tcp:127.0.0.1:$(API_PORT)-:8443)$(foreach p,$(FORWARD),$(comma)hostfwd=tcp:127.0.0.1:$(p)-:$(p))
+QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD) \
 	-device virtio-net-device,netdev=net0 \
 	-device loader,file=$(NETTOOL),addr=0x41000000,force-raw=on \
 	-device loader,addr=0x41fff008,data=$$(wc -c < $(NETTOOL) | tr -d ' '),data-len=4
@@ -137,9 +142,9 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(BUILD)/nettool.elf: guest/nettool.go $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
-	cp guest/nettool.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(BUILD)/nettool/nettool.go
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go $(BUILD)/nettool/
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(BUILD)/nettool/nettool.go $(BUILD)/nettool/manager.go
 	@test $$(wc -c < $@) -le 16773120
 
 # An existing disk never depends on build timestamps.
@@ -237,7 +242,7 @@ wingman: guest-wingman
 roomette debian wingman: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
-.PHONY: test test-roomette test-debian test-wingman test-storage
+.PHONY: test test-roomette test-debian test-wingman test-storage test-management
 TEST_ENV := TEST_ARCH=$(ARCH) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
@@ -256,6 +261,10 @@ test-debian: guest-debian all $(BUILD)/disk
 test-storage: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestStorage$$ -count=1 -v ./test
+
+test-management: guest-debian all $(BUILD)/disk
+	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run ^TestManagement$$ -count=1 -v ./test
 
 test-wingman: guest-wingman all $(BUILD)/disk
 	$(call test_guest,wingman,$(BOOT_DEBIAN))

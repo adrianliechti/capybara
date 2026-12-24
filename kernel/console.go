@@ -111,7 +111,12 @@ func (p *process) emit(ch byte) {
 }
 
 func put(ch byte) {
-	if redirect != nil && !redirect.tool {
+	if capture.active {
+		if capture.size < len(remote.output) {
+			remote.output[capture.size] = ch
+			capture.size++
+		}
+	} else if redirect != nil && !redirect.tool {
 		redirect.emit(ch)
 	} else {
 		serialPut(ch)
@@ -164,7 +169,7 @@ func printException(code, pc, addr, extra uint64) {
 
 // panicText stops the machine rather than go on with broken memory state.
 func panicText(s string) {
-	redirect = nil
+	redirect, capture.active = nil, false
 	printText("\nKernel panic: ")
 	printText(s)
 	put('\n')
@@ -172,7 +177,7 @@ func panicText(s string) {
 }
 
 func fault(code, pc, addr, extra uint64) {
-	redirect = nil
+	redirect, capture.active = nil, false
 	printText("\nKernel exception")
 	printException(code, pc, addr, extra)
 	put('\n')

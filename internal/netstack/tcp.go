@@ -1,6 +1,6 @@
 package netstack
 
-// TCP supports active opens and single-client LAN listeners.
+// TCP supports active opens, listeners and single-client LAN listeners.
 // RX accepts contiguous data, acknowledges
 // duplicates and asks for a missing segment by repeating the last ACK.
 // TX retains bytes until acknowledged. We advertise neither SACK nor
@@ -20,6 +20,7 @@ const (
 type tcp struct {
 	state                                    byte
 	passive, pending                         bool
+	backlog                                  int    // of a listener, zero for ListenLocal
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
 	txHead, txLen, sent                      int
@@ -155,7 +156,7 @@ func (s *Stack) tickTCP(c *Socket) {
 // full tuple first, even for a closed socket draining its last bytes.
 func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 	var listener *Socket
-	busy := false
+	busy, waiting, connections := false, 0, 0
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		if c.proto != TCP || c.port != port {
@@ -166,11 +167,18 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 		}
 		if c.state == listening {
 			listener = c
-		} else if !c.closed {
-			busy = true
+		} else {
+			busy = busy || !c.closed
+			connections++
+			if c.pending {
+				waiting++
+			}
 		}
 	}
-	if busy {
+	switch {
+	case listener == nil:
+	case listener.backlog == 0 && busy,
+		listener.backlog != 0 && (waiting >= listener.backlog || connections >= len(s.sockets)/2):
 		return nil
 	}
 	return listener
@@ -213,7 +221,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	switch c.state {
 	case listening:
 		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 ||
-			src&s.Mask != s.Address&s.Mask || src|s.Mask == 0xffffffff {
+			c.backlog == 0 && (src&s.Mask != s.Address&s.Mask || src|s.Mask == 0xffffffff) {
 			return false
 		}
 		i, err := s.Open(TCP)

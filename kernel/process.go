@@ -52,7 +52,8 @@ type process struct {
 	tid           uint64
 	current       int
 	yield, exited bool
-	tool          bool
+	tool          bool // the shell waits for it
+	admin         bool // the management service
 	output        int
 	exitCode      uint64
 	hz            uint64
@@ -100,7 +101,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 	// Three arguments for either executable. The shell provides one
 	// bounded argument to the network tool without shell expansion.
 	at := 1024
-	if p.tool {
+	if p.tool || p.admin {
 		words[1] = base + uint64(at)
 		at += copy(b[at:], "nettool") + 1
 		words[2] = base + uint64(at)
@@ -176,7 +177,8 @@ func launch(name, config, cmd, arg []byte) *process {
 	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
 		zeroPage(direct(block) + at)
 	}
-	p.slot, p.tool = slot, len(cmd) != 0
+	p.slot, p.admin = slot, string(cmd) == "serve"
+	p.tool = len(cmd) != 0 && !p.admin
 	copy(p.name[:], name)
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
@@ -202,7 +204,7 @@ func (p *process) prepare(cmd, arg []byte) string {
 	}
 	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
 	switch {
-	case p.tool:
+	case p.tool || p.admin:
 		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
 		if size == 0 {
 			return "network utility is missing"
@@ -238,6 +240,9 @@ func (p *process) prepare(cmd, arg []byte) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
+	if !p.tool {
+		p.bury()
+	}
 	for i := range p.sockets {
 		if id := p.sockets[i].socket - 1; id >= 0 {
 			p.closeSocket(uint64(socketBase+i), id)
@@ -268,6 +273,7 @@ func (p *process) remove() {
 // interrupt. The shell calls it whenever it waits for something.
 func step() {
 	serviceNetwork()
+	superviseAPI()
 	serviceConsole()
 	now := counter()
 	deadline := now + frequency()/100
@@ -387,7 +393,12 @@ func (p *process) finish() {
 		printNumber(uint64(p.slot + 1))
 		printText(": ")
 	}
-	printText("Roomette exited with status ")
+	if p.admin {
+		printText("api")
+	} else {
+		printText("Roomette")
+	}
+	printText(" exited with status ")
 	printNumber(p.exitCode)
 	put('\n')
 	p.shadow.report()

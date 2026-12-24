@@ -42,6 +42,9 @@ func boot(t *testing.T, opts ...string) *machine {
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	args := strings.Fields(os.Getenv("QEMUFLAGS"))
+	if path := os.Getenv("TEST_PCAP"); path != "" {
+		args = append(args, "-object", "filter-dump,id=dump0,netdev=net0,file="+path)
+	}
 	cmd := exec.CommandContext(ctx, os.Getenv("QEMU"), append(args, opts...)...)
 	cmd.Dir = ".."
 	cmd.Stderr = os.Stderr

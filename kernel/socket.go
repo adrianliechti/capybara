@@ -9,8 +9,9 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Linux nonblocking socket ABI used by Go's net package. IPv6,
-// raw sockets, listening, and arbitrary socket options are unsupported.
+// Linux nonblocking socket ABI used by Go's net package. IPv6, raw sockets
+// and arbitrary socket options are unsupported. A process may only listen on
+// the ports that its configuration forwards.
 const (
 	socketBase  = 10
 	socketFiles = 128 // of one process
@@ -159,18 +160,55 @@ func (p *process) socketIO(i int, write bool, data, count, addr, length uint64) 
 			}
 		}
 	}
-	// Record falling readiness edges even when an entire buffer is
-	// drained and refilled between two epoll_pwait calls.
+	p.settle(i)
+	if errno != 0 {
+		return -uint64(errno)
+	}
+	return uint64(n)
+}
+
+// settle records falling readiness edges, even when an entire buffer is
+// drained and refilled between two epoll_pwait calls.
+func (p *process) settle(i int) {
 	for k := range p.sockets[:p.top] {
 		f := &p.sockets[k]
 		if f.socket == i+1 {
 			f.watch.reported &= network.Events(i)
 		}
 	}
-	if errno != 0 {
-		return -uint64(errno)
+}
+
+func (p *process) mayListen(port uint16) bool {
+	if p.admin {
+		return port == apiPort
 	}
-	return uint64(n)
+	for _, f := range p.config.Forwards[:p.config.ForwardCount] {
+		if f.Host == port {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *process) accept(i int, addr, length uint64) uint64 {
+	id, err := network.Accept(i)
+	p.settle(i)
+	if err != 0 {
+		return -uint64(err)
+	}
+	fd := p.newFD(id, 0)
+	if int64(fd) < 0 {
+		network.Close(id)
+		return fd
+	}
+	if addr != 0 {
+		ep, _ := network.Peer(id)
+		if err := p.putEndpoint(addr, length, ep); err != 0 {
+			p.closeSocket(fd, id)
+			return err
+		}
+	}
+	return fd
 }
 
 func (p *process) socketCall(t *thread, n uint64) uint64 {
@@ -193,6 +231,13 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 			return -uint64(network.Bind(i, ep))
 		}
 		return -uint64(network.Connect(i, ep))
+	case 201: // listen
+		if !p.mayListen(network.Local(i).Port) {
+			return ^uint64(12) // EACCES
+		}
+		return -uint64(network.Listen(i, int(min(a, 16))))
+	case 202, 242: // accept, accept4
+		return p.accept(i, a, b)
 	case 204: // getsockname
 		return p.putEndpoint(a, b, network.Local(i))
 	case 205: // getpeername
@@ -205,6 +250,9 @@ func (p *process) socketCall(t *thread, n uint64) uint64 {
 		return p.socketIO(i, n == 206, a, b, d, e)
 	case 208: // setsockopt
 		if a == 1 && b == 6 { // SO_BROADCAST, requested on every Go UDP socket
+			return 0
+		}
+		if a == 1 && b == 2 { // SO_REUSEADDR: connections never block a port
 			return 0
 		}
 		if a == netstack.TCP && b == 1 { // TCP_NODELAY: already sent immediately

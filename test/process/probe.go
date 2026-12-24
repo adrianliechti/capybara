@@ -65,6 +65,11 @@ func hostile() error {
 			call(syscall.SYS_CLOSE, 100+fd, 0, 0, 0, 0, 0)
 		}
 	}
+	for op := range uintptr(5) { // only for the management service
+		if errno := call(0x4350, op, 1, 2, 3, 4, 5); errno != syscall.ENOSYS {
+			return fmt.Errorf("control call %d: %v", op, errno)
+		}
+	}
 	for n := uintptr(500); n < 2000; n++ {
 		if n != 0x4342 && call(n, 1, 2, 3, 4, 5, 6) != syscall.ENOSYS {
 			return fmt.Errorf("system call %d exists", n)

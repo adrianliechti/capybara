@@ -97,6 +97,11 @@ tasks:
     cmds:
       - make -s test-storage
 
+  test:management:
+    desc: Install and run a guest over the network only
+    cmds:
+      - make -s test-management
+
   test:wingman:
     desc: Test the CLI in Debian with a local mock gateway
     cmds:

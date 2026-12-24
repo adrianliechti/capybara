@@ -281,7 +281,9 @@ func (p *process) call(t *thread) uint64 {
 		return 1
 	case 178:
 		return t.tid
-	case 198, 200, 203, 204, 205, 206, 207, 208, 209, 210:
+	case sysControl:
+		return p.control(t)
+	case 198, 200, 201, 202, 242, 203, 204, 205, 206, 207, 208, 209, 210:
 		return p.socketCall(t, n)
 	case 215, 226, 233:
 		return p.vmCall(n, a, b, c)

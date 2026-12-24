@@ -38,6 +38,7 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	initRemote()
 	autostart()
 	name := []byte("roomette")
 	if load32(bootMode) == bootDebian {
@@ -47,13 +48,17 @@ func main() {
 		console.Prompt()
 	}
 	for {
-		switch console.Feed(get()) {
-		case shell.PowerOff:
-			printText("Powering off.\n")
-			power(systemOff)
-		case shell.Reboot:
-			printText("Rebooting.\n")
-			power(systemReset)
+		if action := console.Feed(get()); action == shell.PowerOff || action == shell.Reboot {
+			powerAction(action)
 		}
 	}
+}
+
+func powerAction(action shell.Action) {
+	if action == shell.PowerOff {
+		printText("Powering off.\n")
+		power(systemOff)
+	}
+	printText("Rebooting.\n")
+	power(systemReset)
 }
