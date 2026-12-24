@@ -150,6 +150,21 @@ func TestBoardConnector(t *testing.T) {
 	unchanged()
 }
 
+// Capybara takes the link to RP1 as it is if the firmware left it up. All other
+// tests have it down.
+func TestBoardLink(t *testing.T) {
+	onPi5(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "pcie2-preinit=off", "pcie2-preinit=on", 1))
+	if !strings.Contains(os.Getenv("QEMUFLAGS"), "pcie2-preinit=on") {
+		t.Fatal("the machine has no such setting")
+	}
+	m, banner := bootCard(t, "base", "-device", "usb-kbd")
+	if !strings.Contains(banner, "\n2 USB devices, keyboard (US layout), presses 0\n") {
+		t.Fatal(banner)
+	}
+	m.stop()
+}
+
 // The command that prepares a disk, on QEMU's machine and on a PC. One that is
 // all zero needs no second word.
 func TestFormatDisk(t *testing.T) {

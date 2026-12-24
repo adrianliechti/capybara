@@ -4,36 +4,79 @@ package main
 
 import "github.com/adrianliechti/capybara/internal/piboot"
 
-const rc = ioBase + 0x1000120000
+const (
+	rc     = ioBase + 0x1000120000
+	rcLine = 1 << 12
+	rcCPU  = 0x1f00000000
+)
 
 func pcieRead(reg uintptr) uint32 { return read(rc + reg) }
 
-// BCM2712 PCIe2 connects RP1 to the ARM. With pciex4_reset=0 the EEPROM
-// leaves the link configured. Discover its CPU and DMA windows instead of
-// assuming they match the addresses a Linux PCIe driver would assign.
+var rp1 struct {
+	looked    bool
+	base, bus uintptr
+}
+
+// rp1Windows returns where the CPUs see the registers of RP1, and what it adds
+// to the addresses of RAM.
 func rp1Windows() (uintptr, uintptr) {
-	if read(rc+0x4068)&0xb0 != 0xb0 {
+	if !rp1.looked {
+		rp1.looked = true
+		if rp1.base, rp1.bus = findRP1(); rp1.base == 0 {
+			rp1.base, rp1.bus = startRP1()
+		}
+	}
+	return rp1.base, rp1.bus
+}
+
+// findRP1 discovers the windows of a link that works already. With
+// pciex4_reset=0 the EEPROM may leave it so.
+func findRP1() (uintptr, uintptr) {
+	if read(rc+linkState)&0xb0 != 0xb0 {
 		return 0, 0
 	}
 	secondary := (read(rc+0x18) >> 8) & 255
 	if secondary == 0 {
 		return 0, 0
 	}
-	write(rc+0x9000, secondary<<20)
+	write(rc+linkIndex, secondary<<20)
 	barrier()
-	const cfg = rc + 0x8000
+	const cfg = rc + linkConfig
 	if read(cfg) != 0x00011de4 {
 		return 0, 0
 	}
 	base, dma := piboot.RP1Windows(read(cfg+0x14), pcieRead)
-	if base != 0 {
-		write(cfg+4, read(cfg+4)&0xffff|6) // memory space and bus mastering
-		barrier()
-	}
 	if base == 0 {
 		return 0, 0
 	}
+	write(cfg+4, read(cfg+4)&0xffff|6) // memory space and bus mastering
+	barrier()
 	return ioBase + uintptr(base), uintptr(dma)
+}
+
+// startRP1 brings up the link, like Linux always does.
+func startRP1() (uintptr, uintptr) {
+	calibrateLinks()
+	if !startLink(rc, rcLine, rcCPU) {
+		return 0, 0
+	}
+	write(rc+0x18, 0x010100)   // bus 1 is behind the bridge
+	write(rc+0x20, 0x00f00000) // with the first 16 MiB
+	change(rc+0x04, 0xffff0000, 6)
+	write(rc+linkIndex, 1<<20)
+	barrier()
+	const cfg = rc + linkConfig
+	for start := read(timer); read(cfg) != 0x00011de4; delayUS(10000) {
+		if read(timer)-start > 1000000 {
+			return 0, 0
+		}
+	}
+	write(cfg+0x10, 0x410000) // its interrupts
+	write(cfg+0x14, 0)        // the registers
+	write(cfg+0x18, 0x400000) // its memory
+	write(cfg+4, 1<<10|6)     // memory and bus master, no interrupt
+	barrier()
+	return ioBase + rcCPU, linkRAM
 }
 
 // powerUSB turns on the ports.

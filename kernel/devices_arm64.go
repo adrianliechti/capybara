@@ -51,7 +51,7 @@ func initLink() string {
 	case pi5:
 		base, bus := rp1Windows()
 		if base == 0 {
-			return "RP1 does not answer. Check pciex4_reset=0 in config.txt."
+			return "RP1 does not answer. It has the USB and Ethernet ports."
 		}
 		startEthernetClock(base)
 		resetPHY(base)

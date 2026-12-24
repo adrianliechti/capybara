@@ -29,8 +29,7 @@ else ifeq ($(BOARD),gem)
 SOC := zynqmp
 MACHINE := xlnx-zcu102 -m 512M
 else ifeq ($(BOARD),pi5)
-# PCIe as the firmware leaves it with pciex4_reset=0.
-MACHINE := raspi5b,pcie2-preinit=on
+MACHINE := raspi5b,pcie2-preinit=off
 endif
 
 KERNEL := $(addprefix $(KERNEL_DIR)/,main.go io.go network.go display.go font.go mmu_arm64.go $(SOC).go)
@@ -44,7 +43,7 @@ ifneq ($(filter pi5 gem,$(BOARD)),)
 KERNEL += $(KERNEL_DIR)/gem.go
 endif
 ifeq ($(BOARD),pi5)
-KERNEL += $(KERNEL_DIR)/rp1.go
+KERNEL += $(KERNEL_DIR)/rp1.go $(KERNEL_DIR)/pcie.go
 endif
 ASM := $(KERNEL_DIR)/boot_arm64.s
 include kernel/go.mk

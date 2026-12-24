@@ -103,11 +103,20 @@ const (
 	fromCard = "card    3839 MiB, Capybara's disk, in use"
 )
 
-// appears waits for a message of the kernel, and then for the prompt.
+// appears waits for a message of the kernel, and then for the prompt. It may
+// have come already, with another one or before somebody chose a password.
 func (m *machine) appears(message string) {
 	m.t.Helper()
-	m.until(message)
-	m.until(prompt)
+	if !strings.Contains(m.early, message) {
+		m.early = m.until(message)
+		m.early += m.until(prompt)
+		return
+	}
+	// The kernel may be about to show the prompt once more.
+	early := m.early
+	m.send("sync")
+	m.until("unknown command, try help\n" + prompt)
+	m.early = early
 }
 
 // A disk with other data stays as it is until somebody confirms that it can go.

@@ -31,7 +31,7 @@ TEXT_ADDR := 0x40080000
 KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
 # The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
-KERNEL += kernel/pi/rp1.go
+KERNEL += kernel/pi/rp1.go kernel/pi/pcie.go
 ASM += kernel/pi_arm64.s
 TEXT_ADDR := 0x40081000
 endif
@@ -170,7 +170,8 @@ PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev
 run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
 run-pi4 test-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
-run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
+# The firmware of a real board leaves the link to RP1 down.
+run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=

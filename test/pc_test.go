@@ -61,7 +61,7 @@ func TestPCDisks(t *testing.T) {
 	if !strings.Contains(banner, "\nno disk is Capybara's, see disk\n") {
 		t.Fatal(banner)
 	}
-	m.until(strange)
+	m.appears(strange)
 	m.appears("SATA disk sata3: 1024 MiB, QEMU HARDDISK, not Capybara's, see disk\n")
 	m.drives(first+"not Capybara's", third+"not Capybara's")
 	m.expect("ls", "error: no filesystem mounted\n")

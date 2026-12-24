@@ -21,7 +21,7 @@ func boardName() string { return "Raspberry Pi 5  /  ARM64" }
 func initIO() {
 	base, offset := rp1Windows()
 	if base == 0 {
-		text("RP1 unavailable. Check pciex4_reset=0 in config.txt.\n")
+		text("RP1 does not answer. It has the USB and Ethernet ports.\n")
 		return
 	}
 	powerUSB(base)

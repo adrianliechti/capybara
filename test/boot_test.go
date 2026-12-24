@@ -33,8 +33,9 @@ type machine struct {
 
 	marks   int // see attach
 	banner  string
-	crashes bool // on purpose
-	asks    bool // until does not answer the questions
+	crashes bool   // on purpose
+	asks    bool   // until does not answer the questions
+	early   string // see appears
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -80,6 +81,7 @@ func boot(t *testing.T, opts ...string) *machine {
 func (m *machine) until(end string) string {
 	m.t.Helper()
 	var out []byte
+	answered := false
 	// A machine that says nothing for this long hangs. Give a test that
 	// waits for it an answer before its deadline.
 	quiet := 60 * time.Second
@@ -107,10 +109,14 @@ func (m *machine) until(end string) string {
 			out = bytes.TrimSuffix(out, []byte("\x1b[?2004"+string(c)))
 		}
 		if len(out) >= len(end) && string(out[len(out)-len(end):]) == end {
+			if answered {
+				m.early = string(out)
+			}
 			return string(out)
 		}
 		if c == ' ' && !m.asks && (bytes.HasSuffix(out, []byte(question)) || bytes.HasSuffix(out, []byte(which))) {
 			m.send("")
+			answered = true
 		}
 		if c == '\n' && !m.crashes {
 			line := out[bytes.LastIndexByte(out[:len(out)-1], '\n')+1:]
@@ -125,6 +131,7 @@ func (m *machine) until(end string) string {
 
 func (m *machine) send(command string) {
 	m.t.Helper()
+	m.early = ""
 	if _, err := fmt.Fprintln(m.in, command); err != nil {
 		m.t.Fatal(err)
 	}
