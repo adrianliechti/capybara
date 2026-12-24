@@ -66,7 +66,10 @@ start web
 | Key | Meaning |
 | --- | --- |
 | `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
-| `guest` | `roomette` or `debian`, for a program that QEMU's loader supplied |
+| `guest` | `roomette` or `debian` for a bundled launcher, or `native` to [run a static application directly](native.md) |
+| `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
+| `arg` | One argument after the program name, up to 32 in order, for `guest=native` |
+| `env` | One `NAME=value` environment variable, up to 32, for `guest=native`. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
 | `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |

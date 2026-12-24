@@ -125,6 +125,10 @@ func (p *process) control(t *thread) uint64 {
 			return badAddress
 		}
 		for _, ch := range src {
+			if ch == keyInterrupt && q.native() {
+				q.kill(129, 0, 2, 0)
+				continue
+			}
 			q.input[q.tail%consoleInput] = ch
 			q.tail++
 		}

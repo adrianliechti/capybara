@@ -172,7 +172,7 @@ func (v *Volume) check() {
 			case freeNode, moreNode:
 				continue
 			case fileNode, dirNode:
-				if n[1] <= MaxName && validName(n.name()) && n.size() <= maxLength && v.depth(n.parent()) <= MaxDepth-int(n[0]-fileNode) {
+				if n[1] <= MaxName && v.validFileName(n.name()) && n.size() <= maxLength && v.depth(n.parent()) <= MaxDepth-int(n[0]-fileNode) {
 					continue
 				}
 			}

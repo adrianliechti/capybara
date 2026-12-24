@@ -65,14 +65,17 @@ func (f *frameAllocator) addRAM(start, end uint64) {
 
 // memory is what one process has: its address space and the frames behind it.
 type memory struct {
-	exe    vm.Image
-	space  vm.Space
-	shadow shadowMMU
-	root   uintptr
-	asid   uintptr
+	fileMappings
+	account *application // a single physical memory allowance across fork
+	exe     vm.Image
+	space   vm.Space
+	shadow  shadowMMU
+	root    uintptr
+	asid    uintptr
 
-	used, limit uint64                         // bytes of physical memory
-	huge        [4]struct{ start, end uint64 } // madvise(MADV_HUGEPAGE)
+	programBreak uint64
+	used, limit  uint64                         // bytes of physical memory
+	huge         [4]struct{ start, end uint64 } // madvise(MADV_HUGEPAGE)
 }
 
 const (
@@ -81,23 +84,25 @@ const (
 )
 
 func (m *memory) allocateBlock() uintptr {
-	if m.used+blockSize > m.limit {
+	if m.account.charged+blockSize > m.limit {
 		return 0
 	}
 	p := frames.Block()
 	if p != 0 {
 		m.used += blockSize
+		m.account.charged += blockSize
 	}
 	return uintptr(p)
 }
 
 func (m *memory) allocate() uintptr {
-	if m.used+pageSize > m.limit {
+	if m.account.charged+pageSize > m.limit {
 		return 0
 	}
 	p := uintptr(frames.Page())
 	if p != 0 {
 		m.used += pageSize
+		m.account.charged += pageSize
 		zeroPage(direct(p))
 	}
 	return p
@@ -109,6 +114,7 @@ func (m *memory) freePage(addr uintptr) {
 		panicText("released a page that is not in use")
 	}
 	m.used -= pageSize
+	m.account.charged -= pageSize
 }
 
 func (m *memory) freeBlock(addr uintptr) {
@@ -116,30 +122,36 @@ func (m *memory) freeBlock(addr uintptr) {
 		panicText("released a block that is not in use")
 	}
 	m.used -= blockSize
+	m.account.charged -= blockSize
 }
 
 // load starts an address space for the program at a physical address.
-func (m *memory) load(image []byte, slot int, limit uint64) bool {
+func (m *memory) load(image []byte, slot int, limit uint64) uint64 {
 	m.limit, m.asid = limit, processASID(slot)
 	if !m.exe.ParseMachine(image, elfMachine) {
-		return false
+		return badExecutable
 	}
 	m.space.Reset()
+	m.programBreak = breakBase
 	// Every process has its own top-level tables, sharing only the
 	// privileged mappings of the kernel.
 	m.root = m.allocate()
+	if m.root == 0 {
+		return noMemory
+	}
 	l1 := m.allocate()
-	if m.root == 0 || l1 == 0 {
-		return false
+	if l1 == 0 {
+		return noMemory
 	}
 	initRoot(m.root, l1)
 	invalidateSpace(m.asid)
-	return true
+	return 0
 }
 
 // release returns all frames. No CPU may use the address space any more.
 func (m *memory) release() {
 	m.shadow.release(m)
+	m.forget(0, vm.Limit)
 	if m.root != 0 {
 		m.freeTable(m.root, 39)
 		m.root = 0
@@ -236,7 +248,7 @@ func (m *memory) faultBlock(va, prot uint64) bool {
 	for _, h := range m.huge {
 		wanted = wanted || h.start <= start && start+blockSize <= h.end
 	}
-	if !wanted || !m.space.Uniform(start, blockSize) {
+	if !wanted || !m.space.Uniform(start, blockSize) || m.overlap(start, start+blockSize) {
 		return false
 	}
 	entry, _ := m.walk(va, 21, true)
@@ -279,9 +291,10 @@ func (m *memory) fault(va, access uint64) bool {
 	var prot uint64
 	var src []byte
 	if va < vm.Base {
-		prot, src = m.exe.Lookup(va)
+		prot, src = m.space.LookupImage(&m.exe, va)
 	} else {
 		prot = m.space.Protection(va)
+		src = m.source(va)
 	}
 	if prot&access == 0 {
 		return false
@@ -345,7 +358,7 @@ func (m *memory) physical(va, access uint64) uintptr {
 }
 
 // change applies new protection to resident pages or releases their
-// physical backing. Callers first validate the anonymous address range.
+// physical backing. Callers first validate the user address range.
 func (m *memory) change(start, size, prot uint64, discard bool) bool {
 	changed, shared := false, false
 	ok := true

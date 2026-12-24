@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	directoryOnly  = 0x4000
+	noFollow       = 0x8000
 	exceptionLabel = " ESR="
 	addressLabel   = " FAR="
 	extraLabel     = " LR="
@@ -67,7 +69,8 @@ func (r *registers) cloneTLS() {
 		r.tls = r.x[3]
 	}
 }
-func setStatMode(st []uint64) { st[2] = 1<<32 | 0100444 }
+func (r *registers) childTID() uint64      { return r.x[4] }
+func setStatMode(st []uint64, mode uint64) { st[2] = 1<<32 | mode }
 
 func enter(state *registers)
 func setTimer(deadline uint64)

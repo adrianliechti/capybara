@@ -5,6 +5,8 @@ package guest
 const (
 	MaxDisks    = 4
 	MaxForwards = 8
+	MaxArgs     = 32
+	MaxEnv      = 32
 	MaxConfig   = 1024
 	MinMemory   = 64
 	MaxMemory   = 64 << 10
@@ -25,6 +27,11 @@ type Forward struct{ Host, Guest uint16 }
 // Image and Kind stand for what the boot loader supplied.
 type Config struct {
 	Image, Kind  []byte
+	Files        []byte // private WFS2 volume for a native application
+	Args         [MaxArgs][]byte
+	ArgCount     int
+	Env          [MaxEnv][]byte
+	EnvCount     int
 	Memory       int // MiB
 	CPUs         int
 	Autostart    bool
@@ -69,9 +76,49 @@ func (c *Config) Parse(text []byte) string {
 		switch string(word[:split]) {
 		case "image":
 			c.Image = value
+		case "files":
+			if c.Files != nil || len(value) > 32 || string(value) == "." || string(value) == ".." || WholeDisk(value) != 0 {
+				return "files must name one volume"
+			}
+			for _, ch := range value {
+				if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_') {
+					return "files must name a volume on the main disk"
+				}
+			}
+			c.Files = value
+		case "arg":
+			if c.ArgCount == MaxArgs {
+				return "too many arguments"
+			}
+			c.Args[c.ArgCount] = value
+			c.ArgCount++
+		case "env":
+			if c.EnvCount == MaxEnv {
+				return "too many environment variables"
+			}
+			eq := 0
+			for eq < len(value) && value[eq] != '=' {
+				ch := value[eq]
+				if !(ch == '_' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || eq > 0 && ch >= '0' && ch <= '9') {
+					return "env must be NAME=value"
+				}
+				eq++
+			}
+			if eq == 0 || eq == len(value) {
+				return "env must be NAME=value"
+			}
+			key := value[:eq]
+			if string(key) == ConfigVariable || string(key) == "CAPYBARA_NETWORK" {
+				return "reserved environment variable"
+			}
+			if c.HasEnv(key) {
+				return "environment variable is there twice"
+			}
+			c.Env[c.EnvCount] = value
+			c.EnvCount++
 		case "guest":
-			if string(value) != "roomette" && string(value) != "debian" {
-				return "guest must be roomette or debian"
+			if string(value) != "roomette" && string(value) != "debian" && string(value) != "native" {
+				return "guest must be roomette, debian or native"
 			}
 			c.Kind = value
 		case "memory":
@@ -131,10 +178,25 @@ func (c *Config) Parse(text []byte) string {
 				return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 			}
 		default:
-			return "unknown key, expected image, guest, memory, cpus, disk, forward, network, address, autostart or restart"
+			return "unknown key, expected image, guest, files, arg, env, memory, cpus, disk, forward, network, address, autostart or restart"
 		}
 	}
+	if c.Files != nil && c.HasDisk(c.Files) {
+		return "a volume cannot be both files and disk"
+	}
+	if (c.Files != nil || c.ArgCount != 0 || c.EnvCount != 0) && string(c.Kind) != "native" {
+		return "files, arg and env require guest=native"
+	}
 	return ""
+}
+
+func (c *Config) HasEnv(key []byte) bool {
+	for _, e := range c.Env[:c.EnvCount] {
+		if len(e) > len(key) && e[len(key)] == '=' && string(e[:len(key)]) == string(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // WholeDisk returns a number for the name of a disk, or zero. The USB disks usb,

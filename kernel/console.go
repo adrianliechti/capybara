@@ -75,6 +75,8 @@ func route(ch byte) {
 		foreground.exited, foreground.exitCode = true, 130
 	case p == nil || foreground != nil:
 		queueInput(ch)
+	case ch == keyInterrupt && p.native():
+		p.kill(129, 0, 2, 0)
 	case ch == keyStop && !p.asks:
 		printText("\nGuest stopped.\n")
 		p.exited, p.exitCode = true, endedStopped

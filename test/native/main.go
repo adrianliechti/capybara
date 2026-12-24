@@ -1,0 +1,902 @@
+//go:build ignore
+
+// A stock Linux Go program. Every operation here runs directly on Capybara.
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"runtime"
+	"runtime/pprof"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func require(ok bool, what string) {
+	if !ok {
+		panic(what)
+	}
+}
+
+func files() {
+	exe, err := os.Executable()
+	check(err)
+	require(exe == os.Args[0] && len(os.Args) == 1, "launcher arguments")
+	require(os.Getenv("PATH") == "/bin", "PATH")
+	who, err := user.Current()
+	check(err)
+	group, err := user.LookupGroupId(who.Gid)
+	check(err)
+	require(who.Username == "root" && group.Name == "root", "user database")
+	host, err := os.Hostname()
+	check(err)
+	require(host == "capybara", "hostname")
+	local, err := net.LookupHost("localhost")
+	check(err)
+	require(len(local) > 0 && local[0] == "127.0.0.1", "hosts file")
+	entries, err := os.ReadDir("/bin")
+	check(err)
+	require(len(entries) == 1 && entries[0].Name() == "app", "executable missing from /bin")
+	_, err = os.Stat("/private")
+	require(os.IsNotExist(err), "read a shell file")
+	check(os.MkdirAll("/tmp/work/sub", 0750))
+	check(os.Chdir("/tmp/work/sub"))
+	dir, err := os.Getwd()
+	check(err)
+	require(dir == "/tmp/work/sub", "getcwd")
+	f, err := os.CreateTemp("..", "probe-")
+	check(err)
+	var byPath, byFD syscall.Statfs_t
+	check(syscall.Statfs("..", &byPath))
+	check(syscall.Fstatfs(int(f.Fd()), &byFD))
+	require(byPath == byFD && byPath.Bsize == 4096 && byPath.Bavail > 0 && byPath.Blocks >= byPath.Bavail &&
+		byPath.Ffree > 0 && byPath.Ffree <= byPath.Files && byPath.Namelen == 48, "filesystem statistics")
+	var left, right = []byte("hello"), []byte("there")
+	iov := [2]syscall.Iovec{{Base: &left[0], Len: 5}, {Base: &right[0], Len: 5}}
+	call := func(n uintptr) {
+		count, _, errno := syscall.Syscall6(n, f.Fd(), uintptr(unsafe.Pointer(&iov)), 2, 4094, 0, 0)
+		require(errno == 0 && count == 10, "positioned vector I/O")
+		offset, err := f.Seek(0, io.SeekCurrent)
+		check(err)
+		require(offset == 0, "offset changed after positioned I/O")
+	}
+	call(syscall.SYS_PWRITEV)
+	clear(left)
+	clear(right)
+	call(syscall.SYS_PREADV)
+	require(string(left) == "hello" && string(right) == "there", "vector data")
+	name := f.Name()
+	data := bytes.Repeat([]byte("large"), 33000)
+	_, err = f.Write(data)
+	check(err)
+	_, err = f.WriteAt([]byte("hello"), 65534)
+	check(err)
+	copy(data[65534:], "hello")
+	check(f.Truncate(int64(len(data) + 3)))
+	data = append(data, 0, 0, 0)
+	_, err = f.Seek(0, io.SeekStart)
+	check(err)
+	got, err := io.ReadAll(f)
+	check(err)
+	require(bytes.Equal(data, got), "file changed across a transfer boundary")
+	check(f.Chmod(0640))
+	check(f.Sync())
+	check(os.Rename(name, "../saved"))
+	proc := "/proc/self/fd/" + strconv.Itoa(int(f.Fd()))
+	target, err := os.Readlink(proc)
+	check(err)
+	require(target == "/tmp/work/saved", "open descriptor did not follow rename")
+	entries, err = os.ReadDir("/proc/self/fd")
+	check(err)
+	found := false
+	for _, e := range entries {
+		if e.Type() == os.ModeSymlink && proc == "/proc/self/fd/"+e.Name() {
+			found = true
+		}
+	}
+	require(found, "descriptor missing from /proc")
+	got, err = os.ReadFile(proc)
+	check(err)
+	require(bytes.Equal(got, data), "reopen descriptor")
+	info, err := f.Stat()
+	check(err)
+	require(info.Size() == int64(len(data)) && info.Mode().Perm() == 0640 && !info.ModTime().IsZero(), "stat")
+	list, err := os.ReadDir("..")
+	check(err)
+	require(len(list) == 2 && list[0].Name() == "saved" && list[1].IsDir(), "directory")
+	check(os.WriteFile("../replacement", []byte("new"), 0600))
+	check(os.Rename("../replacement", "../saved"))
+	got, err = os.ReadFile("../saved")
+	check(err)
+	require(string(got) == "new", "replace")
+	_, err = f.ReadAt(got, 0)
+	check(err)
+	require(string(got) == "lar", "old descriptor followed replacement")
+	check(f.Close())
+	check(os.Chdir("/"))
+	check(os.RemoveAll("/tmp/work"))
+	_, err = os.Stat("/tmp/work")
+	require(os.IsNotExist(err), "remove tree")
+	buf, err := os.ReadFile("/persistent")
+	if os.IsNotExist(err) {
+		check(os.WriteFile("/persistent", []byte("first"), 0600))
+		fmt.Println("fresh disk")
+	} else {
+		check(err)
+		require(string(buf) == "first", "persistent contents")
+		fmt.Println("existing disk")
+	}
+	fmt.Println("files ok")
+}
+
+func links() {
+	const dir = "/tmp/links"
+	check(os.MkdirAll(dir+"/nested", 0755))
+	check(os.WriteFile(dir+"/café 1", []byte("data"), 0640))
+	check(os.Symlink("../café 1", dir+"/nested/file"))
+	check(os.Symlink(dir+"/nested", dir+"/abs"))
+	got, err := os.ReadFile(dir + "/abs/file")
+	check(err)
+	require(string(got) == "data", "symlink data")
+	target, err := os.Readlink(dir + "/abs/file")
+	check(err)
+	require(target == "../café 1", "readlink")
+	fi, err := os.Lstat(dir + "/abs/file")
+	check(err)
+	require(fi.Mode()&os.ModeSymlink != 0, "lstat symlink")
+	when := time.Unix(1700000001, 3456789)
+	check(os.Chtimes(dir+"/abs/file", when, when))
+	fi, err = os.Stat(dir + "/café 1")
+	check(err)
+	require(when.Equal(fi.ModTime()), "utimensat")
+	_, err = os.Stat(dir + "/missing/../abs")
+	require(errors.Is(err, syscall.ENOENT), "missing intermediate directory")
+	_, err = os.Stat(dir + "/café 1/../abs")
+	require(errors.Is(err, syscall.ENOTDIR), "path through regular file")
+	_, err = os.Stat(dir + "/café 1/")
+	require(errors.Is(err, syscall.ENOTDIR), "trailing slash")
+	check(os.Symlink("cycle", dir+"/cycle"))
+	_, err = os.Stat(dir + "/cycle")
+	require(errors.Is(err, syscall.ELOOP), "symlink cycle")
+	check(os.Symlink("new", dir+"/dangling"))
+	check(os.WriteFile(dir+"/dangling", []byte("new"), 0600))
+	root, err := os.OpenRoot(dir)
+	check(err)
+	got, err = root.ReadFile("nested/file")
+	check(err)
+	require(string(got) == "data", "relative link in os.Root")
+	_, err = root.Open("abs/file")
+	require(err != nil, "os.Root followed an absolute symlink")
+	check(root.Close())
+	f, err := os.OpenFile(dir+"/new", os.O_RDWR, 0)
+	check(err)
+	check(os.Remove(dir + "/new"))
+	_, err = os.Stat(dir + "/new")
+	require(errors.Is(err, syscall.ENOENT), "unlinked file still visible")
+	_, err = f.WriteAt([]byte("N"), 0)
+	check(err)
+	got, err = io.ReadAll(f)
+	check(err)
+	require(string(got) == "New", "unlinked file changed")
+	check(f.Close())
+	check(os.RemoveAll(dir))
+	fmt.Println("paths ok")
+}
+
+func mappings() {
+	const page = 4096
+	data := bytes.Repeat([]byte{0x5a}, 4*page-3)
+	data[page], data[2*page], data[3*page] = 1, 2, 3
+	check(os.WriteFile("/tmp/mapped", data, 0600))
+	f, err := os.Open("/tmp/mapped")
+	check(err)
+	b, err := syscall.Mmap(int(f.Fd()), page, 3*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE)
+	check(err)
+	check(f.Close())
+	require(b[0] == 1 && b[len(b)-1] == 0, "nonzero mmap offset or tail")
+	b[0] = 77
+	got, err := os.ReadFile("/tmp/mapped")
+	check(err)
+	require(bytes.Equal(data, got), "MAP_PRIVATE changed the file")
+	check(os.Remove("/tmp/mapped"))
+	check(syscall.Madvise(b[:page], syscall.MADV_DONTNEED))
+	require(b[0] == 1, "madvise lost private file source")
+	// Split the virtual mapping and fault the right side in again.
+	_, _, e := syscall.Syscall(syscall.SYS_MUNMAP, uintptr(unsafe.Pointer(&b[page])), page, 0)
+	require(e == 0, "partial munmap")
+	check(syscall.Madvise(b[2*page:], syscall.MADV_DONTNEED))
+	require(b[2*page] == 3 && b[0] == 1, "split mapping")
+	check(syscall.Munmap(b))
+
+	exe, err := os.Open("/proc/self/exe")
+	check(err)
+	b, err = syscall.Mmap(int(exe.Fd()), 0, page, syscall.PROT_READ, syscall.MAP_PRIVATE)
+	check(err)
+	check(exe.Close())
+	require(string(b[:4]) == "\x7fELF", "mapped executable")
+	check(syscall.Munmap(b))
+	fmt.Println("mappings ok")
+}
+
+func eventSets() {
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
+	check(err)
+	rd, wr := pair[0], pair[1]
+	defer syscall.Close(wr)
+	cred, err := syscall.GetsockoptUcred(rd, syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	check(err)
+	require(int(cred.Pid) == os.Getpid(), "socket pair peer")
+	domain, err := syscall.GetsockoptInt(wr, syscall.SOL_SOCKET, syscall.SO_DOMAIN)
+	check(err)
+	require(domain == syscall.AF_UNIX, "socket pair domain")
+	a, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	check(err)
+	defer syscall.Close(a)
+	b, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	check(err)
+	defer syscall.Close(b)
+	event := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLONESHOT, Fd: 42}
+	for _, ep := range []int{a, b} {
+		check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, rd, &event))
+	}
+	wait := func(ep, want int) {
+		var events [2]syscall.EpollEvent
+		n, err := syscall.EpollWait(ep, events[:], 0)
+		check(err)
+		require(n == want && (n == 0 || events[0].Fd == 42 && events[0].Events&syscall.EPOLLIN != 0), "epoll delivery")
+	}
+	_, err = syscall.Write(wr, []byte("x"))
+	check(err)
+	wait(a, 1)
+	wait(a, 0)
+	check(syscall.EpollCtl(a, syscall.EPOLL_CTL_MOD, rd, &event))
+	dup, err := syscall.Dup(rd)
+	check(err)
+	check(syscall.Close(rd))
+	wait(a, 1)
+	wait(b, 1)
+	var buf [8]byte
+	n, err := syscall.Read(dup, buf[:])
+	check(err)
+	require(n == 1 && buf[0] == 'x', "socket pair data")
+	check(syscall.Shutdown(wr, syscall.SHUT_WR))
+	n, err = syscall.Read(dup, buf[:])
+	check(err)
+	require(n == 0, "socket pair EOF")
+	const closeRange = 436
+	_, _, e := syscall.Syscall(closeRange, uintptr(dup), uintptr(dup), 4)
+	require(e == 0, "close_range CLOEXEC")
+	flags, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(dup), syscall.F_GETFD, 0)
+	require(e == 0 && flags == syscall.FD_CLOEXEC, "range flags")
+	_, _, e = syscall.Syscall(closeRange, uintptr(dup), uintptr(dup), 0)
+	require(e == 0 && syscall.Close(dup) == syscall.EBADF, "close_range")
+	wait(a, 0)
+	wait(b, 0)
+
+	// A blocking eventfd read must let other threads run. Semaphore
+	// mode consumes exactly one unit even if the writer posts two.
+	fd, _, e := syscall.Syscall(syscall.SYS_EVENTFD2, 0, syscall.O_CLOEXEC|1, 0)
+	require(e == 0, "eventfd")
+	defer syscall.Close(int(fd))
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		_, err := syscall.Write(int(fd), []byte{2, 0, 0, 0, 0, 0, 0, 0})
+		done <- err
+	}()
+	for range 2 {
+		n, err = syscall.Read(int(fd), buf[:])
+		check(err)
+		require(n == 8 && binary.LittleEndian.Uint64(buf[:]) == 1, "eventfd semaphore")
+	}
+	check(<-done)
+}
+
+func pipes() {
+	r, w, err := os.Pipe()
+	check(err)
+	data := bytes.Repeat([]byte("pipe"), 10000)
+	done := make(chan error, 1)
+	go func() {
+		_, e := w.Write(data)
+		w.Close()
+		done <- e
+	}()
+	got, err := io.ReadAll(r)
+	check(err)
+	check(r.Close())
+	check(<-done)
+	require(bytes.Equal(data, got), "pipe")
+	// Backpressure after an atomic pipe write must create another
+	// writable edge even if the pipe had a small amount of free space.
+	r, w, err = os.Pipe()
+	check(err)
+	defer r.Close()
+	defer w.Close()
+	check(w.SetWriteDeadline(time.Now().Add(2 * time.Second)))
+	_, err = w.Write([]byte{0})
+	check(err)
+	go func() { _, err := w.Write(make([]byte, 4096)); done <- err }()
+	var poll = [2]uint64{uint64(r.Fd()) | 1<<32, 10001 | 1<<32}
+	zero := syscall.Timespec{}
+	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&poll[0])), 2, uintptr(unsafe.Pointer(&zero)), 0, 8, 0)
+	require(e == 0 && n == 2 && poll[0]>>48 == 1 && poll[1]>>48 == 0x20, "ppoll")
+	time.Sleep(10 * time.Millisecond)
+	_, err = io.ReadFull(r, make([]byte, 1))
+	check(err)
+	check(<-done)
+	_, err = io.ReadFull(r, make([]byte, 4096))
+	check(err)
+	fmt.Println("pipes ok")
+}
+
+func serveChild() {
+	sid, _, e := syscall.RawSyscall(syscall.SYS_GETSID, 0, 0, 0)
+	require(e == 0 && int(sid) == os.Getpid(), "setsid")
+	var death uint32
+	_, _, e = syscall.RawSyscall(syscall.SYS_PRCTL, 2, uintptr(unsafe.Pointer(&death)), 0)
+	require(e == 0 && death == uint32(syscall.SIGKILL), "parent-death signal")
+	f := os.NewFile(3, "inherited listener")
+	ln, err := net.FileListener(f)
+	check(err)
+	check(f.Close())
+	c, err := ln.Accept()
+	check(err)
+	check(ln.Close())
+	_, err = io.WriteString(c, "from child")
+	check(err)
+	check(c.Close())
+}
+
+// A listener can survive exec through os/exec.ExtraFiles. The two
+// processes use the same private loopback interface.
+func inheritedListener() {
+	ln, err := net.Listen("tcp", ":0")
+	check(err)
+	addr := ln.Addr().String()
+	f, err := ln.(*net.TCPListener).File()
+	check(err)
+	cmd := exec.Command(os.Args[0], "serve")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.Stderr = os.Stderr
+	check(cmd.Start())
+	check(f.Close())
+	check(ln.Close())
+	c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
+	check(err)
+	check(c.SetReadDeadline(time.Now().Add(5 * time.Second)))
+	got, err := io.ReadAll(c)
+	check(err)
+	check(c.Close())
+	check(cmd.Wait())
+	require(string(got) == "from child", "inherited TCP listener")
+}
+
+func https() {
+	body := bytes.Repeat([]byte("caps"), 32000)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, err := w.Write(body)
+		check(err)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 8 * time.Second
+	for i := range 3 {
+		resp, err := client.Get(server.URL)
+		check(err)
+		got, err := io.ReadAll(resp.Body)
+		check(err)
+		check(resp.Body.Close())
+		require(resp.StatusCode == 200 && resp.ProtoMajor == 2 && bytes.Equal(got, body), "HTTPS response")
+		if i > 0 {
+			require(resp.TLS != nil && resp.TLS.HandshakeComplete, "TLS session")
+		}
+	}
+	fmt.Println("https ok")
+}
+
+func sockets() {
+	ln, err := net.Listen("tcp4", "localhost:0")
+	check(err)
+	defer ln.Close()
+	data := bytes.Repeat([]byte("hello"), 25000)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			defer conn.Close()
+			var got []byte
+			got, err = io.ReadAll(conn)
+			if err == nil {
+				require(bytes.Equal(data, got), "TCP payload")
+				_, err = conn.Write([]byte("ack"))
+			}
+		}
+		done <- err
+	}()
+	conn, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+	check(err)
+	check(conn.(*net.TCPConn).SetKeepAliveConfig(net.KeepAliveConfig{Enable: true, Idle: 3 * time.Second, Interval: time.Second, Count: 3}))
+	check(conn.SetDeadline(time.Now().Add(3 * time.Second)))
+	parts := net.Buffers{data[:5], data[5:]}
+	_, err = parts.WriteTo(conn)
+	check(err)
+	check(conn.(*net.TCPConn).CloseWrite())
+	reply, err := io.ReadAll(conn)
+	check(err)
+	require(string(reply) == "ack", "TCP reply")
+	check(<-done)
+	check(conn.(*net.TCPConn).CloseRead())
+	conn.Close()
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(err)
+	defer udp.Close()
+	u, err := net.DialUDP("udp4", nil, udp.LocalAddr().(*net.UDPAddr))
+	check(err)
+	defer u.Close()
+	_, _, err = u.WriteMsgUDP([]byte("message"), nil, nil)
+	check(err)
+	buf := make([]byte, 4)
+	raw, err := udp.SyscallConn()
+	check(err)
+	check(raw.Control(func(fd uintptr) {
+		var pending uint32
+		_, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCINQ, uintptr(unsafe.Pointer(&pending)))
+		require(e == 0 && pending == 7, "UDP queue size")
+		n, _, err := syscall.Recvfrom(int(fd), buf, syscall.MSG_PEEK|syscall.MSG_TRUNC)
+		check(err)
+		require(n == 7 && string(buf) == "mess", "peek datagram")
+		clear(buf)
+	}))
+	check(udp.SetReadDeadline(time.Now().Add(time.Second)))
+	n, _, flags, from, err := udp.ReadMsgUDP(buf, nil)
+	check(err)
+	require(from.String() == u.LocalAddr().String() && n == 4 && string(buf) == "mess" && flags&syscall.MSG_TRUNC != 0, "UDP")
+	check(udp.SetReadDeadline(time.Now().Add(10 * time.Millisecond)))
+	_, _, err = udp.ReadFromUDP(buf)
+	require(errors.Is(err, os.ErrDeadlineExceeded), "UDP deadline")
+	inheritedListener()
+	fmt.Println("network ok")
+}
+
+// A fork child has a single surviving thread. Until exec it can only
+// make raw system calls, never take locks in Go's runtime.
+func fork() {
+	f, err := os.Create("/tmp/fork")
+	check(err)
+	fd := f.Fd()
+	data := [5]byte{'h', 'e', 'l', 'l', 'o'}
+	ptr := uintptr(unsafe.Pointer(&data[0]))
+	pid, _, errNo := syscall.RawSyscall(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0)
+	if pid == 0 {
+		data[0] = 'H'
+		syscall.RawSyscall(syscall.SYS_WRITE, fd, ptr, uintptr(len(data)))
+		syscall.RawSyscall(syscall.SYS_EXIT, 23, 0, 0)
+		for {
+		}
+	}
+	if errNo != 0 {
+		panic(errNo)
+	}
+	var status syscall.WaitStatus
+	n, err := syscall.Wait4(int(pid), &status, 0, nil)
+	check(err)
+	require(n == int(pid) && status.ExitStatus() == 23 && string(data[:]) == "hello", "fork exit or memory")
+	offset, err := f.Seek(0, io.SeekCurrent)
+	check(err)
+	require(offset == 5, "fork offset")
+	check(f.Close())
+	read, err := os.ReadFile("/tmp/fork")
+	check(err)
+	require(string(read) == "Hello", "fork data")
+	if _, err = syscall.Wait4(int(pid), &status, syscall.WNOHANG, nil); err != syscall.ECHILD {
+		panic("double wait")
+	}
+}
+
+func execChild() {
+	require(os.Getppid() > 0 && os.Getenv("PARENT") == strconv.Itoa(os.Getppid()), "getppid")
+	require(len(os.Args) == 3 && os.Args[2] == "two words", "argv")
+	require(os.Getenv("PATH") == "", "envp")
+	dir, err := os.Getwd()
+	check(err)
+	require(dir == "/tmp", "exec cwd")
+	_, err = io.Copy(os.Stdout, os.Stdin)
+	check(err)
+	fmt.Fprint(os.Stderr, "stderr")
+	os.Exit(7)
+}
+
+func commands() {
+	data := bytes.Repeat([]byte("echo"), 12000)
+	run := func(bin string) {
+		cmd := exec.Command(bin, "child", "two words")
+		cmd.Stdin = bytes.NewReader(data)
+		cmd.Dir = "/tmp"
+		cmd.Env = []string{"PARENT=" + strconv.Itoa(os.Getpid()), "GOMAXPROCS=2"}
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 7 || !bytes.Equal(out, append(data, "stderr"...)) {
+			panic(fmt.Sprintf("exec %s: %v (%d bytes) %.300s", bin, err, len(out), out))
+		}
+	}
+	run("app")
+	if err := exec.Command("/tmp/missing").Run(); !errors.Is(err, syscall.ENOENT) {
+		panic(fmt.Sprintf("exec missing: %v", err))
+	}
+	check(os.WriteFile("/tmp/tool", make([]byte, 100), 0600))
+	err := exec.Command("/tmp/tool").Run()
+	require(errors.Is(err, syscall.EACCES), "nonexecutable")
+	check(os.Chmod("/tmp/tool", 0755))
+	err = exec.Command("/tmp/tool").Run()
+	require(errors.Is(err, syscall.ENOEXEC), "bad ELF")
+	bin, err := os.ReadFile("/proc/self/exe")
+	check(err)
+	check(os.WriteFile("/tmp/tool", bin, 0755))
+	run("/tmp/tool")
+	check(os.Remove("/tmp/tool"))
+	fmt.Println("exec ok")
+}
+
+func awaitSignal(ch <-chan os.Signal, want syscall.Signal) {
+	select {
+	case sig := <-ch:
+		require(sig == want, "unexpected signal")
+	case <-time.After(3 * time.Second):
+		panic(fmt.Sprintf("timeout waiting for signal %v", want))
+	}
+}
+
+func mask(how uintptr, set, old *uint64) syscall.Errno {
+	_, _, e := syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, how, uintptr(unsafe.Pointer(set)), uintptr(unsafe.Pointer(old)), 8, 0, 0)
+	return e
+}
+
+//go:noinline
+func recoverFault(p *int) (ok bool) {
+	defer func() { ok = recover() != nil }()
+	*p = 123
+	return false
+}
+
+func signalChild() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGTERM)
+	fmt.Print("ready")
+	awaitSignal(ch, syscall.SIGTERM)
+	os.Exit(19)
+}
+
+func signalWaits(ch <-chan os.Signal) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var prev, after, empty uint64
+	const sig = syscall.SIGUSR1
+	set := uint64(1 << (sig - 1))
+	require(mask(0, &set, &prev) == 0, "sigwait block")
+	send := func() { check(syscall.Tgkill(os.Getpid(), syscall.Gettid(), sig)) }
+	send()
+	var info [16]uint64
+	var zero syscall.Timespec
+	wait := func() (uintptr, syscall.Errno) {
+		got, _, e := syscall.RawSyscall6(syscall.SYS_RT_SIGTIMEDWAIT, uintptr(unsafe.Pointer(&set)), uintptr(unsafe.Pointer(&info[0])), uintptr(unsafe.Pointer(&zero)), 8, 0, 0)
+		return got, e
+	}
+	got, e := wait()
+	require(e == 0 && got == uintptr(sig) && info[0] == uint64(sig) && int32(info[1]) == -6 && int(info[2]) == os.Getpid(), "sigwait info")
+	_, e = wait()
+	require(e == syscall.EAGAIN, "sigwait timeout")
+	send()
+	_, _, e = syscall.RawSyscall(syscall.SYS_RT_SIGSUSPEND, uintptr(unsafe.Pointer(&empty)), 8, 0)
+	require(e == syscall.EINTR, "sigsuspend")
+	require(mask(2, nil, &after) == 0 && after == prev|set, "sigsuspend mask")
+	awaitSignal(ch, sig)
+	send()
+	ts := syscall.Timespec{Sec: 1}
+	_, _, e = syscall.Syscall6(syscall.SYS_PPOLL, 0, 0, uintptr(unsafe.Pointer(&ts)), uintptr(unsafe.Pointer(&empty)), 8, 0)
+	require(e == syscall.EINTR, "poll ignored a pending signal")
+	require(mask(2, &prev, &after) == 0 && after == prev|set, "poll mask")
+	awaitSignal(ch, sig)
+}
+
+func signals() {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGPIPE)
+	defer signal.Stop(ch)
+	signalWaits(ch)
+	check(syscall.Kill(os.Getpid(), 0))
+	check(syscall.Kill(os.Getpid(), syscall.SIGUSR1))
+	awaitSignal(ch, syscall.SIGUSR1)
+
+	runtime.LockOSThread()
+	var ss [3]uint64
+	_, _, errno := syscall.RawSyscall(syscall.SYS_SIGALTSTACK, 0, uintptr(unsafe.Pointer(&ss[0])), 0)
+	require(errno == 0 && ss[0] != 0 && ss[1] == 0 && ss[2] >= 5120, "sigaltstack")
+	var prev, pending uint64
+	set := uint64(1<<(syscall.SIGUSR2-1) | 1<<(syscall.SIGKILL-1) | 1<<(syscall.SIGSTOP-1))
+	require(mask(0, &set, &prev) == 0, "block signal")
+	check(syscall.Tgkill(os.Getpid(), syscall.Gettid(), syscall.SIGUSR2))
+	_, _, errno = syscall.RawSyscall(syscall.SYS_RT_SIGPENDING, uintptr(unsafe.Pointer(&pending)), 8, 0)
+	require(errno == 0 && pending&(1<<(syscall.SIGUSR2-1)) != 0, "pending signal")
+	var effective uint64
+	require(mask(2, &prev, &effective) == 0 && effective&set == 1<<(syscall.SIGUSR2-1), "unblock signal")
+	runtime.UnlockOSThread()
+	awaitSignal(ch, syscall.SIGUSR2)
+	signal.Ignore(syscall.SIGUSR2)
+	check(syscall.Kill(os.Getpid(), syscall.SIGUSR2))
+	require(signal.Ignored(syscall.SIGUSR2), "signal ignore")
+	r, w, err := os.Pipe()
+	check(err)
+	check(r.Close())
+	_, err = w.Write([]byte{1})
+	require(errors.Is(err, syscall.EPIPE), "EPIPE")
+	check(w.Close())
+	awaitSignal(ch, syscall.SIGPIPE)
+
+	require(recoverFault(nil), "recover from SIGSEGV")
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		cmd := exec.Command(os.Args[0], "signal")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		out, err := cmd.StdoutPipe()
+		check(err)
+		cmd.Stderr = os.Stderr
+		check(cmd.Start())
+		var buf [5]byte
+		_, err = io.ReadFull(out, buf[:])
+		check(err)
+		require(string(buf[:]) == "ready", "signal child")
+		pid := cmd.Process.Pid
+		pgid, err := syscall.Getpgid(pid)
+		check(err)
+		require(pgid == pid, "child process group")
+		check(syscall.Kill(-pgid, syscall.SIGSTOP))
+		var event syscall.WaitStatus
+		n, err := syscall.Wait4(pid, &event, syscall.WUNTRACED, nil)
+		check(err)
+		require(n == pid && event.Stopped() && event.StopSignal() == syscall.SIGSTOP, "wait for SIGSTOP")
+		check(cmd.Process.Signal(syscall.SIGCONT))
+		n, err = syscall.Wait4(-pgid, &event, syscall.WCONTINUED, nil)
+		check(err)
+		require(n == pid && event.Continued(), "wait for SIGCONT")
+		check(cmd.Process.Signal(sig))
+		err = cmd.Wait()
+		var exit *exec.ExitError
+		require(errors.As(err, &exit), "signal child exited successfully")
+		status := exit.Sys().(syscall.WaitStatus)
+		if sig == syscall.SIGTERM {
+			require(status.Exited() && status.ExitStatus() == 19, "child signal handler")
+		} else {
+			require(status.Signaled() && status.Signal() == syscall.SIGKILL, "child SIGKILL status")
+		}
+	}
+	fmt.Println("signals ok")
+}
+
+// With one P, a goroutine in a tight loop can only be interrupted by
+// the runtime's SIGURG preemption path. There is no call in the loop.
+func preempt() {
+	old := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(old)
+	var stop atomic.Bool
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		stop.Store(true)
+	}()
+	for !stop.Load() {
+	}
+	fmt.Println("preemption ok")
+}
+
+func linuxABI() {
+	require(runtime.GOOS == "linux" && os.Getpagesize() == 4096, "Linux page size")
+	var name syscall.Utsname
+	check(syscall.Uname(&name))
+	require(name.Sysname[0] == 'C' && name.Machine[0] != 0, "uname")
+	var sys syscall.Sysinfo_t
+	check(syscall.Sysinfo(&sys))
+	require(sys.Totalram >= sys.Freeram && sys.Freeram != 0 && sys.Procs > 0 && sys.Unit == 1, "sysinfo")
+	var cpus uint64
+	n, _, code := syscall.Syscall(syscall.SYS_SCHED_GETAFFINITY, 0, 8, uintptr(unsafe.Pointer(&cpus)))
+	require(code == 0 && n == 8 && cpus == 1<<runtime.NumCPU()-1, "sched_getaffinity")
+	_, _, code = syscall.Syscall(syscall.SYS_SCHED_GETAFFINITY, 0, 8, 1)
+	require(code == syscall.EFAULT, "sched_getaffinity bad address")
+	var lim syscall.Rlimit
+	check(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim))
+	require(lim.Cur == lim.Max && lim.Cur >= 128, "open file limit")
+	var usage syscall.Rusage
+	check(syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
+	var tv syscall.Timeval
+	check(syscall.Gettimeofday(&tv))
+	require(time.Since(time.Unix(tv.Sec, tv.Usec*1000)).Abs() < time.Second, "gettimeofday")
+	data, err := syscall.Mmap(-1, 0, 8192, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	data[4096] = 1
+	var vec [2]byte
+	_, _, errno := syscall.Syscall(syscall.SYS_MINCORE, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&vec[0])))
+	require(errno == 0 && vec[1] == 1, "mincore")
+	check(syscall.Munmap(data))
+	rand.Read(vec[:])
+	aux, err := os.ReadFile("/proc/self/auxv")
+	check(err)
+	var page, entry, random, vdso, phdr, phent, phnum, execname bool
+	for len(aux) >= 16 {
+		key, val := binary.LittleEndian.Uint64(aux), binary.LittleEndian.Uint64(aux[8:])
+		switch key {
+		case 3:
+			phdr = val != 0
+		case 4:
+			phent = val == 56
+		case 5:
+			phnum = val > 0
+		case 6:
+			page = val == 4096
+		case 9:
+			entry = val != 0
+		case 25:
+			random = val != 0
+		case 31:
+			execname = val != 0
+		case 33:
+			vdso = val != 0
+		}
+		aux = aux[16:]
+	}
+	require(page && entry && random && vdso && phdr && phent && phnum && execname, "auxv")
+	_, _, errno = syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 0, 0, 0, 16, 0, 0)
+	require(errno == syscall.EINVAL, "invalid sigset size")
+	_, _, errno = syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(syscall.SIGUSR1), 0, 1, 8, 0, 0)
+	require(errno == syscall.EFAULT, "invalid sigaction pointer")
+	fmt.Println("abi ok")
+}
+
+//go:noinline
+func sampleCPU() {
+	end := time.Now().Add(150 * time.Millisecond)
+	for time.Now().Before(end) {
+	}
+}
+
+func profile() {
+	var out bytes.Buffer
+	check(pprof.StartCPUProfile(&out))
+	sampleCPU()
+	pprof.StopCPUProfile()
+	r, err := gzip.NewReader(&out)
+	check(err)
+	decoded, err := io.ReadAll(r)
+	check(err)
+	check(r.Close())
+	require(bytes.Contains(decoded, []byte("main.sampleCPU")), "CPU profile has no samples of the busy function")
+	fmt.Println("profile ok")
+}
+
+// The host harness launches these two instances together. They have
+// distinct PID namespaces for signal delivery and distinct loopback sockets.
+func isolation(hold bool) {
+	const address = "127.0.0.1:34321"
+	if !hold {
+		conn, err := net.DialTimeout("tcp4", address, time.Second)
+		require(conn == nil && errors.Is(err, syscall.ECONNREFUSED), "found another app's listener")
+		require(syscall.Kill(-1, 0) == syscall.ESRCH, "found another app's processes")
+	}
+	ln, err := net.Listen("tcp4", address)
+	check(err)
+	defer ln.Close()
+	if hold {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, os.Interrupt)
+		fmt.Println("waiting for interrupt")
+		select {
+		case <-ch:
+			fmt.Println("interrupted")
+		case <-time.After(30 * time.Second):
+			panic("no Ctrl-C")
+		}
+	}
+}
+
+// Contact a server on the test host via QEMU's emulated network, with
+// an explicitly wildcard-bound source socket and Go's default CA search.
+func wire() {
+	pool, err := x509.SystemCertPool()
+	check(err)
+	require(len(pool.Subjects()) != 0, "no public root certificates")
+	fmt.Println("send test URL")
+	var url string
+	_, err = fmt.Fscanln(os.Stdin, &url)
+	check(err)
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{}}
+	tr := &http.Transport{DialContext: dialer.DialContext}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	data := bytes.Repeat([]byte("GO over the virtual NIC\x00"), 10000)
+	res, err := client.Post(url, "application/octet-stream", bytes.NewReader(data))
+	check(err)
+	out, err := io.ReadAll(res.Body)
+	check(err)
+	check(res.Body.Close())
+	require(res.StatusCode == 200 && bytes.Equal(out, data), "wire payload")
+	ln, err := net.Listen("tcp", ":8182")
+	check(err)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := io.ReadAll(r.Body)
+		check(err)
+		_, err = w.Write(request)
+		check(err)
+	})}
+	go server.Serve(ln)
+	fmt.Println("accepting requests")
+	var command string
+	_, err = fmt.Fscanln(os.Stdin, &command)
+	check(err)
+	require(command == "done", "missing reply")
+	check(server.Close())
+	fmt.Println("wire ok")
+}
+
+func main() {
+	switch os.Args[0] {
+	case "/bin/wire":
+		wire()
+		return
+	case "/bin/hold":
+		isolation(true)
+		return
+	case "/bin/isolate":
+		require(len(os.Args) == 3 && os.Args[1] == "--port=123" && os.Args[2] == "hello", "launch arguments")
+		require(os.Getenv("HOME") == "/tmp" && os.Getenv("HELLO") == "a=b", "launch environment")
+		value, found := os.LookupEnv("EMPTY")
+		require(found && value == "", "empty variable")
+		isolation(false)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		serveChild()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "signal" {
+		signalChild()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "child" {
+		execChild()
+	}
+	linuxABI()
+	files()
+	links()
+	mappings()
+	fork()
+	eventSets()
+	pipes()
+	commands()
+	signals()
+	preempt()
+	profile()
+	sockets()
+	https()
+	fmt.Println("native ok")
+}

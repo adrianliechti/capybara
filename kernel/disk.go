@@ -35,16 +35,25 @@ type sharedDisk struct {
 }
 
 var (
-	drives      sharedDisk // the main disk
-	diskBuffers uintptr
+	drives          sharedDisk // the main disk
+	diskBuffers     uintptr
+	zeros, download []byte
 )
 
+var _ [blockSize - (maxCPUs+1)*block.MaxTransfer - fs.MaxSize]byte
+
 func initDiskBuffers() {
-	block := frames.Block()
-	if block == 0 {
+	page := frames.Block()
+	if page == 0 {
 		panicText("no memory")
 	}
-	diskBuffers = direct(uintptr(block))
+	diskBuffers = direct(uintptr(page))
+	// The entire block is reserved. Behind the per-CPU buffers there
+	// is room for a zero sector range and the shell's network output.
+	const start = maxCPUs * block.MaxTransfer
+	zeros = bytesOf(diskBuffers+start, block.MaxTransfer)
+	clear(zeros)
+	download = bytesOf(diskBuffers+start+block.MaxTransfer, fs.MaxSize)
 }
 
 // diskBuffer is for one transfer of this CPU.

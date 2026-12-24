@@ -23,7 +23,12 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("address=10.1.2.3/8")); err != "" || c.Network != (Network{true, 0x0a010203, 0xff000000, 0}) {
 		t.Fatal(err, c.Network)
 	}
-	if err := c.Parse(nil); err != "" || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse([]byte("image=program guest=native files=app-data arg=-a arg=x=y env=PORT=12 env=EMPTY=")); err != "" ||
+		string(c.Kind) != "native" || string(c.Files) != "app-data" || c.ArgCount != 2 || string(c.Args[1]) != "x=y" ||
+		c.EnvCount != 2 || !c.HasEnv([]byte("PORT")) || c.HasEnv([]byte("POR")) || string(c.Env[1]) != "EMPTY=" {
+		t.Fatal(err, c)
+	}
+	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -38,6 +43,23 @@ func TestParse(t *testing.T) {
 		"forward=80":                         "HOST:GUEST",
 		"forward=80:":                        "HOST:GUEST",
 		"forward=80:65536":                   "HOST:GUEST",
+		"files=one files=two":                "one volume",
+		"files=usb":                          "one volume",
+		"files=home":                         "guest=native",
+		"guest=roomette arg=one":             "guest=native",
+		"env=1BAD=1":                         "NAME=value",
+		"env=BAD":                            "NAME=value",
+		"env==bad":                           "NAME=value",
+		"env=ABC=one env=ABC=two":            "twice",
+		"env=CAPYBARA_VM=abc":                "reserved",
+		"env=CAPYBARA_NETWORK=on":            "reserved",
+		strings.Repeat("arg=x ", MaxArgs+1):  "too many arguments",
+		"files=usb:data":                     "main disk",
+		"files=../data":                      "main disk",
+		"files=.":                            "one volume",
+		"files=app disk=app":                 "both files and disk",
+		"disk=app files=app":                 "both files and disk",
+		"files=" + strings.Repeat("a", 33):   "one volume",
 		"guest=windows":                      "guest",
 		"color=red":                          "unknown",
 		"autostart=yes":                      "autostart",

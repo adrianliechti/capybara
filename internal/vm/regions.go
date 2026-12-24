@@ -16,8 +16,9 @@ type region struct {
 	start, end, prot uint64
 }
 
-// Space contains sorted, disjoint, page-aligned anonymous regions. A
-// reservation with zero protection still occupies virtual address space.
+// Space contains sorted, disjoint, page-aligned regions. Below Base only
+// validated ELF protection changes are allowed. A reservation with zero
+// protection still occupies virtual address space.
 type Space struct {
 	regions [1024]region
 	count   int
@@ -52,11 +53,15 @@ func (s *Space) first(addr uint64) int {
 }
 
 func (s *Space) Protection(addr uint64) uint64 {
+	return s.protection(addr, 0)
+}
+
+func (s *Space) protection(addr, fallback uint64) uint64 {
 	i := s.first(addr)
 	if i < s.count && s.regions[i].start <= addr {
 		return s.regions[i].prot
 	}
-	return 0
+	return fallback
 }
 
 // Uniform reports whether one region, with one protection, holds the range.
@@ -73,7 +78,7 @@ func (s *Space) Gap(hint, size uint64) uint64 {
 		}
 	}
 	at := uint64(Base)
-	for _, r := range s.regions[:s.count] {
+	for _, r := range s.regions[s.first(Base):s.count] {
 		if r.start-at >= size {
 			break
 		}
@@ -109,6 +114,10 @@ func (s *Space) Set(start, size, prot uint64, remove bool) bool {
 	if !Valid(start, size) || prot > 7 {
 		return false
 	}
+	return s.set(start, size, prot, remove)
+}
+
+func (s *Space) set(start, size, prot uint64, remove bool) bool {
 	end := start + size
 	i, j := s.first(start), s.first(end-1)
 	if j < s.count && s.regions[j].start < end {

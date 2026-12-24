@@ -1,0 +1,25 @@
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -1437,3 +1437,3 @@
+   {
+-    flag: ["-lstdc++", "-lgcc"],
++    flag: ["-static", "-static-libstdc++", "-static-libgcc", "-Wl,--image-base=0x10000000"],
+     when: c => c.linux && c.abi === "musl",
+@@ -1836,3 +1836,3 @@
+ export function definesLibcFunctions(cfg: Pick<Config, "linux" | "abi" | "asan">): boolean {
+-  return cfg.linux && cfg.abi !== "android" && !cfg.asan;
++  return cfg.abi !== "musl" && cfg.linux && cfg.abi !== "android" && !cfg.asan;
+ }
+--- a/src/jsc/bindings/BunSignalActions.cpp
++++ b/src/jsc/bindings/BunSignalActions.cpp
+@@ -30,3 +30,3 @@
+ #if HANDLES_ACCESS_FAULTS_BY_SIGNAL && OS(LINUX) && !OS(ANDROID) && !ASAN_ENABLED
+-#define DEFINES_SIGNAL_FUNCTIONS_OF_LIBC 1
++#define DEFINES_SIGNAL_FUNCTIONS_OF_LIBC 0
+ #else
+--- a/scripts/build/rust/units.ts
++++ b/scripts/build/rust/units.ts
+@@ -116,2 +116,3 @@
+   const { rustflags } = plan.plannedWith;
++  if (["bun_runtime", "bun_sema", "bun_aot", "bun_format", "bun_lint"].includes(unit.crateName)) return [...rustflags, "-Ccodegen-units=32", "-Copt-level=s", "-Zthreads=1"];
+   return unit.pkg.name === "compiler_builtins" ? rustflags.filter(flag => flag !== asanRustflag) : rustflags;

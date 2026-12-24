@@ -69,7 +69,7 @@ func (s *Stack) dropAddress() {
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
 		switch {
-		case c.proto == 0 || c.proto == TCP && c.state == listening:
+		case c.proto == 0 || c.bound == Loopback || c.proto == TCP && c.state == listening:
 		case c.closed || c.pending:
 			c.proto = 0
 		case c.peer.IP != 0:

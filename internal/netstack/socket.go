@@ -38,6 +38,8 @@ type Socket struct {
 	proto      byte
 	rest       bool // gets what no other socket takes, see TakeRest
 	port       uint16
+	bound      IP     // zero accepts both the interface and local traffic
+	scope      uint32 // loopback namespace
 	peer       Endpoint
 	err        int
 	head, used int
@@ -64,8 +66,14 @@ func (c *Socket) pop(dst []byte, n int) {
 }
 
 func (s *Stack) Open(proto byte) (int, int) {
+	return s.OpenIn(proto, 0)
+}
+
+// OpenIn keeps loopback private to a program and its children, even when
+// several programs use the same interface.
+func (s *Stack) OpenIn(proto byte, scope uint32) (int, int) {
 	// Without an address, a program can already listen.
-	if s.link == nil {
+	if len(s.sockets) == 0 {
 		return -1, NetDown
 	}
 	if proto != UDP && proto != TCP && proto != ICMP {
@@ -76,7 +84,8 @@ func (s *Stack) Open(proto byte) (int, int) {
 			// The buffers keep what they had, which no one reads.
 			c := &s.sockets[i]
 			c.proto, c.port, c.peer, c.err, c.rest = proto, 0, Endpoint{}, 0, false
-			c.head, c.used, c.tcp = 0, 0, tcp{}
+			c.bound, c.scope = 0, scope
+			c.head, c.used, c.tcp = 0, 0, tcp{keep: KeepAlive{Idle: 7200, Interval: 75, Count: 9}}
 			s.top = max(s.top, i+1)
 			return i, 0
 		}
@@ -96,17 +105,19 @@ func (s *Stack) Bind(i int, local Endpoint) int {
 	if c.rest {
 		return 0
 	}
-	if local.IP != 0 && local.IP != s.Address {
+	if local.IP != 0 && local.IP != s.Address && local.IP != Loopback {
 		return AddrNotAvailable
 	}
 	for {
 		port := local.Port
 		if port == 0 {
+			s.port |= 49152
 			port = s.port
 			s.port = (s.port + 1) | 49152
 		}
-		if s.find(c.proto, port) == nil {
-			c.port = port
+		if (local.IP == Loopback || s.find(c.proto, port) == nil) &&
+			(local.IP != 0 && local.IP != Loopback || s.localSocket(c.proto, c.scope, port) == nil) {
+			c.port, c.bound, c.ephemeral = port, local.IP, local.Port == 0
 			return 0
 		}
 		if local.Port != 0 {
@@ -147,7 +158,7 @@ func (s *Stack) find(proto byte, port uint16) *Socket {
 			c := &s.sockets[i]
 			// Accepted connections share the port of their listener, and
 			// must not prevent restarting it.
-			if c.proto == proto && c.port == port && !c.passive {
+			if c.proto == proto && c.port == port && !c.passive && c.bound != Loopback {
 				return c
 			}
 		}
@@ -162,7 +173,11 @@ func (s *Stack) Listens(port uint16) bool {
 }
 
 func (s *Stack) Local(i int) Endpoint {
-	return Endpoint{s.Address, s.sockets[i].port}
+	c := &s.sockets[i]
+	if c.bound != 0 {
+		return Endpoint{c.bound, c.port}
+	}
+	return Endpoint{s.Address, c.port}
 }
 
 func (s *Stack) Peer(i int) (Endpoint, int) {
@@ -189,7 +204,8 @@ func (s *Stack) Listen(i, backlog int) int {
 
 // from says whether a connection came to a listener.
 func (c *Socket) from(l *Socket) bool {
-	return c.proto == TCP && c.passive && c.rest == l.rest && (l.rest || c.port == l.port)
+	return c.proto == TCP && c.passive && c.rest == l.rest && c.scope == l.scope &&
+		(l.rest || c.port == l.port && (l.bound == 0 || c.bound == l.bound))
 }
 
 // pendingTCP returns a connection that waits for Accept, and whether that can
@@ -223,6 +239,12 @@ func (s *Stack) Accept(i int) (int, int) {
 
 func (s *Stack) Connect(i int, remote Endpoint) int {
 	c := &s.sockets[i]
+	if remote.IP == Loopback {
+		return s.connectLocal(i, remote)
+	}
+	if c.bound == Loopback {
+		return Unreachable
+	}
 	if !s.Up() {
 		return NetDown
 	}
@@ -250,6 +272,18 @@ func (s *Stack) Status(i int) int {
 
 func (s *Stack) Protocol(i int) byte { return s.sockets[i].proto }
 
+func (s *Stack) Accepting(i int) bool { return s.sockets[i].state == listening }
+
+// Available reports stream bytes or the size of the first datagram.
+func (s *Stack) Available(i int) int {
+	c := &s.sockets[i]
+	if c.proto == TCP || c.used == 0 {
+		return c.used
+	}
+	at := (c.head + 6) % len(c.rx)
+	return int(c.rx[at])<<8 | int(c.rx[(at+1)%len(c.rx)])
+}
+
 func (s *Stack) Events(i int) uint32 {
 	c := &s.sockets[i]
 	if c.err != 0 {
@@ -269,13 +303,17 @@ func (s *Stack) Events(i int) uint32 {
 		return 0
 	}
 	if c.state == established {
-		if c.eof {
+		if c.eof || c.readClosed {
 			flags |= Readable | ReadClosed
 			if c.shutdown {
 				flags |= Hangup
 			}
 		}
-		if c.txLen < len(c.tx) || c.shutdown {
+		if c.bound == Loopback {
+			if c.pair == 0 || c.shutdown || s.sockets[c.pair-1].used < len(c.rx) {
+				flags |= Writable
+			}
+		} else if c.txLen < len(c.tx) || c.shutdown {
 			flags |= Writable
 		}
 	}
@@ -283,7 +321,17 @@ func (s *Stack) Events(i int) uint32 {
 }
 
 func (s *Stack) Read(i int, dst []byte) (int, Endpoint, int) {
+	return s.Receive(i, dst, false, false)
+}
+
+// Receive can inspect a message without consuming it and report the
+// original length of a truncated datagram.
+func (s *Stack) Receive(i int, dst []byte, peek, full bool) (int, Endpoint, int) {
 	c := &s.sockets[i]
+	if c.readClosed {
+		return 0, c.peer, 0
+	}
+	head, used := c.head, c.used
 	if c.used == 0 {
 		if c.err != 0 {
 			return 0, Endpoint{}, c.err
@@ -297,9 +345,13 @@ func (s *Stack) Read(i int, dst []byte) (int, Endpoint, int) {
 	if c.proto == TCP {
 		n := min(c.used, len(dst))
 		c.pop(dst, n)
+		if peek {
+			c.head, c.used = head, used
+			return n, c.peer, 0
+		}
 		// Reopen a small or zero window immediately. Otherwise batch
 		// window updates to avoid sending one ACK for every short read.
-		if len(c.rx)-c.used-c.advertised >= c.mss || c.advertised < c.mss {
+		if c.bound != Loopback && (len(c.rx)-c.used-c.advertised >= c.mss || c.advertised < c.mss) {
 			s.acknowledge(c)
 		}
 		return n, c.peer, 0
@@ -308,7 +360,13 @@ func (s *Stack) Read(i int, dst []byte) (int, Endpoint, int) {
 	c.pop(h[:], 8)
 	n := int(u16(h[6:]))
 	c.pop(dst, n)
-	return min(n, len(dst)), Endpoint{IP(u32(h[:])), u16(h[4:])}, 0
+	if peek {
+		c.head, c.used = head, used
+	}
+	if !full {
+		n = min(n, len(dst))
+	}
+	return n, Endpoint{IP(u32(h[:])), u16(h[4:])}, 0
 }
 
 func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
@@ -317,13 +375,22 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 		return 0, c.err
 	}
 	if c.proto == TCP {
+		if c.bound == Loopback {
+			return s.writeLocal(c, data)
+		}
 		return s.writeTCP(c, data)
-	}
-	if !s.Up() {
-		return 0, NetDown
 	}
 	if dst.IP == 0 {
 		dst = c.peer
+	}
+	if dst.IP == Loopback {
+		return s.sendLocal(i, dst, data)
+	}
+	if c.bound == Loopback {
+		return 0, Unreachable
+	}
+	if !s.Up() {
+		return 0, NetDown
 	}
 	if !unicast(dst.IP) || dst.IP == s.Address {
 		return 0, Unreachable
@@ -419,12 +486,49 @@ func (s *Stack) inputICMP(src IP, data []byte) bool {
 	return false
 }
 
+// CloseRead discards unread data while keeping the sequence space and
+// the write half alive. Future incoming bytes still need acknowledging.
+func (s *Stack) CloseRead(i int) int {
+	c := &s.sockets[i]
+	if c.proto != TCP || c.state != established || c.err != 0 {
+		return NotConnected
+	}
+	c.readClosed = true
+	c.pop(nil, c.used)
+	if c.bound != Loopback {
+		s.acknowledge(c)
+	}
+	return 0
+}
+
+// An unforwarded ephemeral listener on the shared stack is private.
+// Delay that choice until listen, since bind(:0) is also used by dialers.
+func (s *Stack) ListenLocal(i, backlog int) int {
+	c := &s.sockets[i]
+	if c.proto != TCP || c.bound != 0 || c.port != 0 && !c.ephemeral {
+		return 13
+	}
+	if c.port == 0 {
+		if err := s.Bind(i, Endpoint{IP: Loopback}); err != 0 {
+			return err
+		}
+	}
+	c.bound = Loopback
+	return s.Listen(i, backlog)
+}
+
 func (s *Stack) Shutdown(i int) int {
 	c := &s.sockets[i]
 	if c.proto != TCP || c.state != established && (c.state != synReceived || c.pending) || c.err != 0 {
 		return NotConnected
 	}
 	c.shutdown = true
+	if c.bound == Loopback {
+		if c.pair != 0 {
+			s.sockets[c.pair-1].eof = true
+		}
+		return 0
+	}
 	s.flushTCP(c)
 	return 0
 }
@@ -433,8 +537,14 @@ func (s *Stack) Close(i int) {
 	c := &s.sockets[i]
 	if c.proto == TCP && c.state == listening {
 		for j, _ := s.pendingTCP(c); j >= 0; j, _ = s.pendingTCP(c) {
+			s.disconnectLocal(&s.sockets[j])
 			s.sockets[j].proto = 0
 		}
+	}
+	if c.bound == Loopback {
+		s.disconnectLocal(c)
+		c.proto = 0
+		return
 	}
 	if c.proto == TCP && c.state == knocking && c.err == 0 {
 		s.segment(c, rst|ack, 0, 0, 0) // refused
@@ -451,7 +561,7 @@ func (s *Stack) Close(i int) {
 // Reset releases all sockets, and tells the other ends of connections.
 func (s *Stack) Reset() {
 	for i := range s.sockets[:s.top] {
-		if c := &s.sockets[i]; c.proto == TCP && c.err == 0 && (c.state == established || c.state == synReceived) {
+		if c := &s.sockets[i]; c.proto == TCP && c.bound != Loopback && c.err == 0 && (c.state == established || c.state == synReceived) {
 			s.segment(c, rst|ack, c.txNext(), 0, 0)
 		}
 		s.sockets[i].proto = 0

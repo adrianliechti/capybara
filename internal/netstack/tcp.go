@@ -1,8 +1,8 @@
 package netstack
 
 // TCP supports active opens, listeners and single-client LAN listeners.
-// RX accepts contiguous data, acknowledges
-// duplicates and asks for a missing segment by repeating the last ACK.
+// RX keeps out-of-order data in the receive ring. Only contiguous bytes
+// reach a reader and advance the cumulative ACK.
 // TX retains bytes until acknowledged. We advertise neither SACK nor
 // window scaling, so the 16-bit window always counts bytes.
 const (
@@ -19,7 +19,14 @@ const (
 )
 
 type tcp struct {
-	state                                    byte
+	keep                  KeepAlive
+	probes                int32
+	probeAt               uint64
+	state                 byte
+	readClosed, ephemeral bool
+	pair                  int // index plus one of a loopback peer
+	reassembly
+	duplicates                               byte
 	passive, pending                         bool
 	backlog                                  int    // of a listener
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
@@ -138,6 +145,9 @@ func (s *Stack) flushTCP(c *Socket) {
 }
 
 func (s *Stack) tickTCP(c *Socket) {
+	if c.keep.Enabled && c.timer == 0 {
+		s.keepAlive(c)
+	}
 	if c.pending && c.err != 0 {
 		c.proto = 0
 		return
@@ -159,6 +169,7 @@ func (s *Stack) tickTCP(c *Socket) {
 	}
 	s.Retransmits++
 	c.retries++
+	c.duplicates = 0
 	c.rto = min(4000, c.rto*2)
 	c.timer = s.now + c.rto
 	c.cwnd = c.mss
@@ -195,7 +206,7 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 	var listener *Socket
 	for i := range s.sockets[:s.top] {
 		c := &s.sockets[i]
-		if c.proto != TCP {
+		if c.proto != TCP || c.bound == Loopback {
 			continue
 		}
 		if c.port == port && c.peer == peer {
@@ -205,9 +216,13 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 			listener = c
 		}
 	}
-	if listener == nil {
+	if listener == nil || s.full(listener) {
 		return nil
 	}
+	return listener
+}
+
+func (s *Stack) full(listener *Socket) bool {
 	waiting, connections := 0, 0
 	for i := range s.sockets[:s.top] {
 		if c := &s.sockets[i]; c.from(listener) {
@@ -217,10 +232,7 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 			}
 		}
 	}
-	if waiting >= listener.backlog || connections >= len(s.sockets)/2 {
-		return nil
-	}
-	return listener
+	return waiting >= listener.backlog || connections >= len(s.sockets)/2
 }
 
 func peerMSS(options []byte) int {
@@ -266,12 +278,13 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 {
 			return false
 		}
-		i, err := s.Open(TCP)
+		i, err := s.OpenIn(TCP, c.scope)
 		if err != 0 {
 			return false
 		}
 		child := &s.sockets[i]
-		child.port, child.peer, child.rest = u16(b[2:]), peer, c.rest
+		child.keep = c.keep
+		child.port, child.peer, child.rest, child.bound = u16(b[2:]), peer, c.rest, c.bound
 		child.state, child.passive, child.pending = knocking, true, true
 		child.next, child.mss = seq+1, peerMSS(b[20:h])
 		if child.timer = s.now + 30000; !child.rest {
@@ -315,6 +328,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		c.mss = peerMSS(b[20:h])
 		c.cwnd, c.window = 4*c.mss, int(u16(b[14:]))
 		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		c.activeAt(s.now)
 		s.acknowledge(c)
 		return true
 	}
@@ -324,7 +338,14 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		}
 		return true
 	}
-	if flags&ack == 0 || flags&syn != 0 || int32(seq-c.next) > 0 || int32(a-c.txNext()) > 0 {
+	if flags&ack == 0 || flags&syn != 0 || int32(a-c.txNext()) > 0 {
+		s.acknowledge(c)
+		return false
+	}
+
+	if int32(seq-c.next) > 0 || int32(seq-c.next)+int32(len(b)-h) < 0 {
+		// A gap does not let a segment change the transmit window.
+		c.receiveTCP(seq, b[h:], flags&fin != 0)
 		s.acknowledge(c)
 		return false
 	}
@@ -332,7 +353,26 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	// Sequence numbers wrap modulo 2^32. Distances within either
 	// window are small enough for a signed 32-bit comparison.
 	if advanced := int32(a - c.seq); advanced >= 0 {
-		c.window = int(u16(b[14:]))
+		if c.keep.Enabled {
+			c.activeAt(s.now)
+		}
+		window := int(u16(b[14:]))
+		if advanced == 0 && c.sent > 0 && h == len(b) && flags == ack && c.window == window && window != 0 {
+			// Three duplicate ACKs are evidence of a lost segment. Resend
+			// the hole once without waiting for the retransmission timer.
+			if c.duplicates < 3 {
+				c.duplicates++
+				if c.duplicates == 3 {
+					s.Retransmits++
+					c.cwnd = max(2*c.mss, c.sent/2)
+					c.timer = s.now + c.rto
+					s.segment(c, ack|psh, c.seq, 0, min(c.sent, c.mss))
+				}
+			}
+		} else {
+			c.duplicates = 0
+		}
+		c.window = window
 		if advanced > 0 {
 			n := min(int(advanced), c.sent)
 			if int(advanced) > n {
@@ -349,16 +389,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 
 	data := b[h:]
 	if len(data) != 0 || flags&fin != 0 {
-		if !c.eof && c.next-seq <= uint32(len(data)) {
-			skip := int(c.next - seq)
-			n := min(len(data)-skip, len(c.rx)-c.used)
-			c.push(data[skip : skip+n])
-			c.next += uint32(n)
-			if flags&fin != 0 && skip+n == len(data) && c.used < len(c.rx) {
-				c.eof = true
-				c.next++
-			}
-		}
+		c.receiveTCP(seq, data, flags&fin != 0)
 		s.acknowledge(c)
 	}
 	s.flushTCP(c)

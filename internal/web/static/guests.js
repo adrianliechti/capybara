@@ -25,9 +25,10 @@ function stopGuest(g, look) {
     return;
   }
   dialog(`Stop ${g.name} now?`, h("div", { class: "stack" },
-    h("p", {}, `This is like pulling the plug. ${g.name} loses what its Linux has not written to a disk yet, and all that is only in its memory.`),
-    !g.settings?.disks.length && h("p", {}, h("strong", {}, "This guest has no disk, so all its changes are lost.")),
-    h("p", { class: "quiet" }, "To shut it down in order, type ", h("code", {}, "poweroff"), " in its console (", h("code", {}, "poweroff -f"), " with BusyBox).")),
+    h("p", {}, `This is like pulling the plug. ${g.name} loses all changes that are still in memory.`),
+    !g.settings?.disks.length && !g.settings?.files && h("p", {}, h("strong", {}, "This guest has no disk, so all its changes are lost.")),
+    g.settings?.guest === "native" ? h("p", { class: "quiet" }, "Use Ctrl-C in the console to let the application handle an interrupt.")
+      : h("p", { class: "quiet" }, "To shut it down in order, type ", h("code", {}, "poweroff"), " in its console (", h("code", {}, "poweroff -f"), " with BusyBox).")),
   "Stop", async () => {
     await api("POST", at("guests", g.name, "/stop"));
     look();
@@ -196,7 +197,7 @@ async function deleteGuest(g) {
   }
   let volumes = [];
   try {
-    volumes = (await api("GET", "/v1/volumes")).flatMap((d) => d.volumes).filter((v) => !v.image && g.settings.disks.includes(v.name));
+    volumes = (await api("GET", "/v1/volumes")).flatMap((d) => d.volumes).filter((v) => !v.image && (g.settings.files === v.name || g.settings.disks.includes(v.name)));
   } catch { /* the dialog then offers the settings only */ }
   dialog(`Delete the guest ${g.name}?`, h("div", { class: "stack" }, h("p", {}, "Its settings are lost."),
     volumes.map((v) => {
@@ -227,8 +228,26 @@ async function settingsForm(s, name, disk) {
   if (machine.bundled_guest) images.unshift(["guest " + machine.bundled_guest, `${machine.bundled_guest}, built in`]);
   const runs = s.image ? "image " + s.image : s.guest ? "guest " + s.guest : images[0]?.[0] || "";
   const image = select(images, runs);
-  const program = images.length ? field("Runs", image, "The program that starts Linux. You can upload more under Volumes.")
+  const program = images.length ? field("Runs", image, "Upload a launcher or a native application under Volumes.")
     : h("p", { class: "notice" }, "This machine has no image that could run. ", h("a", { href: "#/volumes" }, "Upload one under Volumes"), ", such as ", h("code", {}, "debian.elf"), ", which ", h("code", {}, "make guest-debian"), " builds.");
+
+  const native = check("Run as a native application", "native", s.guest === "native", "For a static Linux executable built for this CPU.");
+  const files = select([["", "Temporary, cleared on exit"], ...volumes
+    .filter((v) => !v.image && !v.name.includes(":") && v.size >= 8 * 2 ** 20 && v.size <= 4 * 2 ** 30)
+    .map((v) => [v.name, `${v.name}, ${bytes(v.size)}`])], s.files || "");
+  const words = (list) => h("input", { type: "text", value: (list || []).join(" "), autocapitalize: "off", autocomplete: "off", spellcheck: "false" });
+  const args = words(s.args), env = words(s.env);
+  const app = h("fieldset", { class: "options" }, h("legend", {}, "Application"),
+    field("Private files", files, "Use an empty volume or an existing Capybara filesystem on the main disk. Create one under Volumes."),
+    field("Arguments", args, "Separate arguments with spaces. Quotes have no special meaning."),
+    field("Environment", env, "Separate NAME=value pairs with spaces. Settings are stored in plain text."));
+  function application() {
+    native.hidden = !image.value.startsWith("image ");
+    app.hidden = native.hidden || !native.firstChild.checked;
+    if (disk) disk.hidden = disk.disabled = !app.hidden;
+  }
+  image.onchange = native.firstChild.onchange = application;
+  application();
 
   const memory = h("input", { type: "number", min: 64, max: 65536, step: 1, required: true, value: s.memory, inputmode: "numeric" });
   const cpus = h("input", { type: "number", min: 1, max: 16, step: 1, required: true, value: s.cpus, inputmode: "numeric" });
@@ -282,8 +301,8 @@ async function settingsForm(s, name, disk) {
   const autostart = check("Start with the machine", "autostart", s.autostart);
   const restart = check("Start again after an error", "restart", s.restart, "Also if its Linux crashes. Not after a shutdown or Stop.");
   const node = h("div", { class: "stack" },
-    program, disk,
-    h("fieldset", { class: "options", hidden: !!disk && !choices.length }, h("legend", {}, disk ? "More disks" : "Disks"), !disk && !s.disks.length && h("p", { class: "hint" }, "Without a disk, the guest forgets everything when it ends."), rows, h("div", {}, addDisk)),
+    program, native, app, disk,
+    h("fieldset", { class: "options", hidden: !!disk && !choices.length }, h("legend", {}, disk ? "More disks" : "Disks"), rows, h("div", {}, addDisk)),
     h("div", { class: "pair" }, field("Memory in MiB", memory, `The machine has ${bytes(machine.memory_bytes)}, ${bytes(machine.memory_free_bytes)} are free.`),
       field("CPUs", cpus, `The machine has ${machine.cpus}.`)),
     h("fieldset", { class: "options" }, h("legend", {}, "Network"),
@@ -297,7 +316,8 @@ async function settingsForm(s, name, disk) {
     read() {
       const [kind, value] = [image.value.split(" ")[0], image.value.slice(6)];
       return {
-        image: kind === "image" ? value : "", guest: kind === "guest" ? value : "", memory: Number(memory.value), cpus: Number(cpus.value),
+        image: kind === "image" ? value : "", guest: !app.hidden ? "native" : kind === "guest" ? value : "", memory: Number(memory.value), cpus: Number(cpus.value),
+        ...(!app.hidden && { files: files.value, args: args.value.split(/\s+/).filter(Boolean), env: env.value.split(/\s+/).filter(Boolean) }),
         disks: [...rows.querySelectorAll("select")].map((i) => i.value), ports: allPorts(), network: own.checked ? "own" : "shared",
         address: own.checked ? fixed.value.trim() : "", autostart: autostart.firstChild.checked, restart: restart.firstChild.checked, other: s.other || [],
       };
@@ -349,9 +369,11 @@ async function build(body) {
         problem.replaceChildren();
         const settings = form.read();
         const request = { name: name.value, settings, start: start.firstChild.checked };
-        if (kind === "new") request.new_disk = { name: place.value + name.value, size_mib: size.value * 1024, from: "" };
-        if (kind === "clone") request.new_disk = { name: (from.value.includes(":") ? from.value.split(":")[0] + ":" : "") + name.value, size_mib: 0, from: from.value };
-        if (kind === "old") settings.disks.unshift(old.value);
+        if (settings.guest !== "native") {
+          if (kind === "new") request.new_disk = { name: place.value + name.value, size_mib: size.value * 1024, from: "" };
+          if (kind === "clone") request.new_disk = { name: (from.value.includes(":") ? from.value.split(":")[0] + ":" : "") + name.value, size_mib: 0, from: from.value };
+          if (kind === "old") settings.disks.unshift(old.value);
+        }
         try {
           const { problem: why } = await api("POST", "/v1/guests", request);
           open("#/guests/" + name.value + (request.start && !why ? "/console" : ""), why &&

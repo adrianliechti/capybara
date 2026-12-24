@@ -87,6 +87,81 @@ func TestExecutableAddressWindows(t *testing.T) {
 	}
 }
 
+func TestELFPartialFirstPage(t *testing.T) {
+	// lld places the headers in a read-only load and can start text at
+	// matching nonzero offsets within a file page and a virtual page.
+	b := sampleELF()
+	le := binary.LittleEndian
+	le.PutUint16(b[56:], 2)
+	text := b[64+56:]
+	copy(text[:56], b[64:64+56])
+	le.PutUint32(b[68:], 4)
+	le.PutUint64(b[72:], 0)
+	le.PutUint64(b[96:], 64+112)
+	le.PutUint64(b[104:], 64+112)
+	le.PutUint64(text[8:], Page-4)
+	le.PutUint64(text[16:], 0x11ffc)
+	le.PutUint64(text[32:], 8)
+	le.PutUint64(b[24:], 0x12000)
+	var img Image
+	if !img.Parse(b) || img.PHDR != 0x10040 || img.PHNum != 2 {
+		t.Fatal("missing program headers")
+	}
+	if prot, data := img.Lookup(0x12000); prot != Read|Exec || string(data) != "abcd" {
+		t.Fatalf("text after first page = %d %q", prot, data)
+	}
+	le.PutUint64(b[24:], 0x11000)
+	if img.Parse(b) {
+		t.Fatal("entry in padding before text")
+	}
+	le.PutUint64(b[24:], 0x12000)
+	le.PutUint64(text[8:], Page-8)
+	if img.Parse(b) {
+		t.Fatal("incongruent file and virtual offsets")
+	}
+	le.PutUint64(text[8:], Page-4)
+	le.PutUint64(b[104:], Page+1)
+	if img.Parse(b) {
+		t.Fatal("two loads share a page")
+	}
+}
+
+func TestProtectImage(t *testing.T) {
+	var img Image
+	var s Space
+	if !img.Parse(sampleELF()) || !s.ProtectImage(&img, 0x10000, Page, Read) {
+		t.Fatal("protect first page")
+	}
+	if prot, data := s.LookupImage(&img, 0x10000); prot != Read || string(data) != "abcd" {
+		t.Fatal("lost permissions or image data")
+	}
+	if prot, _ := s.LookupImage(&img, 0x11000); prot != Read|Exec {
+		t.Fatal("changed neighboring page")
+	}
+	if s.Gap(0, Page) != Base || !s.Set(Base, Page, Read, false) || s.Gap(0, Page) != Base+Page {
+		t.Fatal("image changes affected anonymous placement")
+	}
+	for _, bad := range [][3]uint64{
+		{0x10000, Page, Write}, {0x10000, Page, Read | Write | Exec},
+		{0x10000, 0, Read}, {0x10001, Page, Read}, {0x10000, 1, Read},
+		{0x11000, 2 * Page, Read}, {0x11000, ^uint64(Page - 1), Read},
+		{0x08000000, Page, Read}, {0x40000000, Page, Read}, {Base, Page, Read},
+	} {
+		if s.ProtectImage(&img, bad[0], bad[1], bad[2]) {
+			t.Errorf("accepted %#x", bad)
+		}
+	}
+	if !s.ProtectImage(&img, 0x10000, 2*Page, 0) {
+		t.Fatal("PROT_NONE")
+	}
+	if prot, _ := s.LookupImage(&img, 0x11000); prot != 0 {
+		t.Fatal("inaccessible BSS still readable")
+	}
+	if !s.ProtectImage(&img, 0x10000, 2*Page, Read|Exec) || s.count != 1 || s.Protection(Base) != Read {
+		t.Fatal("restoring original protections")
+	}
+}
+
 func FuzzELF(f *testing.F) {
 	f.Add(sampleELF())
 	f.Fuzz(func(t *testing.T, file []byte) {

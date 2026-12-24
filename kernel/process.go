@@ -19,14 +19,28 @@ const (
 	sleeping
 	waiting
 	polling
+	piping
+	forkWait
+	childWait
+	signalWait
+	suspending
+	selecting
 	reading
+	descriptorWait
 )
 
 type thread struct {
 	registers
-	status               int32
-	running              bool // on some CPU
-	tid, deadline, futex uint64
+	status                       int32
+	running                      bool // on some CPU
+	restoreMask                  bool
+	tid, deadline, futex         uint64
+	blocked                      *description
+	ioAddr, ioSize               uint64
+	mask, alt, altSize, waitCall uint64
+	threadSignals
+	threadClock
+	waitSet, clearTID uint64
 }
 
 // maxProcesses bounds the address space identifiers in mmu_arm64.go.
@@ -39,8 +53,18 @@ const (
 
 // A process lives in a block of its own, behind the direct map.
 type process struct {
+	execing bool
+	signals
+	timers              [3]intervalTimer
+	timerID, childTicks uint64
 	poller
 	processInfo
+	app                    *application
+	pid, parent, pgid, sid uint64
+	jobEvent, deathSignal  uint64
+	execed                 bool
+	children               [maxProcesses]childStatus
+	termSignal             uint64
 	memory
 	slot, cpu    int      // cpu is its home
 	cpus         uint32   // one bit for each
@@ -53,7 +77,6 @@ type process struct {
 	image        *guestImage // nil if the boot loader supplied it
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [32]thread
-	tid          uint64
 	current      int // thread that ran last
 	exited       bool
 	tool         bool // the shell waits for it
@@ -77,7 +100,13 @@ var _ [blockSize - unsafe.Sizeof(process{})]byte
 
 var (
 	processes [maxProcesses]*process
+	lastID    uint64
 )
+
+func nextID() uint64 {
+	lastID++
+	return lastID
+}
 
 // activate gives the kernel access to a process's memory.
 func (p *process) activate() {
@@ -107,68 +136,7 @@ func (p *process) cpuTotal() int {
 	return n
 }
 
-func (p *process) initialStack(cmd, arg []byte) bool {
-	const top = vm.Limit - vm.Page
-	if !p.space.Set(top-8<<20, 8<<20, vm.Read|vm.Write, false) {
-		return false
-	}
-	base := uint64(top - vm.Page)
-	b := p.user(base, vm.Page, vm.Write)
-	if len(b) == 0 || !randomBytes(b[512:528]) {
-		return false
-	}
-	words := (*[64]uint64)(unsafe.Pointer(&b[0]))
-	// argc, argv, envp and the ELF auxiliary vector consumed by rt0_go.
-	words[0] = 3
-	// Three arguments for either executable. The shell provides one
-	// bounded argument to the network tool without shell expansion.
-	at := 1024
-	if p.tool || p.admin {
-		words[1] = base + uint64(at)
-		at += copy(b[at:], "nettool") + 1
-		words[2] = base + uint64(at)
-		at += copy(b[at:], cmd) + 1
-		words[3] = base + uint64(at)
-		at += copy(b[at:], arg) + 1
-	} else {
-		for i, s := range [...]string{"roomette", "-memory", "128"} {
-			words[i+1] = base + uint64(at)
-			at += copy(b[at:], s) + 1
-		}
-	}
-	// Without an address yet, a guest gets on the network later.
-	networking := "CAPYBARA_NETWORK=off"
-	if link != nil {
-		networking = "CAPYBARA_NETWORK=on"
-	}
-	words[5] = base + uint64(at)
-	at += copy(b[at:], guest.ConfigVariable+"=")
-	at += copy(b[at:], p.text[:p.textSize]) + 1
-	for i, arg := range [...]string{
-		networking, goProcs[min(p.cpuTotal(), maxCPUs)],
-		"GODEBUG=asyncpreemptoff=1,containermaxprocs=0,updatemaxprocs=0",
-	} {
-		words[i+6] = base + uint64(at)
-		at += copy(b[at:], arg) + 1
-	}
-	caps, caps2 := hwcap()
-	p.auxv = [14]uint64{
-		6, vm.Page, // AT_PAGESZ
-		16, caps, // AT_HWCAP
-		26, caps2, // AT_HWCAP2
-		25, base + 512, // AT_RANDOM
-		9, p.exe.Entry, // AT_ENTRY
-		33, vdso, // AT_SYSINFO_EHDR
-		0, 0, // AT_NULL
-	}
-	copy(words[10:], p.auxv[:])
-	t := &p.threads[0]
-	p.tid = 1
-	t.status, t.tid = runnable, 1
-	t.sp, t.pc, t.pstate = base, p.exe.Entry, initialFlags
-	t.initFP()
-	return true
-}
+func (p *process) native() bool { return string(p.config.Kind) == "native" }
 
 func printNumber(n uint64) {
 	if n >= 10 {
@@ -200,6 +168,8 @@ func launch(name, config, cmd, arg []byte) *process {
 	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
 		zeroPage(direct(block) + at)
 	}
+	p.pid = nextID()
+	p.pgid, p.sid = p.pid, p.pid
 	p.asks = string(cmd) == "password"
 	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
@@ -227,6 +197,9 @@ func launch(name, config, cmd, arg []byte) *process {
 
 // prepare returns what went wrong, or nothing.
 func (p *process) prepare(cmd, arg []byte) string {
+	if !p.initFiles() {
+		return "Out of memory."
+	}
 	if msg := p.config.Parse(p.text[:p.textSize]); msg != "" {
 		return msg
 	}
@@ -260,8 +233,21 @@ func (p *process) prepare(cmd, arg []byte) string {
 			return "A disk of the configuration does not exist. See volume and disk."
 		}
 	}
-	if size > limit || !p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) {
+	p.memory.account = p.app
+	if size > limit || p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) != 0 {
 		return "Invalid user program."
+	}
+	p.umask = 0022
+	p.program = physicalMemory(base, size)
+	p.programLen = copy(p.programPath[:], "/bin/")
+	p.programLen += copy(p.programPath[p.programLen:], nameOf(&p.name))
+	p.app.pathLen = copy(p.app.path[:], p.programPath[:p.programLen])
+	p.app.program, p.app.image = p.program, p.image
+	if p.image != nil {
+		p.image.users++
+	}
+	if p.config.Files != nil && !p.mountFiles() {
+		return "files needs an unused WFS2 or empty volume of 8 to 4096 MiB on the main disk."
 	}
 	if msg := p.joinNetwork(); msg != "" {
 		return msg
@@ -275,12 +261,16 @@ func (p *process) prepare(cmd, arg []byte) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if !p.tool && !p.asks {
+	if !p.tool && !p.asks && p.parent == 0 {
 		p.bury()
 	}
 	p.deactivate()
 	p.evacuate()
-	p.leaveNetwork() // now that no thread can open another socket
+	for _, q := range processes {
+		if q != nil && q.parent == p.pid && q.deathSignal != 0 {
+			q.queueSignal(nil, q.deathSignal, signalInfo{value: p.pid})
+		}
+	}
 	for i := range p.volumes {
 		f := &p.volumes[i]
 		f.settle() // the shell may be cloning it
@@ -293,6 +283,9 @@ func (p *process) remove() {
 	if p.image != nil {
 		p.image.release()
 	}
+	p.closeFiles(false)
+	p.leaveNetwork()
+	p.notifyParent()
 	processes[p.slot] = nil
 	if attached == p {
 		attached = nil
@@ -328,7 +321,7 @@ func step() {
 	var next *process
 	for i := 1; i <= maxProcesses; i++ {
 		p := processes[(c.turn+i)%maxProcesses]
-		if p == nil || !p.uses(c.index) {
+		if p == nil || p.execing || p.stopped && !p.exited || !p.uses(c.index) {
 			continue
 		}
 		if p.cpu != int(c.index) {
@@ -358,8 +351,9 @@ func step() {
 	armTimer(deadline)
 	if next != nil {
 		c.turn = next.slot
+		t := &next.threads[next.current]
 		next.run()
-		next.ran += counter() - now
+		next.accountTime(t, counter()-now)
 	} else if c.index != 0 || !typed() {
 		idle()
 	}
@@ -368,14 +362,43 @@ func step() {
 // ready wakes blocked threads and picks the next one, or returns -1. Every
 // process gets its turn, whatever the number of its threads.
 func (p *process) ready(now uint64, deadline *uint64) int {
+	if timer := &p.timers[0]; timer.deadline != 0 {
+		if timer.due(now) {
+			p.queueSignal(nil, 14, signalInfo{code: 128})
+		}
+		if timer.deadline != 0 {
+			*deadline = min(*deadline, timer.deadline)
+		}
+	}
 	woken := 0
 	for i := range p.threads {
 		t := &p.threads[i]
-		if t.status == unused || t.status == runnable {
+		if t.running || t.status == unused || t.status == runnable || t.status == forkWait {
 			continue
 		}
+		if t.status == signalWait {
+			if sig := p.takeWaitSignal(t); sig != 0 {
+				t.result(sig)
+				t.status = runnable
+			}
+		}
+		if t.status != runnable && (p.pending.bits|t.pending.bits)&^t.mask != 0 {
+			p.handleSignals(t)
+			if p.exited || p.stopped {
+				return -1
+			}
+		}
 		p.wakePoll(t)
-		if t.status == reading && p.head != p.tail {
+		if t.status == childWait {
+			p.wakeChild(t)
+		}
+		if t.status == piping {
+			p.wakePipe(t)
+		}
+		if t.status == descriptorWait {
+			p.wakeIO(t, now)
+		}
+		if term := p.terminal(); t.status == reading && term.head != term.tail {
 			t.status = runnable
 			t.result(p.readConsole(t, t.x[1], t.x[2]))
 		}
@@ -383,6 +406,11 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 			if now >= t.deadline {
 				if t.status == waiting {
 					t.result(timedOut)
+				} else if t.status == signalWait {
+					t.result(again)
+				} else if t.status == polling {
+					p.dropFile(t.blocked)
+					t.blocked = nil
 				}
 				t.status = runnable
 			} else {
@@ -390,6 +418,7 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 			}
 		}
 		if t.status == runnable {
+			t.finishMask()
 			woken++
 		}
 	}
@@ -415,22 +444,54 @@ func (p *process) run() {
 	p.activate()
 	c, t := thisCPU(), &p.threads[p.current]
 	t.running = true
-	for c.yield = false; !c.yield && !p.exited; {
+	for c.yield = false; !c.yield && !p.exited && !p.execing && !p.stopped; {
+		if (p.pending.bits|t.pending.bits)&^t.mask != 0 {
+			p.handleSignals(t)
+			if p.exited || p.stopped {
+				break
+			}
+		}
 		resume(&t.registers)
 		if t.irq != 0 {
 			finishIRQ()
 			c.yield = !early(c.nextTimer)
 			continue
 		}
+		if p.execing || p.exited {
+			break
+		}
 		reason := t.trap()
 		if reason == trapSyscall {
-			t.result(p.call(t))
+			t.syscall, t.arg = t.x[8], t.x[0]
+			n := t.syscallNumber()
+			result := p.call(t, n)
+			if (result == again || result == connectPending) && t.status == runnable {
+				p.waitIO(t, n, result)
+			}
+			if t.status == runnable {
+				t.finishMask()
+			}
+			if result == brokenPipe && t.pipeSignal(n) {
+				p.queueSignal(t, sigPipe, signalInfo{value: p.pid})
+			}
+			t.result(result)
 			passFrames()
 			continue
 		}
 		if reason != 0 && (p.fault(t.far, reason) || t.pageAbort() && p.resolved(t.far, reason)) {
 			continue
 		}
+		// A launcher can install handlers for faults in generated code.
+		// Keep the kernel's diagnostics for accesses to privileged ranges
+		// and for exhaustion of the application's physical memory budget.
+		sig, info := t.faultSignal()
+		// A general protection fault on amd64 has no trustworthy CR2.
+		protected := sig == sigSegv && (reason == 0 || t.far >= vm.Limit || t.far >= ram && t.far < vm.Base)
+		if !protected && !p.outOfMemory() && p.actions[sig].handler > 1 && t.mask&sigbit(sig) == 0 {
+			p.signalHandler(t, sig, info)
+			continue
+		}
+		p.termSignal = sig
 		p.crash(t)
 	}
 	t.running = false
@@ -443,9 +504,13 @@ func (p *process) run() {
 	}
 }
 
+func (p *process) outOfMemory() bool {
+	return p.account.charged+blockSize > p.limit || frames.Free() < blockSize
+}
+
 func (p *process) crash(t *thread) {
 	redirect = p
-	if p.used+blockSize > p.limit || frames.Free() < blockSize {
+	if p.outOfMemory() {
 		printText("\nOut of memory")
 	}
 	printText("\nUser exception")
@@ -464,6 +529,10 @@ func (p *process) crash(t *thread) {
 
 // finish reports the end of a guest on the console.
 func (p *process) finish() {
+	if p.parent != 0 {
+		p.remove()
+		return
+	}
 	if p.asks {
 		p.asked()
 		return
@@ -483,6 +552,8 @@ func (p *process) finish() {
 	}
 	if p.admin {
 		printText("api")
+	} else if p.native() {
+		printBytes(nameOf(&p.name))
 	} else {
 		printText("Roomette")
 	}
@@ -506,20 +577,21 @@ func (p *process) readConsole(t *thread, addr, count uint64) uint64 {
 	if count == 0 {
 		return 0
 	}
-	if p.head == p.tail {
+	term := p.terminal()
+	if term.head == term.tail {
 		t.status, t.deadline = reading, 0
 		thisCPU().yield = true
 		return 0
 	}
-	n := min(count, p.tail-p.head)
+	n := min(count, term.tail-term.head)
 	p.activate()
 	dst := p.user(addr, n, vm.Write)
 	if dst == nil {
 		return badAddress
 	}
 	for i := range dst {
-		dst[i] = p.input[p.head%uint64(len(p.input))]
-		p.head++
+		dst[i] = term.input[term.head%uint64(len(term.input))]
+		term.head++
 	}
 	return n
 }

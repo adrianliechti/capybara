@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	_ "embed"
 	"fmt"
 	"io"
 	"net"
@@ -23,9 +22,6 @@ import (
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
 )
-
-//go:embed roots.pem
-var roots []byte
 
 func ping(w io.Writer, ip netip.Addr) error {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, syscall.IPPROTO_ICMP)
@@ -61,8 +57,9 @@ func ping(w io.Writer, ip netip.Addr) error {
 
 // get returns the body of a successful response.
 func get(ctx context.Context, url string) (io.ReadCloser, error) {
+	roots, err := os.ReadFile("/etc/ssl/certs/ca-certificates.crt")
 	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(roots) {
+	if err != nil || !pool.AppendCertsFromPEM(roots) {
 		return nil, fmt.Errorf("missing root certificates")
 	}
 	client := &http.Client{

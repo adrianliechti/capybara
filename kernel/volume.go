@@ -15,7 +15,7 @@ import (
 // configuration names, and each belongs to one process at a time. The names of
 // volumes on a USB disk start with its own, see units.go.
 const (
-	volumeBase   = 200 // file descriptors
+	volumeBase   = 512 // ordinary descriptors end before raw volume handles
 	transferMax  = 256 << 10
 	notPermitted = ^uint64(0)
 	inputOutput  = ^uint64(4)
@@ -139,17 +139,28 @@ func releaseRun(at uint64, blocks int) {
 
 // openFile returns the open file of a volume, if a process has one.
 func openFile(store *volumeStore, index int) *volumeFile {
+	_, file := store.holder(index)
+	return file
+}
+
+// A native filesystem holds its volume until the last descendant exits.
+func (store *volumeStore) holder(index int) (*process, *volumeFile) {
 	for _, p := range processes {
 		if p == nil {
 			continue
 		}
+		if p.app != nil && p.app.disk != nil {
+			if f := &p.app.disk.backing; f.store == store && f.index == index+1 {
+				return p, f
+			}
+		}
 		for i := range p.volumes {
 			if f := &p.volumes[i]; f.store == store && f.index == index+1 {
-				return f
+				return p, f
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // openVolume returns noEntry for a path that is no volume's.
@@ -352,8 +363,6 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 	return unsupported
 }
 
-var zeros [block.MaxTransfer]byte
-
 // shrink gives back space of a volume, or all that it has.
 func (p *process) shrink(f *volumeFile, all bool, offset, size uint64) uint64 {
 	store := f.store
@@ -415,12 +424,13 @@ func (p *process) punch(f *volumeFile, offset, size uint64) uint64 {
 
 // guestImage is a launcher in RAM, for all processes that run it.
 type guestImage struct {
-	store  *volumeStore
-	id     uint32
-	addr   uint64
-	size   uint64
-	blocks int
-	users  int
+	account *application
+	store   *volumeStore
+	id      uint32
+	addr    uint64
+	size    uint64
+	blocks  int
+	users   int
 }
 
 var images [maxProcesses]guestImage
@@ -479,6 +489,9 @@ var imageChunks [1024]uint32 // images of up to 1 GiB
 func (img *guestImage) release() {
 	if img.users--; img.users != 0 {
 		return
+	}
+	if img.account != nil {
+		img.account.charged -= uint64(img.blocks) * blockSize
 	}
 	releaseRun(img.addr, img.blocks)
 }

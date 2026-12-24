@@ -22,6 +22,26 @@ For a quick Linux check, run `task run:arm64:roomette`, then type `uname -srm` a
 
 **Capybara files persist in `data.img`. Changes in these Linux guests are temporary.** A guest with a [volume](docs/machines.md) keeps them. The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
 
+## Run a native application
+
+Capybara can also run a **static Linux executable for its own CPU** directly. For a Go command, build in the command's directory.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=exe -o /tmp/app.elf .
+```
+
+From the Capybara checkout, with a new disk name, import the executable and boot.
+
+```sh
+go run ./cmd/disk create apps.img 256
+go run ./cmd/disk import-image apps.img program /tmp/app.elf
+make run ARCH=arm64 DISK=apps.img
+```
+
+At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 use `amd64` in both commands that choose a CPU.
+
+The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. See [native applications](docs/native.md) for Rust with musl, an optional static Bun build, arguments, persistent files, networking and the limits of compatibility.
+
 ## Choose a CPU and execution mode
 
 ARM64 is the default. Set `ARCH=amd64` before any build, run or test command for x86-64.
@@ -55,7 +75,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64:roomette` runs x86-64 
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara>` shell.
-3. Capybara runs up to 12 user processes on its CPUs. The network utility provides DNS, ping, HTTP(S) and the management service. The others are Roomette guests.
+3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
 4. Roomette runs a WebAssembly Linux kernel. BusyBox and Debian run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
@@ -143,6 +163,9 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 
 | Command | Coverage |
 | --- | --- |
+| `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, sockets and HTTP/2 |
+| `make test-rust` (optional) | Run a Rust standard library application directly. Requires rustc with the matching musl target |
+| `make test-bun BUN_ELF=/path/to/bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |

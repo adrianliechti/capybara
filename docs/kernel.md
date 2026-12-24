@@ -64,7 +64,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | Shared address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40080000` |
-| `0x40200000` | Kernel translation tables |
+| `0x40200000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
@@ -234,9 +234,9 @@ Discarding a part of a shared chunk would need space for a copy. `fallocate` the
 
 The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. The kernel's lock serializes all calls into [the Go network stack](../internal/netstack).
 
-All targets get their address by DHCP. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. A segment for a connection that does not exist gets a reset. So a browser or program with a connection from before a restart opens a new one at once, and does not wait until the old one times out. A SYN to a closed port gets no answer. The kernel has 128 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
+All targets get their address by DHCP. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP with flow control, retransmission, half-close and optional [keepalive probes](../internal/netstack/keepalive.go). The [TCP receiver](../internal/netstack/receive.go) buffers up to eight out-of-order ranges and delivers contiguous bytes in order. Three duplicate acknowledgments can trigger a fast retransmit. A segment for a connection that does not exist gets a reset. A SYN to a closed port gets no answer. The kernel has 128 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
-A user program with Capybara's address can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
+A user program with Capybara's address can listen externally on the ports that its configuration forwards. One listener takes at most half of the sockets. [Loopback](../internal/netstack/loopback.go) stays within one application and its descendants, including with `NETWORK=off`. Blocking sockets park the calling thread. Nonblocking sockets work with poll and edge-triggered epoll.
 
 **A guest with [an address of its own](machines.md#give-a-guest-its-own-address) has its own network stack**, with its MAC, DHCP lease, ARP cache and 127 sockets in 6 MiB of memory. [A small switch](../internal/netstack/switch.go) connects these stacks and Capybara's with the one network controller. It passes a received frame to the stack with that MAC, and a broadcast to all. Frames between two stacks wait in a queue of 1,024 and never get to the wire. [A process](../kernel/address.go) can only name sockets of its own stack, which is what separates the guests.
 
@@ -274,4 +274,4 @@ Capybara implements a small subset of the Linux syscall ABI for its processes. [
 
 With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. For Linux to have the address in the user's network itself, Roomette would have to hand the Ethernet frames of that NIC to its caller instead of its gateway.
 
-This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Running arbitrary applications directly on Capybara remains unsupported.
+This is an experimental environment for trusted builds. [Native applications](native.md) have a private filesystem, pipes, subprocesses and Linux signal frames. Native Go programs can use asynchronous preemption. Bundled launchers still disable Go's signal-based preemption and can install handlers for faults in generated code. Roomette requires writable and executable user memory for that code. Unhandled faults end the process. See the [compatibility notes](native.md#linux-abi-coverage) before relying on a Linux API.
