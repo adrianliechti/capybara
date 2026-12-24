@@ -193,8 +193,6 @@ func printNetwork() {
 
 // The utility only gets stdout and stderr. What it writes goes to this buffer
 // for the console, or to a file, which only a successful command commits.
-var download [fs.MaxSize]byte
-
 func printError(err fs.Result) {
 	printText("error: ")
 	printText(err.String())

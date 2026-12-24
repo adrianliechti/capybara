@@ -166,20 +166,20 @@ func (h *host) free() {
 // that it talks to, and to the router.
 func (p *process) leaveNetwork() {
 	if p.network == &network {
-		for i := range p.sockets {
-			if id := p.sockets[i].socket - 1; id >= 0 {
-				p.closeSocket(uint64(socketBase+i), id)
-			}
-		}
 		return
+	}
+	for _, q := range processes {
+		if q != nil && q != p && q.network == p.network {
+			p.network = &network
+			return
+		}
 	}
 	h := (*host)(unsafe.Pointer(p.network)) // whose first part it is
 	h.Reset()
 	h.Release()
 	lan.Leave(&h.Stack)
 	link.filter()
-	clear(p.sockets[:])
-	p.network, p.top = &network, 0
+	p.network = &network
 	h.free()
 }
 
@@ -237,5 +237,17 @@ func printGuestAddresses() {
 		printText("  TCP retransmits ")
 		printNumber(p.network.Retransmits)
 		put('\n')
+	}
+}
+
+// Even without an Ethernet controller, an application can talk to its own
+// servers. No MAC, routing table or DHCP client is needed for that.
+func initLoopback() {
+	memory := frames.Block()
+	if memory != 0 {
+		b := physicalMemory(memory, blockSize)
+		clear(b)
+		sockets := unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), blockSize/unsafe.Sizeof(netstack.Socket{}))
+		network.Attach(sockets)
 	}
 }

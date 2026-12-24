@@ -58,7 +58,11 @@ func startGuest(name []byte, attach bool) bool {
 	}
 	forget(name) // it would start twice
 	if attach {
-		printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
+		if p.native() {
+			printText("Starting application. Ctrl-C to interrupt, Ctrl-T to detach, Ctrl-] to stop.\n")
+		} else {
+			printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
+		}
 		p.attach()
 	} else {
 		printText("Started process ")

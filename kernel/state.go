@@ -260,7 +260,7 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 		w.Number("size", size)
 		w.Number("used", used)
 		w.Number("shared", used-alone[i])
-		if p := s.holder(i); p != nil {
+		if p, _ := s.holder(i); p != nil {
 			w.Bytes("user", nameOf(&p.name))
 		}
 		w.Close('}')
@@ -269,19 +269,4 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 	w.Number("files", files)
 	w.Close('}')
 	s.Unlock()
-}
-
-// holder returns the process that has a volume open.
-func (s *volumeStore) holder(index int) *process {
-	for _, p := range processes {
-		if p == nil {
-			continue
-		}
-		for i := range p.volumes {
-			if f := &p.volumes[i]; f.store == s && f.index == index+1 {
-				return p
-			}
-		}
-	}
-	return nil
 }

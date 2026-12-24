@@ -15,6 +15,9 @@ import (
 type Settings struct {
 	Image     string   `json:"image"` // a volume, or empty for the guest that came with the machine
 	Guest     string   `json:"guest"`
+	Files     string   `json:"files,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	Env       []string `json:"env,omitempty"`
 	Memory    int      `json:"memory"` // MiB
 	CPUs      int      `json:"cpus"`
 	Disks     []string `json:"disks"`
@@ -43,6 +46,12 @@ func readSettings(text string) Settings {
 			s.Image = value
 		case key == "guest":
 			s.Guest = value
+		case key == "files":
+			s.Files = value
+		case key == "arg":
+			s.Args = append(s.Args, value)
+		case key == "env":
+			s.Env = append(s.Env, value)
 		case key == "memory" && err == nil:
 			s.Memory = n
 		case key == "cpus" && err == nil:
@@ -80,6 +89,13 @@ func (s *Settings) text() (string, error) {
 	}
 	add("image", s.Image)
 	add("guest", s.Guest)
+	add("files", s.Files)
+	for _, arg := range s.Args {
+		add("arg", arg)
+	}
+	for _, env := range s.Env {
+		add("env", env)
+	}
 	add("memory", strconv.Itoa(s.Memory))
 	add("cpus", strconv.Itoa(s.CPUs))
 	for _, disk := range s.Disks {

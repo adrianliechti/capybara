@@ -40,7 +40,7 @@ func (s *Service) disks() ([]DiskVolumes, error) {
 			}
 			o.Needed = []string{}
 			for _, g := range list {
-				if c := g.Settings; c != nil && (o.Image && c.Image == o.Name || !o.Image && slices.Contains(c.Disks, o.Name)) {
+				if c := g.Settings; c != nil && (o.Image && c.Image == o.Name || !o.Image && (c.Files == o.Name || slices.Contains(c.Disks, o.Name))) {
 					o.Needed = append(o.Needed, g.Name)
 				}
 			}

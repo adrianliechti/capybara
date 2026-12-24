@@ -24,6 +24,7 @@ func main() {
 	at := unsafe.Offsetof(c.irqs)
 	clear(bytesOf(uintptr(unsafe.Pointer(c))+at, unsafe.Sizeof(*c)-at))
 	c.irqs = irqSerial // bytes can wait in the UART already
+	serialQueue.buffer = (*[serialSize]byte)(unsafe.Pointer(uintptr(kernelEnd)))
 	initMemory()
 	lock() // exclusive accesses need the MMU
 	initConsole()
@@ -59,6 +60,7 @@ func main() {
 	loadLayout()
 	working()
 	if msg := initLink(); msg != "" {
+		initLoopback()
 		printText(msg)
 	} else {
 		printText(nicName())

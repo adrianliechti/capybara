@@ -526,3 +526,147 @@ func TestTCPWindowScaling(t *testing.T) {
 		}
 	}
 }
+
+func TestTCPReassembly(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	c := &p.s.sockets[p.fd]
+	c.head = len(c.rx) - 5
+	first := p.seq
+	send := func(offset uint32, data string, flags byte, want uint32) {
+		t.Helper()
+		p.seq = first + offset
+		p.send(ack|flags, []byte(data))
+		if got := u32(p.take(ack)[8:]); got != first+want {
+			t.Fatalf("ACK %d, want %d", got-first, want)
+		}
+	}
+	send(10, "klm", fin, 0)
+	send(5, "fgh", 0, 0)
+	send(7, "XijX", 0, 0)
+	send(3, "de", 0, 0)
+	send(128<<10, "outside", 0, 0)
+	if p.s.Events(p.fd)&(ReadClosed|Readable) != 0 {
+		t.Fatal("hole delivered early")
+	}
+	send(0, "ab", 0, 2)
+	var b [20]byte
+	n, _, _ := p.s.Read(p.fd, b[:])
+	if n != 2 {
+		t.Fatal(n)
+	}
+	send(1, "XcX", 0, 14)
+	k, _, err := p.s.Read(p.fd, b[n:])
+	if err != 0 || string(b[:n+k]) != "abcdefghijklm" || !c.eof {
+		t.Fatalf("reassembled %q", b[:n+k])
+	}
+}
+
+func TestTCPFastRetransmit(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	p.s.Write(p.fd, bytes.Repeat([]byte("ab"), 2000), Endpoint{})
+	first := p.take(ack | psh)
+	p.take(ack | psh)
+	p.take(ack | psh)
+	p.send(ack, nil)
+	p.send(ack, nil)
+	if len(p.w.frames) != 0 {
+		t.Fatal("early retransmission")
+	}
+	p.send(ack, nil)
+	if !bytes.Equal(first, p.take(ack|psh)) {
+		t.Fatal("wrong retransmission")
+	}
+	for range 6 {
+		p.send(ack, nil)
+	}
+	if len(p.w.frames) != 0 || p.s.Retransmits != 1 {
+		t.Fatal("duplicate ACK storm")
+	}
+}
+
+func TestKeepAlive(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	opt := KeepAlive{Idle: 2, Interval: 1, Count: 2, Enabled: true}
+	if p.s.SetKeepAlive(p.fd, opt) != 0 || p.s.KeepAlive(p.fd) != opt {
+		t.Fatal("set TCP keep-alive")
+	}
+	p.s.Poll(1999)
+	if len(p.w.frames) != 0 {
+		t.Fatal("early probe")
+	}
+	p.s.Poll(2000)
+	if b := p.take(ack); len(b) != 20 || u32(b[4:]) != p.ack-1 {
+		t.Fatal("expected an empty probe one byte behind SND.NXT")
+	}
+	p.send(ack, nil)
+	p.s.Poll(3000)
+	if len(p.w.frames) != 0 {
+		t.Fatal("peer response did not restart the idle time")
+	}
+	p.s.Poll(4000)
+	p.take(ack)
+	p.s.Poll(5000)
+	p.take(ack)
+	p.s.Poll(6000)
+	if p.s.Status(p.fd) != TimedOut || p.s.Events(p.fd)&Error == 0 {
+		t.Fatal("failed to report idle peer")
+	}
+}
+
+func TestCloseReadAndPeek(t *testing.T) {
+	p := dial(t)
+	p.establish()
+	p.send(ack, []byte("hello"))
+	p.seq += 5
+	p.take(ack)
+	buf := make([]byte, 10)
+	if n, _, err := p.s.Receive(p.fd, buf[:2], true, false); n != 2 || err != 0 || string(buf[:2]) != "he" || p.s.Available(p.fd) != 5 {
+		t.Fatal("peek consumed data", n, err)
+	}
+	if err := p.s.CloseRead(p.fd); err != 0 {
+		t.Fatal(err)
+	}
+	p.take(ack)
+	p.send(ack, []byte("world"))
+	p.seq += 5
+	if b := p.take(ack); u32(b[8:]) != p.seq {
+		t.Fatal("discarded bytes did not advance ACK")
+	}
+	if n, _, err := p.s.Read(p.fd, buf); n != 0 || err != 0 || p.s.Events(p.fd)&ReadClosed == 0 {
+		t.Fatal("read half still open")
+	}
+	if n, err := p.s.Write(p.fd, []byte("ok"), Endpoint{}); n != 2 || err != 0 {
+		t.Fatal("write half lost")
+	}
+}
+
+// Offsets in the receive ring need more than 16 bits.
+func TestTCPReassemblyFarAhead(t *testing.T) {
+	p := dial(t)
+	p.shift = 7
+	p.establish()
+	want := make([]byte, 128<<10)
+	for i := range want {
+		want[i] = byte(i * 7 / 1024)
+	}
+	first := p.seq
+	for at := 1024; at < len(want); at += 1024 {
+		p.seq = first + uint32(at)
+		p.send(ack, want[at:at+1024])
+		if u32(p.take(ack)[8:]) != first {
+			t.Fatal("acknowledged a hole")
+		}
+	}
+	p.seq = first
+	p.send(ack, want[:1024])
+	if got := u32(p.take(ack)[8:]) - first; got != 128<<10 {
+		t.Fatalf("got %d bytes after the hole", got)
+	}
+	got := make([]byte, 128<<10)
+	if n, _, err := p.s.Read(p.fd, got); n != len(got) || err != 0 || !bytes.Equal(got, want) {
+		t.Fatal("damaged data")
+	}
+}

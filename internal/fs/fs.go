@@ -74,6 +74,10 @@ func (e Result) String() string {
 // what Mount and Extend get. Operations are synchronous and serialized by the
 // caller. No heap is needed by the kernel.
 type Volume struct {
+	// UnixNames is for private application mounts only. Keep shell and
+	// volume names printable and unambiguous in the command language.
+	UnixNames bool
+
 	// Guard is locked for changes, which the volume store may be part of.
 	Guard interface {
 		Lock()
@@ -161,7 +165,7 @@ func (v *Volume) locate(path []byte) (dir int, name []byte, slot int, err Result
 		for cut < len(path) && path[cut] != '/' {
 			cut++
 		}
-		if name = path[:cut]; !validName(name) {
+		if name = path[:cut]; !v.validFileName(name) {
 			return 0, nil, -1, BadName
 		}
 		slot = v.child(dir, name)
@@ -451,6 +455,10 @@ func (v *Volume) Remove(path []byte) Result {
 // Rename gives a file or directory another name, and possibly another
 // directory. It replaces nothing.
 func (v *Volume) Rename(from, to []byte) Result {
+	return v.rename(from, to, false)
+}
+
+func (v *Volume) rename(from, to []byte, unlinked bool) Result {
 	slot, err := v.existing(from)
 	if err != OK {
 		return err
@@ -468,6 +476,9 @@ func (v *Volume) Rename(from, to []byte) Result {
 	n := v.node(slot)
 	old := [nodeSize]byte(n)
 	n.setName(dir, name)
+	if unlinked {
+		put32(n[4:], u32(n[4:])|removedBit)
+	}
 	if n[0] == dirNode {
 		// It may have moved into itself, or its own ones too deep.
 		for i := range v.slots() {

@@ -61,17 +61,20 @@ function PowerButton({ guest: g, small, onStart }: { guest: Guest; small?: boole
           content: (
             <>
               <p>
-                This is like pulling the plug. {g.name} loses what its Linux has not written to a disk yet, and all that is only in its
-                memory.
+                This is like pulling the plug. {g.name} loses what it has not written to a disk yet, and all that is only in its memory.
               </p>
-              {!g.settings?.disks.length && (
+              {!g.settings?.disks.length && !g.settings?.files && (
                 <p>
                   <strong>This guest has no disk, so all its changes are lost.</strong>
                 </p>
               )}
-              <p className="muted">
-                To shut it down in order, type <code>poweroff</code> in its console (<code>poweroff -f</code> with BusyBox).
-              </p>
+              {g.settings?.guest === "native" ? (
+                <p className="muted">Many programs end in order with Ctrl-C in the console.</p>
+              ) : (
+                <p className="muted">
+                  To shut it down in order, type <code>poweroff</code> in its console (<code>poweroff -f</code> with BusyBox).
+                </p>
+              )}
             </>
           ),
         };
@@ -292,8 +295,9 @@ function Overview({ guest: g }: { guest: Guest }) {
         {s ? (
           <Facts
             rows={[
-              ["Runs", s.image || s.guest || "The guest that came with the machine"],
-              ["Disks", s.disks.length ? <a href="#/volumes">{list(s.disks)}</a> : "None", !s.disks.length && "It forgets everything when it ends"],
+              ["Runs", s.image || s.guest || "The guest that came with the machine", s.guest === "native" && "A program that runs without Linux"],
+              s.guest === "native" && ["Files", s.files ? <a href="#/volumes">{s.files}</a> : "Temporary", !s.files && "It forgets them when it ends"],
+              s.guest !== "native" && ["Disks", s.disks.length ? <a href="#/volumes">{list(s.disks)}</a> : "None", !s.disks.length && "It forgets everything when it ends"],
               ["Hardware", `${several(s.cpus, "CPU")}, ${bytes(s.memory * 2 ** 20)} of memory`],
               ["Starts", s.autostart ? "With the machine" : "By hand", s.restart && "And again after an error"],
             ]}
@@ -334,7 +338,7 @@ function GuestSettings({ guest: g }: { guest: Guest }) {
     if (g.state !== "off") return tell(`${g.name} still runs`, "Stop it first. Then you can delete it.");
     // Without an answer, the dialog offers the settings only.
     const disks = await get<Disk[]>("/v1/volumes").catch((): Disk[] => []);
-    const own = disks.flatMap((d) => d.volumes).filter((v) => !v.image && g.settings!.disks.includes(v.name));
+    const own = disks.flatMap((d) => d.volumes).filter((v) => !v.image && (g.settings!.files === v.name || g.settings!.disks.includes(v.name)));
     ask({
       title: `Delete the guest ${g.name}?`,
       danger: true,

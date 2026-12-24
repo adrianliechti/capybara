@@ -91,8 +91,8 @@ var _ [vdsoCode - vdsoData - unsafe.Sizeof(clock{})]byte
 
 func vdsoFunction() uintptr
 
-// mapVDSO runs before the process does, with its page tables active.
-func (p *process) mapVDSO() bool {
+// mapVDSO fills a fresh address space through the direct map.
+func (p *memory) mapVDSO() bool {
 	if !p.space.Set(vdso, vm.Page, vm.Read|vm.Exec, false) {
 		return false
 	}
@@ -127,6 +127,7 @@ func (p *process) mapVDSO() bool {
 	copy(v.strings[1:], vdsoName)
 	*(*clock)(unsafe.Pointer(page + vdsoData)) = system
 	copy(raw(uint64(page+vdsoCode), vdsoSize), raw(uint64(vdsoFunction()), vdsoSize))
+	installRestorer(page)
 	cleanCode(page)
 	syncGuestCode()
 	return true

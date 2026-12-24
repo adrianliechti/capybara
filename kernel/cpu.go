@@ -179,7 +179,7 @@ func (p *process) chooseCPUs(n int) {
 
 // leave has this CPU let go of a process that ended.
 func (c *processor) leave() {
-	if p := c.active; p != nil && p.exited {
+	if p := c.active; p != nil && (p.exited || p.execing) {
 		p.deactivate()
 	}
 }
@@ -199,6 +199,10 @@ func (p *process) evacuate() {
 
 // end removes a process at once, without a message.
 func (p *process) end() {
+	for p.execing {
+		thisCPU().leave()
+		breathe()
+	}
 	if p.cpu == int(thisCPU().index) {
 		p.exited = true
 		p.remove()

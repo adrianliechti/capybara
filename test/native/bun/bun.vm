@@ -1,0 +1,2 @@
+guest=native image=program files=scripts cpus=2 memory=512
+forward=8080:8080 arg=/server.ts autostart=on

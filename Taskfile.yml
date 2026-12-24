@@ -132,12 +132,12 @@ tasks:
   test:arm64:
     desc: Run all test suites on ARM64
     cmds:
-      - make -s ARCH=arm64 test test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=arm64 test test-native test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
 
   test:amd64:
     desc: Run all test suites on AMD64
     cmds:
-      - make -s ARCH=amd64 test test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=amd64 test test-native test-roomette test-debian test-storage test-management test-addresses test-processes test-mmu
 
   test:pc:
     desc: Run the kernel, storage and management tests on an emulated PC

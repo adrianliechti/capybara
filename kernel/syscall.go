@@ -24,10 +24,20 @@ const (
 
 func (p *process) mmap(addr, length, prot, flags uint64) uint64 {
 	size := vm.Length(length)
-	if size == 0 || flags&0x22 != 0x22 || prot > 7 {
+	if length == 0 || flags&0x23 != 0x22 || prot > 7 {
 		return invalid
 	}
-	if flags&0x10 == 0 {
+	if size == 0 {
+		return noMemory
+	}
+	if flags&0x100000 != 0 { // MAP_FIXED_NOREPLACE
+		if !vm.Valid(addr, size) {
+			return invalid
+		}
+		if p.space.Gap(addr, size) != addr {
+			return exists
+		}
+	} else if flags&0x10 == 0 {
 		hint := addr
 		if addr = p.space.Gap(hint, size); addr != hint && size >= blockSize {
 			// Leave room to align the mapping, so that blocks can back it.
@@ -36,23 +46,42 @@ func (p *process) mmap(addr, length, prot, flags uint64) uint64 {
 			}
 		}
 	}
+	if flags&0x10 != 0 && !p.canRemove(addr, addr+size) {
+		return noMemory
+	}
 	if !p.space.Set(addr, size, prot, false) || flags&0x10 != 0 && !p.change(addr, size, 0, true) {
 		return noMemory
+	}
+	if flags&0x10 != 0 {
+		p.forget(addr, addr+size)
 	}
 	return addr
 }
 
 func (p *process) vmCall(n, a, b, c uint64) uint64 {
 	size := vm.Length(b)
+	if n == 226 && a < vm.Base {
+		if a%vm.Page != 0 || size == 0 || c > 7 {
+			return invalid
+		}
+		if !p.space.ProtectImage(&p.exe, a, size, c) || !p.change(a, size, c, false) {
+			return noMemory
+		}
+		return 0
+	}
 	if !vm.Valid(a, size) {
 		return invalid
 	}
 	switch n {
 	case 215: // munmap
-		if !p.space.Set(a, size, 0, true) || !p.change(a, size, 0, true) {
+		if !p.canRemove(a, a+size) || !p.space.Set(a, size, 0, true) || !p.change(a, size, 0, true) {
 			return noMemory
 		}
+		p.forget(a, a+size)
 	case 226: // mprotect
+		if c > 7 {
+			return invalid
+		}
 		if !p.space.Covers(a, size) || !p.space.Set(a, size, c, false) || !p.change(a, size, c, false) {
 			return noMemory
 		}
@@ -77,59 +106,101 @@ func (p *process) words(addr, n, access uint64) []uint64 {
 	return unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), n)
 }
 
-func (p *process) sleepUntil(addr uint64) uint64 {
-	ts := p.words(addr, 2, vm.Read)
-	if ts == nil || ts[1] >= 1e9 || int64(ts[0]) < 0 {
-		return 0
+func (p *process) wakeFutex(addr, count, mask uint64) uint64 {
+	woken := uint64(0)
+	for i := range p.threads {
+		w := &p.threads[i]
+		if w.status == waiting && w.futex == addr && w.waitSet&mask != 0 && woken < count {
+			w.status = runnable
+			p.share()
+			woken++
+		}
 	}
-	base := counter() + ts[1]*p.hz/1e9
-	if ts[0] > (^uint64(0)-base)/p.hz {
-		return ^uint64(0)
-	}
-	return base + ts[0]*p.hz
+	return woken
 }
 
 func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
+	if addr%4 != 0 {
+		return invalid
+	}
+	command := op &^ 0x180 // PRIVATE and CLOCK_REALTIME
+	mask := uint64(0xffffffff)
+	if command == 9 || command == 10 {
+		mask &= t.x[5]
+		if mask == 0 {
+			return invalid
+		}
+	}
+	if op&0x100 != 0 && command != 9 {
+		return unsupported
+	}
 	b := p.user(addr, 4, vm.Read)
 	if b == nil {
 		return badAddress
 	}
-	switch op & 127 {
-	case 0: // FUTEX_WAIT
+	switch command {
+	case 0, 9: // FUTEX_WAIT, FUTEX_WAIT_BITSET
 		if *(*uint32)(unsafe.Pointer(&b[0])) != uint32(val) {
 			return again
 		}
-		var deadline uint64
+		var deadline, err uint64
 		if timeout != 0 {
-			deadline = p.sleepUntil(timeout)
-			if deadline == 0 {
-				return invalid
+			if command == 0 {
+				deadline, err = p.relativeTimeout(timeout)
+			} else {
+				deadline, err = p.absoluteTimeout(timeout, op&0x100 != 0)
+			}
+			if err != 0 {
+				return err
+			}
+			if deadline <= counter() {
+				return timedOut
 			}
 		}
-		t.status, t.futex, t.deadline = waiting, addr, deadline
+		t.status, t.futex, t.deadline, t.waitSet = waiting, addr, deadline, mask
 		thisCPU().yield = true
 		return 0
-	case 1: // FUTEX_WAKE
-		woken := uint64(0)
-		for i := range p.threads {
-			w := &p.threads[i]
-			if w.status == waiting && w.futex == addr && woken < val {
-				w.status = runnable
-				p.share()
-				woken++
-			}
-		}
-		return woken
+	case 1, 10: // FUTEX_WAKE, FUTEX_WAKE_BITSET
+		return p.wakeFutex(addr, uint64(uint32(val)), mask)
 	}
 	return unsupported
 }
 
+func (p *process) putInt(addr, value uint64) bool {
+	b := p.user(addr, 4, vm.Write)
+	if b == nil {
+		return false
+	}
+	*(*uint32)(unsafe.Pointer(&b[0])) = uint32(value)
+	return true
+}
+
 func (p *process) clone(t *thread, sp uint64) uint64 {
+	const (
+		threadFlags   = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000
+		parentSetTID  = 0x100000
+		childClearTID = 0x200000
+		childSetTID   = 0x1000000
+		optional      = 0x40000 | 0x80000 | 0x400000 | parentSetTID | childClearTID | childSetTID
+	)
+	flags := t.x[0]
+	if flags&0x10000 == 0 {
+		return p.fork(t, flags, sp)
+	}
+	if flags&threadFlags != threadFlags || flags&^(threadFlags|optional) != 0 || sp == 0 || sp >= vm.Limit {
+		return invalid
+	}
 	for i := range p.threads {
 		child := &p.threads[i]
-		if child.status == unused {
-			p.tid++
-			*child = thread{registers: t.registers, status: runnable, tid: p.tid}
+		if child.status == unused && !child.running {
+			tid := nextID()
+			if flags&parentSetTID != 0 && !p.putInt(t.x[2], tid) || flags&childSetTID != 0 && !p.putInt(t.childTID(), tid) {
+				return badAddress
+			}
+			*child = thread{registers: t.registers, status: runnable, tid: tid, mask: t.mask}
+			if flags&childClearTID != 0 {
+				child.clearTID = t.childTID()
+			}
 			child.sp = sp
 			child.cloneTLS()
 			child.result(0)
@@ -140,177 +211,172 @@ func (p *process) clone(t *thread, sp uint64) uint64 {
 	return again
 }
 
-func (p *process) call(t *thread) uint64 {
+func (p *process) call(t *thread, n uint64) uint64 {
 	x := &t.x
-	n, a, b, c, d := t.syscallNumber(), x[0], x[1], x[2], x[3]
+	a, b, c, d := x[0], x[1], x[2], x[3]
 	switch n {
 	case sysShadow: // Capybara guest execution
 		return p.shadowCall(t)
-	case 19, 20, 21, 22:
+	case 73:
+		return p.pollMany(t, a, b, c, d, x[4], false)
+	case 19, 20, 21, 22, 441:
 		return p.poll(t, n, a, b, c, d)
-	case 25: // fcntl
-		if i := p.socketID(a); i >= 0 {
-			if b == 0 || b == 1030 { // F_DUPFD, F_DUPFD_CLOEXEC
-				return p.newFD(i, c)
-			}
-			if b == 3 { // F_GETFL
-				return 0x802 // O_RDWR | O_NONBLOCK
-			}
-			return 0
+	case 23: // dup
+		return p.fcntl(a, 0, 0)
+	case 24: // dup3
+		if a == b || c&^closeOnExec != 0 {
+			return invalid
 		}
-		if a <= 2 || p.info(a) != nil || p.volume(a) != nil {
-			return 0
-		}
-		return badFD
+		return p.dup(a, b, c != 0)
+	case 29:
+		return p.ioctl(a, b, c)
+	case 25:
+		return p.fcntl(a, b, c)
+	case 436:
+		return p.closeRange(uint32(a), uint32(b), uint32(c))
+	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 56, 61, 62, 78, 79, 80, 88, 276, 439, 452:
+		return p.fileOp(n, a, b, c, d, x[4])
 	case 46, 47, 67, 68, 69, 70, 82, 83:
-		return p.volumeCall(n, a, b, c, d)
-	case 56: // openat
-		if fd := p.openVolume(b, c); fd != noEntry {
-			return fd
+		if p.volume(a) != nil {
+			return p.volumeCall(n, a, b, c, d)
 		}
-		return p.openInfo(b, c)
-	case 57: // close
-		if f := p.info(a); f != nil {
-			*f = infoFile{}
+		if n == 67 || n == 68 {
+			f := p.file(a)
+			if f == nil {
+				return badFD
+			}
+			return p.fileAt(f, b, c, d, n == 68, false)
 		}
-		if i := p.socketID(a); i >= 0 {
-			p.closeSocket(a, i)
+		if n == 69 || n == 70 {
+			return p.vectorIO(t, a, b, c, d, n == 70, true)
 		}
+		if n == 47 {
+			return unsupported
+		}
+		return p.fileOp(n, a, b, c, d, x[4])
+	case 57:
 		if f := p.volume(a); f != nil {
 			f.settle()
 			f.index, f.held = 0, false
+			return 0
 		}
-		return 0
-	case 63:
-		if f := p.info(a); f != nil {
-			return p.readInfo(f, b, c)
-		}
-		if i := p.socketID(a); i >= 0 {
-			return p.socketIO(i, false, b, c, 0, 0)
-		}
-		if a == eventFD {
-			return p.event(b, c, false)
-		}
-		if a != 0 {
-			return badFD
-		}
-		return p.readConsole(t, b, c)
-	case 64: // write
-		if i := p.socketID(a); i >= 0 {
-			return p.socketIO(i, true, b, c, 0, 0)
-		}
-		if a == eventFD {
-			return p.event(b, c, true)
-		}
-		if a != 1 && a != 2 {
-			return badFD
-		}
-		data := p.user(b, c, vm.Read)
-		if data == nil && c != 0 {
-			return badAddress
-		}
-		if p.tool {
-			if a == 1 && p.saving != nil {
-				// Only this CPU works with files, so the others can go on.
-				c := thisCPU()
-				c.away = true
-				err := p.saving.Append(data)
-				c.away = false
-				if err != fs.OK {
-					return storeError(err)
-				}
-				p.output += len(data)
-			} else if a == 1 {
-				if len(data) > len(download)-p.output {
-					return ^uint64(26) // EFBIG
-				}
-				p.output += copy(download[p.output:], data)
-			} else {
-				for _, ch := range data {
-					putRemote(ch)
-				}
-			}
-			return c
-		}
-		if attached == p && len(data) != 0 {
-			// A serial line is slower than a guest, which then has to wait.
-			if data = data[:min(len(data), consoleRoom()/2)]; len(data) == 0 {
-				t.status, t.deadline = sleeping, counter()+p.hz/500
-				thisCPU().yield = true
-				return ^uint64(3) // EINTR
-			}
-		}
-		for _, ch := range data {
-			p.emit(ch)
-		}
-		return uint64(len(data))
-	case 79: // fstatat
-		return p.statInfo(p.infoData(b), c)
-	case 80: // fstat
-		if f := p.info(a); f != nil {
-			return p.statInfo(f.data, b)
-		}
-		if f := p.volume(a); f != nil {
-			return p.stat(f.Size(), b)
-		}
-		return badFD
+		return p.closeFD(a)
+	case 59:
+		return p.newPipe(a, b)
+	case 63, 64:
+		return p.fileIO(t, a, b, c, n == 64)
+	case 65, 66:
+		return p.vectorIO(t, a, b, c, 0, n == 66, false)
+	case 166: // umask
+		old := p.umask
+		p.umask = a & 0777
+		return old
 	case 93:
+		if t.clearTID != 0 && p.putInt(t.clearTID, 0) {
+			p.wakeFutex(t.clearTID, 1, 0xffffffff)
+		}
 		t.status = unused
+		p.exited, p.exitCode = true, a&255
+		for i := range p.threads {
+			if p.threads[i].status != unused {
+				p.exited = false
+				break
+			}
+		}
 		thisCPU().yield = true
 		return 0
 	case 94: // exit_group
-		p.exitCode, p.exited = a, true
+		p.exitCode, p.exited = a&255, true
 		return 0
+	case 95, 260:
+		return p.wait(t, n, a)
+	case 96: // set_tid_address
+		t.clearTID = a
+		return t.tid
 	case 98:
 		return p.futex(t, a, b, c, d)
 	case 101:
-		t.deadline = p.sleepUntil(a)
-		if t.deadline == 0 {
-			return invalid
-		}
-		t.status = sleeping
-		thisCPU().yield = true
-		return 0
-	case 113: // clock_gettime
-		ts := p.words(b, 2, vm.Write)
-		if ts == nil {
-			return badAddress
-		}
-		now := system.nanoseconds(counter())
-		if a == 0 { // CLOCK_REALTIME
-			now += system.wall
-		}
-		ts[0], ts[1] = now/1e9, now%1e9
-		return 0
+		return p.nanosleep(t, 1, 0, a, b)
+	case 115:
+		return p.nanosleep(t, a, b, c, d)
+	case 102, 103, 107, 108, 110, 111:
+		return p.timerCall(t, n, a, b, c, d)
+	case 113, 114, 169:
+		return p.clockCall(t, n, a, b)
+	case 160:
+		return p.uname(a)
+	case 163:
+		return p.prlimit(0, a, 0, b)
+	case 164:
+		return p.prlimit(0, a, b, 0)
+	case 165:
+		return p.rusage(t, a, b)
+	case 214:
+		return p.brk(a)
+	case 232:
+		return p.mincore(a, b, c)
+	case 261:
+		return p.prlimit(a, b, c, d)
 	case 123: // sched_getaffinity
-		dst := p.words(c, 1, vm.Write)
-		if dst == nil || b < 8 {
-			return invalid
-		}
-		dst[0] = 1<<uint(p.cpuTotal()&63) - 1
-		return 8
+		return p.affinity(a, b, c)
 	case 124:
 		thisCPU().yield = true
 		return 0
-	case 132: // sigaltstack
-		return p.resetSignalState(b, 3)
-	case 134: // rt_sigaction
-		return p.resetSignalState(c, 4)
-	case 135: // rt_sigprocmask
-		return p.resetSignalState(c, 1)
+	case 129, 130, 131, 132, 133, 134, 135, 136, 137, 139:
+		return p.signalCall(t, n, a, b, c, d)
 	case 172:
-		return 1
+		return p.pid
+	case 173:
+		if byPID(p.parent) != nil {
+			return p.parent
+		}
+		return 0
+	case 174, 175, 176, 177:
+		return 0
+	case 148, 150: // getresuid, getresgid
+		if !p.putInt(a, 0) || !p.putInt(b, 0) || !p.putInt(c, 0) {
+			return badAddress
+		}
+		return 0
+	case 168: // getcpu
+		// Number the assigned CPUs densely, like sched_getaffinity.
+		index := uint64(0)
+		for i := uint32(0); i < thisCPU().index; i++ {
+			if p.uses(i) {
+				index++
+			}
+		}
+		if a != 0 && !p.putInt(a, index) || b != 0 && !p.putInt(b, 0) {
+			return badAddress
+		}
+		return 0
+	case 179:
+		return p.sysinfo(a)
+	case 167:
+		return p.prctl(a, b)
+	case 158: // getgroups: root has no supplementary groups
+		if int32(a) < 0 {
+			return invalid
+		}
+		return 0
+	case 154, 155, 156, 157:
+		return p.processGroup(n, a, b)
 	case 178:
 		return t.tid
 	case sysControl:
 		return p.control(t)
-	case 198, 200, 201, 202, 242, 203, 204, 205, 206, 207, 208, 209, 210:
+	case 198, 199, 200, 201, 202, 242, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212:
 		return p.socketCall(t, n)
 	case 215, 226, 233:
 		return p.vmCall(n, a, b, c)
 	case 220:
 		return p.clone(t, b)
+	case 221:
+		return p.execve(t, a, b, c)
 	case 222:
+		if d&0x20 == 0 {
+			return p.mapFile(a, b, c, d, x[4], x[5])
+		}
 		return p.mmap(a, b, c, d)
 	case 278: // getrandom
 		data := p.user(a, b, vm.Write)
@@ -325,16 +391,45 @@ func (p *process) call(t *thread) uint64 {
 	return p.archCall(t)
 }
 
-// There is no signal delivery in the initial ABI. Runtime startup can
-// query the default disposition and empty mask. In particular, Roomette
-// must not infer that a SIGSEGV handler can recover from a user fault.
-func (p *process) resetSignalState(addr, count uint64) uint64 {
-	if addr != 0 {
-		state := p.words(addr, count, vm.Write)
-		if state == nil {
-			return badAddress
-		}
-		clear(state)
+func (p *process) writeConsole(t *thread, a int, b, c uint64) uint64 {
+	data := p.user(b, c, vm.Read)
+	if data == nil && c != 0 {
+		return badAddress
 	}
-	return 0
+	if p.tool {
+		if a == 1 && p.saving != nil {
+			// Only this CPU works with files, so the others can go on.
+			c := thisCPU()
+			c.away = true
+			err := p.saving.Append(data)
+			c.away = false
+			if err != fs.OK {
+				return storeError(err)
+			}
+			p.output += len(data)
+		} else if a == 1 {
+			if len(data) > len(download)-p.output {
+				return ^uint64(26) // EFBIG
+			}
+			p.output += copy(download[p.output:], data)
+		} else {
+			for _, ch := range data {
+				putRemote(ch)
+			}
+		}
+		return c
+	}
+	out := p.terminal()
+	if attached == out && len(data) != 0 {
+		// A serial line is slower than a guest, which then has to wait.
+		if data = data[:min(len(data), consoleRoom()/2)]; len(data) == 0 {
+			t.status, t.deadline = sleeping, counter()+p.hz/500
+			thisCPU().yield = true
+			return ^uint64(3) // EINTR
+		}
+	}
+	for _, ch := range data {
+		out.emit(ch)
+	}
+	return uint64(len(data))
 }

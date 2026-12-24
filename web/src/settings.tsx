@@ -9,6 +9,7 @@ import { Button, Checkbox, Choice, exact, Field, Input, Loading, Page, Panel, Pr
 const maxDisks = 4;
 const maxPorts = 8;
 
+const words = (text: string) => text.split(/\s+/).filter(Boolean);
 const without = <T,>(list: T[], i: number) => list.filter((_, j) => j !== i);
 const instead = <T,>(list: T[], i: number, value: T) => list.map((old, j) => (j === i ? value : old));
 
@@ -45,8 +46,8 @@ export function SettingsForm({
   disks: Disk[];
   guests: Guest[];
   action: string;
-  /** Fields before the others. */
-  first?: ReactNode;
+  /** Fields before the others, which depend on whether it is a program without Linux. */
+  first?: (native: boolean) => ReactNode;
   /** How many disks it can have here. */
   more?: number;
   /** What comes before the button. */
@@ -58,6 +59,10 @@ export function SettingsForm({
   const [draft, setDraft] = useState(() => ({
     ...settings,
     runs: saved || programs(machine, disks, "")[0]?.value || "",
+    native: settings.guest === "native",
+    files: settings.files || "",
+    args: (settings.args || []).join(" "),
+    env: (settings.env || []).join(" "),
     memory: String(settings.memory),
     cpus: String(settings.cpus),
     ports: settings.ports.map((p) => ({ host: String(p.host), guest: String(p.guest) })),
@@ -70,6 +75,16 @@ export function SettingsForm({
 
   const images = programs(machine, disks, saved);
   const volumes = disks.flatMap((d) => d.volumes).filter((v) => !v.image);
+  const image = draft.runs.startsWith("image ");
+  const native = image && draft.native;
+  // The files of a program are on the main disk, in 8 MiB to 4 GiB.
+  const homes = known(
+    [
+      { value: "", label: "Temporary, gone when it ends" },
+      ...volumes.filter((v) => !v.name.includes(":") && v.size >= 8 * 2 ** 20 && v.size <= 4 * 2 ** 30).map((v) => ({ value: v.name, label: `${v.name}, ${bytes(v.size)}` })),
+    ],
+    draft.files,
+  );
   const whole = machine.drives.filter((d) => /^(usb|sata)/.test(d.name) && !d.main && !d.own && !d.problem);
   const choices = known(
     [
@@ -91,7 +106,8 @@ export function SettingsForm({
       const [kind, program] = [draft.runs.slice(0, 5), draft.runs.slice(6)];
       await submit({
         image: kind === "image" ? program : "",
-        guest: kind === "guest" ? program : "",
+        guest: native ? "native" : kind === "guest" ? program : "",
+        ...(native && { files: draft.files, args: words(draft.args), env: words(draft.env) }),
         memory: Number(draft.memory),
         cpus: Number(draft.cpus),
         disks: draft.disks,
@@ -107,8 +123,8 @@ export function SettingsForm({
 
   return (
     <form onSubmit={send}>
-      {first}
-      <Panel title="Linux and hardware">
+      {first?.(native)}
+      <Panel title="Program and hardware">
         {images.length ? (
           <Select
             label="Runs"
@@ -117,12 +133,39 @@ export function SettingsForm({
             options={images}
             hint={
               <>
-                The program that starts Linux. You can upload more under <a href="#/volumes">Volumes</a>.
+                What starts Linux, or a Linux program. You can upload more under <a href="#/volumes">Volumes</a>.
               </>
             }
           />
         ) : (
           <Problem error="This machine has no image that could run. Upload one under Volumes, such as debian.elf, which make guest-debian builds." />
+        )}
+        {image && (
+          <Checkbox
+            label="It is a Linux program that runs without Linux"
+            hint="Such as a static one in Go or Rust for the CPU of this machine."
+            checked={draft.native}
+            onChange={(e) => change({ native: e.target.checked })}
+          />
+        )}
+        {native && (
+          <>
+            <Select
+              label="Its files"
+              value={draft.files}
+              onChange={(files) => change({ files })}
+              options={homes}
+              hint="A volume of the main disk with up to 4 GiB, which is empty or has the files of such a program."
+            />
+            <Input label="Arguments" hint="With spaces between them. Quotes mean nothing." value={draft.args} onChange={(e) => change({ args: e.target.value })} {...exact} />
+            <Input
+              label="Environment"
+              hint="NAME=value, with spaces between them. Anyone who can manage this machine can read it."
+              value={draft.env}
+              onChange={(e) => change({ env: e.target.value })}
+              {...exact}
+            />
+          </>
         )}
         <div className="pair">
           <Input
@@ -148,7 +191,7 @@ export function SettingsForm({
             onChange={(e) => change({ cpus: e.target.value })}
           />
         </div>
-        {(choices.length > 0 || !first) && (
+        {(choices.length > 0 || !first) && (!native || draft.disks.length > 0) && (
           <Field
             label={first ? "More disks" : "Disks"}
             hint={!first && !draft.disks.length ? "Without a disk, the guest forgets everything when it ends." : undefined}
@@ -234,7 +277,7 @@ export function SettingsForm({
         <Checkbox label="Start with the machine" checked={draft.autostart} onChange={(e) => change({ autostart: e.target.checked })} />
         <Checkbox
           label="Start again after an error"
-          hint="Also if its Linux crashes. Not after a shutdown or Stop."
+          hint="Also after a crash. Not after a shutdown or Stop."
           checked={draft.restart}
           onChange={(e) => change({ restart: e.target.checked })}
         />
@@ -296,9 +339,10 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
 
   const create = async (settings: Settings) => {
     const request: Record<string, unknown> = { name, settings, start };
-    if (source === "new") request.new_disk = { name: (place && `${place}:`) + name, size_mib: Number(size) * 1024, from: "" };
-    if (source === "clone") request.new_disk = { name: prefix(from) + name, size_mib: 0, from };
-    if (source === "old") {
+    const native = settings.guest === "native"; // its files are a volume that is there
+    if (!native && source === "new") request.new_disk = { name: (place && `${place}:`) + name, size_mib: Number(size) * 1024, from: "" };
+    if (!native && source === "clone") request.new_disk = { name: prefix(from) + name, size_mib: 0, from };
+    if (!native && source === "old") {
       if (!old) throw new Error("Choose a volume that no guest uses now.");
       settings.disks.unshift(old);
     }
@@ -328,11 +372,11 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
         action="Create guest"
         more={source === "none" ? maxDisks : maxDisks - 1}
         submit={create}
-        first={
-          <Panel title="Name and disk">
+        first={(native) => (
+          <Panel title={native ? "Name" : "Name and disk"}>
             <Input
               label="Name"
-              hint="Letters, digits, dots, dashes and underscores. The disk gets the same name."
+              hint={`Letters, digits, dots, dashes and underscores.${native ? "" : " The disk gets the same name."}`}
               placeholder="web"
               required
               autoFocus
@@ -342,10 +386,12 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
               onChange={(e) => setName(e.target.value)}
               {...exact}
             />
-            <Field label="Disk">
-              <Choice label="Disk" value={source} onChange={setSource} options={options} />
-            </Field>
-            {source === "new" && (
+            {!native && (
+              <Field label="Disk">
+                <Choice label="Disk" value={source} onChange={setSource} options={options} />
+              </Field>
+            )}
+            {!native && source === "new" && (
               <div className="pair">
                 <Input
                   label="Size in GiB"
@@ -363,7 +409,7 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
                 )}
               </div>
             )}
-            {source === "clone" && (
+            {!native && source === "clone" && (
               <Select
                 label="Clone of"
                 value={from}
@@ -372,7 +418,7 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
                 hint="If a guest uses it now, the clone is like its disk after a loss of power."
               />
             )}
-            {source === "old" && (
+            {!native && source === "old" && (
               <Select
                 label="Volume"
                 value={old}
@@ -381,7 +427,7 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
               />
             )}
           </Panel>
-        }
+        )}
       >
         <Checkbox label="Start it now" checked={start} onChange={(e) => setStart(e.target.checked)} />
       </SettingsForm>

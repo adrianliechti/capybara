@@ -54,9 +54,12 @@ const (
 	kernelHigh  = rootTable + 8*pageSize
 	kernelEnd   = rootTable + 9*pageSize
 
-	// The rest of these 2 MiB is free. No loader writes there, so the record
-	// of a crash can stay. A Raspberry Pi has its own place for that.
+	// Use the space after the boot tables for the serial transmit buffer.
+	// No loader writes to the second MiB, so the record of a crash can stay.
+	// A Raspberry Pi has its own place for that.
 	freeTables = rootTable + 1<<20
 )
+
+var _ [freeTables - kernelEnd - serialSize]byte
 
 func sections() (text, rodata, data, end uintptr)

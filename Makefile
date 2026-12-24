@@ -309,8 +309,13 @@ dev-web: web
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(WEB) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
-	@test $$(wc -c < $@) -le 16773120
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
+	# Keep one PEM bundle for nettool and native apps. The ELF loader
+	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
+	cat $(BUILD)/nettool/roots.pem >>$@.tmp
+	printf 'CABUNDLE%08d' $$(wc -c < $(BUILD)/nettool/roots.pem) >>$@.tmp
+	@test $$(wc -c < $@.tmp) -le 16773120
+	mv $@.tmp $@
 
 # An existing disk never depends on build timestamps.
 $(DISK): | $(BUILD)/disk
@@ -388,6 +393,31 @@ roomette debian: all $(DISK)
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
+
+# A static Go application, without Roomette or an embedded Linux kernel.
+NATIVE_GO ?= go
+.PHONY: test-native
+test-native: all $(BUILD)/disk
+	$(TARGET) $(NATIVE_GO) build -trimpath -o $(BUILD)/native.elf test/native/main.go
+	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
+
+# Optional. Install the matching rust-std component with rustup target add.
+RUSTC ?= rustc
+RUST_TARGET := $(if $(filter arm64,$(ARCH)),aarch64,x86_64)-unknown-linux-musl
+.PHONY: test-rust
+test-rust: all $(BUILD)/disk
+	$(RUSTC) --target $(RUST_TARGET) -C linker=rust-lld -C relocation-model=static -O -o $(BUILD)/rust.elf test/native/main.rs
+	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestRust$$' -count=1 -v ./test
+
+# Supply a locally built static executable. The official musl archives
+# still require a dynamic loader and a shared C++ runtime.
+.PHONY: test-bun
+test-bun: all $(BUILD)/disk
+	@test -f "$(BUN_ELF)" || { echo 'Set BUN_ELF to a static Linux Bun executable'; exit 1; }
+	$(TEST_ENV) TEST_BUN="$(abspath $(BUN_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestBun$$' -count=1 -v ./test
 
 test_guest = $(TEST_ENV) TEST_GUEST=$(1) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,$(1),$(2))" \
 	go test -tags=integration -run ^TestGuest$$ -count=1 -v ./test

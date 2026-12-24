@@ -278,6 +278,7 @@ func TestSettings(t *testing.T) {
 		"memory=256 cpus=1",
 		"image=debian memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
 		"guest=debian memory=512 cpus=1 network=own",
+		"image=tool guest=native files=home arg=-p arg=foo=bar env=FLAG=1 env=HOME=/tmp memory=256 cpus=1",
 		"memory=512 cpus=1 address=192.168.1.50/24,192.168.1.1",
 	} {
 		s := readSettings(text)

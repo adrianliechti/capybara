@@ -4,8 +4,10 @@ package main
 
 // Real serial lines take 87 microseconds for a byte, and the kernel must not
 // wait for them. Output goes to a queue, which the UART's interrupt empties.
+const serialSize = 128 << 10
+
 var serialQueue struct {
-	buffer     [128 << 10]byte
+	buffer     *[serialSize]byte
 	head, tail uint32
 	waiting    bool // for the interrupt that says there is room
 	broken     bool

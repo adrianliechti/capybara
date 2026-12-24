@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	directoryOnly  = 0x10000
+	noFollow       = 0x20000
 	exceptionLabel = " vector="
 	addressLabel   = " CR2="
 	extraLabel     = " error="
@@ -58,7 +60,8 @@ func (r *registers) cloneTLS() {
 		r.tls = r.x[4]
 	}
 }
-func setStatMode(st []uint64) { st[2], st[3] = 1, 0100444 }
+func (r *registers) childTID() uint64      { return r.x[3] }
+func setStatMode(st []uint64, mode uint64) { st[2], st[3] = 1, mode }
 
 func (r *registers) initFP() {
 	fx := r.fx()
@@ -99,6 +102,142 @@ func enter(r *registers) {
 // the shared implementation. Unsupported calls fail with ENOSYS.
 func (r *registers) syscallNumber() uint64 {
 	switch r.x[8] {
+	case 99:
+		return 179 // sysinfo
+	case 137:
+		return 43 // statfs
+	case 138:
+		return 44 // fstatfs
+	case 309:
+		return 168 // getcpu
+	case 118:
+		return 148 // getresuid
+	case 120:
+		return 150 // getresgid
+	case 12:
+		return 214 // brk
+	case 27:
+		return 232 // mincore
+	case 36:
+		return 102 // getitimer
+	case 38:
+		return 103 // setitimer
+	case 222:
+		return 107 // timer_create
+	case 224:
+		return 108 // timer_gettime
+	case 223:
+		return 110 // timer_settime
+	case 226:
+		return 111 // timer_delete
+	case 229:
+		return 114 // clock_getres
+	case 63:
+		return 160 // uname
+	case 96:
+		return 169 // gettimeofday
+	case 97:
+		return 163 // getrlimit
+	case 160:
+		return 164 // setrlimit
+	case 98:
+		return 165 // getrusage
+	case 302:
+		return 261 // prlimit64
+	case 266:
+		return 36 // symlinkat
+	case 280:
+		return 88 // utimensat
+	case 16:
+		return 29 // ioctl
+	case 15:
+		return 139 // rt_sigreturn
+	case 62:
+		return 129 // kill
+	case 130:
+		return 133 // rt_sigsuspend
+	case 128:
+		return 137 // rt_sigtimedwait
+	case 127:
+		return 136 // rt_sigpending
+	case 200:
+		return 130 // tkill
+	case 234:
+		return 131 // tgkill
+	case 59:
+		return 221 // execve
+	case 61:
+		return 260 // wait4
+	case 102:
+		return 174 // getuid
+	case 104:
+		return 176 // getgid
+	case 107:
+		return 175 // geteuid
+	case 108:
+		return 177 // getegid
+	case 109:
+		return 154 // setpgid
+	case 110:
+		return 173 // getppid
+	case 112:
+		return 157 // setsid
+	case 115:
+		return 158 // getgroups
+	case 124:
+		return 156 // getsid
+	case 157:
+		return 167 // prctl
+	case 121:
+		return 155 // getpgid
+	case 247:
+		return 95 // waitid
+	case 8:
+		return 62 // lseek
+	case 19:
+		return 65 // readv
+	case 20:
+		return 66 // writev
+	case 32:
+		return 23 // dup
+	case 46:
+		return 211 // sendmsg
+	case 47:
+		return 212 // recvmsg
+	case 76:
+		return 45 // truncate
+	case 79:
+		return 17 // getcwd
+	case 80:
+		return 49 // chdir
+	case 81:
+		return 50 // fchdir
+	case 91:
+		return 52 // fchmod
+	case 95:
+		return 166 // umask
+	case 217:
+		return 61 // getdents64
+	case 258:
+		return 34 // mkdirat
+	case 263:
+		return 35 // unlinkat
+	case 264:
+		return 38 // renameat
+	case 267:
+		return 78 // readlinkat
+	case 268:
+		return 53 // fchmodat
+	case 269:
+		return 48 // faccessat
+	case 292:
+		return 24 // dup3
+	case 293:
+		return 59 // pipe2
+	case 316:
+		return 276 // renameat2
+	case 436, 439, 452:
+		return r.x[8]
 	case 0:
 		return 63 // read
 	case 1:
@@ -163,6 +302,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 204 // getsockname
 	case 52:
 		return 205 // getpeername
+	case 53:
+		return 199 // socketpair
 	case 54:
 		return 208 // setsockopt
 	case 55:
@@ -179,12 +320,20 @@ func (r *registers) syscallNumber() uint64 {
 		return 178 // gettid
 	case 202:
 		return 98 // futex
+	case 218:
+		return 96 // set_tid_address
+	case 230:
+		return 115 // clock_nanosleep
 	case 204:
 		return 123 // sched_getaffinity
 	case 228:
 		return 113 // clock_gettime
 	case 231:
 		return 94 // exit_group
+	case 271:
+		return 73 // ppoll
+	case 441:
+		return 441 // epoll_pwait2
 	case 232, 281:
 		return 22 // epoll_wait/pwait
 	case 233:
@@ -206,11 +355,40 @@ func (r *registers) syscallNumber() uint64 {
 }
 
 func (p *process) archCall(t *thread) uint64 {
+	a, b, c := t.x[0], t.x[1], t.x[2]
 	switch t.x[8] {
-	case 2: // open
-		return p.openInfo(t.x[0], t.x[1])
-	case 4: // stat
-		return p.statInfo(p.infoData(t.x[0]), t.x[1])
+	case 2:
+		return p.fileOp(56, atCWD, a, b, c, 0)
+	case 4, 6:
+		return p.fileOp(79, atCWD, a, b, 0, 0)
+	case 7:
+		return p.pollMany(t, a, b, c, 0, 0, true)
+	case 21:
+		return p.fileOp(48, atCWD, a, b, 0, 0)
+	case 22:
+		return p.newPipe(a, 0)
+	case 33:
+		return p.dup(a, b, false)
+	case 82:
+		return p.fileOp(38, atCWD, a, atCWD, b, 0)
+	case 83:
+		return p.fileOp(34, atCWD, a, b, 0, 0)
+	case 84:
+		return p.fileOp(35, atCWD, a, 0x200, 0, 0)
+	case 87:
+		return p.fileOp(35, atCWD, a, 0, 0, 0)
+	case 88:
+		return p.fileOp(36, a, atCWD, b, 0, 0)
+	case 89:
+		return p.fileOp(78, atCWD, a, b, c, 0)
+	case 90:
+		return p.fileOp(53, atCWD, a, b, 0, 0)
+	case 57: // fork
+		return p.fork(t, 17, 0)
+	case 58: // vfork
+		return p.fork(t, 0x4111, 0)
+	case 111:
+		return p.pgid
 	case 158: // arch_prctl(ARCH_SET_FS)
 		if t.x[0] != 0x1002 || t.x[1] >= vm.Limit {
 			return invalid

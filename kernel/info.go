@@ -5,115 +5,247 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Two small read-only files for standard Go programs. These are kernel
-// snapshots, with no path lookup on the disk or the host.
-const (
-	infoBase = 5
-)
-
-type infoFile struct {
-	data []byte
-	pos  int
-}
-
 type processInfo struct {
-	auxv  [14]uint64
-	dns   [32]byte
-	files [socketBase - infoBase]infoFile
+	softFiles, hardFiles uint64
+	auxv                 auxiliaryVector
+	cwd                  int // directory number in the private WFS2 mount
+	umask                uint64
+	program              []byte
+	programPath          [fs.MaxPath]byte
+	programLen           int
 }
 
-func (p *process) infoData(path uint64) []byte {
-	const aux = "/proc/self/auxv\x00"
-	const dns = "/etc/resolv.conf\x00"
-	if string(p.user(path, uint64(len(aux)), vm.Read)) == aux {
-		return unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8)
+// The trusted network utility is staged read-only for the life of the
+// machine. Its last 16 bytes identify the public root bundle and give
+// its decimal byte length. An offline or older build may have no bundle.
+func rootCertificates() []byte {
+	size := uint64(load32(bootToolSize))
+	if size <= 16 || size > bootInfo-toolBase {
+		return nil
 	}
-	if p.network.Up() && string(p.user(path, uint64(len(dns)), vm.Read)) == dns {
+	data := physicalMemory(toolBase, size)
+	end := size - 16
+	if string(data[end:end+8]) != "CABUNDLE" {
+		return nil
+	}
+	n := parseNumber(data[end+8:], end)
+	if n == 0 {
+		return nil
+	}
+	return data[end-n : end]
+}
+
+// Use the same list for lookup and getdents64. The final slot names
+// the configured program, even when a descendant execs another file.
+var virtualFiles = [...]string{
+	"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
+	"/proc/self/exe", "/proc/self/auxv", "/etc/passwd", "/etc/group",
+	"/etc/hostname", "/etc/hosts", "/etc/resolv.conf",
+	"/etc/ssl/certs/ca-certificates.crt", "",
+}
+
+func (p *process) virtualName(i int) []byte {
+	path := virtualFiles[i]
+	if path == "" {
+		return p.app.path[:p.app.pathLen]
+	}
+	return unsafe.Slice(unsafe.StringData(path), len(path))
+}
+
+const procFD = "/proc/self/fd"
+
+func underFD(path []byte) bool {
+	return len(path) > len(procFD) && string(path[:len(procFD)+1]) == procFD+"/"
+}
+
+// A descriptor link is local to the caller. Never expose the special
+// descriptors for raw volumes, or the storage name of an unlinked file.
+func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
+	name := path[len(procFD)+1:]
+	n := parseNumber(name, volumeBase-1)
+	if len(name) == 0 || (n == 0 || name[0] == '0') && string(name) != "0" {
+		return nil, nil
+	}
+	f := p.file(n)
+	if f == nil {
+		return nil, nil
+	}
+	switch f.kind {
+	case regularFile, directoryFile, linkFile:
+		if f.id == 0 {
+			buf[0] = '/'
+			return f, buf[:1]
+		}
+		if d := p.app.disk; d != nil && !d.orphan[f.id] {
+			if path, err := d.Path(f.id, buf); err == fs.OK {
+				return f, path
+			}
+		}
+		return f, buf[:copy(buf, "(deleted)")]
+	case infoFile, executableFile, bundleFile, nullFile, randomFile, zeroFile:
+		return f, p.virtualName(f.id)
+	case consoleFile:
+		return f, buf[:copy(buf, "/dev/console")]
+	case pipeFile, socketFile:
+		prefix := "pipe:["
+		if f.kind == socketFile {
+			prefix = "socket:["
+		}
+		k := copy(buf, prefix)
+		k += decimal(buf[k:], p.statData(f).ino)
+		buf[k] = ']'
+		return f, buf[:k+1]
+	case epollFile:
+		return f, buf[:copy(buf, "anon_inode:[eventpoll]")]
+	case eventFile:
+		return f, buf[:copy(buf, "anon_inode:[eventfd]")]
+	}
+	return nil, nil
+}
+
+func decimal(dst []byte, value uint64) int {
+	var digits [20]byte
+	i := len(digits)
+	for {
+		i--
+		digits[i] = '0' + byte(value%10)
+		if value /= 10; value == 0 {
+			return copy(dst, digits[i:])
+		}
+	}
+}
+
+// virtual returns the special files overlaid on an application's disk.
+// Capture small files by value so a fork never leaves references into
+// another process's kernel memory.
+func (p *process) virtual(path []byte, f *description) bool {
+	for i := range virtualFiles {
+		if string(path) == string(p.virtualName(i)) {
+			f.id = i
+			return p.virtualFile(path, f)
+		}
+	}
+	return false
+}
+
+func (p *process) virtualFile(path []byte, f *description) bool {
+	f.kind = infoFile
+	switch string(path) {
+	case "/dev/null":
+		f.kind = nullFile
+	case "/dev/zero":
+		f.kind = zeroFile
+	case "/dev/random", "/dev/urandom":
+		f.kind = randomFile
+	case "/proc/self/auxv":
+		f.size = copy(f.data[:], unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8))
+	case "/etc/ssl/certs/ca-certificates.crt":
+		f.kind, f.program = bundleFile, rootCertificates()
+		return f.program != nil
+	case "/etc/hosts":
+		f.size = copy(f.data[:], "127.0.0.1 localhost\n")
+	case "/etc/passwd":
+		f.size = copy(f.data[:], "root:x:0:0:root:/:\n")
+	case "/etc/group":
+		f.size = copy(f.data[:], "root:x:0:\n")
+	case "/etc/hostname":
+		f.size = copy(f.data[:], "capybara\n")
+	case "/etc/resolv.conf":
+		if !p.network.Up() {
+			return false
+		}
 		server := p.network.DNS
-		if server == 0 { // as with a fixed address
+		if server == 0 {
 			server = network.DNS
 		}
-		n := copy(p.dns[:], "nameserver ")
+		n := copy(f.data[:], "nameserver ")
 		for i := 24; i >= 0; i -= 8 {
 			part := byte(server >> i)
 			for unit := byte(100); unit != 0; unit /= 10 {
 				if part >= unit || unit == 1 {
-					p.dns[n] = '0' + part/unit%10
+					f.data[n] = '0' + part/unit%10
 					n++
 				}
 			}
-			p.dns[n] = '.'
+			f.data[n] = '.'
 			n++
 		}
-		p.dns[n-1] = '\n'
-		return p.dns[:n]
+		f.data[n-1] = '\n'
+		f.size = n
+	case "/proc/self/exe":
+		f.kind, f.image, f.program = executableFile, p.image, p.program
+	default:
+		f.kind, f.image, f.program = executableFile, p.app.image, p.app.program
 	}
-	return nil
+	return true
 }
 
-func (p *process) openInfo(path, flags uint64) uint64 {
-	data := p.infoData(path)
-	if data == nil {
-		return noEntry
+type fileStat struct {
+	ino, mode, size, modified uint64
+}
+
+func (p *process) statData(f *description) fileStat {
+	st := fileStat{ino: uint64(fs.MaxFiles + 2 + f.kind), mode: 0020666}
+	if f.kind == infoFile || f.kind == executableFile || f.kind == bundleFile || f.kind == zeroFile || f.kind == randomFile || f.kind == nullFile {
+		st.ino = uint64(fs.MaxFiles + 64 + f.id)
 	}
-	if flags&(3|0x40|0x200) != 0 { // write, create, truncate
-		return ^uint64(29) // EROFS
-	}
-	for i := range p.files {
-		if p.files[i].data == nil {
-			p.files[i] = infoFile{data: data}
-			return uint64(infoBase + i)
+	switch f.kind {
+	case directoryFile, regularFile, linkFile:
+		if f.id == 0 {
+			return fileStat{ino: 1, mode: 0040755}
 		}
+		d := p.app.disk
+		e, _ := d.Entry(f.id)
+		st.ino, st.size = uint64(f.id+1), e.Size
+		st.mode, st.modified = d.Attributes(f.id)
+		if e.Directory {
+			st.mode |= 0040000
+		} else if f.kind == linkFile {
+			st.mode |= 0120000
+		} else {
+			st.mode |= 0100000
+		}
+	case infoFile:
+		st.mode, st.size = 0100444, uint64(f.size)
+		// Go uses mtime to notice changed resolver configuration.
+		for _, ch := range f.data[:f.size] {
+			st.modified = (st.modified*31 + uint64(ch)) & 0xffffff
+		}
+		st.modified *= 1e9
+	case bundleFile:
+		st.mode, st.size = 0100444, uint64(len(f.program))
+	case executableFile:
+		st.mode, st.size = 0100555, uint64(len(f.program))
+	case pipeFile:
+		st.mode = 0010600
+		st.ino = uint64(fs.MaxFiles + 512 + f.id)
+	case socketFile:
+		st.mode = 0140600
+		st.ino = uint64(fs.MaxFiles + 1024 + f.id)
 	}
-	return ^uint64(23) // EMFILE
+	return st
 }
 
-func (p *process) info(fd uint64) *infoFile {
-	if fd >= infoBase && fd < socketBase && p.files[fd-infoBase].data != nil {
-		return &p.files[fd-infoBase]
-	}
-	return nil
-}
-
-func (p *process) readInfo(f *infoFile, addr, count uint64) uint64 {
-	left := f.data[f.pos:]
-	n := min(count, uint64(len(left)))
-	if n == 0 {
-		return 0
-	}
-	dst := p.user(addr, n, vm.Write)
-	if dst == nil {
+func (p *process) putStat(st fileStat, addr uint64) uint64 {
+	b := p.words(addr, statWords, vm.Write)
+	if b == nil {
 		return badAddress
 	}
-	f.pos += copy(dst, left)
-	return n
-}
-
-func (p *process) statInfo(data []byte, addr uint64) uint64 {
-	if data == nil {
-		return noEntry
+	clear(b)
+	b[0], b[1] = uint64(p.app.scope), st.ino
+	setStatMode(b, st.mode)
+	b[6], b[7], b[8] = st.size, vm.Page, (st.size+511)/512
+	sec, nsec := int64(st.modified)/1e9, int64(st.modified)%1e9
+	if nsec < 0 {
+		sec--
+		nsec += 1e9
 	}
-	err := p.stat(uint64(len(data)), addr)
-	if st := p.words(addr, statWords, vm.Write); err == 0 && st != nil {
-		// Go reads resolv.conf again when its time of change is another.
-		for _, ch := range data {
-			st[11] = st[11]*31&0xffffff + uint64(ch)
-		}
+	for i := 9; i <= 13; i += 2 {
+		b[i], b[i+1] = uint64(sec), uint64(nsec)
 	}
-	return err
-}
-
-func (p *process) stat(size, addr uint64) uint64 {
-	st := p.words(addr, statWords, vm.Write)
-	if st == nil {
-		return badAddress
-	}
-	clear(st)
-	st[1] = size
-	setStatMode(st)
-	st[6], st[7], st[8] = size, vm.Page, 1
 	return 0
 }

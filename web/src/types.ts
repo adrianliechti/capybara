@@ -4,7 +4,10 @@ export type Port = { host: number; guest: number };
 
 export type Settings = {
   image: string; // a volume, or empty for the guest that came with the machine
-  guest: string;
+  guest: string; // or "native" for an image that is a Linux program without Linux
+  files?: string; // the volume for the files of such a program
+  args?: string[];
+  env?: string[];
   memory: number; // MiB
   cpus: number;
   disks: string[];
