@@ -288,10 +288,38 @@ func TestTCPAccept(t *testing.T) {
 	}
 }
 
+// A client that still has a connection from before a restart learns that it is
+// gone, whether or not a program listens at the port.
+func TestTCPUnknownConnection(t *testing.T) {
+	p := listen(t)
+	p.ack = 12345
+	for range 2 {
+		for _, flags := range []byte{ack, ack | psh, ack | fin} {
+			p.send(flags, []byte("GET"))
+			if b := p.take(rst); u32(b[4:]) != p.ack || u16(b) != 2323 {
+				t.Fatalf("invalid reset: %x", b)
+			}
+		}
+		// Two machines must not answer each other's resets.
+		p.send(rst, nil)
+		p.send(rst|ack, nil)
+		if len(p.w.frames) != 0 {
+			t.Fatal("answered a reset")
+		}
+		p.s.Close(p.fd)
+		p.s.sockets[p.fd].port = 2323 // for the address in send
+	}
+	p.send(syn, nil)
+	if len(p.w.frames) != 0 {
+		t.Fatal("told that a port is closed")
+	}
+}
+
 func TestTCPListenRecovery(t *testing.T) {
 	p := listen(t)
 	s := p.s
 	p.send(ack, nil)
+	p.take(rst)
 	p.send(syn|fin, nil)
 	if _, ready := s.pendingTCP(&s.sockets[p.fd]); len(p.w.frames) != 0 || ready {
 		t.Fatal("accepted unexpected traffic")

@@ -80,6 +80,20 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	s.output(c.peer.IP, TCP, len(p))
 }
 
+// refuse tells the other end that there is no such connection, maybe because
+// this machine started again. Or it would try for minutes before it opens
+// another one. A SYN to a closed port gets no answer.
+func (s *Stack) refuse(port uint16, peer Endpoint, seq uint32) {
+	p := s.payload(20)
+	clear(p)
+	put16(p, port)
+	put16(p[2:], peer.Port)
+	put32(p[4:], seq)
+	p[12], p[13] = 5<<4, rst
+	put16(p[16:], checksum(p, pseudo(s.Address, peer.IP, TCP, len(p))))
+	s.output(peer.IP, TCP, len(p))
+}
+
 func (s *Stack) acknowledge(c *Socket) {
 	s.segment(c, ack, c.txNext(), 0, 0)
 }
@@ -239,10 +253,14 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	}
 	peer := Endpoint{src, u16(b)}
 	c := s.lookupTCP(u16(b[2:]), peer)
+	seq, a, flags := u32(b[4:]), u32(b[8:]), b[13]
+	if (c == nil || c.state == listening) && flags&(ack|rst) == ack {
+		s.refuse(u16(b[2:]), peer, a)
+		return false
+	}
 	if c == nil || c.err != 0 {
 		return false
 	}
-	seq, a, flags := u32(b[4:]), u32(b[8:]), b[13]
 	switch c.state {
 	case listening:
 		if flags&(syn|ack|rst|fin) != syn || peer.Port == 0 {
