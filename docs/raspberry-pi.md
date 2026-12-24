@@ -2,7 +2,12 @@
 
 The same kernel as on QEMU runs from an SD card, with files, volumes, Linux guests on several CPUs, networking and [remote management](machines.md#manage-from-another-computer). One card works in both boards.
 
-**No physical board has booted these cards yet.** They pass their [tests](#implementation-and-tests) on an emulated Pi 4 and Pi 5. Start with the [checklist](#first-start-on-a-board).
+**The cards run on a physical Pi 5 with 16 GB. No physical Pi 4 has booted them yet.** Both boards pass their [tests](#implementation-and-tests) in an emulator. Start with the [checklist](#first-start-on-a-board).
+
+| On the physical Pi 5 | |
+| --- | --- |
+| Works | The start from the card, the screen, a wireless keyboard with its USB receiver, Ethernet, the card at 200 MHz, a USB stick with the disk of a Debian guest, management over the network, and an update with `capy` |
+| Not tried yet | An NVMe drive, a fan, the restart after a crash or hang, and the way back from a failed update |
 
 ## Choose and build a card
 
@@ -133,7 +138,7 @@ The command without `erase` shows what would be lost. The drive starts without f
 
 ## Use USB disks
 
-Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 and 5, also behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four, at any time. So far this has only run on emulated boards, so try it with a disk that has nothing important. The shell says what it found:
+Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 and 5, also behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four, at any time. On physical boards, only one stick on a Pi 5 has been tried so far, so start with a disk that has nothing important. The shell says what it found:
 
 ```text
 USB disk usb: 119276 MiB, SanDisk Ultra, not Capybara's, see disk
