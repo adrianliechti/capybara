@@ -17,23 +17,30 @@ const vdso = vm.Limit - 16<<20
 // clock converts the CPU's counter. The vDSO's code uses the same numbers
 // and the same arithmetic, so its times compare with the kernel's.
 type clock struct {
-	scale                  uint64 // nanoseconds per tick, times 1<<32
-	wallTicks, wallSeconds uint64 // the counter at a second of the RTC
+	scale uint64 // nanoseconds per tick, times 1<<32
+	wall  uint64 // nanoseconds from 1970 to when the counter was zero
 }
 
-func newClock(hz uint64) clock {
-	return clock{scale: 1e9 << 32 / hz, wallSeconds: wallTime(), wallTicks: counter()}
+var system clock
+
+// setWall corrects the wall clock, also for the processes that run. The
+// change is a single word, so nobody sees half of it. Monotonic time does not
+// depend on it.
+func (c *clock) setWall(wall uint64) {
+	c.wall = wall
+	for _, p := range processes {
+		if p != nil && p.root != 0 {
+			if page := p.physical(vdso, vm.Read); page != 0 {
+				(*clock)(unsafe.Pointer(page + vdsoData)).wall = wall
+			}
+		}
+	}
 }
 
 // nanoseconds is ticks*scale>>32 without losing the upper half of the product.
 func (c *clock) nanoseconds(ticks uint64) uint64 {
 	high, low := ticks>>32, ticks&(1<<32-1)
 	return high*c.scale + low*(c.scale>>32) + low*(c.scale&(1<<32-1))>>32
-}
-
-func (c *clock) wall() (uint64, uint64) {
-	ns := c.nanoseconds(counter() - c.wallTicks)
-	return c.wallSeconds + ns/1e9, ns % 1e9
 }
 
 const (
@@ -118,7 +125,7 @@ func (p *process) mapVDSO() bool {
 	v.version.version, v.version.flags, v.version.index, v.version.count = 1, 1, 1, 1
 	v.version.aux = uint32(unsafe.Offsetof(v.version.name))
 	copy(v.strings[1:], vdsoName)
-	*(*clock)(unsafe.Pointer(page + vdsoData)) = p.clock
+	*(*clock)(unsafe.Pointer(page + vdsoData)) = system
 	copy(raw(uint64(page+vdsoCode), vdsoSize), raw(uint64(vdsoFunction()), vdsoSize))
 	cleanCode(page)
 	syncGuestCode()

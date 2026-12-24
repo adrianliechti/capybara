@@ -43,6 +43,21 @@ start web
 
 `ps` lists processes, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
 
+## Set the clock
+
+A machine starts with the time of its own clock. Once the network has an address, Capybara asks a time server and corrects the time, then again every 17 minutes. After a failure it tries again after 15 seconds, and then less and less often. Programs and guests that run already get the new time within about a second. Only the time of day changes: timers, waits and Linux's uptime go on as before.
+
+```text
+date                               show the time in UTC and its source
+date sync                          ask the server now
+write time.server 192.168.1.1      use this server, by name or address
+write time.server off              ask nobody
+```
+
+The file `time.server` takes effect with the next request, so type `date sync` after a change. A port can follow the server, as in `ntp.example:1123`. Without the file, Capybara asks the server that the router offers by DHCP (option 42). If there is none, or it does not answer, it asks `time.cloudflare.com`.
+
+The answers are not signed, so whoever controls the network controls the time. A time from before the kernel was built is refused.
+
 ## Manage from another computer
 
 `api on` starts the management service, also after each reboot. `api` prints its address, which includes the access token and the hash of the server's key. **Treat this address like a password.** In QEMU, forward the port first and use `127.0.0.1` in the address.

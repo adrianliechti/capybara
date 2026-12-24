@@ -418,7 +418,7 @@ func (m *memory) guestCode(slot int, pc uint64, code []byte) bool {
 // so an application never sees time run backwards.
 func (p *process) guestClock() uint64 {
 	p.shadow.clocks++
-	return p.shadow.clock + p.nanoseconds(counter()-p.shadow.clockAt)
+	return p.shadow.clock + system.nanoseconds(counter()-p.shadow.clockAt)
 }
 
 // A private ABI for Roomette's Capybara accelerator. All arguments except

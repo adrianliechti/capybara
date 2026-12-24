@@ -13,6 +13,7 @@ type IP uint32 // e.g. 0x0a00020f is 10.0.2.15
 type Config struct {
 	MAC                         MAC
 	Address, Mask, Gateway, DNS IP
+	Time                        IP // of a time server, if DHCP names one
 }
 
 type Stats struct {

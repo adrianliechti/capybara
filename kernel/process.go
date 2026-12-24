@@ -62,7 +62,6 @@ type process struct {
 	exitCode     uint64
 	hz           uint64
 	started, ran uint64 // counter
-	clock
 	input        [consoleInput]byte
 	head, tail   uint64
 	log          [consoleOutput]byte
@@ -210,7 +209,6 @@ func newProcess(name, config, cmd, arg []byte) *process {
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
 	p.hz, p.started = frequency(), counter()
-	p.clock = newClock(p.hz)
 	processes[slot] = p
 	if msg := p.prepare(cmd, arg); msg != "" {
 		printText(msg)
@@ -314,6 +312,7 @@ func step() {
 	serviceNetwork()
 	if c.index == 0 {
 		superviseAPI()
+		superviseTime()
 		serviceConsole()
 	}
 	now := counter()

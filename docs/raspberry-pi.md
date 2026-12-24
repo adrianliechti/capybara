@@ -43,7 +43,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 1. **The green light blinks once a second.** The kernel runs, even if the screen stays dark.
 2. **The banner is complete.** Each line reports its part on its own: PCIe on a Pi 5, SD card, USB, Ethernet.
 3. **Files stay.** Type `write note hello`, then `reboot`, then `cat note`. The second start must not say `first start`.
-4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`.
+4. **The network works.** Type `net`, `ping gateway` and `wget http://example.com`. `date` shows the right time and `a time server`.
 5. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
 6. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
 7. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
@@ -62,7 +62,9 @@ Go through these steps in order. If one fails, the output up to there says the m
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-There is no Wi-Fi, Bluetooth, audio, USB storage or clock with a battery. Keys follow the US layout.
+There is no Wi-Fi, Bluetooth, audio or USB storage. Keys follow the US layout.
+
+The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
 
 ## Use an NVMe drive on a Pi 5
 
