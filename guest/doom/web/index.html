@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DOOM · Capybara OS</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="display.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icon.svg" width="25" height="25" alt="">
+      <span class="brand">Capybara OS</span>
+      <h1>DOOM</h1>
+      <span id="stats"></span>
+      <button id="code" title="Enter cheat code during a level (backtick)" aria-label="Enter cheat code">
+        <svg viewBox="0 0 24 24"><path d="M4 6l6 6-6 6m8 0h8"/></svg>
+      </button>
+      <button id="pause" title="Pause display" aria-label="Pause display">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8Z"/></svg>
+      </button>
+      <button id="sound" title="Mute sound effects" aria-label="Mute sound effects">
+        <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 8q4 4 0 8M19 5q7 7 0 14"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5"/></svg>
+      </button>
+      <button id="full" title="Full screen" aria-label="Full screen">
+        <svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5"/></svg>
+      </button>
+    </header>
+    <div class="screen">
+      <canvas width="320" height="200" tabindex="0" aria-label="DOOM. Click to capture the mouse. Press Escape to release it."></canvas>
+      <button id="overlay">Connecting…</button>
+      <form hidden>
+        <label for="cheat">Cheat code</label>
+        <input id="cheat" maxlength="16" placeholder="iddqd" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[A-Za-z0-9]+">
+        <button type="submit">Enter</button>
+        <button type="button" id="cancel" aria-label="Close">✕</button>
+      </form>
+    </div>
+    <footer>
+      <span><kbd>Enter</kbd> Select</span>
+      <span><kbd>WASD</kbd> Move</span>
+      <span><kbd>← →</kbd> Turn</span>
+      <span><kbd>Ctrl</kbd> Fire</span>
+      <span><kbd>Space</kbd> Use</span>
+      <span><kbd>Tab</kbd> Map</span>
+      <span><kbd>&#96;</kbd> Cheat</span>
+      <span><kbd>Esc</kbd> Menu</span>
+    </footer>
+    <div class="pad">
+      <div>
+        <button data-key="44">A</button><button data-key="173">↑</button><button data-key="46">D</button>
+        <button data-key="172">←</button><button data-key="175">↓</button><button data-key="174">→</button>
+      </div>
+      <div>
+        <button data-key="27">Esc</button><button data-key="13">Enter</button>
+        <button data-key="32">Use</button><button data-key="157">Fire</button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

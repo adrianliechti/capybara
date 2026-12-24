@@ -42,6 +42,16 @@ At `capybara>`, enter `write app.vm guest=native image=program`, then `start app
 
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. See [native applications](docs/native.md) for Rust with musl, an optional static Bun build, arguments, persistent files, networking and the limits of compatibility.
 
+## Play DOOM
+
+[DOOM runs as a native Capybara application](docs/doom.md) on ARM64 and AMD64. The browser displays the game and sends keyboard and mouse input. With Zig, a local id Software source checkout and your own game data, run
+
+```sh
+make doom DOOM_SRC=/path/to/DOOM IWAD=/path/to/doom1.wad
+```
+
+Open [the game](http://127.0.0.1:8182/) when Capybara starts `doom`. Press Enter to open the menu. The game has its own disk and keeps saved games across builds.
+
 ## Choose a CPU and execution mode
 
 ARM64 is the default. Set `ARCH=amd64` before any build, run or test command for x86-64.
@@ -165,6 +175,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | Command | Coverage |
 | --- | --- |
 | `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, sockets and HTTP/2 |
+| `make test-doom` (optional) | [Play DOOM](docs/doom.md) over the display protocol, save a game, reboot and load it |
 | `make test-rust` (optional) | Run a Rust standard library application directly. Requires rustc with the matching musl target |
 | `make test-bun BUN_ELF=/path/to/bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |

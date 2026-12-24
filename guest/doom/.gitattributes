@@ -1,0 +1,2 @@
+# The patch must preserve the whitespace of the original C source.
+linuxdoom.patch whitespace=-blank-at-eol,-space-before-tab

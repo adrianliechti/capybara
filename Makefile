@@ -389,6 +389,48 @@ debian: guest-debian
 roomette debian: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
+# Linux Doom as a native application. Work on a copy, with the original
+# engine, IWAD and persistent game disks outside version control.
+DOOM_SRC ?= $(if $(wildcard .doom/linuxdoom-1.10),.doom,../doom)
+IWAD ?= .doom/doom1.wad
+DOOM_PORT ?= 8182
+DOOM_CC ?= $(or $(realpath .doom/ziglang/zig),zig) cc -target $(if $(filter arm64,$(ARCH)),aarch64,x86_64)-linux-musl
+DOOM_DIR := $(BUILD)/.doom
+DOOM_DISK ?= .doom/$(ARCH)/$(basename $(notdir $(lastword $(IWAD)))).img
+DOOM_IMAGE = sh guest/doom/image.sh $(BUILD)/disk $(BUILD)/doom.elf "$(IWAD)"
+
+.PHONY: doom-elf doom-image doom test-doom
+doom-elf: | $(BUILD)
+	@test -f "$(DOOM_SRC)/linuxdoom-1.10/d_main.c" || { echo 'Set DOOM_SRC to the id-Software/DOOM checkout. See docs/doom.md'; exit 1; }
+	mkdir -p $(DOOM_DIR)/web
+	cp "$(DOOM_SRC)"/linuxdoom-1.10/*.[ch] $(DOOM_DIR)/
+	cd $(DOOM_DIR) && rm i_main.c i_net.c i_sound.c i_video.c
+	patch -s -f -F 0 -d $(DOOM_DIR) -p1 < guest/doom/linuxdoom.patch
+	cp guest/doom/*.[ch] guest/doom/main.go $(DOOM_DIR)/
+	cp guest/doom/web/* web/public/icon.svg $(DOOM_DIR)/web/
+	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=1 CC="$(DOOM_CC)" \
+		CGO_CFLAGS="-O2 -fcommon -fsigned-char -fwrapv -fno-strict-aliasing" \
+		go build -tags doom,netgo,osusergo -trimpath -ldflags="-s -w -linkmode=external -extldflags=-static" \
+		-o $(BUILD)/doom.elf ./$(DOOM_DIR)
+
+doom-image: doom-elf $(BUILD)/disk
+	$(DOOM_IMAGE) "$(DOOM_DISK)"
+
+ifeq ($(NETWORK),on)
+doom: doom-image
+	@echo "Open http://127.0.0.1:$(DOOM_PORT)/ after Capybara starts doom."
+	$(MAKE) run DISK="$(DOOM_DISK)" HOSTFWD="$(HOSTFWD)$(comma)hostfwd=tcp:127.0.0.1:$(DOOM_PORT)-:8182"
+
+test-doom: all doom-elf $(BUILD)/disk
+	@set -e; tmp=$$(mktemp -d "$(BUILD_ABS)/test-doom.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+		$(DOOM_IMAGE) "$$tmp/doom.img"; \
+		$(TEST_ENV) TEST_DOOM="$$tmp/doom.img" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDoom$$' -count=1 -v ./test
+else
+doom test-doom:
+	@echo 'The DOOM display needs NETWORK=on'; exit 1
+endif
+
 .PHONY: test test-roomette test-debian test-storage test-management test-addresses
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
