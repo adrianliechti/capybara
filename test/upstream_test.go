@@ -139,6 +139,14 @@ func TestPythonStdlib(t *testing.T) {
 		image(t, "--native", "put", lib, os.Getenv("TEST_APPLETS"), "bin/"+name)
 	}
 	fixtures := filepath.Join(dir, "test")
+	var testPath string
+	if full := os.Getenv("TEST_PYTHON_TESTS"); full != "" {
+		// The stripped GNU distribution omits test/. Prefer its own standard
+		// library, then find the tests in the same version's full archive.
+		fixtures = filepath.Join(full, "test")
+		image(t, "--native", "put", lib, filepath.Join(full, "python315.zip"), "tests.zip")
+		testPath = " env=PYTHONPATH=/install/lib/python315.zip:/tests.zip"
+	}
 	if err := filepath.WalkDir(fixtures, func(file string, entry os.DirEntry, err error) error {
 		if err != nil || file == fixtures {
 			return err
@@ -186,7 +194,7 @@ func TestPythonStdlib(t *testing.T) {
 		{"json", "test.test_json.test_decode test.test_json.test_dump test.test_json.test_float test.test_json.test_enum test.test_json.test_indent test.test_json.test_default test.test_json.test_unicode"},
 		{"data", "test.test_base64 test.test_ipaddress test.test_gzip test.test_zlib"},
 	} {
-		config := "image=program files=library env=PYTHONHOME=/install arg=-u arg=-B arg=-S arg=-m arg=unittest"
+		config := "image=program files=library env=PYTHONHOME=/install" + testPath + " arg=-u arg=-B arg=-S arg=-m arg=unittest"
 		for _, module := range strings.Fields(group.modules) {
 			config += " arg=" + module
 		}
@@ -222,6 +230,11 @@ func TestGoStdlib(t *testing.T) {
 	if applets != "" {
 		image(t, "--native", "mkdir", data, "bin")
 		image(t, "--native", "put", data, applets, "bin/cat")
+	}
+	loader := os.Getenv("TEST_GO_LOADER")
+	if loader != "" {
+		image(t, "--native", "mkdir", data, "lib")
+		image(t, "--native", "put", data, loader, "lib/loader.so")
 	}
 	image(t, "import", path, "fixtures", data)
 	var tests []suite
@@ -259,7 +272,12 @@ func TestGoStdlib(t *testing.T) {
 		if group.binary != "net" {
 			args += " arg=-test.short"
 		}
-		if group.name == "paths" || group.name == "sendfile" {
+		fixtures := loader != "" || group.name == "paths" || group.name == "sendfile"
+		if group.name == "syscalls" && applets != "" {
+			fixtures = true
+			group.cases += "|InvalidExec|ZeroSysProcAttr|Setpgid|Pgid"
+		}
+		if fixtures {
 			args += " files=fixtures"
 		}
 		if group.name == "splice" {
@@ -276,10 +294,6 @@ func TestGoStdlib(t *testing.T) {
 				}
 			}
 			args += " arg=-test.skip=^TestSplice$/./^big$"
-		}
-		if group.name == "syscalls" && applets != "" {
-			args += " files=fixtures"
-			group.cases += "|InvalidExec|ZeroSysProcAttr|Setpgid|Pgid"
 		}
 		if version.Compare(info.GoVersion, "go1.27") >= 0 {
 			switch group.name {
@@ -327,18 +341,31 @@ func TestRustStdlib(t *testing.T) {
 			binaries[item.Target.Name] = item.Executable
 		}
 	}
-	path := filepath.Join(t.TempDir(), "rust.img")
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "rust.img")
 	image(t, "create", path, "256")
+	root := os.Getenv("TEST_RUST_ROOT")
+	if root != "" {
+		lib := filepath.Join(tmp, "runtime.img")
+		diskTool(t, "--native", "create", lib, "32", root)
+		image(t, "import", path, "runtime", lib)
+	}
 	var tests []suite
 	for _, name := range []string{"pipe", "barrier", "once", "mpsc", "dynamic_tests", "env", "env_modify", "create_dir_all_bare", "process_spawning"} {
 		if binaries[name] == "" {
 			t.Fatalf("missing Rust test binary %s", name)
 		}
-		image(t, "import-image", path, name, binaries[name])
+		binary, config := binaries[name], "image="+name
+		if root != "" {
+			// The container exports Cargo's executables beside artifacts.jsonl.
+			binary = filepath.Join(filepath.Dir(artifacts), filepath.Base(binary))
+			config += " files=runtime"
+		}
+		image(t, "import-image", path, name, binary)
 		if name == "pipe" {
-			tests = append(tests, suite{name: name, config: "image=pipe", success: "Test pipe_subprocess.rs success"})
+			tests = append(tests, suite{name: name, config: config, success: "Test pipe_subprocess.rs success"})
 		} else {
-			tests = append(tests, suite{name: name, config: "image=" + name + " arg=--test-threads=1", success: "test result: ok."})
+			tests = append(tests, suite{name: name, config: config + " arg=--test-threads=1", success: "test result: ok."})
 		}
 	}
 	runSuites(t, path, tests)

@@ -46,6 +46,7 @@ func TestCheckImage(t *testing.T) {
 	}
 	check("")
 	check("", "arm64")
+	check("static program has no PT_INTERP", "arm64", path)
 	check("built for arm64", "amd64")
 	check("unknown target", "arm")
 	le.PutUint16(data[18:], vm.MachineAMD64)
@@ -60,6 +61,28 @@ func TestCheckImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := run([]string{"check-image", path}); err == nil || !strings.Contains(err.Error(), "1 GiB") {
+		t.Fatal(err)
+	}
+}
+
+func TestReadInterpreter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ld.so")
+	if err := os.WriteFile(path, make([]byte, 64), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readImage(path, true); err == nil || !strings.Contains(err.Error(), "execute permission") {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readImage(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, vm.MaxExecSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readImage(path, true); err == nil || !strings.Contains(err.Error(), "interpreter exceeds") {
 		t.Fatal(err)
 	}
 }
@@ -307,5 +330,103 @@ func TestNativeFiles(t *testing.T) {
 	}
 	if data, result := v.Read([]byte(name)); result != fs.OK || string(data) != "payload" {
 		t.Fatal(result, string(data))
+	}
+}
+
+func TestPackNative(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	lib := filepath.Join(root, "lib")
+	if err := os.MkdirAll(lib, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := "lib/" + strings.Repeat("long", 14) + ".so"
+	if err := os.WriteFile(filepath.Join(root, name), []byte("library"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, name), 0751); err != nil {
+		t.Fatal(err)
+	}
+	// The absolute link must remain a guest path. The dangling link and
+	// a loop must be copied verbatim without walking their targets.
+	links := map[string]string{"lib64": "lib", "lib/ld.so": "/" + name, "missing": "../absent", "cycle": "cycle"}
+	for path, target := range links {
+		if err := os.Symlink(target, filepath.Join(root, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(lib, 0750); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Unix(1740000000, 0)
+	if err := os.Chtimes(lib, when, when); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "files.img")
+	args := []string{"--native", "create", path, "8", root}
+	if err := run(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args); !os.IsExist(err) {
+		t.Fatalf("second create: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, err := open(f, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := mountFiles(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, r := v.Directory([]byte("lib")); r != fs.OK {
+		t.Fatal(r)
+	} else if mode, modified := v.Attributes(id); mode != 0750 || modified != uint64(when.UnixNano()) {
+		t.Fatalf("lib mode %#o, mtime %d", mode, modified)
+	}
+	for path, target := range links {
+		e, r := v.Stat([]byte(path))
+		if r != fs.OK || !v.SymlinkAt(e.Number) {
+			t.Fatalf("%q: expected link, got %v", path, r)
+		}
+		if b, r := v.Read([]byte(path)); r != fs.OK || string(b) != target {
+			t.Fatalf("%q: got %q %v", path, b, r)
+		}
+	}
+	if e, r := v.Stat([]byte(name)); r != fs.OK || v.SymlinkAt(e.Number) {
+		t.Fatal(r)
+	} else if mode, _ := v.Attributes(e.Number); mode != 0751 {
+		t.Fatalf("library mode %#o", mode)
+	}
+	if got, r := v.Read([]byte(name)); r != fs.OK || string(got) != "library" {
+		t.Fatal(r, string(got))
+	}
+}
+
+func TestPackNativeFailure(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	reject := func(dir, size string) {
+		t.Helper()
+		path := filepath.Join(dir, "files.img")
+		if err := run([]string{"--native", "create", path, size, root}); err == nil {
+			t.Fatalf("accepted output %s, size %s", path, size)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("published incomplete image %s: %v", path, err)
+		}
+	}
+	reject(dir, "7")
+	reject(dir, "4097")
+	reject(root, "8")
+	if err := os.WriteFile(filepath.Join(root, strings.Repeat("a", fs.UnixMaxName+1)), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject(dir, "16")
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files: %v %v", entries, err)
 	}
 }

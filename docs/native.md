@@ -2,7 +2,7 @@
 
 Capybara starts a program in user mode on the machine's CPU. It builds a Linux-style initial stack and handles the program's system calls itself. The program can be written in any language whose runtime fits this interface. A successful build only establishes that the toolchain could link the program. Test the paths your application actually uses.
 
-Use trusted programs. The kernel, drivers and ABI are experimental. For software that needs a dynamic linker, a package manager or Linux services, use a [Roomette guest](machines.md). For scripts, you can import a compatible interpreter and pass it a file.
+Use trusted programs. The kernel, drivers and ABI are experimental. For software that needs a package manager or Linux services, use a [Roomette guest](machines.md). For scripts, you can import a compatible interpreter and pass it a file.
 
 ## Build the executable
 
@@ -19,7 +19,17 @@ In the directory of a Go `main` package, build a static Linux executable for the
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildmode=exe -o /tmp/app.elf .
 ```
 
-No custom Go toolchain or runtime patch is required. Disabling cgo selects the pure Go resolver and user lookup implementations in the standard library. A dependency with only a cgo implementation needs another build strategy. Even a pure Go binary can use an unsupported syscall, depend on a device or expect files that are absent. For timezone names, consider importing `time/tzdata`.
+No custom Go toolchain or runtime patch is required. Disabling cgo selects the pure Go resolver and user lookup implementations in the standard library. Even a pure Go binary can use an unsupported syscall, depend on a device or expect files that are absent. For timezone names, consider importing `time/tzdata`.
+
+If you use `-buildmode=pie`, check the ELF even with `CGO_ENABLED=0`. The Go linker can emit a `PT_INTERP` request with no direct library dependencies. In that case, install the [requested loader](#dynamic-linking) on the application's private volume.
+
+For a project that needs cgo, use a C compiler, headers and libraries for the target Linux system. With the GNU ARM64 cross toolchain installed, build the program as follows.
+
+```sh
+CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -trimpath -o /tmp/app.elf .
+```
+
+For x86-64 use `GOARCH=amd64 CC=x86_64-linux-gnu-gcc`. Check the resulting ELF and [install its loader and libraries](#dynamic-linking) from the same target environment.
 
 ### Rust
 
@@ -38,6 +48,8 @@ RUSTFLAGS="-C linker=rust-lld" cargo build --release --target aarch64-unknown-li
 
 Import the executable from `target/aarch64-unknown-linux-musl/release/`. For x86-64 substitute `x86_64-unknown-linux-musl` throughout. With Rust 1.98.1 the commands above produced a fixed-address executable on ARM64 and a static PIE on AMD64. Both ran successfully. To request a fixed-address executable, add [`-C relocation-model=static`](https://doc.rust-lang.org/rustc/codegen-options/index.html#relocation-model). The Rust integration test exercises threads, sockets and launching a Go helper over a Unix socket.
 
+A GNU Linux Rust build can also run with [dynamic linking](#dynamic-linking). Run `make test-rust-dynamic` to compile the same program as a PIE with glibc. The [Docker build](../test/native/rust.Dockerfile) runs the compiler on the build CPU and supplies the target's Linux standard library, loader, `libc.so.6` and `libgcc_s.so.1`. The resulting program starts itself and a statically linked Go helper.
+
 ### BusyBox
 
 `make test-busybox` downloads a checksum-verified static Alpine ARM64 or Debian AMD64 BusyBox and runs [a shell script](../test/native/busybox.sh). Set `BUSYBOX_ELF` to supply an existing executable instead. The default output is `build/busybox-native` on ARM64 or `build/amd64/busybox-native` on AMD64.
@@ -52,7 +64,9 @@ log busybox
 
 ### Python
 
-[Astral's CPython 3.15.3 release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) includes an unmodified static interpreter for each CPU. Choose the [`musl-lto+static-full` build](https://github.com/astral-sh/python-build-standalone/blob/main/docs/running.rst). The ordinary musl builds require a dynamic loader. The complete archive is about 83 MiB. The demo needs host Python 3, curl and a tar implementation with Zstandard support.
+For a Python prompt with native extension modules, including `import duckdb`, use the [dynamic Python demo](#use-duckdb-from-python). For a smaller library volume with built-in modules, choose the static build below.
+
+[Astral's CPython 3.15.3 release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) includes an unmodified static interpreter for each CPU. Choose the [`musl-lto+static-full` build](https://github.com/astral-sh/python-build-standalone/blob/main/docs/running.rst). The complete archive is about 83 MiB. The demo needs host Python 3, curl and a tar implementation with Zstandard support.
 
 ```sh
 make ARCH=arm64 python-demo
@@ -89,7 +103,15 @@ log python
 
 ### DuckDB
 
-The [DuckDB 2.0.1 release](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) includes static libraries for both CPUs. Its prebuilt musl CLI still needs a loader, `libgcc_s` and `libstdc++`. The [Docker build](../test/native/duckdb/Dockerfile) links the matching shell entry point with the published archives. DuckDB's own registration script includes core functions, Parquet, JSON, ICU, autocomplete, TPC-H and TPC-DS.
+The published [DuckDB 2.0.1](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) musl CLI runs directly. Docker Buildx verifies the archive checksum and packages the Alpine loader, `libgcc_s` and `libstdc++` alongside the database. The executable is unchanged.
+
+```sh
+make ARCH=arm64 test-duckdb-dynamic
+make ARCH=arm64 duckdb-dynamic-demo
+make ARCH=arm64 run-base DISK=build/duckdb-dynamic-demo.img
+```
+
+For x86-64 use `ARCH=amd64` and `DISK=build/amd64/duckdb-dynamic-demo.img`. The same [Dockerfile](../test/native/duckdb/Dockerfile) can also link a static CLI from the release's archives. This option includes core functions, Parquet, JSON, ICU, autocomplete, TPC-H and TPC-DS.
 
 ```sh
 docker buildx build --platform linux/arm64 --output type=local,dest=build/duckdb test/native/duckdb
@@ -98,7 +120,7 @@ make ARCH=arm64 duckdb-demo
 make ARCH=arm64 run-base DISK=build/duckdb-demo.img
 ```
 
-For x86-64 use `linux/amd64`, `ARCH=amd64` and `DISK=build/amd64/duckdb-demo.img`. Type `attach duckdb` at the Capybara prompt and try these commands.
+For the static x86-64 build use `linux/amd64`, `ARCH=amd64` and `DISK=build/amd64/duckdb-demo.img`. In either demo, type `attach duckdb` at the Capybara prompt and try these commands.
 
 ```sql
 SET memory_limit='128MB';
@@ -115,6 +137,23 @@ Ctrl-C leaves the console usable. DuckDB 2.0.1 counts the interrupted statement 
 
 #### Use DuckDB from Python
 
+The [dynamic demo](../test/native/python/dynamic.py) uses the GNU build of [CPython 3.15.3](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) and the [DuckDB 2.0.1 manylinux wheel](https://pypi.org/project/duckdb/2.0.1/). It checks both SHA-256 digests and uses the loader and runtime libraries from Debian trixie. The build needs Docker Buildx with support for the target CPU, host Python 3, curl and tar.
+
+```sh
+make ARCH=arm64 test-python-dynamic
+make ARCH=arm64 python-dynamic-demo
+make ARCH=arm64 run-base DISK=build/python-dynamic-demo.img
+```
+
+Use `ARCH=amd64` and `DISK=build/amd64/python-dynamic-demo.img` for x86-64. Enter `attach python` and try the following at `>>>`.
+
+```python
+import duckdb
+print(duckdb.sql('select count(*), sum(i) from range(100000) r(i)').fetchall())
+```
+
+Expect `[(100000, 4999950000)]`. Python loads the wheel's native extension into the interpreter process. The private volume holds the shared objects and an uncompressed standard library zip so imports can start before the zlib extension loads. The demo omits Tk, pip and ensurepip. Use `exit()` to return to the shell. Both dynamic demos preserve existing disks when you rerun the build.
+
 The static interpreter can call the CLI through `subprocess`. After building the [DuckDB executable](#duckdb), prepare a Python disk with the CLI installed at `/bin/duckdb`.
 
 ```sh
@@ -129,13 +168,13 @@ import query
 query.example()
 ```
 
-The [example](../test/native/python/query.py) sends SQL through stdin and parses JSON from stdout. It creates a table from a CSV file, writes Parquet and opens the database in a second process to join the table to that file. Expect `DuckDB verified 4096 rows, sum 8386560`. It uses a temporary directory and removes the sample data when done. This workflow uses the CLI's SQL interface. The usual `import duckdb` extension needs dynamic loading.
+The [example](../test/native/python/query.py) sends SQL through stdin and parses JSON from stdout. It creates a table from a CSV file, writes Parquet and opens the database in a second process to join the table to that file. Expect `DuckDB verified 4096 rows, sum 8386560`. It uses a temporary directory and removes the sample data when done.
 
 Run `make ARCH=arm64 WITH_DUCKDB=1 test-python` to check the example and the other Python tests on a disposable disk. For x86-64 use `ARCH=amd64` and `build/amd64/python-duckdb-demo.img`.
 
 ### Bun
 
-The [official Linux musl archives](https://bun.com/docs/installation) tested here for Bun 1.5.0 still require a musl loader and `libstdc++.so.6`. For a direct test, the optional [Docker build](../test/native/bun/Dockerfile) uses the [1.5.0 sources](https://github.com/oven-sh/bun/tree/bun-v1.5.0). It downloads a compiler toolchain and dependencies and can take several GiB of memory and disk space. The normal Capybara build does not need Docker or Bun.
+The [official Linux musl builds](https://bun.com/docs/installation) tested for Bun 1.5.0 (ARM64 and x64 baseline) extend into Capybara's reserved device range at `0x08000000`. The loader rejects those addresses even with the matching libraries installed. For a direct test, the optional [Docker build](../test/native/bun/Dockerfile) uses the [1.5.0 sources](https://github.com/oven-sh/bun/tree/bun-v1.5.0). It downloads a compiler toolchain and dependencies and can take several GiB of memory and disk space. The normal Capybara build does not need Docker or Bun.
 
 ```sh
 docker buildx build --platform linux/arm64 --output type=local,dest=build/bun test/native/bun
@@ -189,16 +228,54 @@ Run the [kernel's ELF checks](../internal/vm/elf.go) on the host before importin
 go run ./cmd/disk check-image /tmp/app.elf arm64
 ```
 
-Use `amd64` for x86-64 or omit the last argument to detect the architecture. The command reads the file without executing it or touching a disk image. It reports the executable type, file size and initial entry address, or a reason for rejection. A successful check cannot establish which Linux system calls, CPU features or files the program needs at runtime.
+Use `amd64` for x86-64 or omit the last argument to detect the architecture. The command reads the file without executing it or touching a disk image. It reports the executable type, file size and main entry address, or a reason for rejection. It also prints the interpreter path and, when section headers are available, direct library dependencies. A successful check cannot establish which Linux system calls, CPU features or files the program needs at runtime.
 
-`file /tmp/app.elf` and, where available, `readelf -h -l -d /tmp/app.elf` give more detail. The loader accepts little-endian ELF64 for the selected CPU in two forms.
+`file /tmp/app.elf` and, where available, `readelf -h -l -d /tmp/app.elf` give more detail. The loader accepts little-endian ELF64 for the selected CPU in three forms.
 
 - A fixed-address static executable (`ET_EXEC`) without a dynamic segment.
-- A self-relocating static PIE (`ET_DYN`) with mapped program headers and a mapped, terminated `PT_DYNAMIC` table marked `DF_1_PIE`. The program performs its own relocations. Capybara adds a fixed load bias of `0x10000000`. There is no address randomization.
+- A self-relocating static PIE (`ET_DYN`) with mapped program headers and a mapped, terminated `PT_DYNAMIC` table marked `DF_1_PIE`. The program performs its own relocations. Both static and dynamic PIEs use a fixed load bias of `0x10000000`. There is no address randomization.
+- A dynamically linked executable (`ET_EXEC`) or PIE (`ET_DYN`) with mapped program headers, a mapped `PT_DYNAMIC` table and one absolute `PT_INTERP` path. The interpreter must be an executable, self-relocating `ET_DYN` for the same CPU, with no interpreter or library dependencies of its own.
 
-Neither form may request an interpreter (`PT_INTERP`) or require shared libraries. Up to eight `PT_LOAD` segments can occupy the ranges from `0x10000` to `0x08000000` or `0x10000000` to `0x40000000`, with upper bounds exclusive. Load pages cannot overlap, and a segment cannot be both writable and executable. The virtual address and file offset must match within a 4 KiB page and respect the advertised alignment. The entry point must lie in file-backed executable code.
+The main program and interpreter can each have up to eight `PT_LOAD` segments in the ranges from `0x10000` to `0x08000000` or `0x10000000` to `0x40000000`, with upper bounds exclusive. Dynamically linked programs reserve `0x38000000` to `0x40000000` for the interpreter. Load pages cannot overlap, and a segment cannot be both writable and executable. The virtual address and file offset must match within a 4 KiB page and respect the advertised alignment. The entry point must lie in file-backed executable code.
 
-The volume loader can index an image of up to 1 GiB. It also needs a contiguous run of physical memory for that file. Executing a file from the application's private filesystem with `execve` takes a snapshot up to 288 MiB and charges it against the application memory budget.
+The volume loader can index an image of up to 1 GiB. It also needs a contiguous run of physical memory for that file. For `execve` and for the ELF interpreter, each executable read from the application's private filesystem can be up to 288 MiB. Snapshots count toward the application memory budget.
+
+### Dynamic linking
+
+The kernel resolves the `PT_INTERP` path inside the native application's `files=` volume. It maps the main program and the interpreter, then enters the interpreter with the main program's `AT_ENTRY` and `AT_PHDR` and the loader's `AT_BASE`. The [user-space linker](https://man7.org/linux/man-pages/man8/ld.so.8.html) locates shared libraries, relocates symbols, initializes TLS and handles `dlopen`.
+
+Stage the matching executable loader at its requested path and include the libraries and their dependencies. Keep the architecture, libc and symbol versions consistent. Preserve executable bits and symlinks. The disk tool copies link targets literally, so absolute links resolve inside the guest. It only checks a loader file when you give its host path explicitly. `check-image` cannot establish whether the volume contains every dependency.
+
+The [integration example](../test/native/dynamic) builds a C PIE, a fixed-address child, a plugin and a cgo program. It checks callbacks, thread-local storage, `dlopen` and failed `execve` calls. The targets also run the native Go tests twice as a pure Go PIE linked with `-ldflags="-I /lib/loader.so"`. Only the selected loader is installed on that test volume.
+
+The Make targets use Docker Buildx for the selected CPU. Supply `DYNAMIC_DIR` with the same layout to run prebuilt C and cgo examples without Docker.
+
+```sh
+make ARCH=arm64 test-dynamic
+make ARCH=arm64 LIBC=glibc test-dynamic
+```
+
+The following example installs the musl cgo program. For your own application, substitute its executable and staging tree, and use a fresh disk name. The loader in the example is the regular file behind a guest symlink.
+
+```sh
+d=build/dynamic-musl
+go run ./cmd/disk check-image "$d/go" arm64 "$d/root/lib/loader.so"
+go run ./cmd/disk --native create libs.img 64 "$d/root"
+go run ./cmd/disk create linked.img 128
+go run ./cmd/disk import-image linked.img program "$d/go"
+go run ./cmd/disk import linked.img home libs.img
+make ARCH=arm64 run-base DISK=linked.img
+```
+
+At the Capybara prompt, start the program with the private volume attached.
+
+```text
+write linked.vm guest=native image=program files=home cpus=2 memory=256 env=LD_LIBRARY_PATH=/lib
+start linked
+log linked
+```
+
+Expect `cgo ok`. A missing interpreter prevents startup. Missing libraries produce diagnostics from the loader in the program log. Library files use private mappings. Related processes can share read-only pages from a file snapshot. Granting write access makes subsequent changes private. Unrelated applications have separate backing storage.
 
 ## Install and run
 
@@ -249,8 +326,8 @@ The [Go](../test/native/main.go), [Rust](../test/native/main.rs), [BusyBox and B
 
 | Area | Implemented paths and limits |
 | --- | --- |
-| Startup and threads | 16-byte-aligned initial stack, arguments, environment, program headers, page size, hardware capabilities, random bytes, entry point, executable name and vDSO in the auxiliary vector. Linux clone with TLS, thread ID stores and clear-on-exit futex wake, `set_tid_address`, AMD64 `ARCH_SET_FS`, scheduling affinity query and yield, `sysinfo`, resource usage and file descriptor limits. Up to 128 threads per process. |
-| Memory | Demand-paged anonymous mappings, `mprotect`, `munmap`, selected `madvise` operations, `brk` and `mincore`. Private anonymous mappings can shrink, grow in place or move with [`mremap(MREMAP_MAYMOVE)`](https://man7.org/linux/man-pages/man2/mremap.2.html). File mappings use private snapshots with zero-filled final pages. A process can have 32 ranges backed by files or shared anonymous memory. Within one ELF load segment, `mprotect` can reduce permissions or restore the original ones. Shared file writeback is unavailable. The initial stack is 8 MiB. |
+| Startup and threads | 16-byte-aligned initial stack, arguments, environment, program headers, page size, hardware capabilities, random bytes, entry point, executable name and vDSO in the auxiliary vector. Linux clone with TLS, thread ID stores and clear-on-exit futex wake, `set_tid_address`, AMD64 `ARCH_SET_FS`, scheduling policy, priority and affinity queries, yield, `sysinfo`, resource usage and file descriptor limits. Up to 128 threads per process. |
+| Memory | Demand-paged anonymous mappings, `mprotect`, `munmap`, selected `madvise` operations, `brk` and `mincore`. Private anonymous mappings can shrink, grow in place or move with [`mremap(MREMAP_MAYMOVE)`](https://man7.org/linux/man-pages/man2/mremap.2.html). Private file mappings zero the unused tail of the last page. Access to a whole page beyond the snapshot raises `SIGBUS`. A process can have 256 ranges backed by files or shared anonymous memory. Children can replace inherited mappings independently. File snapshots count toward the family's memory allowance. Within one ELF load segment, `mprotect` can reduce permissions or restore the original ones. Shared file writeback is unavailable. The initial stack is 8 MiB. |
 | Shared memory | `MAP_SHARED \| MAP_ANONYMOUS` supports sparse pages and process-shared futexes across fork. Children inherit shared objects, including pages first touched after fork. Up to 64 objects per family. Shared mappings can shrink. |
 | Time and synchronization | Monotonic and real time, process and thread CPU clocks, sleep and absolute deadlines, futex wait/wake and bitsets, interval timers and thread-directed profiling signals. CPU accounting and timer delivery have scheduler granularity. |
 | Signals | Linux signal actions, thread masks, pending signals, timed waits, suspend, alternate stacks, `kill`, `tkill` and `tgkill` within the application. Return frames live on the user stack, so a handler can leave with `siglongjmp`. Includes asynchronous Go preemption, fault-to-panic handling, stop/continue, `SIGPIPE` and `SIGCHLD`. Repeated pending instances of a signal coalesce, including real-time signals. |
@@ -325,6 +402,8 @@ The target cross-compiles the toolchain's `os`, `os/exec`, `os/signal`, `syscall
 
 The regular run includes Go's `copy_file_range`, `sendfile`, descriptor-passing and `splice` tests with transfers up to 1 MiB in `TestSplice`. Run `make TEST_LONG=1 test-go-stdlib` to include five more `TestSplice` cases. Each moves 1 GiB between TCP, Unix sockets or a file sink. Software emulation can take several minutes.
 
+Use `make test-go-dynamic-stdlib` to run the same selection as pure Go PIEs with the musl interpreter. Add `LIBC=glibc` to use the GNU loader. The target uses the same Docker Buildx fixtures as `test-dynamic`. The Go binaries contain no cgo code.
+
 ### Rust standard library
 
 ```sh
@@ -335,6 +414,8 @@ make test-rust-stdlib
 
 Use the same toolchain for Cargo, `rustc`, `rust-src` and the musl target. The target copies unmodified tests from `library/std/tests` to the build directory. Cargo fetches the [pinned test dependencies](../test/native/rust-stdlib/Cargo.lock) on first use. The selection covers pipes, process spawning, directory creation, the environment, thread-local storage, barriers, once and channels in Rust 1.98.1. The multithreaded environment test is marked for Miri only. Set `RUST_TESTS` to the source directory if it is installed separately.
 
+For GNU Linux, run `make test-rust-dynamic-stdlib`. Docker Buildx installs the matching `rust-src` component inside the build container, compiles the same tests for the selected CPU and packages glibc with its loader. Use `ARCH=amd64` for x86-64.
+
 ### CPython standard library
 
 ```sh
@@ -343,6 +424,8 @@ make test-python-stdlib
 ```
 
 The first target tests the REPL and runs a script twice to check process locks, shared memory across fork, blocking pipe transfers, queued descriptors, asyncio, signals and persistent SQLite data. The second runs selected CPython 3.15.3 modules with `python -m unittest`. They cover polling, forks and threads, socket servers, ancillary data, vectored I/O, metadata, anonymous mappings, file transfers, signals, file locking, temporary files, SQLite, JSON and compression. The runner installs BusyBox as `/bin/sh` and `/bin/sleep` for the poll tests. It reports upstream skips separately, including unavailable selector backends and tests that require a non-root user.
+
+Run `make test-python-dynamic` and `make test-python-dynamic-stdlib` for the corresponding GNU builds. The first also imports the binary DuckDB wheel. The second obtains the upstream tests from the matching full CPython archive because the stripped distribution omits them. The interpreter searches its own standard library before that test archive.
 
 ### DuckDB SQL logic tests
 

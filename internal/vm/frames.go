@@ -146,6 +146,57 @@ func (f *Frames) Page() uint64 {
 	return 0
 }
 
+// PageRun reserves n consecutive pages in one block. File snapshots must
+// be contiguous for the disk driver, but most shared library segments are
+// much smaller than a block. Release each page with ReleasePage.
+func (f *Frames) PageRun(n int) uint64 {
+	if n < 1 || n > BlockPages {
+		return 0
+	}
+	if n == 1 {
+		return f.Page()
+	}
+	if n == BlockPages {
+		return f.Block()
+	}
+	for link := f.partial; link != 0; {
+		i := link - 1
+		b := &f.blocks[i]
+		link = b.next
+		if int(b.count)+n > BlockPages {
+			continue
+		}
+		first := 0
+		for j := 0; j < BlockPages; j++ {
+			if b.used[j/64]&(1<<(uint(j)%64)) != 0 {
+				first = j + 1
+			} else if j+1-first == n {
+				return f.takePages(i, first, n)
+			}
+		}
+	}
+	if f.empty == 0 {
+		return 0
+	}
+	i := f.empty - 1
+	f.remove(&f.empty, i)
+	f.push(&f.partial, i)
+	return f.takePages(i, 0, n)
+}
+
+func (f *Frames) takePages(i int32, first, n int) uint64 {
+	b := &f.blocks[i]
+	for j := first; j < first+n; j++ {
+		b.used[j/64] |= 1 << (uint(j) % 64)
+	}
+	b.count += uint16(n)
+	if b.count == BlockPages {
+		f.remove(&f.partial, i)
+	}
+	f.free -= uint64(n)
+	return f.address(i) + uint64(first)*Page
+}
+
 // The kernel links no math/bits.
 func lowestZero(w uint64) uint {
 	n := uint(0)

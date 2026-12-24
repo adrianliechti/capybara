@@ -1,4 +1,4 @@
-"""Prepare an unmodified Astral static CPython and its Linux standard library."""
+"""Prepare an unmodified Astral CPython and its Linux standard library."""
 
 import hashlib
 from pathlib import Path
@@ -8,9 +8,9 @@ import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
-# The regular musl archives need a loader. Only use the +static variant.
 RELEASE = "20261215"
 VERSION = "3.15.3"
+BASE = f"https://github.com/astral-sh/python-build-standalone/releases/download/{RELEASE}"
 TARGETS = {
     "arm64": ("aarch64", "9fe4d42eec0584efe9910cd1a89265b6f99b0351c122e3c919a4a75589ea6493"),
     "amd64": ("x86_64", "22861b25a63c1cbab7be8f2ccb92a789783732ee806697cecfcbb0f14e9d3f83"),
@@ -26,25 +26,25 @@ def verify(path, checksum):
         raise SystemExit(f"Checksum mismatch for {path}")
 
 
-def fetch(arch, out):
-    cpu, checksum = TARGETS[arch]
-    name = f"cpython-{VERSION}+{RELEASE}-{cpu}-unknown-linux-musl-lto+static-full.tar.zst"
+def download(out, url, checksum):
+    name = url.rsplit("/", 1)[-1]
     path = out / name
     if path.exists():
         verify(path, checksum)
         return path
-    url = f"https://github.com/astral-sh/python-build-standalone/releases/download/{RELEASE}/{name}"
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        download = Path(tmp) / name
-        subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", download, url], check=True)
-        verify(download, checksum)
-        download.replace(path)
+        dest = Path(tmp) / name
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", dest, url], check=True)
+        verify(dest, checksum)
+        dest.replace(path)
     return path
 
 
 def prepare(arch, out):
     out.mkdir(parents=True, exist_ok=True)
-    archive = fetch(arch, out)
+    cpu, checksum = TARGETS[arch]
+    name = f"cpython-{VERSION}+{RELEASE}-{cpu}-unknown-linux-musl-lto+static-full.tar.zst"
+    archive = download(out, f"{BASE}/{name}", checksum)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp) / "python"
         lib = root / "install/lib/python3.15"

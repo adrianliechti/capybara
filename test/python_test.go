@@ -51,6 +51,10 @@ func TestPython(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
+	if os.Getenv("TEST_PYTHON_DYNAMIC") != "" {
+		m.ask(">>> ", "import duckdb; print(duckdb.__version__)", "2.0.1")
+		m.ask(">>> ", "print(duckdb.sql('select count(*), sum(i) from range(100000) r(i)').fetchall())", "[(100000, 4999950000)]")
+	}
 	m.send("exit()")
 	if exit := m.until(prompt); !strings.Contains(exit, "python exited with status 0") {
 		t.Fatal(exit)

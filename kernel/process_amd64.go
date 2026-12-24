@@ -17,7 +17,9 @@ const (
 	elfMachine     = vm.MachineAMD64
 	userMode       = "ring 3"
 	vdsoName       = "__vdso_clock_gettime"
-	initialFlags   = 0x202 // IF and reserved bit 1
+	vdsoVersion    = "LINUX_2.6"
+	vdsoHash       = 0x03ae75f6 // ELF hash of vdsoVersion
+	initialFlags   = 0x202      // IF and reserved bit 1
 	epollSize      = 12
 	statWords      = 18
 )
@@ -338,6 +340,10 @@ func (r *registers) syscallNumber() uint64 {
 		return 96 // set_tid_address
 	case 230:
 		return 115 // clock_nanosleep
+	case 145:
+		return 120 // sched_getscheduler
+	case 143:
+		return 121 // sched_getparam
 	case 204:
 		return 123 // sched_getaffinity
 	case 228:

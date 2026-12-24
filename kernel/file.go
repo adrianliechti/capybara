@@ -56,13 +56,13 @@ type description struct {
 }
 
 type application struct {
-	images  [64]guestImage
+	sources fileSnapshots
 	shared  [64]sharedMemory
 	nextKey uint64
 	charged uint64
 	scope   uint32
 	refs    int
-	files   [512]description
+	files   [volumeBase]description
 	locks   fs.FileLocks
 	unix    [maxSockets]unixSocket
 	control [64]unixControl

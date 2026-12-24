@@ -17,6 +17,8 @@ const (
 	elfMachine     = vm.MachineARM64
 	userMode       = "EL0"
 	vdsoName       = "__kernel_clock_gettime"
+	vdsoVersion    = "LINUX_2.6.39"
+	vdsoHash       = 0x075fcb89 // ELF hash of vdsoVersion
 	initialFlags   = 0x340
 	epollSize      = 16
 	statWords      = 16

@@ -46,11 +46,18 @@ func TestFramesRandom(t *testing.T) {
 				blocks[addr] = true
 			}
 		case grow:
-			if addr := f.Page(); addr != 0 {
-				if pages[addr] || blocks[addr&^(BlockSize-1)] {
-					t.Fatalf("page %#x is in use", addr)
+			n := 1
+			if r.IntN(250) == 0 {
+				n += r.IntN(BlockPages)
+			}
+			if addr := f.PageRun(n); addr != 0 {
+				for j := range n {
+					at := addr + uint64(j)*Page
+					if pages[at] || blocks[at&^(BlockSize-1)] {
+						t.Fatalf("page %#x is in use", at)
+					}
+					pages[at] = true
 				}
-				pages[addr] = true
 			}
 		case r.IntN(20) == 0:
 			for addr := range blocks {
@@ -82,6 +89,36 @@ func TestFramesRandom(t *testing.T) {
 	// Everything is whole again.
 	if f.Free() != f.Total() || f.Run(6) != 1<<30 || f.Page() != 0 || f.Block() != 0 {
 		t.Fatal("fragmented after releasing everything")
+	}
+}
+
+func TestPageRun(t *testing.T) {
+	f := testFrames(1)
+	if f.PageRun(0) != 0 || f.PageRun(-1) != 0 || f.PageRun(BlockPages+1) != 0 || f.Free() != BlockSize {
+		t.Fatal("invalid page count")
+	}
+	start := f.PageRun(53)
+	if start == 0 || f.PageRun(BlockPages-53) != start+53*Page || f.Free() != 0 {
+		t.Fatal("did not fill partial block")
+	}
+	// Neither hole alone has 101 pages. The larger spans three bitmap words.
+	for i := 0; i < BlockPages; i++ {
+		if i < 7 || i >= 53 && i < 153 {
+			if !f.ReleasePage(start + uint64(i)*Page) {
+				t.Fatal("missing page", i)
+			}
+		}
+	}
+	if f.PageRun(101) != 0 || f.Free() != 107*Page || f.PageRun(100) != start+53*Page || f.PageRun(7) != start {
+		t.Fatal("fragmented allocation")
+	}
+	for i := range uint64(BlockPages) {
+		if !f.ReleasePage(start + i*Page) {
+			t.Fatal("failed to release page", i)
+		}
+	}
+	if f.Free() != BlockSize || f.PageRun(BlockPages) != start || !f.ReleaseBlock(start) {
+		t.Fatal("whole block was not restored")
 	}
 }
 

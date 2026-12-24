@@ -76,7 +76,6 @@ type process struct {
 	text         [guest.MaxConfig]byte // what config refers to
 	textSize     int
 	truncated    bool
-	image        *guestImage // nil if the boot loader supplied it
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
 	threadEnd    int // bound scheduler scans by the highest occupied slot
@@ -229,10 +228,10 @@ func (p *process) prepare(cmd, arg []byte) string {
 			return "Unable to load the image. See volume for those on the disk."
 		}
 		base, size, limit = p.image.addr, p.image.size, p.image.size
-	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
-		return "This image has no guest of that name. See help."
 	case size == 0:
 		return "This image has no guest. See volume for those on the disk."
+	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
+		return "This image has no guest of that name. See help."
 	}
 	for _, name := range p.config.Disks[:p.config.DiskCount] {
 		if problem := diskProblem(name); problem == busy {
@@ -256,6 +255,17 @@ func (p *process) prepare(cmd, arg []byte) string {
 	}
 	if p.config.Files != nil && !p.mountFiles() {
 		return "files needs an unused WFS2 or empty volume of 8 to 4096 MiB on the main disk."
+	}
+	switch p.loadInterpreter(&p.memory) {
+	case 0:
+	case noEntry:
+		return "Missing ELF interpreter. Install it on the native files volume."
+	case accessDenied:
+		return "The ELF interpreter is not executable."
+	case noMemory:
+		return "Out of memory loading the ELF interpreter."
+	default:
+		return "Unable to load the ELF interpreter."
 	}
 	if msg := p.joinNetwork(); msg != "" {
 		return msg
@@ -288,9 +298,6 @@ func (p *process) remove() {
 		}
 	}
 	p.release()
-	if p.image != nil {
-		p.image.release()
-	}
 	p.closeFiles(false)
 	p.leaveNetwork()
 	p.notifyParent()
@@ -498,6 +505,9 @@ func (p *process) run() {
 		// Keep the kernel's diagnostics for accesses to privileged ranges
 		// and for exhaustion of the application's physical memory budget.
 		sig, info := t.faultSignal()
+		if reason != 0 && p.space.Protection(t.far)&reason != 0 && p.mapping(t.far).pastEOF(t.far) {
+			sig, info = sigBus, signalInfo{code: 2, value: t.far} // BUS_ADRERR
+		}
 		// A general protection fault on amd64 has no trustworthy CR2.
 		protected := sig == sigSegv && (reason == 0 || t.far >= vm.Limit || t.far >= ram && t.far < vm.Base)
 		if !protected && !p.outOfMemory() && p.actions[sig].handler > 1 && t.mask&sigbit(sig) == 0 {

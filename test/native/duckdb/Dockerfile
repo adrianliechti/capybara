@@ -1,3 +1,19 @@
+# The published musl CLI uses Alpine's loader and C++ runtime.
+FROM alpine:3.23 AS download
+ARG TARGETARCH
+RUN apk add --no-cache curl libstdc++
+RUN set -eu; case "$TARGETARCH" in \
+    arm64) sha=70b9c629688ba8a76e15021b4b9e2ee5687e04d835d2d2f14367ea698bcca913 ;; \
+    amd64) sha=a4b71ca703c143b1ee198a1d2d4c49778fc6660157098782acb94973a3ebcea1 ;; \
+    *) exit 1 ;; esac; \
+    mkdir -p /out/root/lib; \
+    cp -L /lib/ld-musl-*.so.1 /usr/lib/libgcc_s.so.1 /usr/lib/libstdc++.so.6 /out/root/lib; \
+    curl -fLsS --retry 3 "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-$TARGETARCH-musl.tar.gz" -o cli.tar.gz; \
+    echo "$sha  cli.tar.gz" | sha256sum -c -; tar -xzf cli.tar.gz -C /out duckdb
+
+FROM scratch AS cli-musl
+COPY --from=download /out/ /
+
 # Link the upstream CLI entry point with DuckDB's own musl static archives.
 FROM alpine:3.23 AS build
 RUN apk add --no-cache g++ curl

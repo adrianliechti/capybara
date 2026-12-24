@@ -7,6 +7,7 @@ import "github.com/adrianliechti/capybara/internal/vm"
 // The Linux kernel ABI has 64 signals and an eight-byte sigset, including
 // on machines where libc would use a larger sigset_t.
 const (
+	sigBus   = 7
 	sigKill  = 9
 	sigSegv  = 11
 	sigPipe  = 13

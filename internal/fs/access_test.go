@@ -6,6 +6,34 @@ import (
 	"testing"
 )
 
+func TestSnapshotRevision(t *testing.T) {
+	v, d := small(t)
+	name := []byte("library")
+	want(t, v.Write(name, []byte("first"), false), OK)
+	rev := v.Revision()
+	e, r := v.Stat(name)
+	want(t, r, OK)
+	var b [5]byte
+	if n, r := v.ReadBytes(e.Number, 0, b[:]); n != len(b) || r != OK || v.Revision() != rev {
+		t.Fatal("a read invalidated an unchanged snapshot")
+	}
+	changed := func(op string) {
+		t.Helper()
+		if rev == v.Revision() {
+			t.Fatalf("snapshot valid after %s", op)
+		}
+		rev = v.Revision()
+	}
+	want(t, v.Rewrite(e.Number, 0, []byte("other"), 5, 1), OK)
+	changed("same-size rewrite")
+	want(t, v.Remove(name), OK)
+	changed("unlink")
+	want(t, v.Write(name, b[:], false), OK)
+	changed("recreate")
+	want(t, mount(v, d), OK)
+	changed("remount")
+}
+
 func TestNumberedIO(t *testing.T) {
 	v, d := large(t, 12)
 	want(t, v.MakeDirectory([]byte("tmp")), OK)

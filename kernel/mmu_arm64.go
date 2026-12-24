@@ -13,7 +13,8 @@ const (
 	pxn        = 1 << 53
 	uxn        = 1 << 54
 	aliased    = 1 << 55 // for software use
-	sharedPage = 1 << 56 // owned by sharedMemory, not by this page table
+	sharedPage = 1 << 56 // owned by sharedMemory
+	filePage   = 1 << 57 // read-only page of a file snapshot
 	noExec     = pxn | uxn
 )
 

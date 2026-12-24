@@ -12,21 +12,24 @@ import (
 func (p *process) transferFile(t *thread, call uint64) uint64 {
 	x := &t.x
 	in, inOffset, out, outOffset, count := x[0], x[1], x[2], x[3], x[4]
+	// Both splice and copy_file_range take unsigned int flags. libc may
+	// leave the high half of the syscall register unspecified.
+	flags := uint32(x[5])
 	nowait := false
 	switch call {
 	case 71: // sendfile
 		out, in, inOffset, count, outOffset = x[0], x[1], x[2], x[3], 0
 	case 76: // splice
-		if x[5]&^15 != 0 {
+		if flags&^15 != 0 {
 			return invalid
 		}
-		nowait = x[5]&2 != 0 // SPLICE_F_NONBLOCK
+		nowait = flags&2 != 0 // SPLICE_F_NONBLOCK
 	case 285: // copy_file_range
-		if x[5] != 0 {
+		if flags != 0 {
 			return invalid
 		}
 	}
-	src, dst := p.file(in), p.file(out)
+	src, dst := p.file(uint64(uint32(in))), p.file(uint64(uint32(out)))
 	if t.status == descriptorWait {
 		src, dst = t.source, t.blocked
 	}
