@@ -6,6 +6,15 @@ import "github.com/adrianliechti/capybara/internal/usb"
 
 var devices usb.Bus
 
+// The USB driver also serves the kernel with several CPUs and with disks. Here
+// there is one CPU, and only small requests.
+const bulkMemory = 0
+
+func lockUSB()               {}
+func unlockUSB()             {}
+func breatheUSB()            {}
+func flushData(_, _ uintptr) {}
+
 func delayUS(us uint32) {
 	start := read(timer)
 	for read(timer)-start < us {

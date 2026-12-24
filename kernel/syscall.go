@@ -165,7 +165,7 @@ func (p *process) call(t *thread) uint64 {
 	case 46, 47, 67, 68, 69, 70, 82, 83:
 		return p.volumeCall(n, a, b, c, d)
 	case 56: // openat
-		if fd := p.openVolume(b); fd != noEntry {
+		if fd := p.openVolume(b, c); fd != noEntry {
 			return fd
 		}
 		return p.openInfo(b, c)
@@ -210,11 +210,11 @@ func (p *process) call(t *thread) uint64 {
 			return badAddress
 		}
 		if p.tool {
-			if a == 1 && p.saving {
+			if a == 1 && p.saving != nil {
 				// Only this CPU works with files, so the others can go on.
 				c := thisCPU()
 				c.away = true
-				err := volume.Append(data)
+				err := p.saving.Append(data)
 				c.away = false
 				if err != fs.OK {
 					return storeError(err)

@@ -1,5 +1,5 @@
-// Package usb implements a small polled USB 2 host. Memory is fixed at boot.
-// The controller owns DMA buffers and copies completed input before returning.
+// Package usb implements a small polled USB host. Memory is fixed at boot. The
+// controller owns DMA buffers and copies completed input before returning.
 package usb
 
 type Speed byte
@@ -9,11 +9,19 @@ const (
 	Full
 	Low
 	High
+	Super // of USB 3, with 5 Gbit/s
+)
+
+// States of a link at Super speed that only a warm reset ends.
+const (
+	LinkInactive   = 6
+	LinkCompliance = 10
 )
 
 const (
 	Again     = -1 // no input available yet
 	Failed    = -2
+	Stalled   = -3 // the device refuses, until Device.clear
 	Bulk      = 2
 	Interrupt = 3
 )
@@ -33,12 +41,18 @@ func (r Request) Encode(dst []byte, length int) {
 type Endpoint struct {
 	Address, Type, Interval byte
 	Packet                  uint16
-	Toggle                  bool
+	Burst                   byte // packets in a row at Super speed, less one
 }
 
 // A controller assigns an address (or xHCI slot), configures the selected
-// endpoints and transfers one request at a time per endpoint. Transfer on
-// an IN endpoint must return Again promptly while the device is idle.
+// endpoints and transfers one request at a time per endpoint, of up to 64 KiB.
+//
+// Transfer returns Again promptly while the device is not done, or after half
+// a second if it is to wait. The next call goes on with the same request.
+// Restart ends a request that nobody wants to wait for any more. It makes the
+// controller's side of an endpoint as good as new, also after an error.
+//
+// Control, Transfer and Restart may run on several CPUs at once.
 type Controller interface {
 	Delay(ms uint32)
 	Connected(port byte) (present, changed bool)
@@ -47,7 +61,8 @@ type Controller interface {
 	Address(*Device) bool
 	Control(*Device, Request, []byte) int
 	Configure(*Device) bool
-	Transfer(*Device, *Endpoint, []byte) int
+	Transfer(d *Device, ep *Endpoint, data []byte, wait bool) int
+	Restart(*Device, *Endpoint) bool
 }
 
 type Device struct {
@@ -61,12 +76,14 @@ type Device struct {
 	kind, config, iface, alt, control, macString byte
 	In, Out                                      Endpoint
 	bitmap                                       bool
+	Gone                                         bool // not connected any more
+	held                                         bool // by a Disk, which has to let go first
 }
 
 // Translator locates the upstream high-speed hub responsible for a
 // full/low-speed device, including one behind another full-speed hub.
 func (d *Device) Translator() (*Device, byte) {
-	if d.Speed != High {
+	if d.Speed < High {
 		for d.Parent != nil {
 			if d.Parent.Speed == High {
 				return d.Parent, d.Port
@@ -92,6 +109,7 @@ type Bus struct {
 	keys               Keyboard
 	report             [64]byte
 	next, nextProbe    uint32
+	jammed             bool // the keyboard's endpoint has stopped
 	lastIRQ            uint32
 	scratch            [1024]byte
 }
@@ -100,6 +118,7 @@ const (
 	hub = iota + 1
 	keyboard
 	ecm
+	storage
 )
 
 func word(b []byte) uint16 { return uint16(b[0]) | uint16(b[1])<<8 }
@@ -112,7 +131,12 @@ func (d *Device) get(kind, index byte, buf []byte) bool {
 	return d.controlTransfer(0x80, 6, uint16(kind)<<8|uint16(index), 0, buf) == len(buf)
 }
 
-// Scan enumerates the root ports and remembers them for keyboard hotplug.
+// clear makes an endpoint work again after an error, on both sides.
+func (d *Device) clear(ep *Endpoint) bool {
+	return d.Host.Restart(d, ep) && d.controlTransfer(2, 1, 0, uint16(ep.Address), nil) == 0
+}
+
+// Scan enumerates the root ports and remembers them for hotplug.
 func (b *Bus) Scan(h Controller, ports byte) {
 	if ports == 0 || ports > 32 {
 		b.Errors++
@@ -130,7 +154,9 @@ func (b *Bus) Scan(h Controller, ports byte) {
 	b.Errors++
 }
 
-func (b *Bus) attach(h Controller, parent *Device, port byte, speed Speed) {
+// attach returns false if the device does not work after a reset. The last try
+// leaves it in the list, so that it rests until its port changes.
+func (b *Bus) attach(h Controller, parent *Device, port byte, speed Speed, last bool) bool {
 	for i := range b.devices {
 		d := &b.devices[i]
 		if d.Host != nil {
@@ -140,14 +166,21 @@ func (b *Bus) attach(h Controller, parent *Device, port byte, speed Speed) {
 		*d = Device{Host: h, Parent: parent, Port: port, Address: byte(i + 1), Speed: speed, Packet: 8}
 		if speed == High {
 			d.Packet = 64
+		} else if speed == Super {
+			d.Packet = 512
 		}
-		if !b.enumerate(d) {
-			d.Ports = 0
-			b.Errors++
+		if b.enumerate(d) {
+			return true
 		}
-		return
+		d.Ports = 0
+		if !last {
+			b.release(d)
+			return false
+		}
+		break
 	}
 	b.Errors++
+	return true
 }
 
 func (b *Bus) enumerate(d *Device) bool {
@@ -158,8 +191,12 @@ func (b *Bus) enumerate(d *Device) bool {
 	if d.Speed == High && buf[7] != 64 || d.Speed == Low && buf[7] != 8 {
 		return false
 	}
-	switch buf[7] {
-	case 8, 16, 32, 64:
+	switch {
+	case d.Speed == Super:
+		if buf[7] != 9 { // the power of two
+			return false
+		}
+	case buf[7] == 8 || buf[7] == 16 || buf[7] == 32 || buf[7] == 64:
 		d.Packet = uint16(buf[7])
 	default:
 		return false
@@ -185,7 +222,7 @@ func (b *Bus) enumerate(d *Device) bool {
 			break
 		}
 	}
-	if d.kind == 0 {
+	if d.kind == 0 || d.kind == storage && d.Out.Packet == 0 {
 		return true
 	}
 	if d.controlTransfer(0, 9, uint16(d.config), 0, nil) != 0 {
@@ -196,11 +233,25 @@ func (b *Bus) enumerate(d *Device) bool {
 		return false
 	}
 	if d.kind == hub {
-		if d.controlTransfer(0xa0, 6, 0x2900, 0, buf[:7]) != 7 || buf[1] != 0x29 || buf[2] == 0 {
+		kind := byte(0x29)
+		if d.Speed == Super {
+			// It finds its part of a route by the number of hubs above.
+			kind = 0x2a
+			depth := uint16(0)
+			for p := d.Parent; p != nil; p = p.Parent {
+				depth++
+			}
+			if d.controlTransfer(0x20, 12, depth, 0, nil) != 0 {
+				return false
+			}
+		}
+		if d.controlTransfer(0xa0, 6, uint16(kind)<<8, 0, buf[:7]) != 7 || buf[1] != kind || buf[2] == 0 {
 			return false
 		}
 		d.Ports = min(buf[2], byte(15))
-		d.Think = byte(word(buf[3:])>>5) & 3
+		if d.Speed == High {
+			d.Think = byte(word(buf[3:])>>5) & 3
+		}
 	}
 	if !d.Host.Configure(d) {
 		return false
@@ -232,7 +283,7 @@ func (d *Device) selectConfig(buf []byte) bool {
 	d.config = buf[5]
 	var kind, iface, alt byte
 	var in, out Endpoint
-	cdc := false
+	cdc, uas := false, false
 	for i := 9; i < len(buf); {
 		n := int(buf[i])
 		if n < 2 || n > len(buf)-i {
@@ -258,6 +309,10 @@ func (d *Device) selectConfig(buf []byte) bool {
 				d.control = iface
 			case desc[5] == 10 && cdc:
 				kind = ecm
+			case desc[5] == 8 && desc[6] == 6 && desc[7] == 0x50:
+				kind = storage
+			case desc[5] == 8 && desc[7] == 0x62:
+				uas = true
 			}
 		case 0x24:
 			if cdc && n >= 4 && desc[2] == 0x0f {
@@ -268,8 +323,11 @@ func (d *Device) selectConfig(buf []byte) bool {
 				continue
 			}
 			ep := Endpoint{Address: desc[2], Type: desc[3] & 3, Packet: word(desc[4:]) & 0x7ff, Interval: desc[6]}
-			if ep.Address&0x70 != 0 || ep.Address&15 == 0 || ep.Packet == 0 || ep.Packet > 512 {
+			if ep.Address&0x70 != 0 || ep.Address&15 == 0 || ep.Packet == 0 || ep.Packet > 1024 {
 				continue
+			}
+			if d.Speed == Super && len(buf)-i >= 6 && buf[i+1] == 0x30 {
+				ep.Burst = min(buf[i+2], 15) // from the companion that follows
 			}
 			if kind == keyboard {
 				if ep.Type == Interrupt && ep.Address&128 != 0 && ep.Packet >= 8 && ep.Packet <= 64 {
@@ -289,13 +347,17 @@ func (d *Device) selectConfig(buf []byte) bool {
 			}
 		}
 	}
-	return false
+	if uas {
+		d.kind = storage // without endpoints, see Disk.Start
+	}
+	return uas
 }
 
-// Bulk endpoints use a single 512-byte packet size at high speed and
-// powers of two from 8 to 64 at full speed. Low speed has no bulk pipes.
+// Bulk endpoints use a single packet size of 1024 bytes at super speed and 512
+// at high speed, and powers of two from 8 to 64 at full speed. Low speed has no
+// bulk pipes.
 func validBulk(speed Speed, packet uint16) bool {
-	return speed == High && packet == 512 ||
+	return speed == Super && packet == 1024 || speed == High && packet == 512 ||
 		speed == Full && packet >= 8 && packet <= 64 && packet&(packet-1) == 0
 }
 
@@ -310,41 +372,52 @@ func (b *Bus) scanHub(d *Device, powerMS uint32) bool {
 	return true
 }
 
-// Root ports use controller registers. A downstream port uses hub class
-// transfers.
-func (b *Bus) connected(h Controller, parent *Device, port byte) (present, changed bool) {
+// connected asks for the state of a port. Root ports use controller registers.
+// A downstream port uses hub class transfers, for which the buffer has four
+// bytes. The answer is not ok if the hub does not give one.
+func connected(h Controller, parent *Device, port byte, buf []byte) (present, changed, ok bool) {
 	if parent == nil {
-		return h.Connected(port)
+		present, changed = h.Connected(port)
+		return present, changed, true
 	}
-	buf := b.scratch[:4]
-	if parent.controlTransfer(0xa3, 0, 0, uint16(port), buf) != 4 {
-		return false, false
+	if parent.controlTransfer(0xa3, 0, 0, uint16(port), buf[:4]) != 4 {
+		return false, false, false
 	}
-	return buf[0]&1 != 0, buf[2]&1 != 0
+	if link := word(buf) >> 5 & 15; parent.Speed == Super && (link == LinkInactive || link == LinkCompliance) {
+		parent.controlTransfer(0x23, 3, 28, uint16(port), nil) // BH_PORT_RESET
+		return false, false, true
+	}
+	return buf[0]&1 != 0, buf[2]&1 != 0, true
+}
+
+// present asks whether a device and the hubs above it are still there.
+func (d *Device) present(buf []byte) bool {
+	for ; d != nil; d = d.Parent {
+		if d.Gone {
+			return false
+		}
+		if here, changed, ok := connected(d.Host, d.Parent, d.Port, buf); ok && (!here || changed) {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *Bus) scanPort(h Controller, parent *Device, port byte, hot bool) {
-	var previous *Device
-	if hot {
-		for i := range b.devices {
-			d := &b.devices[i]
-			if d.Port == port && d.Parent == parent && d.Host == h {
-				if d.Ports != 0 || d == b.Ethernet {
-					return // never reset a working hub or network adapter
-				}
-				previous = d
-				break
-			}
-		}
+	present, changed, ok := connected(h, parent, port, b.scratch[:4])
+	if !ok {
+		return // its hub may be gone, which the port of that tells
 	}
-	present, changed := b.connected(h, parent, port)
-	if previous != nil {
-		if present && !changed {
+	for i := range b.devices {
+		d := &b.devices[i]
+		if d.Host != h || d.Parent != parent || d.Port != port {
+			continue
+		}
+		// An unsupported or failed device stays too, until its port changes.
+		if present && !changed && !d.Gone || b.fixed(d) || !b.drop(d) {
 			return
 		}
-		// An unsupported or failed device may have been replaced with
-		// a keyboard. Reclaim the slot only after a port change.
-		b.release(previous)
+		break
 	}
 	if !present {
 		return
@@ -352,17 +425,53 @@ func (b *Bus) scanPort(h Controller, parent *Device, port byte, hot bool) {
 	if hot {
 		h.Delay(100) // connection debounce
 	}
-	var speed Speed
-	if parent == nil {
-		speed = h.Reset(port)
-	} else {
-		speed = b.resetHubPort(parent, uint16(port))
+	for try := 1; ; try++ {
+		var speed Speed
+		if parent == nil {
+			speed = h.Reset(port)
+		} else {
+			speed = b.resetHubPort(parent, uint16(port))
+		}
+		if speed == Disconnected {
+			b.Errors++
+			return
+		}
+		if b.attach(h, parent, port, speed, try == 3) {
+			return
+		}
 	}
-	if speed == Disconnected {
-		b.Errors++
-		return
+}
+
+// fixed is true for the network adapter and the hubs above it. They are never
+// reset, which preserves active DMA and the current DHCP lease.
+func (b *Bus) fixed(d *Device) bool {
+	for e := b.Ethernet; e != nil; e = e.Parent {
+		if e == d {
+			return true
+		}
 	}
-	b.attach(h, parent, port, speed)
+	return false
+}
+
+// drop lets go of a device that is gone, and of all behind it. It returns false
+// as long as somebody still uses one of them.
+func (b *Bus) drop(d *Device) bool {
+	d.Gone = true
+	free := !d.held
+	for i := range b.devices {
+		if c := &b.devices[i]; c.Host != nil && c.Parent == d && !b.drop(c) {
+			free = false
+		}
+	}
+	if d == b.Keyboard {
+		b.Keyboard = nil
+		b.keys, b.jammed = Keyboard{}, false
+		b.HID = KeyboardStats{}
+	}
+	if free {
+		b.release(d)
+	}
+	return free
 }
 
 func (b *Bus) release(d *Device) {
@@ -388,6 +497,13 @@ func (b *Bus) resetHubPort(d *Device, port uint16) Speed {
 		}
 		d.controlTransfer(0x23, 1, 20, port, nil) // C_PORT_RESET
 		d.Host.Delay(20)
+		if d.Speed == Super {
+			// The other speeds are behind the hub's twin for USB 2.
+			d.controlTransfer(0x23, 1, 29, port, nil) // C_BH_PORT_RESET
+			d.controlTransfer(0x23, 1, 25, port, nil) // C_PORT_LINK_STATE
+			d.controlTransfer(0x23, 1, 16, port, nil)
+			return Super
+		}
 		if status&(1<<9) != 0 {
 			return Low
 		}
@@ -399,56 +515,53 @@ func (b *Bus) resetHubPort(d *Device, port uint16) Speed {
 	return Disconnected
 }
 
-// Only the keyboard is replaceable at runtime. The network device and
-// topology stay fixed, preserving active DMA and the current DHCP lease.
-func (b *Bus) checkKeyboard() {
-	if d := b.Keyboard; d != nil {
-		if present, changed := b.connected(d.Host, d.Parent, d.Port); present && !changed {
-			return
-		}
-		b.release(d)
-		b.Keyboard = nil
-		b.keys = Keyboard{}
-		b.HID = KeyboardStats{}
+// PollKeys is called from the shell loop. The HID interrupt endpoint can
+// return NAK indefinitely when the keyboard is idle.
+func (b *Bus) PollKeys(now uint32, feed func(byte)) {
+	b.CheckPorts(now)
+	b.Keys(now, feed, false)
+}
+
+// CheckPorts finds out twice a second what came and went.
+func (b *Bus) CheckPorts(now uint32) {
+	if int32(now-b.nextScan) < 0 {
+		return
 	}
+	b.nextScan = now + 500
 	for _, r := range b.roots {
-		for p := byte(1); p <= r.ports && b.Keyboard == nil; p++ {
+		for p := byte(1); p <= r.ports; p++ {
 			b.scanPort(r.host, nil, p, true)
 		}
 	}
 	for i := range b.devices {
 		d := &b.devices[i]
-		for p := byte(1); p <= d.Ports && b.Keyboard == nil; p++ {
+		for p := byte(1); p <= d.Ports; p++ {
 			b.scanPort(d.Host, d, p, true)
 		}
 	}
 }
 
-// PollKeys is called from the shell loop. The HID interrupt endpoint can
-// return NAK indefinitely when the keyboard is idle.
-func (b *Bus) PollKeys(now uint32, feed func(byte)) {
-	if int32(now-b.nextScan) >= 0 {
-		b.nextScan = now + 500
-		b.checkKeyboard()
-		if b.Keyboard == nil || b.HID.Polls == 0 {
-			b.next = now
-			b.nextProbe = now + 1500
-		}
-	}
+// Keys looks for input of the keyboard. With brief it never waits for a device,
+// so that it can run while something else here does.
+func (b *Bus) Keys(now uint32, feed func(byte), brief bool) {
 	d := b.Keyboard
 	if d == nil {
 		return
 	}
+	if b.HID.Polls == 0 {
+		b.next = now
+		b.nextProbe = now + 1500
+	}
 	if int32(now-b.next) >= 0 {
 		interval := uint32(d.In.Interval)
-		if d.Speed == High {
+		if d.Speed >= High {
 			interval = (1 << (min(max(interval, 1), 11) - 1)) / 8
 		}
 		if b.HID.Control {
 			interval = 12
 		}
 		b.next = now + max(interval, 1)
-		b.pollKeyboard(now, feed)
+		b.pollKeyboard(now, feed, brief)
 	}
 	// Bolt is asked for a report every 100 ms. If those stop, an old
 	// press is no longer evidence that the key is still down. Ordinary

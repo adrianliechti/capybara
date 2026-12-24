@@ -60,7 +60,7 @@ $(LIB)/piboot.a: $(PIBOOT) $(LIB)/fs.a
 	$(COMPILE) -p $(MODULE)/internal/piboot -o $@ $(PIBOOT)
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
-$(LIB)/usb.a: $(USB) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+$(LIB)/usb.a: $(USB) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
 
 $(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/usb.a $(LIB)/netstack.a

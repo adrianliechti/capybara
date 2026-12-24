@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -42,10 +43,82 @@ func TestTerminal(t *testing.T) {
 	}
 	exec("roomette\n", "<roomette|>", Attached)
 	exec("attach 2\n", "<attach|2>", Attached)
-	exec("nvme format\n", "<nvme|format>", Attached)
+	exec("disk format nvme\n", "<disk|format nvme>", Attached)
 	exec("kill\n", "usage:", Continue)
 	exec("ps 1\n", "usage:", Continue)
 	exec("poweroff\r", "poweroff", PowerOff)
+}
+
+type memory []byte
+
+func (m memory) Sectors() uint64                    { return uint64(len(m) / 512) }
+func (m memory) ReadOnly() bool                     { return false }
+func (m memory) Read(sector uint64, b []byte) bool  { return copy(b, m[sector*512:]) == len(b) }
+func (m memory) Write(sector uint64, b []byte) bool { return copy(m[sector*512:], b) == len(b) }
+func (m memory) Flush() bool                        { return true }
+
+// Every command for files knows the names of files on another disk.
+func TestSeveralDisks(t *testing.T) {
+	var disks [2]fs.Volume
+	for i := range disks {
+		d := make(memory, fs.Sectors*512)
+		if err := fs.Format(d); err != fs.OK {
+			t.Fatal(err)
+		}
+		if err := disks[i].Mount(d, make([]byte, fs.Memory)); err != fs.OK {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	s := Shell{Put: func(c byte) { out.WriteByte(c) }, Find: func(path []byte) (*fs.Volume, []byte) {
+		if disk, rest, ok := bytes.Cut(path, []byte(":")); !ok {
+			return &disks[0], path
+		} else if string(disk) == "usb" {
+			return &disks[1], rest
+		}
+		return nil, nil
+	}}
+	for _, c := range [][2]string{
+		{"write note here", ""},
+		{"write usb:note there", ""},
+		{"append usb:note  too", ""},
+		{"cat note", "here\n"},
+		{"cat usb:note", "there too\n"},
+		{"cat usb:/note", "there too\n"},
+		{"mkdir usb:dir", ""},
+		{"mv usb:note usb:dir", ""},
+		{"touch usb:empty", ""},
+		{"ls", "4  note\n"},
+		{"ls usb:", "dir  dir/\n0  empty\n"},
+		{"ls usb:dir", "9  note\n"},
+		{"mv note usb:", "error: it is on another disk\n"},
+		{"mv usb:dir/note note", "error: it is on another disk\n"},
+		{"mv usb:dir/note usb:", ""},
+		{"rm usb:note", ""},
+		{"rm usb:dir", ""},
+		{"ls usb:/", "0  empty\n"},
+		{"df usb: x", "usage: df [DISK]\n"},
+		{"ls sd:", "error: no filesystem mounted\n"},
+		{"cat sd:note", "error: no filesystem mounted\n"},
+		{"write sd:note text", "error: no filesystem mounted\n"},
+		{"mv note sd:note", "error: no filesystem mounted\n"},
+		{"df sd:", "error: no filesystem mounted\n"},
+	} {
+		out.Reset()
+		if s.Run([]byte(c[0])); out.String() != c[1] {
+			t.Errorf("%s: %q, want %q", c[0], out.String(), c[1])
+		}
+	}
+	for disk, want := range map[string]string{"": "1/", "usb:": "1/"} {
+		out.Reset()
+		if s.Run([]byte("df " + disk)); !strings.Contains(out.String(), "WFS2  "+want) {
+			t.Errorf("df %s: %q", disk, out.String())
+		}
+	}
+	out.Reset()
+	if s.Run([]byte("help")); !strings.Contains(out.String(), "usb:dir/name") {
+		t.Error("no help about other disks")
+	}
 }
 
 func TestTextSpacing(t *testing.T) {

@@ -52,10 +52,22 @@ func powerUSB(base uintptr) {
 // hostUSB has a DWC3 controller act as a host. The firmware may not have used
 // it when it starts from the SD card.
 func hostUSB(at uintptr) {
-	if id := read(at+0xc120) >> 16; id != 0x5533 && id != 0x3331 {
+	id := read(at+0xc120) >> 16
+	if id != 0x5533 && id != 0x3331 {
 		return
 	}
 	write(at+0xc110, read(at+0xc110)&^(3<<12)|1<<12)
+	if id == 0x5533 {
+		// The settings that Linux has for RP1. Without parking, requests to
+		// several devices do not hang the controller. The threshold has a
+		// burst to a drive wait until its data is there, and a few more
+		// requests to memory may be under way at once.
+		write(at+0xc11c, read(at+0xc11c)|1<<19|7<<15)
+		write(at+0xc108, read(at+0xc108)&^(0xf<<24|0xff<<16)|1<<29|2<<24|8<<16)
+		write(at+0xc104, read(at+0xc104)&^(0xf<<8)|7<<8)
+		// Receivers may look for a device at any time, and links may not sleep.
+		write(at+0xc2c0, read(at+0xc2c0)&^(1<<27|1<<17)|1<<28)
+	}
 	barrier()
 }
 

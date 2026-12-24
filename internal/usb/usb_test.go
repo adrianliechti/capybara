@@ -77,12 +77,13 @@ type testHost struct {
 	rx   []byte
 }
 
-func (*testHost) Connected(byte) (bool, bool) { return false, false }
-func (*testHost) Reset(byte) Speed            { return Disconnected }
-func (*testHost) Release(*Device)             {}
-func (*testHost) Delay(uint32)                {}
-func (*testHost) Address(*Device) bool        { return true }
-func (*testHost) Configure(*Device) bool      { return true }
+func (*testHost) Connected(byte) (bool, bool)     { return false, false }
+func (*testHost) Reset(byte) Speed                { return Disconnected }
+func (*testHost) Release(*Device)                 {}
+func (*testHost) Delay(uint32)                    {}
+func (*testHost) Address(*Device) bool            { return true }
+func (*testHost) Configure(*Device) bool          { return true }
+func (*testHost) Restart(*Device, *Endpoint) bool { return true }
 func (h *testHost) Control(_ *Device, r Request, b []byte) int {
 	switch {
 	case r.Type == 0x80 && r.Code == 6 && r.Value == 0x305: // MAC address string
@@ -96,7 +97,7 @@ func (h *testHost) Control(_ *Device, r Request, b []byte) int {
 	}
 	return Failed
 }
-func (h *testHost) Transfer(_ *Device, ep *Endpoint, b []byte) int {
+func (h *testHost) Transfer(_ *Device, ep *Endpoint, b []byte, _ bool) int {
 	if ep.Address == 0x81 {
 		return copy(b, h.rx)
 	}

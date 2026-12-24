@@ -41,6 +41,13 @@ func (x *xhci) slotContext(p uintptr, d *usb.Device, entries uint32) {
 // returned slot ID as its handle. The wire address is owned by the xHC.
 func (x *xhci) Address(d *usb.Device) bool {
 	d.Address = 0
+	take(&x.commanding)
+	ok := x.address(d)
+	x.done()
+	return ok
+}
+
+func (x *xhci) address(d *usb.Device) bool {
 	if !x.command(9, 0, 0) || x.cmdSlot == 0 || x.cmdSlot > xSlots {
 		return false
 	}
@@ -62,16 +69,18 @@ func (x *xhci) Address(d *usb.Device) bool {
 	write(ctrl+4, uint32(d.Packet)<<16|4<<3|3<<1)
 	x.pointer(ctrl+8, s.ctrl.base|1)
 	write(ctrl+16, 8)
-	return x.command(11, uint32(d.Address), x.offset+input)
+	return x.command(11, uint32(d.Address)<<24, x.offset+input)
 }
 
 func (x *xhci) Release(d *usb.Device) {
 	// Disable Slot cancels the outstanding interrupt transfer before
 	// the controller can return this slot from the next Enable Slot.
-	if d.Address != 0 && x.command(10, uint32(d.Address), 0) {
+	take(&x.commanding)
+	if d.Address != 0 && x.command(10, uint32(d.Address)<<24, 0) {
 		store64(x.mem+uintptr(d.Address)*8, 0)
 		x.slots[d.Address] = xslot{}
 	}
+	x.done()
 }
 
 func endpointID(ep *usb.Endpoint) uint32 {
@@ -79,6 +88,24 @@ func endpointID(ep *usb.Endpoint) uint32 {
 }
 
 func (x *xhci) Configure(d *usb.Device) bool {
+	take(&x.commanding)
+	ok := x.configure(d, nil)
+	x.done()
+	return ok
+}
+
+// Restart also has the numbers of the packets begin again, like the device does
+// when it gets the request to clear an endpoint.
+func (x *xhci) Restart(d *usb.Device, ep *usb.Endpoint) bool {
+	take(&x.commanding)
+	x.restart(d.Address, endpointID(ep))
+	ok := x.configure(d, ep)
+	x.done()
+	return ok
+}
+
+// configure adds the endpoints of a device, or replaces one of them.
+func (x *xhci) configure(d *usb.Device, again *usb.Endpoint) bool {
 	input := x.input(1)
 	add, highest := uint32(1), uint32(1)
 	for i := 0; i < 2; i++ {
@@ -90,18 +117,24 @@ func (x *xhci) Configure(d *usb.Device) bool {
 			continue
 		}
 		id := endpointID(ep)
-		add |= 1 << id
 		highest = max(highest, id)
+		if again != nil {
+			if ep != again {
+				continue
+			}
+			write(input, 1<<id) // drop it first
+		}
+		add |= 1 << id
 		ctx := input + uintptr(id+1)*x.ctx
 		kind := uint32(ep.Type)
 		if id&1 != 0 {
 			kind += 4
 		}
-		size := uint32(ep.Packet)
+		size, burst := uint32(ep.Packet), uint32(ep.Burst)
 		avg := size
 		if ep.Type == usb.Interrupt {
 			interval := uint32(max(ep.Interval, 1))
-			if d.Speed == usb.High {
+			if d.Speed >= usb.High {
 				interval = min(interval, 16) - 1
 			} else {
 				// USB 2 FS/LS specifies milliseconds, xHCI encodes
@@ -115,30 +148,54 @@ func (x *xhci) Configure(d *usb.Device) bool {
 			}
 			write(ctx, interval<<16)
 			avg |= size << 16
+		} else if x.careful && id&1 == 0 && d.Parent != nil {
+			burst = 0
 		}
-		write(ctx+4, size<<16|kind<<3|3<<1)
+		write(ctx+4, size<<16|burst<<8|kind<<3|3<<1)
 		x.pointer(ctx+8, x.slots[d.Address].endpoint(id).base|1)
 		write(ctx+16, avg)
 	}
 	write(input+4, add)
 	x.slotContext(input+x.ctx, d, highest)
-	return x.command(12, uint32(d.Address), x.offset+input)
+	return x.command(12, uint32(d.Address)<<24, x.offset+input)
 }
 
 func (x *xhci) Control(d *usb.Device, req usb.Request, data []byte) int {
-	if x.offline || len(data) > 1024 {
+	if x.offline || d.Address == 0 || len(data) > 1024 {
 		return usb.Failed
 	}
 	s := &x.slots[d.Address]
+	take(&s.asking)
+	n := x.control(d, s, req, data)
+	if n < 0 {
+		// The endpoint has stopped after an error, or still waits.
+		take(&x.commanding)
+		x.restart(d.Address, 1)
+		x.command(16, uint32(d.Address)<<24|1<<16, x.offset+s.ctrl.base|1)
+		x.done()
+	}
+	lockUSB()
+	s.asking = false
+	unlockUSB()
+	return max(n, usb.Failed)
+}
+
+// control gives back the lock.
+func (x *xhci) control(d *usb.Device, s *xslot, req usb.Request, data []byte) int {
 	if d.Packet != s.packet {
 		// The first eight descriptor bytes revealed the actual full-speed
 		// control packet size. Evaluate Context preserves the dequeue state.
+		unlockUSB()
+		take(&x.commanding)
 		input := x.input(2)
 		write(input+2*x.ctx+4, uint32(d.Packet)<<16)
-		if !x.command(13, uint32(d.Address), x.offset+input) {
+		ok := x.command(13, uint32(d.Address)<<24, x.offset+input)
+		x.done()
+		if !ok {
 			return usb.Failed
 		}
 		s.packet = d.Packet
+		lockUSB()
 	}
 	in := req.Type&0x80 != 0 && len(data) > 0
 	t := uint32(0)
@@ -156,7 +213,7 @@ func (x *xhci) Control(d *usb.Device, req usb.Request, data []byte) int {
 	}
 	r := &s.ctrl
 	x.enqueue(r, setup, 8, 2<<10|1<<6|t<<16) // immediate setup
-	buf := x.mem + 0x400
+	buf := r.base + xEntries*16
 	if len(data) > 0 {
 		flags := uint32(3 << 10)
 		if in {
@@ -172,11 +229,11 @@ func (x *xhci) Control(d *usb.Device, req usb.Request, data []byte) int {
 	}
 	x.enqueue(r, 0, 0, flags)
 	x.ring(r, d.Address, 1)
-	return x.finish(r, data, buf, in, true)
+	return x.finish(r, data, buf, in, 1000000)
 }
 
-func (x *xhci) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte) int {
-	if x.offline || len(data) > 2048 {
+func (x *xhci) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte, wait bool) int {
+	if x.offline || d.Address == 0 || len(data) > xSmall && (bulkMemory == 0 || len(data) > xBulk) {
 		return usb.Failed
 	}
 	id := endpointID(ep)
@@ -187,15 +244,27 @@ func (x *xhci) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte) int {
 	if !in {
 		buf += 0x800
 	}
+	if len(data) > xSmall {
+		buf = x.bulk + uintptr(d.Address-1)*xBulk
+	}
+	if !r.active && !in && len(data) != 0 {
+		copy((*[xBulk]byte)(unsafe.Pointer(buf))[:], data)
+		if len(data) > xSmall {
+			flushData(buf, uintptr(len(data)))
+		}
+	}
+	timeout := uint32(0)
+	if wait {
+		timeout = 500000
+	}
+	lockUSB()
 	if !r.active {
 		flags := uint32(1<<10 | xIOC)
 		if in {
 			flags |= 1 << 2
-		} else {
-			copy((*[2048]byte)(unsafe.Pointer(buf))[:], data)
 		}
 		x.enqueue(r, x.offset+buf, uint32(len(data)), flags)
 		x.ring(r, d.Address, id)
 	}
-	return x.finish(r, data, buf, in, !in)
+	return x.finish(r, data, buf, in, timeout)
 }

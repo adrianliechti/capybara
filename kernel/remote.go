@@ -73,7 +73,7 @@ func initRemote() {
 		ended  [16]endedLog
 		next   int
 	})(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: &volume, Put: put, Network: remoteNetwork, Machine: machineCommand}
+	remoteShell = shell.Shell{FS: &volume, Find: console.Find, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
 // remoteNetwork leaves the commands that wait for an answer to the service.

@@ -158,7 +158,8 @@ run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
 run-pi4 test-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
-# PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector.
+# PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
+# and PI_DISK=usb a USB disk.
 PI_DISK ?=
 PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
@@ -169,7 +170,7 @@ run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 test-pi4 test-pi5: pi $(BUILD)/disk
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),4m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/debian.elf" NETWORK=on \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
-		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -v ./test
+		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=20m -v ./test
 
 $(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
@@ -204,18 +205,18 @@ $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 $(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $<
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a
+
+USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
+$(LIB)/usb.a: $(USB) $(LIB)/block.a
+	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
 
 ifeq ($(ARCH),arm64)
-$(BUILD)/kernel.elf: $(LIB)/usb.a $(LIB)/piboot.a $(LIB)/terminal.a
+$(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a
 
 PIBOOT := $(filter-out %_test.go,$(wildcard internal/piboot/*.go))
 $(LIB)/piboot.a: $(PIBOOT) $(LIB)/fs.a
 	$(COMPILE) -p $(MODULE)/internal/piboot -o $@ $(PIBOOT)
-
-USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
-$(LIB)/usb.a: $(USB) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
 
 $(LIB)/terminal.a: internal/terminal/terminal.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $<

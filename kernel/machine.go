@@ -64,6 +64,7 @@ func startGuest(name []byte, attach bool) bool {
 
 // autostart runs the guests that are to run whenever the machine does.
 func autostart() {
+	start := counter()
 	for entry, ok := volume.Next(0, nil); ok; entry, ok = volume.Next(0, entry.Name) {
 		name := entry.Name
 		n := len(name) - len(guest.Suffix)
@@ -73,10 +74,34 @@ func autostart() {
 		text, err := volume.Read(name)
 		var config guest.Config
 		if err == fs.OK && config.Parse(text) == "" && config.Autostart {
+			awaitDisks(&config, start)
 			printBytes(name[:n])
 			printText(": ")
 			startGuest(name[:n], false)
 		}
+	}
+}
+
+// awaitDisks gives the USB disks that a guest needs some time to appear, and
+// more to those that turn.
+func awaitDisks(config *guest.Config, start uint64) {
+	last := 0
+	need := func(name []byte) {
+		n := 0
+		for n < len(name) && name[n] != ':' {
+			n++
+		}
+		last = max(last, guest.USBDisk(name[:n]))
+	}
+	need(config.Image)
+	for _, name := range config.Disks[:config.DiskCount] {
+		need(name)
+	}
+	for last != 0 && len(units) != 0 && findUnit(last) == nil {
+		if passed := (counter() - start) / frequency(); passed >= 15 || passed >= 3 && !unitStarts() {
+			break
+		}
+		step()
 	}
 }
 
@@ -141,8 +166,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		startGuest(arg, false)
 	case "volume":
 		volumeCommand(args)
-	case "nvme":
-		nvmeCommand(args)
+	case "disk":
+		driveCommand(args)
 	case "ps":
 		listProcesses()
 	case "mem":

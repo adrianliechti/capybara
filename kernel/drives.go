@@ -1,0 +1,234 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
+)
+
+// driveCommand shows the drives, or prepares one of them for Capybara.
+func driveCommand(args []byte) {
+	const usage = "usage: disk, or disk format NAME\n"
+	op, name, confirm, ok := words3(args)
+	switch {
+	case !ok || len(op) != 0 && (string(op) != "format" || len(name) == 0):
+		printText(usage)
+	case len(op) == 0:
+		if !listDrives() {
+			printText("no disks\n")
+		}
+	default:
+		formatDrive(name, confirm)
+	}
+}
+
+func formatDrive(name, confirm []byte) {
+	if n := guest.USBDisk(name); n != 0 {
+		u := findUnit(n)
+		switch {
+		case u == nil:
+			printText("error: no such disk\n")
+		case u.user() != nil || u.reserved:
+			printText("error: a guest uses the disk\n")
+		default:
+			u.reserved = true // no guest gets it now
+			u.format(name, confirm)
+			u.reserved = false
+		}
+		return
+	}
+	for i := 0; ; i++ {
+		label, d := fixedDrive(i)
+		switch {
+		case label == "":
+			printText("error: no such disk\n")
+			return
+		case string(name) != label || d.Sectors() == 0:
+			continue
+		case d == drives.Device && volume.Mounted():
+			printText("error: the disk is in use\n")
+		case label == "card":
+			printText("error: a card also has the boot files, so write an image to it on another computer\n")
+		case mayErase(name, d, confirm) && prepareDrive(d):
+			prepared = d
+			printText("This is Capybara's disk from the next start on.\n")
+		}
+		return
+	}
+}
+
+// prepared is a drive for the next start.
+var prepared block.Device
+
+func (u *unit) format(name, confirm []byte) {
+	if u.ReadOnly() {
+		printText("error: the disk is write-protected\n")
+		return
+	}
+	u.disk.Narrow(0)
+	if !mayErase(name, u, confirm) {
+		u.disk.Narrow(u.first)
+		return
+	}
+	if u.volume.Mounted() {
+		u.store.unmount()
+		clear(bytesOf(uintptr(unsafe.Pointer(&u.volume)), unsafe.Sizeof(u.volume)))
+		clear(bytesOf(uintptr(unsafe.Pointer(&u.store)), unsafe.Sizeof(u.store)))
+	}
+	u.first = 0
+	if !prepareDrive(u) {
+		return
+	}
+	u.mount()
+	printText("\nThe names of its files and volumes start with ")
+	printBytes(name)
+	printText(":\n")
+}
+
+// mayErase has a look at what would be lost, unless somebody has seen that
+// already.
+func mayErase(name []byte, d block.Device, confirm []byte) bool {
+	if string(confirm) == "erase" {
+		return true
+	}
+	if len(confirm) != 0 {
+		printText("usage: disk format NAME erase\n")
+		return false
+	}
+	buffer := diskBuffer()
+	if block.Blank(d, buffer) {
+		return true
+	}
+	printBytes(name)
+	printText(" has ")
+	printNumber(d.Sectors() >> 11)
+	printText(" MiB and is not empty")
+	var parts [8]block.Part
+	n := block.Parts(d, buffer, parts[:])
+	if d.Read(0, buffer[:2*fs.BlockSize]) && fs.Signed(buffer) {
+		printText(". It has files and volumes of Capybara.")
+	} else if n != 0 {
+		put(':')
+	}
+	put('\n')
+	for _, p := range parts[:min(n, len(parts))] {
+		printText("  ")
+		if p.Sectors >= 2048 {
+			printNumber(p.Sectors >> 11)
+			printText(" MiB")
+		} else {
+			printNumber(p.Sectors >> 1)
+			printText(" KiB")
+		}
+		if p.System != "" {
+			printText("  ")
+			printText(p.System)
+		}
+		put('\n')
+	}
+	if n > len(parts) {
+		printText("  and more\n")
+	}
+	printText("Everything on it would be lost. If that is right: disk format ")
+	printBytes(name)
+	printText(" erase\n")
+	return false
+}
+
+// prepareDrive makes a drive Capybara's.
+func prepareDrive(d block.Device) bool {
+	type scratch struct {
+		volume fs.Volume
+		store  fs.Store
+	}
+	var _ [blockSize - unsafe.Sizeof(scratch{})]byte
+	memory := frames.Block()
+	if memory == 0 {
+		printText("error: not enough memory\n")
+		return false
+	}
+	b := physicalMemory(memory, blockSize)
+	clear(b)
+	s := (*scratch)(unsafe.Pointer(&b[0]))
+	err := s.volume.Format(d)
+	if err == fs.OK {
+		err = s.store.Format(d)
+	}
+	frames.ReleaseBlock(memory)
+	if err != fs.OK {
+		printError(err)
+		return false
+	}
+	return true
+}
+
+func listDrives() bool {
+	some := false
+	fill := func(name int) {
+		some = true
+		for range 8 - name {
+			put(' ')
+		}
+	}
+	for i := 0; ; i++ {
+		name, d := fixedDrive(i)
+		if name == "" {
+			break
+		}
+		if d.Sectors() == 0 {
+			continue
+		}
+		printText(name)
+		fill(len(name))
+		printNumber(d.Sectors() >> 11)
+		switch {
+		case d == drives.Device && volume.Mounted():
+			printText(" MiB, Capybara's disk, in use\n")
+		case d == prepared:
+			printText(" MiB, Capybara's disk from the next start on\n")
+		default:
+			printText(" MiB, not in use\n")
+		}
+	}
+	for i := range units {
+		u := &units[i]
+		if u.Device == nil {
+			continue
+		}
+		printBytes(u.name())
+		fill(len(u.name()))
+		switch {
+		case u.disk.Problem() != "":
+			printText("not usable, ")
+			printText(u.disk.Problem())
+		case u.disk.Gone():
+			printText("pulled out")
+		case !u.ready:
+			printText("not ready, or without a card")
+		default:
+			u.describe()
+			switch {
+			case u.main:
+				printText(", Capybara's disk, in use")
+			case u.volume.Mounted():
+				printText(", Capybara's")
+			default:
+				printText(", not Capybara's")
+			}
+		}
+		if p := u.user(); p != nil {
+			printText(", used by ")
+			for _, ch := range p.name {
+				if ch != 0 {
+					put(ch)
+				}
+			}
+		}
+		put('\n')
+	}
+	return some
+}

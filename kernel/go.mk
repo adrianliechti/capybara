@@ -27,8 +27,9 @@ $(BUILD)/runtime.a: kernel/runtime/runtime.go kernel/runtime/$(ARCH).s $(MAKEFIL
 	$(AS) -p runtime -o $(BUILD)/runtime.o kernel/runtime/$(ARCH).s
 	$(KGO) pack r $@ $(BUILD)/runtime.o
 
-$(LIB)/block.a: internal/block/block.go go.mod $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/block -o $@ $<
+BLOCK := $(filter-out %_test.go,$(wildcard internal/block/*.go))
+$(LIB)/block.a: $(BLOCK) go.mod $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/block -o $@ $(BLOCK)
 
 $(LIB)/fs.a: $(FS) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/fs -o $@ $(FS)

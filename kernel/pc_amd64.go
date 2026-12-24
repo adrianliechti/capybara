@@ -292,6 +292,7 @@ func initLink() string {
 
 // Everything here has an interrupt, and cmd/disk formats the disk.
 func pollDevices(uint64, *uint64) {}
+func pollWaiting()                {}
 func newCard() bool               { return false }
 
 // startRandom prepares randomBytes.
@@ -320,6 +321,18 @@ func randomBytes(b []byte) bool {
 }
 
 func usesNVMe() bool { return onPC() }
+
+// fixedDrive returns the name of a drive that is part of the machine. It has no
+// sectors if it is not there.
+func fixedDrive(i int) (string, block.Device) {
+	switch {
+	case i != 0:
+		return "", nil
+	case onPC():
+		return "nvme", &drive
+	}
+	return "virtio", &virtioBlock
+}
 
 func diskName() string {
 	if usesNVMe() {

@@ -23,6 +23,7 @@ const (
 	NotEmpty
 	TooDeep
 	Busy
+	OtherDisk
 )
 
 func (e Result) String() string {
@@ -63,6 +64,8 @@ func (e Result) String() string {
 		return "too deep, or a directory inside itself"
 	case Busy:
 		return "another file is being written"
+	case OtherDisk:
+		return "it is on another disk"
 	}
 	return "unknown filesystem error"
 }
@@ -71,8 +74,11 @@ func (e Result) String() string {
 // what Mount and Extend get. Operations are synchronous and serialized by the
 // caller. No heap is needed by the kernel.
 type Volume struct {
-	// Guard is called around changes, which the volume store may be part of.
-	Guard func(bool)
+	// Guard is locked for changes, which the volume store may be part of.
+	Guard interface {
+		Lock()
+		Unlock()
+	}
 
 	dev      block.Device
 	readOnly bool
@@ -102,14 +108,14 @@ func (v *Volume) Damaged() bool { return v.damaged }
 
 func (v *Volume) begin() {
 	if v.Guard != nil {
-		v.Guard(true)
+		v.Guard.Lock()
 	}
 }
 
 func (v *Volume) end() {
 	v.changes++
 	if v.Guard != nil {
-		v.Guard(false)
+		v.Guard.Unlock()
 	}
 }
 

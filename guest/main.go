@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/adrianliechti/roomette"
 	"github.com/adrianliechti/roomette/zdisk"
@@ -132,9 +133,13 @@ func run() error {
 			return err
 		}
 	}
-	for i, name := range o.volumes {
-		// Debian keeps the changes to its root on the first volume.
-		disk, err := openVolume(name, o.debian && i == 0)
+	data := o.debian
+	for _, name := range o.volumes {
+		// Debian keeps the changes to its root on the first volume. A whole
+		// USB disk, usb or usb2, stays as it is.
+		whole := strings.TrimRight(name, "23456789") == "usb"
+		disk, err := openVolume(name, data && !whole)
+		data = data && whole
 		if err != nil {
 			return fmt.Errorf("volume %s: %w", name, err)
 		}
@@ -146,6 +151,10 @@ func run() error {
 
 func openVolume(name string, data bool) (roomette.Disk, error) {
 	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
+	protected := errors.Is(err, syscall.EROFS)
+	if protected {
+		f, err = os.Open("/dev/volume/" + name)
+	}
 	if err != nil {
 		return roomette.Disk{}, err
 	}
@@ -168,7 +177,7 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 			}
 		}
 	}
-	return roomette.Disk{File: f, Size: info.Size()}, nil
+	return roomette.Disk{File: f, Size: info.Size(), ReadOnly: protected}, nil
 }
 
 func configureDebian(cfg *roomette.Config) error {

@@ -227,7 +227,12 @@ func networkCommand(cmd, arg, file []byte) {
 		return
 	}
 	saving := len(file) != 0
+	var volume *fs.Volume
 	if saving {
+		if volume, file = volumeOf(file); volume == nil {
+			printError(fs.NoVolume)
+			return
+		}
 		if err := volume.Create(file, false); err != fs.OK {
 			printError(err)
 			return
@@ -241,7 +246,7 @@ func networkCommand(cmd, arg, file []byte) {
 		}
 		return
 	}
-	p.saving = saving
+	p.saving = volume
 	for foreground = p; !p.exited; {
 		step()
 	}

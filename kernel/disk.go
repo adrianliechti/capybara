@@ -18,28 +18,45 @@ import (
 //
 // Reads, and writes to space that a volume has already, run at the same time.
 // A process that closes a volume or gives back space waits for them. All that
-// changes the store, and all that the shell does with it, has storeBusy.
+// changes a store, and all that the shell does with it, has the store's lock.
+//
+// A USB disk can take many seconds, and may be gone. Everybody lets go of the
+// kernel for it, and CPU 0 serves its devices while it waits. The files of such
+// a disk are safe because only CPU 0 has to do with files.
 type sharedDisk struct {
 	block.Device
 	turn struct{ next, serving uint32 }
+	slow bool // a USB disk
+	busy bool // which one CPU uses at a time, instead of turn
 }
 
 var (
-	drives      sharedDisk
-	storeBusy   bool
+	drives      sharedDisk // the main disk
 	diskBuffers uintptr
 )
 
-func initDisk(d block.Device) block.Device {
+func initDiskBuffers() {
 	block := frames.Block()
 	if block == 0 {
 		panicText("no memory")
 	}
-	drives.Device, diskBuffers = d, direct(uintptr(block))
-	return &drives
+	diskBuffers = direct(uintptr(block))
+}
+
+// diskBuffer is for one transfer of this CPU.
+func diskBuffer() []byte {
+	return bytesOf(diskBuffers+uintptr(thisCPU().index)*block.MaxTransfer, block.MaxTransfer)
 }
 
 func (d *sharedDisk) begin() {
+	if d.slow {
+		for d.busy {
+			breathe()
+		}
+		d.busy = true
+		letGo()
+		return
+	}
 	if thisCPU().away {
 		unlock()
 	}
@@ -47,6 +64,11 @@ func (d *sharedDisk) begin() {
 }
 
 func (d *sharedDisk) end() {
+	if d.slow {
+		takeBack()
+		d.busy = false
+		return
+	}
 	releaseLock(&d.turn)
 	if thisCPU().away {
 		lock()
@@ -76,19 +98,48 @@ func (d *sharedDisk) Flush() bool {
 
 // breathe lets another CPU have the kernel, which this one waits for.
 func breathe() {
-	unlock()
-	pause()
-	lock()
+	letGo()
+	serve()
+	takeBack()
 }
 
-func lockStore() {
-	for storeBusy {
-		breathe()
+// patient is true while CPU 0 waits and does not have the kernel.
+var (
+	patient bool
+	served  uint64
+)
+
+func letGo() {
+	if thisCPU().index == 0 {
+		patient = true
 	}
-	storeBusy = true
+	unlock()
 }
 
-func unlockStore() { storeBusy = false }
+func takeBack() {
+	lock()
+	if thisCPU().index == 0 {
+		patient = false
+	}
+}
+
+// serve is what a CPU does while it waits. Nothing else would look after the
+// console and the network, which CPU 0 has.
+func serve() {
+	c, now := thisCPU(), counter()
+	if c.index != 0 || !patient || now-served < frequency()/1000 {
+		pause()
+		return
+	}
+	patient, served = false, now
+	lock()
+	c.irqs |= irqSerial | irqNetwork // nobody takes interrupts here
+	serviceConsole()
+	serviceNetwork()
+	unlock()
+	pollWaiting()
+	patient = true
+}
 
 // settle waits for the requests on a volume and holds off new ones.
 func (f *volumeFile) settle() {
@@ -106,6 +157,9 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 	if size == 0 {
 		return 0
 	}
+	if f.index == 0 {
+		return badFD
+	}
 	if !write && offset >= f.Size() {
 		return 0 // the end of the file
 	}
@@ -117,8 +171,7 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 	if write {
 		access = vm.Read
 	}
-	c := thisCPU()
-	buffer := bytesOf(diskBuffers+uintptr(c.index)*block.MaxTransfer, block.MaxTransfer)
+	c, buffer := thisCPU(), diskBuffer()
 	for done := uint64(0); done < size; {
 		for f.held {
 			breathe()
@@ -131,19 +184,28 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 		if f.index == 0 || !f.Valid(offset+done, int(n)) {
 			return badFD // closed by another thread, and maybe opened again
 		}
+		if f.lost() {
+			return inputOutput
+		}
+		store := f.store
 		var err fs.Result
 		f.requests++
-		if write {
+		if f.whole() {
+			if write {
+				copy(buffer, b)
+			}
+			err = f.unit.transfer(offset+done, buffer[:n], write)
+		} else if write {
 			copy(buffer, b)
 			alone := !store.Settled(&f.Handle, offset+done)
 			if alone {
-				lockStore()
+				store.Lock()
 			}
 			c.away = true
 			err = store.Write(&f.Handle, offset+done, buffer[:n])
 			c.away = false
 			if alone {
-				unlockStore()
+				store.Unlock()
 			}
 		} else {
 			c.away = true
@@ -165,14 +227,26 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 	return size
 }
 
-// sync makes what the volumes got durable.
-func (p *process) sync() uint64 {
-	c := thisCPU()
-	lockStore()
-	c.away = true
-	err := store.Flush()
-	c.away = false
-	unlockStore()
+// sync makes what the volumes of a disk got durable.
+func (f *volumeFile) sync() uint64 {
+	if f.lost() {
+		return inputOutput
+	}
+	f.requests++ // the disk is not forgotten before this ends
+	err := fs.OK
+	if f.whole() {
+		if !f.unit.Flush() {
+			err = fs.IOError
+		}
+	} else {
+		c, store := thisCPU(), f.store
+		store.Lock()
+		c.away = true
+		err = store.Flush()
+		c.away = false
+		store.Unlock()
+	}
+	f.requests--
 	return storeError(err)
 }
 

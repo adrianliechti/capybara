@@ -4,6 +4,7 @@ package test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -62,10 +63,15 @@ func TestBoardNVMe(t *testing.T) {
 		t.Fatal(banner)
 	}
 	m.expect("write note card", "")
-	m.expect("nvme", "1024 MiB, not in use. nvme format erases it and makes it Capybara's disk.\n")
-	m.expect("nvme erase", "usage: nvme or nvme format\n")
+	m.drives("card    3839 MiB, Capybara's disk, in use", "nvme    1024 MiB, not in use")
+	m.expect("disk erase nvme", "usage: disk, or disk format NAME\n")
+	m.expect("disk format card", "error: the disk is in use\n")
+	m.expect("disk format usb", "error: no such disk\n")
+	m.expect("disk format nvme", "nvme has 1024 MiB and is not empty\n"+
+		"Everything on it would be lost. If that is right: disk format nvme erase\n")
+	m.expect("disk format nvme now", "usage: disk format NAME erase\n")
 	unchanged()
-	m.expect("nvme format", "The drive is Capybara's disk from the next start on.\n")
+	m.expect("disk format nvme erase", "This is Capybara's disk from the next start on.\n")
 	m.expect("cat note", "card\n")
 	restart := func() {
 		t.Helper()
@@ -78,8 +84,9 @@ func TestBoardNVMe(t *testing.T) {
 	m.expect("cat note", "error: file not found\n")
 	m.expect("write note drive", "")
 	m.expect("volume create web 500", "")
-	m.expect("nvme", "1024 MiB, in use\n")
-	m.expect("nvme format", "error: the drive is in use\n")
+	m.drives("card    3839 MiB, not in use", "nvme    1024 MiB, Capybara's disk, in use")
+	m.expect("disk format nvme erase", "error: the disk is in use\n")
+	m.expect("disk format card erase", "error: a card also has the boot files, so write an image to it on another computer\n")
 	restart()
 	m.expect("cat note", "drive\n")
 	m.send("volume")
@@ -137,27 +144,49 @@ func TestBoardConnector(t *testing.T) {
 		if !strings.Contains(banner, "PCIe  /  "+tc.want+"\n") {
 			t.Fatal(banner)
 		}
-		m.expect("nvme format", "no NVMe drive\n")
+		m.expect("disk format nvme erase", "error: no such disk\n")
 		m.stop()
 	}
 	unchanged()
 }
 
-func TestFormatNVMe(t *testing.T) {
-	if !onNVMe() || os.Getenv("TEST_BOARD") != "" {
-		t.Skip("run make test-pc")
+// The command that prepares a disk, on QEMU's machine and on a PC. One that is
+// all zero needs no second word.
+func TestFormatDisk(t *testing.T) {
+	if os.Getenv("TEST_BOARD") != "" {
+		t.Skip("the boards have tests of their own")
 	}
+	name := "virtio  "
+	if onNVMe() {
+		name = "nvme    "
+	}
+	blank := filepath.Join(t.TempDir(), "blank.img")
+	if err := errors.Join(os.WriteFile(blank, nil, 0600), os.Truncate(blank, 64<<20)); err != nil {
+		t.Fatal(err)
+	}
+	m := boot(t, diskArgs(blank)...)
+	m.until(prompt)
+	m.expect("disk format "+strings.TrimSpace(name), "This is Capybara's disk from the next start on.\n")
+	m.stop()
+
 	path := filepath.Join(t.TempDir(), "drive.img")
-	foreignDrive(t, path, 64<<20)
-	m := boot(t, diskArgs(path)...)
+	unchanged := foreignDrive(t, path, 64<<20)
+	m = boot(t, diskArgs(path)...)
 	if got := m.until(prompt); !strings.Contains(got, "no valid filesystem") {
 		t.Fatal(got)
 	}
-	m.expect("nvme format", "The drive is Capybara's disk from the next start on.\n")
+	m.drives(name + "64 MiB, not in use")
+	m.expect("disk format", "usage: disk, or disk format NAME\n")
+	m.expect("disk format "+strings.TrimSpace(name), strings.TrimSpace(name)+" has 64 MiB and is not empty\n"+
+		"Everything on it would be lost. If that is right: disk format "+strings.TrimSpace(name)+" erase\n")
+	unchanged()
+	m.expect("disk format "+strings.TrimSpace(name)+" erase", "This is Capybara's disk from the next start on.\n")
+	m.drives(name + "64 MiB, Capybara's disk from the next start on")
 	m.send("reboot")
-	if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, volumes 47 MiB, free 47") {
+	if got := m.until(prompt); !strings.Contains(got, "WFS2 mounted, volumes 47 MiB, free 47") {
 		t.Fatal(got)
 	}
+	m.drives(name + "64 MiB, Capybara's disk, in use")
 	m.expect("write note kept", "")
 	m.expect("cat note", "kept\n")
 	m.stop()
