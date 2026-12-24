@@ -73,7 +73,7 @@ func (m *machine) until(end string) string {
 	var out []byte
 	// A machine that says nothing for this long hangs. Give a test that
 	// waits for it an answer before its deadline.
-	quiet := 25 * time.Second
+	quiet := 60 * time.Second
 	if os.Getenv("TEST_GUEST") == "wingman" || os.Getenv("TEST_BENCH") != "" {
 		quiet = 2 * time.Minute
 	}

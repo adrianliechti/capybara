@@ -19,6 +19,7 @@ const (
 	bootGICVersion = bootInfo + 12
 	bootShadowMMU  = bootInfo + 16
 	bootRAMSize    = bootInfo + 20 // MiB
+	bootCPUs       = bootInfo + 24
 
 	bootBusyBox = 1
 	bootDebian  = 2
@@ -289,6 +290,10 @@ func (m *memory) fault(va, access uint64) bool {
 		return false
 	}
 	copy(physicalMemory(uint64(pa), pageSize), src)
+	if prot&vm.Exec != 0 {
+		cleanCode(direct(pa)) // the frame may have held other code
+		syncGuestCode()
+	}
 	*entry = uint64(pa) | permissions(prot)
 	publishPage()
 	return true

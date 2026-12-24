@@ -78,6 +78,7 @@ func route(ch byte) {
 	case ch == keyStop:
 		printText("\nGuest stopped.\n")
 		p.exited, p.exitCode = true, 130
+		p.kick()
 	case ch == keyDetach:
 		attached = nil
 		printText("\nDetached from process ")
@@ -87,6 +88,7 @@ func route(ch byte) {
 	case p.tail-p.head < consoleInput:
 		p.input[p.tail%consoleInput] = ch
 		p.tail++
+		p.kick()
 	}
 }
 
@@ -111,7 +113,7 @@ func (p *process) emit(ch byte) {
 }
 
 func put(ch byte) {
-	if capture.active {
+	if capture.active && thisCPU().index == 0 {
 		if capture.size < len(remote.output) {
 			remote.output[capture.size] = ch
 			capture.size++
@@ -133,13 +135,14 @@ func serialPut(ch byte) {
 
 // serialInput reads a byte that the UART's interrupt announced.
 func serialInput() (byte, bool) {
-	if irqs&irqSerial == 0 {
+	c := thisCPU()
+	if c.irqs&irqSerial == 0 {
 		return 0, false
 	}
 	if serialReady() {
 		return serialRead(), true
 	}
-	irqs &^= irqSerial
+	c.irqs &^= irqSerial
 	return 0, false
 }
 

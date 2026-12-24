@@ -4,28 +4,83 @@
 
 // The reset ROM entered long mode with interrupts masked. R14 and
 // X15 have dedicated roles in Go's internal AMD64 calling convention.
-GLOBL bootG<>(SB), NOPTR, $32
-GLOBL ·bootTLS(SB), NOPTR, $16
+// CPU 0's g is at the start of its stack, like the other CPUs' (cpu.go).
 
 TEXT _start(SB),NOSPLIT|NOFRAME,$0
-	MOVQ $0x40800000, SP
 	XORQ BP, BP
 	XORPS X15, X15
-	LEAQ bootG<>(SB), R14
-	MOVQ $0x40600000, 0(R14)
+	MOVQ ·nextCPU(SB), R14
+	TESTQ R14, R14
+	JNZ secondary
+	MOVQ $0x40600000, R14
+	MOVQ $0x40800000, SP
+	MOVQ R14, 0(R14)
 	MOVQ SP, 8(R14)
 	MOVQ $0x40601000, 16(R14)
 	MOVQ $0x40601000, 24(R14)
-	MOVQ R14, ·bootTLS(SB)
-	LEAQ ·bootTLS+8(SB), AX
-	XORL DX, DX
-	MOVL $0xc0000100, CX
-	WRMSR
+	MOVQ R14, 32(R14)
+	MOVQ $0, 48(R14) // irqs and index
+	CALL loadG<>(SB)
 	CALL ·main(SB)
+	JMP halt
+secondary:
+	// Its stack is in the direct map, which only the kernel's tables have.
+	MOVQ $0x40200000, AX
+	MOVQ AX, CR3
+	MOVQ $0xffff800000000000, AX
+	ADDQ AX, R14
+	LEAQ 0x200000(R14), SP
+	CALL loadG<>(SB)
+	CALL ·secondaryMain(SB)
 halt:
 	CLI
 	HLT
 	JMP halt
+
+// Go's ABI0 wrappers reload g from FS:-8.
+TEXT loadG<>(SB),NOSPLIT|NOFRAME,$0
+	LEAQ 40(R14), AX
+	MOVQ AX, DX
+	SHRQ $32, DX
+	MOVL $0xc0000100, CX
+	WRMSR
+	RET
+
+TEXT ·setKernelGS(SB),NOSPLIT|NOFRAME,$0-8
+	MOVL base+0(FP), AX
+	MOVL base+4(FP), DX
+	MOVL $0xc0000102, CX
+	WRMSR
+	RET
+
+TEXT ·thisCPU(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ SP, AX
+	ANDQ $~0x1fffff, AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// A ticket lock, so that every CPU gets its turn.
+TEXT ·acquire(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ lock+0(FP), BX
+	MOVL $1, AX
+	LOCK
+	XADDL AX, (BX)
+spin:
+	CMPL AX, 4(BX)
+	JEQ mine
+	PAUSE
+	JMP spin
+mine:
+	RET
+
+TEXT ·releaseLock(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ lock+0(FP), BX
+	INCL 4(BX)
+	RET
+
+TEXT ·pause(SB),NOSPLIT|NOFRAME,$0
+	PAUSE
+	RET
 
 TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	LEAQ runtime·text(SB), AX

@@ -40,7 +40,7 @@ type process struct {
 	poller
 	processInfo
 	memory
-	slot          int
+	slot, cpu     int
 	name          [48]byte // of the configuration, padded with zeros
 	config        guest.Config
 	text          [guest.MaxConfig]byte // what config refers to
@@ -54,6 +54,7 @@ type process struct {
 	yield, exited bool
 	tool          bool // the shell waits for it
 	admin         bool // the management service
+	silent        bool // ends without a message
 	output        int
 	exitCode      uint64
 	hz            uint64
@@ -70,19 +71,19 @@ var _ [blockSize - unsafe.Sizeof(process{})]byte
 
 var (
 	processes [maxProcesses]*process
-	active    *process // whose address space the CPU uses, if any
-	turn      int      // slot that ran last
-
-	// nextTimer is when the scheduler looks at blocked threads again.
-	nextTimer uint64
 )
 
 // activate gives the kernel access to a process's memory.
 func (p *process) activate() {
-	if active != p {
-		active = p
+	if c := thisCPU(); c.active != p {
+		c.active = p
 		switchAddressSpace(p.root | p.asid)
 	}
+}
+
+func (p *process) deactivate() {
+	thisCPU().active = nil
+	switchAddressSpace(rootTable)
 }
 
 func (p *process) initialStack(cmd, arg []byte) bool {
@@ -179,6 +180,9 @@ func launch(name, config, cmd, arg []byte) *process {
 	}
 	p.slot, p.admin = slot, string(cmd) == "serve"
 	p.tool = len(cmd) != 0 && !p.admin
+	if !p.tool && !p.admin {
+		p.cpu = chooseCPU()
+	}
 	copy(p.name[:], name)
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
@@ -190,6 +194,12 @@ func launch(name, config, cmd, arg []byte) *process {
 		put('\n')
 		p.remove()
 		return nil
+	}
+	if p.cpu != 0 {
+		// This CPU has used the address space for the last time.
+		p.deactivate()
+		invalidateSpace(p.asid)
+		p.kick()
 	}
 	return p
 }
@@ -248,8 +258,7 @@ func (p *process) remove() {
 			p.closeSocket(uint64(socketBase+i), id)
 		}
 	}
-	active = nil
-	switchAddressSpace(rootTable)
+	p.deactivate()
 	for i := range p.volumes {
 		if f := &p.volumes[i]; f.chunks != 0 {
 			p.freeBlock(f.chunks)
@@ -269,22 +278,30 @@ func (p *process) remove() {
 	}
 }
 
-// step serves the devices and lets one thread run, or sleeps until the next
-// interrupt. The shell calls it whenever it waits for something.
+// step serves the devices and lets one thread of this CPU run, or sleeps
+// until the next interrupt. The shell calls it whenever it waits.
 func step() {
+	c := thisCPU()
+	c.irqs &^= irqKick
 	serviceNetwork()
-	superviseAPI()
-	serviceConsole()
+	if c.index == 0 {
+		superviseAPI()
+		serviceConsole()
+	}
 	now := counter()
 	deadline := now + frequency()/100
 	var next *process
 	for i := 1; i <= maxProcesses; i++ {
-		p := processes[(turn+i)%maxProcesses]
-		if p == nil {
+		p := processes[(c.turn+i)%maxProcesses]
+		if p == nil || p.cpu != int(c.index) {
 			continue
 		}
 		if p.exited {
-			if !p.tool {
+			switch {
+			case p.silent:
+				p.remove()
+				return
+			case !p.tool:
 				p.finish()
 				return
 			}
@@ -294,13 +311,13 @@ func step() {
 			next, p.current = p, ready
 		}
 	}
-	nextTimer = deadline
+	c.nextTimer = deadline
 	armTimer(deadline)
 	if next != nil {
-		turn = next.slot
+		c.turn = next.slot
 		next.run()
 		next.ran += counter() - now
-	} else if !typed() {
+	} else if c.index != 0 || !typed() {
 		idle()
 	}
 }
@@ -342,10 +359,10 @@ func (p *process) run() {
 	p.activate()
 	t := &p.threads[p.current]
 	for p.yield = false; !p.yield && !p.exited; {
-		enter(&t.registers)
+		resume(&t.registers)
 		if t.irq != 0 {
 			finishIRQ()
-			p.yield = !early(nextTimer)
+			p.yield = !early(thisCPU().nextTimer)
 			continue
 		}
 		reason := t.trap()

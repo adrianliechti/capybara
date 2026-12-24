@@ -16,6 +16,7 @@ NETWORK ?= on
 # RAM of the virtual machine in MiB.
 MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,2048)
 MMU ?= software
+CPUS ?= $(if $(filter arm64,$(ARCH)),4,2)
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
 ROOMETTE ?= ../roomette
 MOLA ?= ../mola
@@ -64,6 +65,7 @@ MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaul
 endif
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
+	-smp $(CPUS) -device loader,addr=0x41fff018,data=$(CPUS),data-len=4 \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
 	-global virtio-mmio.force-legacy=false -device virtio-rng-device
 ifeq ($(NETWORK),on)
@@ -243,7 +245,7 @@ roomette debian wingman: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
 .PHONY: test test-roomette test-debian test-wingman test-storage test-management
-TEST_ENV := TEST_ARCH=$(ARCH) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
+TEST_ENV := TEST_ARCH=$(ARCH) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
 
@@ -274,7 +276,7 @@ test-wingman: guest-wingman all $(BUILD)/disk
 test-processes: guest all
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run ^TestHostileProcess$$ -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestParallelProcesses)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles)$$' -count=1 -v ./test
 

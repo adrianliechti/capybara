@@ -14,7 +14,11 @@ var (
 )
 
 func main() {
+	// This is outside of the image, so a reboot leaves the old state there.
+	c := thisCPU()
+	*c = processor{g: c.g, tls: c.tls, irqs: irqSerial} // bytes can wait in the UART already
 	initMemory()
+	lock() // exclusive accesses need the MMU
 	initConsole()
 	rng.init(4, 0)
 	printText("\nCapybara OS  /  " + archName + "\n")
@@ -38,6 +42,7 @@ func main() {
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	startCPUs()
 	initRemote()
 	autostart()
 	name := []byte("roomette")

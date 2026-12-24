@@ -138,7 +138,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 			if p == caller {
 				p.exited, p.exitCode = true, 137 // it still runs this command
 			} else {
-				p.remove()
+				p.end()
 			}
 		}
 	}
@@ -146,7 +146,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 }
 
 func listProcesses() {
-	printText("ID  NAME      CPU ms  MEMORY KiB\n")
+	printText("ID  NAME      CPU ms  MEMORY KiB  CPU\n")
 	for i, p := range processes {
 		if p == nil {
 			continue
@@ -166,6 +166,8 @@ func listProcesses() {
 		printNumber(p.ran / (p.hz / 1000))
 		printText("  ")
 		printNumber(p.used >> 10)
+		printText("  ")
+		printNumber(uint64(p.cpu))
 		put('\n')
 	}
 }

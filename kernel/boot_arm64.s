@@ -2,22 +2,27 @@
 
 #include "textflag.h"
 
-// QEMU virt enters the ELF at EL1h. Use a single fixed Go stack with
+// QEMU virt enters the ELF at EL1h. Use a fixed Go stack with
 // a minimal g (stack.lo, stack.hi, stackguard0, stackguard1).
-GLOBL bootG<>(SB), NOPTR, $32
-
+// CPU 0's is at the start of its stack, like the other CPUs' (see cpu.go).
 TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
 	MSR $1, SPSel
 	MOVD $0x40800000, R0
 	MOVD R0, RSP
 	MOVD ZR, R29
-	MOVD $bootG<>(SB), g
-	MOVD $0x40600000, R1
-	STP (R1, R0), (g)
-	ADD $4096, R1
+	MOVD $0x40600000, g
+	STP (g, R0), (g)
+	ADD $4096, g, R1
 	STP (R1, R1), 16(g)
+	MOVD ZR, 48(g) // irqs and index
+	CALL initCPU<>(SB)
+	CALL ·main(SB)
+hang:
+	WFI
+	B hang
 
+TEXT initCPU<>(SB),NOSPLIT|NOFRAME,$0
 	MOVD $vectors<>(SB), R1
 	MSR R1, VBAR_EL1
 	MOVD $0x300000, R1
@@ -25,10 +30,83 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	MOVD $2, R1
 	MSR R1, CNTKCTL_EL1
 	ISB $15
-	CALL ·main(SB)
-hang:
-	WFI
-	B hang
+	RET
+
+// The firmware starts another CPU here without its MMU. R0 is the physical
+// address of its processor and stack, which it reaches in the direct map.
+TEXT secondary<>(SB),NOSPLIT|NOFRAME,$0
+	MSR $15, DAIFSet
+	MSR $1, SPSel
+	MOVD R0, R19
+	CALL initCPU<>(SB)
+	MOVD $0x40200000, R0 // rootTable
+	MOVD $0x40205000, R1 // directRoot
+	CALL startMMU<>(SB)
+	MOVD $0xffff000000000000, R0
+	ADD R0, R19, g
+	ADD $0x200000, g, R0
+	MOVD R0, RSP
+	MOVD ZR, R29
+	CALL ·secondaryMain(SB)
+	B 0(PC)
+
+TEXT ·secondaryStart(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD $secondary<>(SB), R0
+	MOVD R0, ret+0(FP)
+	RET
+
+TEXT ·callFirmware(SB),NOSPLIT|NOFRAME,$0-40
+	MOVD function+0(FP), R0
+	MOVD a+8(FP), R1
+	MOVD b+16(FP), R2
+	MOVD c+24(FP), R3
+	DSB $15
+	HVC $0
+	MOVD R0, ret+32(FP)
+	RET
+
+TEXT ·thisCPU(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD RSP, R0
+	AND $~0x1fffff, R0
+	MOVD R0, ret+0(FP)
+	RET
+
+// A ticket lock, so that every CPU gets its turn.
+TEXT ·acquire(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD lock+0(FP), R0
+	ADD $4, R0, R4
+ticket:
+	LDAXRW (R0), R1
+	ADDW $1, R1, R2
+	STXRW R2, (R0), R3
+	CBNZW R3, ticket
+spin:
+	LDARW (R4), R2
+	CMPW R1, R2
+	BEQ mine
+	YIELD
+	B spin
+mine:
+	RET
+
+TEXT ·releaseLock(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD lock+0(FP), R0
+	ADD $4, R0
+	MOVWU (R0), R1
+	ADDW $1, R1
+	STLRW R1, (R0)
+	RET
+
+TEXT ·pause(SB),NOSPLIT|NOFRAME,$0
+	YIELD
+	RET
+
+TEXT ·sendSGI(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD value+0(FP), R0
+	DSB $15
+	MSR R0, ICC_SGI1R_EL1
+	ISB $15
+	RET
 
 // Sixteen exception slots, 128 bytes each, on a 2 KiB boundary.
 TEXT vectors<>(SB),NOSPLIT|NOFRAME,$0
@@ -71,9 +149,10 @@ TEXT fatal<>(SB),NOSPLIT|NOFRAME,$0
 	MRS ESR_EL1, R0
 	MRS ELR_EL1, R1
 	MRS FAR_EL1, R2
-	MOVD $bootG<>(SB), g
-	MOVD $0x40800000, R3
-	SUB $48, R3, RSP
+	MOVD RSP, R3
+	AND $~0x1fffff, R3, g
+	ADD $0x1fffd0, g, R3
+	MOVD R3, RSP
 	STP (R0, R1), 8(RSP)
 	STP (R2, R30), 24(RSP)
 	CALL ·fault(SB)
@@ -93,6 +172,9 @@ TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 TEXT ·enableMMU(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD root+0(FP), R0
 	MOVD direct+8(FP), R1
+	B startMMU<>(SB)
+
+TEXT startMMU<>(SB),NOSPLIT|NOFRAME,$0
 	DSB $15
 	MSR R0, TTBR0_EL1
 	MSR R1, TTBR1_EL1

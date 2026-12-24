@@ -7,41 +7,90 @@ package main
 const (
 	gic    = deviceMap + 0x08000000
 	gicCPU = gic + 0x10000
-	gicR   = gic + 0xa0000 // CPU 0 redistributor
-	gicSGI = gicR + 0x10000
+	gicR   = gic + 0xa0000 // redistributors
 
 	serialSPI = 33 // PL011
+	kickSGI   = 0
 )
 
 func initGICv3CPU()
 func ackGICv3() uint32
 func endGICv3(id uint32)
 
-var gicv3 bool
+var gicv3 bool // set before other CPUs start
 
 func initInterrupts() {
 	gicv3 = load32(bootGICVersion) == 3
 	if gicv3 {
-		store32(gicR+0x14, load32(gicR+0x14)&^2) // GICR_WAKER.ProcessorSleep
-		for load32(gicR+0x14)&4 != 0 {
-		}
-		store32(gicSGI+0x80, 0xffffffff) // group 1 PPIs
-		store32(gic+0x84, 0xffffffff)    // group 1 SPIs 32..63
-		store32(gic+0x88, 0xffffffff)    // group 1 SPIs 64..95
-		store32(gic, 0x13)               // affinity routing, groups 0 and 1
-		initGICv3CPU()
+		wakeRedistributor(0)
+		store32(gic+0x84, 0xffffffff) // group 1 SPIs 32..63
+		store32(gic+0x88, 0xffffffff) // group 1 SPIs 64..95
+		store32(gic, 0x13)            // affinity routing, groups 0 and 1
 	} else {
 		store32(gic, 1)
+	}
+	initCPUInterrupts(0)
+	enableSPI(serialSPI)
+}
+
+// Each CPU has a redistributor with the state of its private interrupts.
+func redistributor(cpu int) uintptr { return gicR + uintptr(cpu)*0x20000 }
+
+func wakeRedistributor(cpu int) {
+	r := redistributor(cpu)
+	store32(r+0x14, load32(r+0x14)&^2) // GICR_WAKER.ProcessorSleep
+	for load32(r+0x14)&4 != 0 {
+	}
+	store32(r+0x10080, 0xffffffff) // group 1 PPIs and SGIs
+}
+
+func initCPUInterrupts(cpu int) {
+	base := uintptr(gic)
+	if gicv3 {
+		base = redistributor(cpu) + 0x10000
+		initGICv3CPU()
+	} else {
 		store32(gicCPU+4, 0xff)
 		store32(gicCPU, 1)
 	}
-	enableSPI(serialSPI)
-	enableTimerIRQ()
+	// The virtual timer's private interrupt, and the one for kick.
+	store32(base+0x400, 0x80808080)
+	store32(base+0x418, 0x80808080)
+	store32(base+0x100, 1<<27|1<<kickSGI)
+}
+
+type archCPU struct{}
+
+func callFirmware(function, a, b, c uintptr) int64
+func secondaryStart() uintptr
+func sendSGI(value uint64)
+func pause()
+
+// startCPU has the firmware (PSCI) start a CPU with its state in x0.
+func startCPU(i int, state uintptr) bool {
+	const cpuOn = 0xc4000003
+	return callFirmware(cpuOn, uintptr(i), secondaryStart(), state) == 0
+}
+
+func initSecondary(cpu int) {
+	if gicv3 {
+		wakeRedistributor(cpu)
+	}
+	initCPUInterrupts(cpu)
+}
+
+func sendKick(cpu int) {
+	if gicv3 {
+		sendSGI(kickSGI<<24 | 1<<uint(cpu&15))
+	} else {
+		barrier()
+		store32(gic+0xf00, 1<<(16+uint(cpu&15))|kickSGI)
+	}
 }
 
 func enableSPI(id uintptr) {
 	if gicv3 {
-		// CPU 0 has affinity 0 on the single-CPU virt machine.
+		// Devices interrupt CPU 0.
 		store32(gic+0x6000+8*id, 0)
 		store32(gic+0x6000+8*id+4, 0)
 	} else {
@@ -49,16 +98,6 @@ func enableSPI(id uintptr) {
 	}
 	store32(gic+0x400+(id&^3), 0x80808080)
 	store32(gic+0x100+4*(id/32), 1<<(id%32))
-}
-
-// enableTimerIRQ lets the virtual timer's private interrupt through.
-func enableTimerIRQ() {
-	base := uintptr(gic)
-	if gicv3 {
-		base = gicSGI
-	}
-	store32(base+0x418, 0x80808080)
-	store32(base+0x100, 1<<27)
 }
 
 // networkSPI is the interrupt of the VirtIO slot that has the NIC.
@@ -69,7 +108,8 @@ var networkSPI uint32
 // access to the interrupt controller, which can be an exit to the VMM. An
 // interrupt that came with it is still pending at the next entry.
 func finishIRQ() {
-	if timerAt != 0 && counter() >= timerAt {
+	c := thisCPU()
+	if c.timerAt != 0 && counter() >= c.timerAt {
 		disarmTimer()
 		return
 	}
@@ -85,16 +125,20 @@ func finishIRQ() {
 		}
 	}
 	switch id {
+	case kickSGI:
+		c.irqs |= irqKick
 	case serialSPI:
-		irqs |= irqSerial
+		c.irqs |= irqSerial
 	case networkSPI:
-		irqs |= irqNetwork
+		c.irqs |= irqNetwork
 	}
 }
 
 // idle sleeps until an interrupt. They stay masked at EL1, so WFI returns
 // without an exception and leaves the interrupt pending.
 func idle() {
+	unlock()
 	waitIRQ()
+	lock()
 	finishIRQ()
 }

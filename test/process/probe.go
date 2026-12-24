@@ -125,6 +125,12 @@ func main() {
 			fmt.Println(*(*byte)(unsafe.Pointer(uintptr(addr))))
 		case "eat":
 			eat()
+		case "work": // a fixed amount, in memory and registers only
+			sum := uint32(1)
+			for range 1 << 30 {
+				sum = sum*1664525 + 1013904223
+			}
+			fmt.Println("worked", sum)
 		case "spin":
 			for {
 			}

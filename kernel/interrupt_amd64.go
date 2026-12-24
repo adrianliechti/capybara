@@ -10,10 +10,12 @@ const (
 	timerVector    = 32
 	serialVector   = 33
 	networkVector  = 34
+	kickVector     = 35
 	spuriousVector = 47
 
 	lapic        = directMap + 0xfee00000
 	lapicEOI     = lapic + 0xb0
+	lapicICR     = lapic + 0x300
 	lapicTimer   = lapic + 0x320
 	lapicInitial = lapic + 0x380
 	lapicCurrent = lapic + 0x390
@@ -32,14 +34,23 @@ var (
 func hasTSCDeadline() bool
 func writeTSCDeadline(deadline uint64)
 
-// One TSS for the single virtual CPU. The CPU enters the interrupt
-// stack at RSP0 for a ring 3 exception. SYSCALL uses the same stack.
+// Every CPU has a TSS. The CPU enters the interrupt stack at RSP0 for a ring
+// 3 exception. SYSCALL uses the same stack. Offsets are in user_amd64.s.
+type archCPU struct {
+	userSP uint64
+	tss    [104]byte
+	gdt    [7]uint64
+}
+
+var _ [8]byte = [unsafe.Offsetof(archCPU{}.tss)]byte{}
+
 var (
-	gdt   [7]uint64
 	idt   [256][2]uint64
-	tss   [104]byte
 	tscHz uint64
 )
+
+func setKernelGS(base uintptr)
+func pause()
 
 //go:noescape
 func loadTables(gdtr, idtr *[10]byte)
@@ -54,7 +65,9 @@ func tablePointer(addr uintptr, size int) (d [10]byte) {
 	return
 }
 
-func initInterrupts() {
+func initCPUTables() {
+	c := thisCPU()
+	gdt, tss := &c.gdt, &c.tss
 	gdt[1], gdt[2] = 0x00af9b000000ffff, 0x00cf93000000ffff
 	gdt[3], gdt[4] = 0x00cff3000000ffff, 0x00affb000000ffff
 	// An I/O bitmap beyond the TSS limit forbids user port I/O.
@@ -62,6 +75,65 @@ func initInterrupts() {
 	base := uint64(uintptr(unsafe.Pointer(&tss[0])))
 	gdt[5] = uint64(len(tss)-1) | (base&0xffffff)<<16 | 0x89<<40 | (base&0xff000000)<<32
 	gdt[6] = base >> 32
+	gdtr := tablePointer(uintptr(unsafe.Pointer(&gdt[0])), int(unsafe.Sizeof(*gdt)))
+	idtr := tablePointer(uintptr(unsafe.Pointer(&idt[0])), int(unsafe.Sizeof(idt)))
+	loadTables(&gdtr, &idtr)
+	setKernelGS(uintptr(unsafe.Pointer(c)))
+	setSyscall()
+	initXState()
+	// Enable the local APIC, which the reset ROM leaves off.
+	store32(lapic+0xf0, 0x100|spuriousVector)
+	store32(lapic+0x350, 1<<16)
+}
+
+func initCPUTimer() {
+	store32(lapicDivide, 11)
+	if tscDeadline {
+		store32(lapicTimer, 2<<17|timerVector)
+	} else {
+		store32(lapicTimer, timerVector)
+	}
+}
+
+func initSecondary(int) {
+	initCPUTables()
+	initCPUTimer()
+}
+
+// nextCPU is the physical address of the state of the CPU that starts now.
+// _start finds zero there on CPU 0.
+var nextCPU uintptr
+
+// startCPU has another CPU begin at the reset ROM, whose page is the vector.
+func startCPU(i int, state uintptr) bool {
+	nextCPU = state
+	barrier()
+	sendIPI(i, 0x4500) // INIT
+	delay(10000)
+	for range 2 {
+		sendIPI(i, 0x4600|romPage)
+		delay(200)
+	}
+	return true
+}
+
+const romPage = 0xf0 // of kernel/amd64/reset.S
+
+func delay(us uint64) {
+	for start := counter(); counter()-start < us*(tscHz/1e6); {
+	}
+}
+
+func sendIPI(cpu int, command uint32) {
+	store32(lapicICR+16, uint32(cpu)<<24)
+	store32(lapicICR, command)
+	for load32(lapicICR)&(1<<12) != 0 {
+	}
+}
+
+func sendKick(cpu int) { sendIPI(cpu, 0x4000|kickVector) }
+
+func initInterrupts() {
 	var vectors [256]uintptr
 	handlers(&vectors)
 	for i, ptr := range vectors {
@@ -74,16 +146,10 @@ func initInterrupts() {
 		// and deliver the Linux breakpoint event exactly once.
 		idt[i] = [2]uint64{addr&0xffff | 8<<16 | 0x8e<<40 | (addr&0xffff0000)<<32, addr >> 32}
 	}
-	gdtr := tablePointer(uintptr(unsafe.Pointer(&gdt[0])), int(unsafe.Sizeof(gdt)))
-	idtr := tablePointer(uintptr(unsafe.Pointer(&idt[0])), int(unsafe.Sizeof(idt)))
-	loadTables(&gdtr, &idtr)
-	setSyscall()
-	initXState()
+	initCPUTables()
 
-	// Enable the local APIC, which the reset ROM leaves off. The I/O APICs
-	// deliver the serial port and the network, so mask the legacy PIC.
-	store32(lapic+0xf0, 0x100|spuriousVector)
-	store32(lapic+0x350, 1<<16)
+	// The I/O APICs deliver the serial port and the network, so mask the
+	// legacy PIC.
 	outb(0x20, 0x11)
 	outb(0xa0, 0x11)
 	outb(0x21, 32)
@@ -110,11 +176,8 @@ func initInterrupts() {
 	lapicTicks = max(1, uint64(0xffffffff-load32(lapicCurrent))<<32/elapsed)
 	tscHz = elapsed * 1193182 / uint64(ticks)
 	store32(lapicInitial, 0)
-	if tscDeadline = hasTSCDeadline(); tscDeadline {
-		store32(lapicTimer, 2<<17|timerVector)
-	} else {
-		store32(lapicTimer, timerVector)
-	}
+	tscDeadline = hasTSCDeadline()
+	initCPUTimer()
 	routeIRQ(ioapic, 4, serialVector) // COM1
 	outb(serial+1, 1)                 // received data
 }
@@ -146,15 +209,17 @@ func finishIRQ() {
 }
 
 func timerFired() {
-	if irqs&irqTimer != 0 {
-		irqs &^= irqTimer
-		timerAt = 0
+	if c := thisCPU(); c.irqs&irqTimer != 0 {
+		c.irqs &^= irqTimer
+		c.timerAt = 0
 	}
 }
 
 // idle sleeps until an interrupt. Its handler runs inside waitIRQ.
 func idle() {
+	unlock()
 	waitIRQ()
+	lock()
 	timerFired()
 }
 

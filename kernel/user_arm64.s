@@ -175,7 +175,7 @@ clean:
 
 TEXT ·syncGuestCode(SB),NOSPLIT|NOFRAME,$0
 	DSB $15
-	WORD $0xd508751f // IC IALLU
+	WORD $0xd508711f // IC IALLUIS, also for the CPU that a process starts on
 	DSB $15
 	ISB $15
 	RET

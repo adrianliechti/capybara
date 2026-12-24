@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -190,6 +191,61 @@ func TestHostileProcess(t *testing.T) {
 	}
 	for i := range 12 {
 		m.expect(fmt.Sprint("kill ", i+1), "")
+	}
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}
+
+// The same work takes one process as long as one process on every CPU.
+func TestParallelProcesses(t *testing.T) {
+	cpus, _ := strconv.Atoi(os.Getenv("TEST_CPUS"))
+	if os.Getenv("TEST_GUEST") != "probe" || cpus < 2 {
+		t.Skip("run task test:processes with CPUS=2 or more")
+	}
+	const probe = "probe> "
+	m, free := bootGuests(t, probe)
+	run := func(n int) time.Duration {
+		for i := range n {
+			m.send("start roomette")
+			m.until(prompt)
+			m.attach(i+1, probe)
+			m.detach()
+		}
+		m.send("ps")
+		list := m.until(prompt)
+		used := map[string]bool{}
+		for _, row := range regexp.MustCompile(`(?m)^\d+ +roomette.* (\d+)$`).FindAllStringSubmatch(list, -1) {
+			used[row[1]] = true
+		}
+		if len(used) != n {
+			t.Fatalf("%d guests share CPUs: %s", n, list)
+		}
+		begin := time.Now()
+		for i := range n {
+			m.send(fmt.Sprint("attach ", i+1))
+			m.send("work")
+			m.detach()
+		}
+		for i := range n {
+			m.send(fmt.Sprint("attach ", i+1))
+			m.until("worked ")
+			m.until(probe)
+			m.detach()
+		}
+		took := time.Since(begin)
+		for i := range n {
+			m.expect(fmt.Sprint("kill ", i+1), "")
+		}
+		return took
+	}
+	one, all := run(1), run(cpus)
+	speedup := float64(cpus) * one.Seconds() / all.Seconds()
+	t.Logf("1 process: %v, %d processes: %v, speedup %.2f", one, cpus, all, speedup)
+	// QEMU may emulate all CPUs of another architecture in one thread.
+	if os.Getenv("TEST_ARCH") == runtime.GOARCH && speedup < float64(cpus)/2 {
+		t.Errorf("speedup %.2f with %d CPUs", speedup, cpus)
 	}
 	if got := m.free(); got != free {
 		t.Errorf("%d KiB are free, %d before", got, free)

@@ -495,14 +495,14 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		p.mapGuest(slot, space.fault, space.access)
 		space.access = 0
 	}
-	deadline := min(counter()+p.hz/1000, nextTimer)
+	deadline := min(counter()+p.hz/1000, thisCPU().nextTimer)
 	armTimer(deadline)
 	p.trapReads(true)
 	root := s.root(slot) | s.guestASID(slot)
 	switchAddressSpace(root)
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
-		enter(r)
+		resume(r)
 		if r.irq != 0 {
 			finishIRQ()
 			if early(deadline) {

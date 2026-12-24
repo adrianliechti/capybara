@@ -68,6 +68,7 @@ TEXT ·handlers(SB),NOSPLIT|NOFRAME,$0-8
 	INSTALL(timer, 256)
 	INSTALL(serial, 264)
 	INSTALL(network, 272)
+	INSTALL(kicked, 280)
 	INSTALL(spurious, 376)
 	RET
 
@@ -95,6 +96,7 @@ NOERR(simdTrap, 19)
 NOERR(timer, 32)
 NOERR(serial, 33)
 NOERR(network, 34)
+NOERR(kicked, 35)
 
 // The local APIC lost an interrupt between two priorities. It takes no EOI.
 TEXT spurious<>(SB),NOSPLIT|NOFRAME,$0
@@ -102,40 +104,49 @@ TEXT spurious<>(SB),NOSPLIT|NOFRAME,$0
 
 // SYSCALL keeps user RSP. Interrupts are masked until IRETQ. Only the
 // kernel's own stack is used for the simulated hardware frame.
-GLOBL userSP<>(SB), NOPTR, $8
-GLOBL userAX<>(SB), NOPTR, $8
+// Offsets in processor, which is where the stack begins.
+#define CPU(reg) MOVQ SP, reg; ANDQ $~0x1fffff, reg
+#define cpuTLS 40
+#define cpuIRQs 48
+#define cpuUserSP 56
+#define cpuRSP0 68
 DATA mxcsr<>+0(SB)/4, $0x1f80
 GLOBL mxcsr<>(SB), RODATA, $4
 
 TEXT userCall<>(SB),NOSPLIT|NOFRAME,$0
-	MOVQ SP, userSP<>(SB)
-	MOVQ ·tss+4(SB), SP
+	SWAPGS
+	MOVQ SP, cpuUserSP(GS)
+	MOVQ cpuRSP0(GS), SP
 	SUBQ $56, SP
 	MOVQ $256, 0(SP)
 	MOVQ $0, 8(SP)
 	MOVQ CX, 16(SP)
 	MOVQ $0x23, 24(SP)
 	MOVQ R11, 32(SP)
-	MOVQ AX, userAX<>(SB)
-	MOVQ userSP<>(SB), AX
+	MOVQ AX, -8(SP)
+	MOVQ cpuUserSP(GS), AX
 	MOVQ AX, 40(SP)
 	MOVQ $0x1b, 48(SP)
-	MOVQ userAX<>(SB), AX
+	MOVQ -8(SP), AX
+	SWAPGS
 	JMP trap<>(SB)
 
 TEXT trap<>(SB),NOSPLIT|NOFRAME,$0
 	CLD
-	MOVQ AX, userAX<>(SB)
+	MOVQ AX, -8(SP) // nothing interrupts the kernel here
 	TESTB $3, 24(SP)
 	JNZ fromUser
 	MOVQ 0(SP), AX
 	SUBQ $32, AX
 	JCS fatal
 	// An interrupt woke the kernel's STI/HLT pair. Record and complete it.
-	BTSL AX, ·irqs(SB)
+	MOVQ BX, -16(SP)
+	CPU(BX)
+	BTSL AX, cpuIRQs(BX)
 	MOVQ $0xffff8000fee000b0, AX
 	MOVL $0, (AX)
-	MOVQ userAX<>(SB), AX
+	MOVQ -16(SP), BX
+	MOVQ -8(SP), AX
 	ADDQ $16, SP
 	IRETQ
 fatal:
@@ -143,18 +154,18 @@ fatal:
 	MOVQ 16(SP), BX
 	MOVQ CR2, CX
 	MOVQ 8(SP), DX
-	MOVQ $0x40800000, SP
-	SUBQ $32, SP
+	CPU(R14)
+	LEAQ 0x1fffe0(R14), SP
 	MOVQ AX, 0(SP)
 	MOVQ BX, 8(SP)
 	MOVQ CX, 16(SP)
 	MOVQ DX, 24(SP)
-	MOVQ ·bootTLS(SB), R14
 	XORPS X15, X15
 	CALL ·fault(SB)
 	UD2
 fromUser:
-	MOVQ ·tss+4(SB), AX
+	CPU(AX)
+	MOVQ cpuRSP0(AX), AX
 	MOVQ 0(AX), AX
 	MOVQ DI, 0(AX)
 	MOVQ SI, 8(AX)
@@ -164,7 +175,7 @@ fromUser:
 	MOVQ R9, 40(AX)
 	MOVQ BX, 48(AX)
 	MOVQ CX, 56(AX)
-	MOVQ userAX<>(SB), BX
+	MOVQ -8(SP), BX
 	MOVQ BX, 64(AX)
 	MOVQ R11, 72(AX)
 	MOVQ R12, 80(AX)
@@ -189,11 +200,13 @@ fromUser:
 	SETCS CL
 	MOVQ CX, 176(AX)
 	JCC synchronous
-	BTSL BX, ·irqs(SB)
+	CPU(CX)
+	BTSL BX, cpuIRQs(CX)
 synchronous:
 	MOVQ 8(SP), BX
 	MOVQ BX, 184(AX)
-	MOVQ ·tss+4(SB), SP
+	CPU(BX)
+	MOVQ cpuRSP0(BX), SP
 	MOVQ 8(SP), BX
 	CMPB ·useAVX(SB), $0
 	JE fxSave
@@ -210,8 +223,10 @@ saved:
 	XORPS X15, X15
 	// Go's ABI0 wrappers reload g from FS:-8.
 	MOVL $0xc0000100, CX
-	LEAQ ·bootTLS+8(SB), AX
-	XORL DX, DX
+	CPU(AX)
+	ADDQ $cpuTLS, AX
+	MOVQ AX, DX
+	SHRQ $32, DX
 	WRMSR
 	INCL CX
 	XORL AX, AX
@@ -229,7 +244,8 @@ TEXT ·enterX86(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ DI, 8(SP)
 	MOVQ R14, 16(SP)
 	MOVQ BP, 24(SP)
-	MOVQ SP, ·tss+4(SB)
+	CPU(AX)
+	MOVQ SP, cpuRSP0(AX)
 	MOVL $0xc0000100, CX
 	MOVQ 144(BX), AX
 	MOVQ AX, DX

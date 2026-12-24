@@ -91,10 +91,11 @@ func serviceNetwork() {
 	if r.base == 0 || nic.tx.base == 0 {
 		return
 	}
-	if irqs&irqNetwork != 0 {
+	c := thisCPU() // only CPU 0 gets the interrupt
+	if c.irqs&irqNetwork != 0 {
 		// Lower the line before looking at the ring. A frame that arrives
 		// after this raises it again.
-		irqs &^= irqNetwork
+		c.irqs &^= irqNetwork
 		if pending := r.read(interruptStatus); pending != 0 {
 			r.write(interruptAck, pending)
 		}
@@ -122,6 +123,11 @@ func serviceNetwork() {
 		nic.seen++
 	}
 	r.notify()
+	for _, p := range processes {
+		if p != nil && p.cpu != int(c.index) && p.wanted() {
+			p.kick()
+		}
+	}
 }
 
 func printIP(addr netstack.IP) {

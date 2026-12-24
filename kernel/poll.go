@@ -125,6 +125,21 @@ func (p *process) deliver(addr, maxEvents uint64) uint64 {
 	return count
 }
 
+// wanted says whether a thread waits for an event that has happened. The
+// process may belong to another CPU, so its memory is out of reach.
+func (p *process) wanted() bool {
+	waits := false
+	for i := range p.threads {
+		waits = waits || p.threads[i].status == polling
+	}
+	for i := 0; waits && i < p.top; i++ {
+		if f := &p.sockets[i]; f.watch.registered && network.Events(f.socket-1)&f.watch.mask&^f.watch.reported != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *process) wakePoll(t *thread) {
 	if t.status == polling {
 		if count := p.deliver(t.x[1], t.x[2]); count != 0 {

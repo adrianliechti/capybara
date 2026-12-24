@@ -116,6 +116,7 @@ func (p *process) control(t *thread) uint64 {
 			q.input[q.tail%consoleInput] = ch
 			q.tail++
 		}
+		q.kick()
 		return n
 	}
 	return invalid
@@ -281,7 +282,7 @@ func apiCommand(args []byte) {
 			if p == caller {
 				p.exited = true
 			} else {
-				p.remove()
+				p.end()
 			}
 		}
 	default:
