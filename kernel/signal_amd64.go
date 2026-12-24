@@ -2,17 +2,23 @@
 
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/vm"
+)
 
 const (
 	minAltStack   = 2048
 	redZone       = 128
-	frameSize     = 1024
-	frameBias     = 8 // return address popped by RET before rt_sigreturn
+	frameSize     = 1344 // rt_sigframe, padding and a 64-byte aligned XSAVE image
+	frameBias     = 8    // return address popped by RET before rt_sigreturn
 	contextOffset = 8
 	infoOffset    = contextOffset + 304
 	maskWord      = 37
 	syscallSize   = 2
+	xstateMagic   = 0x46505853
+	xstateEnd     = 0x46505845
 )
 
 func installRestorer(page uintptr) {
@@ -30,20 +36,63 @@ func (t *thread) saveContext(frame, uc []uint64, addr, restorer uint64) {
 	}
 	m[15], m[16], m[17], m[18] = t.sp, t.pc, t.pstate, 0x1b<<48|0x23
 	m[19], m[20], m[21], m[22] = t.code, t.esr, t.mask, t.far
-	m[23] = (addr + frameSize - 512) &^ 63
-	copy(raw(m[23], 512), t.fx()[:512])
+	fp := (addr + infoOffset + 128 + 63) &^ 63
+	m[23] = fp
+	fx := t.fx()
+	copy(raw(fp, 512), fx[:512])
+	if useAVX {
+		uc[0] = 1 // UC_FP_XSTATE
+		copy(raw(fp+512, 320), fx[512:])
+		// Linux _fpx_sw_bytes and the trailing FP_XSTATE_MAGIC2.
+		state := frame[(fp-addr)/8:]
+		state[58], state[59], state[60] = 836<<32|xstateMagic, 7, 832
+		state[104] = xstateEnd
+	}
 	t.pstate &^= 0x400 // handlers start with DF clear
 }
 
-func (t *thread) restoreContext(uc []uint64) uint64 {
+func (p *process) restoreContext(t *thread, uc []uint64) (uint64, bool) {
 	m := uc[5:]
+	fp := m[23]
+	if fp == 0 {
+		clear(t.fx()[:])
+		t.initFP()
+	} else {
+		src := p.words(fp, 512/8, vm.Read)
+		if src == nil {
+			return 0, false
+		}
+		// XRSTOR runs at ring zero. Copy just the user components,
+		// never an unchecked MXCSR, feature mask or reserved header.
+		fx := t.fx()
+		image := (*fxImage)(unsafe.Pointer(fx))
+		in := (*fxImage)(unsafe.Pointer(&src[0]))
+		mxcsr := in.mxcsr
+		if mxcsr&^0xffff != 0 {
+			return 0, false
+		}
+		image.cw, image.sw, image.tags, image.op = in.cw, in.sw, in.tags, in.op&0x7ff
+		image.ip, image.dp, image.mxcsr = in.ip, in.dp, mxcsr
+		image.st, image.xmm = in.st, in.xmm
+		if useAVX {
+			fx[512] = 3 // legacy FXSAVE, no upper YMM state
+			if src[58] == 836<<32|xstateMagic {
+				ext := p.user(fp+512, 324, vm.Read)
+				if ext == nil || *(*uint32)(unsafe.Pointer(&ext[320])) != xstateEnd {
+					return 0, false
+				}
+				fx[512] = ext[0] & 7
+				copy(fx[576:], ext[64:320])
+			}
+		}
+	}
 	for i, slot := range greg {
 		t.x[slot] = m[i]
 	}
 	t.sp, t.pc = m[15], m[16]
 	const userFlags = 0xcd5 // arithmetic flags and DF, never IOPL or IF
 	t.pstate = t.pstate&^userFlags | m[17]&userFlags
-	return t.x[8]
+	return t.x[8], true
 }
 
 func (t *thread) faultSignal() (uint64, signalInfo) {

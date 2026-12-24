@@ -92,6 +92,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 	if !p.makeStack(&a, &p.auxv, p.programPath[:p.programLen]) {
 		return false
 	}
+	p.threadEnd = 1
 	p.startThread(&p.threads[0])
 	return true
 }

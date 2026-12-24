@@ -20,7 +20,7 @@ func (p *process) sysinfo(addr uint64) uint64 {
 	info[4], info[5], info[13] = frames.Total(), frames.Free(), 1
 	for _, q := range processes {
 		if q != nil {
-			for i := range q.threads {
+			for i := range q.threads[:q.threadEnd] {
 				if q.threads[i].status != unused {
 					info[10]++
 				}
@@ -38,7 +38,7 @@ func (p *process) affinity(id, size, addr uint64) uint64 {
 		found := false
 		for _, q := range processes {
 			if q != nil && q.app == p.app {
-				for i := range q.threads {
+				for i := range q.threads[:q.threadEnd] {
 					if t := &q.threads[i]; t.tid == id && t.status != unused {
 						found = true
 					}

@@ -195,7 +195,7 @@ func (s *Stack) Listen(i, backlog int) int {
 	if c.proto != TCP || c.state != 0 && c.state != listening {
 		return Invalid
 	}
-	if c.port == 0 {
+	if c.port == 0 && c.unix == 0 {
 		s.Bind(i, Endpoint{})
 	}
 	c.state, c.backlog = listening, min(max(backlog, 1), 16)
@@ -204,6 +204,9 @@ func (s *Stack) Listen(i, backlog int) int {
 
 // from says whether a connection came to a listener.
 func (c *Socket) from(l *Socket) bool {
+	if c.unix != 0 || l.unix != 0 {
+		return c.proto == TCP && c.listener == l
+	}
 	return c.proto == TCP && c.passive && c.rest == l.rest && c.scope == l.scope &&
 		(l.rest || c.port == l.port && (l.bound == 0 || c.bound == l.bound))
 }
@@ -233,7 +236,7 @@ func (s *Stack) Accept(i int) (int, int) {
 	if !ready {
 		return -1, Again
 	}
-	s.sockets[j].pending = false
+	s.sockets[j].pending, s.sockets[j].listener = false, nil
 	return j, 0
 }
 
@@ -272,16 +275,26 @@ func (s *Stack) Status(i int) int {
 
 func (s *Stack) Protocol(i int) byte { return s.sockets[i].proto }
 
+func (s *Stack) Stream(i int) bool {
+	c := &s.sockets[i]
+	return c.proto == TCP && c.unix != UnixPacket
+}
+
 func (s *Stack) Accepting(i int) bool { return s.sockets[i].state == listening }
 
 // Available reports stream bytes or the size of the first datagram.
 func (s *Stack) Available(i int) int {
 	c := &s.sockets[i]
-	if c.proto == TCP || c.used == 0 {
+	if s.Stream(i) || c.used == 0 {
 		return c.used
 	}
 	at := (c.head + 6) % len(c.rx)
-	return int(c.rx[at])<<8 | int(c.rx[(at+1)%len(c.rx)])
+	size := int(c.rx[at])<<8 | int(c.rx[(at+1)%len(c.rx)])
+	if c.unix == UnixGram {
+		at = (c.head + 4) % len(c.rx)
+		size -= int(c.rx[at])<<8 | int(c.rx[(at+1)%len(c.rx)])
+	}
+	return size
 }
 
 func (s *Stack) Events(i int) uint32 {
@@ -294,6 +307,9 @@ func (s *Stack) Events(i int) uint32 {
 		flags |= Readable
 	}
 	if c.proto != TCP {
+		if c.unix == UnixGram && c.pair != 0 && s.sockets[c.pair-1].used+8 > len(c.rx) {
+			return flags
+		}
 		return flags | Writable
 	}
 	if c.state == listening {
@@ -310,7 +326,11 @@ func (s *Stack) Events(i int) uint32 {
 			}
 		}
 		if c.bound == Loopback {
-			if c.pair == 0 || c.shutdown || s.sockets[c.pair-1].used < len(c.rx) {
+			minimum := 1
+			if c.unix == UnixPacket {
+				minimum = 8
+			}
+			if c.pair == 0 || c.shutdown || s.sockets[c.pair-1].used+minimum <= len(c.rx) {
 				flags |= Writable
 			}
 		} else if c.txLen < len(c.tx) || c.shutdown {
@@ -336,13 +356,13 @@ func (s *Stack) Receive(i int, dst []byte, peek, full bool) (int, Endpoint, int)
 		if c.err != 0 {
 			return 0, Endpoint{}, c.err
 		}
-		if c.eof || c.proto == TCP && len(dst) == 0 {
+		if c.eof || s.Stream(i) && len(dst) == 0 {
 			return 0, c.peer, 0
 		}
 		s.answer(c)
 		return 0, Endpoint{}, Again
 	}
-	if c.proto == TCP {
+	if s.Stream(i) {
 		n := min(c.used, len(dst))
 		c.pop(dst, n)
 		if peek {
@@ -356,9 +376,19 @@ func (s *Stack) Receive(i int, dst []byte, peek, full bool) (int, Endpoint, int)
 		}
 		return n, c.peer, 0
 	}
+	return c.readMessage(dst, nil, peek, full)
+}
+
+func (c *Socket) readMessage(dst, name []byte, peek, full bool) (int, Endpoint, int) {
+	head, used := c.head, c.used
 	var h [8]byte
 	c.pop(h[:], 8)
 	n := int(u16(h[6:]))
+	if c.unix == UnixGram {
+		size := int(u16(h[4:]))
+		c.pop(name, size)
+		n -= size
+	}
 	c.pop(dst, n)
 	if peek {
 		c.head, c.used = head, used
@@ -373,6 +403,9 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 	c := &s.sockets[i]
 	if c.err != 0 {
 		return 0, c.err
+	}
+	if c.unix == UnixGram {
+		return s.SendUnixgram(i, -1, nil, data)
 	}
 	if c.proto == TCP {
 		if c.bound == Loopback {
@@ -441,7 +474,7 @@ func (s *Stack) Write(i int, data []byte, dst Endpoint) (int, int) {
 // datagram queues what has arrived. Something else can go in front of it.
 func (c *Socket) datagram(from Endpoint, front, data []byte) bool {
 	size := len(front) + len(data)
-	if c.peer.IP != 0 && c.peer != from || size+8 > len(c.rx)-c.used {
+	if c.peer.IP != 0 && c.peer != from || size > 65535 || size+8 > len(c.rx)-c.used {
 		return false
 	}
 	var h [8]byte
@@ -533,6 +566,10 @@ func (s *Stack) Shutdown(i int) int {
 	return 0
 }
 
+// A zero linger interval requests a reset on the last close.
+func (s *Stack) SetAbortive(i int, on bool) { s.sockets[i].abort = on }
+func (s *Stack) Abortive(i int) bool        { return s.sockets[i].abort }
+
 func (s *Stack) Close(i int) {
 	c := &s.sockets[i]
 	if c.proto == TCP && c.state == listening {
@@ -542,12 +579,21 @@ func (s *Stack) Close(i int) {
 		}
 	}
 	if c.bound == Loopback {
-		s.disconnectLocal(c)
+		if c.unix == UnixGram {
+			s.disconnectGram(i)
+		} else {
+			s.disconnectLocal(c)
+		}
 		c.proto = 0
 		return
 	}
 	if c.proto == TCP && c.state == knocking && c.err == 0 {
 		s.segment(c, rst|ack, 0, 0, 0) // refused
+	}
+	if c.abort && c.proto == TCP && c.err == 0 && (c.state == established || c.state == synReceived) {
+		s.segment(c, rst|ack, c.txNext(), 0, 0)
+		c.proto = 0
+		return
 	}
 	if s.Shutdown(i) == 0 && !(c.eof && c.finAcked) {
 		// The FD is no longer usable but queued bytes still need to be

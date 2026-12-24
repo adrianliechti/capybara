@@ -56,7 +56,7 @@ func (r *registers) trap() uint64 {
 }
 func (r *registers) pageAbort() bool { return r.code&8 == 0 && r.far < vm.Limit }
 func (r *registers) cloneTLS() {
-	if r.x[0]&0x80000 != 0 {
+	if r.x[0]&cloneSetTLS != 0 {
 		r.tls = r.x[4]
 	}
 }
@@ -314,6 +314,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 93 // exit
 	case 72:
 		return 25 // fcntl
+	case 73:
+		return 32 // flock
 	case 131:
 		return 132 // sigaltstack
 	case 186:
@@ -330,6 +332,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 113 // clock_gettime
 	case 231:
 		return 94 // exit_group
+	case 23, 270:
+		return 72 // select, pselect6
 	case 271:
 		return 73 // ppoll
 	case 441:
@@ -369,6 +373,23 @@ func (p *process) archCall(t *thread) uint64 {
 		return p.newPipe(a, 0)
 	case 33:
 		return p.dup(a, b, false)
+	case 34: // pause, with the current signal mask
+		t.status, t.deadline = suspending, 0
+		thisCPU().yield = true
+		return 0
+	case 37: // alarm shares ITIMER_REAL with setitimer
+		now, it := counter(), &p.timers[0]
+		left := it.deadline - min(now, it.deadline)
+		old := left / p.hz
+		if left != 0 && (old == 0 || left%p.hz >= p.hz/2) {
+			old++
+		}
+		*it = intervalTimer{}
+		if seconds := uint64(uint32(a)); seconds != 0 {
+			it.deadline = now + min(seconds, (^uint64(0)-now)/p.hz)*p.hz
+			p.kick()
+		}
+		return old
 	case 82:
 		return p.fileOp(38, atCWD, a, atCWD, b, 0)
 	case 83:

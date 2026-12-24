@@ -347,7 +347,13 @@ $(BUILD)/$(BUSYBOX_PACKAGE): | $(BUILD)
 		"https://deb.debian.org/debian/pool/main/b/busybox/$(BUSYBOX_PACKAGE)"
 	mv "$@.tmp" "$@"
 
-launcher: $(BUSYBOX_DEB)
+$(BUILD)/busybox-native: $(BUSYBOX_DEB) Makefile | $(BUILD)
+	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
+		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+	ar p "$(BUSYBOX_DEB)" data.tar.xz | tar -xJOf - ./usr/bin/busybox > "$@.tmp"
+	chmod 755 "$@.tmp" && mv "$@.tmp" "$@"
+
+launcher: $(BUILD)/busybox-native
 endif
 
 .PHONY: guest guest-debian roomette debian hello launcher distro
@@ -355,9 +361,7 @@ launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
 	cp guest/main.go guest/ports.go "$(GUEST_DIR)/"
 ifeq ($(ARCH),amd64)
-	@printf '%s  %s\n' "$(BUSYBOX_SHA256)" "$(BUSYBOX_DEB)" | \
-		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
-	ar p "$(BUSYBOX_DEB)" data.tar.xz | tar -xJOf - ./usr/bin/busybox > "$(GUEST_DIR)/busybox"
+	cp "$(BUILD)/busybox-native" "$(GUEST_DIR)/busybox"
 	cp guest/busybox_amd64.go "$(GUEST_DIR)/"
 endif
 
@@ -396,20 +400,114 @@ test: all $(BUILD)/disk
 
 # A static Go application, without Roomette or an embedded Linux kernel.
 NATIVE_GO ?= go
-.PHONY: test-native
-test-native: all $(BUILD)/disk
+.PHONY: test-native native-test-program
+native-test-program: all
 	$(TARGET) $(NATIVE_GO) build -trimpath -o $(BUILD)/native.elf test/native/main.go
+
+test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
 
 # Optional. Install the matching rust-std component with rustup target add.
 RUSTC ?= rustc
 RUST_TARGET := $(if $(filter arm64,$(ARCH)),aarch64,x86_64)-unknown-linux-musl
+RUST_BUILD = $(RUSTC) --target $(RUST_TARGET) -C linker=rust-lld -O
 .PHONY: test-rust
-test-rust: all $(BUILD)/disk
-	$(RUSTC) --target $(RUST_TARGET) -C linker=rust-lld -C relocation-model=static -O -o $(BUILD)/rust.elf test/native/main.rs
-	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+test-rust: native-test-program $(BUILD)/disk
+	$(RUST_BUILD) -o $(BUILD)/rust.elf test/native/main.rs
+	$(TEST_ENV) TEST_RUST="$(BUILD_ABS)/rust.elf" TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestRust$$' -count=1 -v ./test
+
+# The x86 launcher already uses Debian's static BusyBox. For ARM64
+# get a static musl build. BUSYBOX_ELF can supply either binary locally.
+NATIVE_BUSYBOX := $(or $(BUSYBOX_ELF),$(BUILD)/busybox-native)
+ifeq ($(ARCH),arm64)
+BUSYBOX_APK := busybox-static-1.38.0-r13.apk
+$(BUILD)/$(BUSYBOX_APK): | $(BUILD)
+	curl -fsSL --retry 3 --max-time 60 -o "$@.tmp" \
+		https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/$(BUSYBOX_APK)
+	mv "$@.tmp" "$@"
+
+$(BUILD)/busybox-native: $(BUILD)/$(BUSYBOX_APK) Makefile | $(BUILD)
+	@printf '%s  %s\n' 7b67f19e3bda637873475a1e7073c6f5e380ec34e12065865c58b9e308afdbcb "$<" | \
+		{ if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+	tar -xzOf "$<" bin/busybox.static > "$@.tmp"
+	chmod 755 "$@.tmp" && mv "$@.tmp" "$@"
+endif
+
+.PHONY: test-busybox
+test-busybox: all $(BUILD)/disk $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestBusyBox$$' -count=1 -v ./test
+
+# The pinned +static distribution includes its C extensions. Keep Python
+# and its standard library out of the regular kernel and guest builds.
+CPYTHON := $(BUILD)/cpython
+PYTHON_DISK ?= $(BUILD)/python-demo.img
+$(CPYTHON)/library.img: test/native/python/pack.py $(BUILD)/disk
+	python3 $< $(ARCH) $(CPYTHON)
+	rm -f "$@.tmp"
+	$(BUILD)/disk create "$@.tmp" 64
+	set -e; for dir in install install/lib install/lib/python3.15 install/lib/python3.15/lib-dynload; do \
+		$(BUILD)/disk --native mkdir "$@.tmp" "$$dir"; done
+	$(BUILD)/disk --native put "$@.tmp" $(CPYTHON)/python315.zip install/lib/python315.zip
+	$(BUILD)/disk --native put "$@.tmp" $(CPYTHON)/os.py install/lib/python3.15/os.py
+	mv "$@.tmp" "$@"
+
+.PHONY: python-demo test-python test-python-stdlib
+python-demo: $(PYTHON_DISK)
+	@echo "Run make ARCH=$(ARCH) run DISK=$(PYTHON_DISK), then attach python"
+
+# Install a finished disk without replacing one the user has written to.
+# Keep an interrupted import from looking like a usable demo on the next run.
+$(PYTHON_DISK): | $(CPYTHON)/library.img
+	set -e; tmp=$$(mktemp -d "$@.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+		$(BUILD)/disk create "$$tmp/disk" 256; \
+		$(BUILD)/disk import-image "$$tmp/disk" program $(CPYTHON)/python.elf; \
+		$(BUILD)/disk import "$$tmp/disk" library $(CPYTHON)/library.img; \
+		$(BUILD)/disk put "$$tmp/disk" test/native/python/python.vm python.vm; \
+		ln "$$tmp/disk" "$@"
+
+test-python: all $(CPYTHON)/library.img
+	$(TEST_ENV) TEST_PYTHON="$(abspath $(CPYTHON))" QEMUFLAGS="$(QEMUFLAGS)" \
+		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-4m}" \
+		go test -tags=integration -run '^TestPython$$' -count=1 -v ./test
+
+test-python-stdlib: all $(CPYTHON)/library.img $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_PYTHON_STDLIB="$(abspath $(CPYTHON))" TEST_APPLETS="$(abspath $(NATIVE_BUSYBOX))" \
+		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-13m}" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestPythonStdlib$$' -count=1 -timeout=15m -v ./test
+
+# Optional statically linked CLI and SQL logic test runner. Supply the
+# executables from test/native/duckdb/Dockerfile or a matching local build.
+DUCKDB_ELF ?= build/duckdb/duckdb-$(ARCH)-static
+DUCKDB_TEST_ELF ?= build/duckdb/unittest-$(ARCH)-static
+DUCKDB_DISK ?= $(BUILD)/duckdb-demo.img
+.PHONY: duckdb-demo test-duckdb test-duckdb-upstream
+duckdb-demo: $(DUCKDB_DISK)
+	@echo "Run make ARCH=$(ARCH) run DISK=$(DUCKDB_DISK), then attach duckdb"
+
+$(DUCKDB_DISK): | $(BUILD)/disk
+	@test -f "$(DUCKDB_ELF)" || { echo 'Set DUCKDB_ELF to the static DuckDB CLI'; exit 1; }
+	set -e; tmp=$$(mktemp -d "$@.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+		$(BUILD)/disk create "$$tmp/disk" 256; \
+		$(BUILD)/disk import-image "$$tmp/disk" program "$(DUCKDB_ELF)"; \
+		$(BUILD)/disk create "$$tmp/database" 128; \
+		$(BUILD)/disk import "$$tmp/disk" database "$$tmp/database"; \
+		$(BUILD)/disk put "$$tmp/disk" test/native/duckdb/duckdb.vm duckdb.vm; \
+		ln "$$tmp/disk" "$@"
+
+test-duckdb: all $(BUILD)/disk
+	@test -f "$(DUCKDB_ELF)" || { echo 'Set DUCKDB_ELF to the static DuckDB CLI'; exit 1; }
+	$(TEST_ENV) TEST_DUCKDB="$(abspath $(DUCKDB_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDuckDB$$' -count=1 -v ./test
+
+test-duckdb-upstream: all $(BUILD)/disk
+	@test -f "$(DUCKDB_TEST_ELF)" && test -d "$(DUCKDB_SRC)/test/sql" || \
+		{ echo 'Set DUCKDB_TEST_ELF and DUCKDB_SRC to the static unittest runner and matching source tree'; exit 1; }
+	$(TEST_ENV) TEST_DUCKDB_UNIT="$(abspath $(DUCKDB_TEST_ELF))" TEST_DUCKDB_SRC="$(abspath $(DUCKDB_SRC))" \
+		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-6m}" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDuckDBUpstream$$' -count=1 -v ./test
 
 # Supply a locally built static executable. The official musl archives
 # still require a dynamic loader and a shared C++ runtime.
@@ -418,6 +516,39 @@ test-bun: all $(BUILD)/disk
 	@test -f "$(BUN_ELF)" || { echo 'Set BUN_ELF to a static Linux Bun executable'; exit 1; }
 	$(TEST_ENV) TEST_BUN="$(abspath $(BUN_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestBun$$' -count=1 -v ./test
+
+# Run upstream test programs in user mode. No third-party sources are
+# vendored here. The Go tests use their own timezone data on the guest.
+.PHONY: test-go-stdlib test-rust-stdlib test-bun-upstream
+test-go-stdlib: all $(BUILD)/disk
+	mkdir -p $(BUILD)/go-stdlib
+	$(TARGET) $(NATIVE_GO) test -c -trimpath -tags=timetzdata -o $(BUILD)/go-stdlib/ os os/exec os/signal syscall net time runtime
+	$(TEST_ENV) TEST_GO_STDLIB="$(BUILD_ABS)/go-stdlib" TEST_GOROOT="$$($(NATIVE_GO) env GOROOT)" \
+		TEST_APPLETS="$(abspath $(BUSYBOX_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestGoStdlib$$' -count=1 -v ./test
+
+# Build unmodified rust-src integration tests with their test-only dependencies.
+CARGO ?= cargo
+RUST_TESTS ?= $(shell $(RUSTC) --print sysroot)/lib/rustlib/src/rust/library/std/tests
+RUST_SUITE = $(BUILD)/rust-stdlib
+RUST_CASES = sync/barrier sync/once sync/mpsc thread_local/dynamic_tests env env_modify create_dir_all_bare process_spawning
+test-rust-stdlib: all $(BUILD)/disk
+	@test -f "$(RUST_TESTS)/pipe_subprocess.rs" || { echo 'Install rust-src or set RUST_TESTS to library/std/tests'; exit 1; }
+	mkdir -p $(RUST_SUITE)/tests/common
+	cp test/native/rust-stdlib/Cargo.toml test/native/rust-stdlib/Cargo.lock "$(RUST_TESTS)/pipe_subprocess.rs" $(RUST_SUITE)/
+	cp "$(RUST_TESTS)/common/mod.rs" $(RUST_SUITE)/tests/common/
+	set -e; for name in $(RUST_CASES); do cp "$(RUST_TESTS)/$$name.rs" $(RUST_SUITE)/tests/; done
+	RUSTFLAGS="$(RUSTFLAGS) -C linker=rust-lld -C relocation-model=static" \
+		$(CARGO) test --manifest-path $(RUST_SUITE)/Cargo.toml --locked --release --no-run \
+		--target $(RUST_TARGET) --message-format=json-render-diagnostics >$(RUST_SUITE)/artifacts.jsonl
+	$(TEST_ENV) TEST_RUST_STDLIB="$(BUILD_ABS)/rust-stdlib/artifacts.jsonl" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestRustStdlib$$' -count=1 -v ./test
+
+test-bun-upstream: all $(BUILD)/disk
+	@test -f "$(BUN_ELF)" && test -d "$(BUN_SRC)/test/js" || { echo 'Set BUN_ELF and BUN_SRC to the static executable and matching source tree'; exit 1; }
+	$(TEST_ENV) TEST_BUN="$(abspath $(BUN_ELF))" TEST_BUN_SRC="$(abspath $(BUN_SRC))" \
+		TEST_APPLETS="$(abspath $(BUSYBOX_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestBunUpstream$$' -count=1 -v ./test
 
 test_guest = $(TEST_ENV) TEST_GUEST=$(1) TEST_MMU=$(MMU) QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,$(1),$(2))" \
 	go test -tags=integration -run ^TestGuest$$ -count=1 -v ./test

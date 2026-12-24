@@ -48,18 +48,8 @@ type signals struct {
 	stopped bool
 }
 
-// Preserve privileged state and the complete FP/SIMD image in the kernel.
-// A handler may edit the ABI's user registers and signal mask (Go uses
-// this to redirect execution to sigpanic and asyncPreempt).
-type signalFrame struct {
-	saved registers
-	addr  uint64
-}
-
 type threadSignals struct {
 	pending      signalQueue
-	frames       [4]signalFrame
-	depth        int
 	syscall, arg uint64 // interrupted syscall for SA_RESTART
 	savedMask    uint64
 }
@@ -72,7 +62,7 @@ func (s signalInfo) write(dst []uint64, sig uint64) {
 
 func (p *process) discardSignals(bits uint64) {
 	p.pending.bits &^= bits
-	for i := range p.threads {
+	for i := range p.threads[:p.threadEnd] {
 		p.threads[i].pending.bits &^= bits
 	}
 }
@@ -256,7 +246,7 @@ func (p *process) kill(call, a, b, c uint64) uint64 {
 			if q == nil || q.app != p.app || q.exited || call == 131 && q.pid != a {
 				continue
 			}
-			for i := range q.threads {
+			for i := range q.threads[:q.threadEnd] {
 				if t := &q.threads[i]; t.status != unused && t.tid == tid {
 					q.queueSignal(t, sig, info)
 					return 0
@@ -302,10 +292,13 @@ func (p *process) handleSignals(t *thread) {
 		}
 		p.activate()
 		if t.status != runnable {
-			if a.flags&saRestart != 0 && (t.status == childWait || t.status == reading || t.status == piping || (t.status == waiting || t.status == descriptorWait) && t.deadline == 0) {
+			if a.flags&saRestart != 0 && (t.status == childWait || t.status == reading || t.status == piping || t.status == lockWait || (t.status == waiting || t.status == descriptorWait) && t.deadline == 0) {
 				t.x[8], t.x[0], t.pc = t.syscall, t.arg, t.pc-syscallSize
 			} else {
 				t.result(interrupted)
+				if t.status == selecting {
+					p.selectRemaining(t)
+				}
 				if t.status == sleeping && t.ioAddr != 0 {
 					if ts := p.words(t.ioAddr, 2, vm.Write); ts != nil {
 						left := system.nanoseconds(t.deadline - min(counter(), t.deadline))
@@ -326,14 +319,15 @@ func (p *process) handleSignals(t *thread) {
 	}
 }
 
+// Keep frames on the user stack. A handler can leave with siglongjmp
+// without ever calling rt_sigreturn. Such frames must not accumulate in
+// the kernel, even when the next signal arrives on a different stack.
 func (p *process) signalHandler(t *thread, sig uint64, info signalInfo) {
 	a := p.actions[sig]
-	if t.depth >= len(t.frames) || a.handler < 2 || a.handler >= vm.Limit || t.mask&sigbit(sig) != 0 {
+	if a.handler < 2 || a.handler >= vm.Limit || t.mask&sigbit(sig) != 0 {
 		p.terminate(sig)
 		return
 	}
-	f := &t.frames[t.depth]
-	f.saved = t.registers
 	alt := t.altFlags()
 	top := t.sp - redZone
 	onAlt := alt == 1
@@ -341,12 +335,12 @@ func (p *process) signalHandler(t *thread, sig uint64, info signalInfo) {
 		top = t.alt + t.altSize
 		onAlt = true
 	}
-	f.addr = (top-frameSize)&^15 - frameBias
-	if onAlt && f.addr < t.alt {
+	addr := (top-frameSize)&^15 - frameBias
+	if onAlt && addr < t.alt {
 		p.terminate(sigSegv)
 		return
 	}
-	out := p.words(f.addr, frameSize/8, vm.Write)
+	out := p.words(addr, frameSize/8, vm.Write)
 	if out == nil {
 		p.terminate(sigSegv)
 		return
@@ -363,10 +357,9 @@ func (p *process) signalHandler(t *thread, sig uint64, info signalInfo) {
 	if a.flags&saRestorer != 0 {
 		restorer = a.restorer
 	}
-	t.saveContext(out, uc, f.addr, restorer)
-	t.sp, t.pc = f.addr, a.handler
-	t.x[0], t.x[1], t.x[2] = sig, f.addr+infoOffset, f.addr+contextOffset
-	t.depth++
+	t.saveContext(out, uc, addr, restorer)
+	t.sp, t.pc = addr, a.handler
+	t.x[0], t.x[1], t.x[2] = sig, addr+infoOffset, addr+contextOffset
 	t.mask |= a.mask
 	if a.flags&saNoDefer == 0 {
 		t.mask |= sigbit(sig)
@@ -377,26 +370,29 @@ func (p *process) signalHandler(t *thread, sig uint64, info signalInfo) {
 }
 
 func (p *process) sigreturn(t *thread) uint64 {
-	if t.depth == 0 {
-		return invalid
-	}
-	f := &t.frames[t.depth-1]
-	if t.sp != f.addr+frameBias {
+	if t.sp&15 != 0 {
 		p.terminate(sigSegv)
 		return 0
 	}
-	in := p.words(f.addr, frameSize/8, vm.Read)
+	in := p.words(t.sp-frameBias, frameSize/8, vm.Read)
 	if in == nil {
 		p.terminate(sigSegv)
 		return 0
 	}
 	uc := in[contextOffset/8:]
-	t.depth--
-	t.registers = f.saved
+	// The whole context is user-controlled. Restore only user registers
+	// and keep privileged flags, exception state and TLS from the trap.
 	t.mask = uc[maskWord] &^ unblockable
-	result := t.restoreContext(uc)
-	if t.sp >= vm.Limit || t.pc >= vm.Limit {
+	result, ok := p.restoreContext(t, uc)
+	if !ok || t.sp >= vm.Limit || t.pc >= vm.Limit {
 		p.terminate(sigSegv)
+		return 0
+	}
+	base, flags, size := uc[2], uint32(uc[3]), uc[4]
+	if flags == 2 {
+		t.alt, t.altSize = 0, 0
+	} else if flags <= 1 && size >= minAltStack && base < vm.Limit && size <= vm.Limit-base {
+		t.alt, t.altSize = base, size
 	}
 	return result
 }
@@ -451,7 +447,7 @@ func (t *thread) pipeSignal(n uint64) bool {
 	return false
 }
 
-// ppoll, epoll_pwait and sigsuspend replace the mask atomically for
+// pselect6, ppoll, epoll_pwait and sigsuspend replace the mask atomically for
 // the wait. On a signal, the frame restores the original mask.
 func (p *process) waitMask(t *thread, addr, size uint64) uint64 {
 	if addr == 0 {

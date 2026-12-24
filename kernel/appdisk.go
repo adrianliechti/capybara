@@ -130,6 +130,13 @@ func (d *appDisk) mount() bool {
 			return false
 		}
 	}
+	// Follow the ordinary symlink path so openat, lstat and readdir agree.
+	fd := []byte("/dev/fd")
+	if _, err := d.Volume.Stat(fd); err == fs.NotFound {
+		if d.Volume.Symlink(fd, []byte(procFD), fileTime()) != fs.OK {
+			return false
+		}
+	}
 	return true
 }
 

@@ -4,19 +4,20 @@ import "github.com/adrianliechti/capybara/internal/block"
 
 // Numbered entries allow an open descriptor to follow a rename. The caller
 // keeps an open entry from being removed and its slot reused.
-const MaxPath = (MaxName + 1) * (MaxDepth + 1)
+const MaxPath = (UnixMaxName + 1) * (MaxDepth + 1)
 
 const (
 	attributesBit = 1 << 31
 	symlinkBit    = 1 << 30
 	removedBit    = 1 << 29
+	socketBit     = 1 << 28
 )
 
 func (v *Volume) validFileName(name []byte) bool {
 	if !v.UnixNames {
 		return validName(name)
 	}
-	if len(name) == 0 || len(name) > MaxName || string(name) == "." || string(name) == ".." {
+	if len(name) == 0 || len(name) > UnixMaxName || string(name) == "." || string(name) == ".." {
 		return false
 	}
 	for _, b := range name {
@@ -27,26 +28,35 @@ func (v *Volume) validFileName(name []byte) bool {
 	return true
 }
 
+// CreateFile includes the mode and timestamps in the same commit as
+// the contents. Append and Commit or Abort follow, as for Create.
+func (v *Volume) CreateFile(path []byte, mode, now uint64, exclusive bool) Result {
+	if exclusive {
+		if _, _, slot, err := v.locate(path); err != OK {
+			return err
+		} else if slot >= 0 {
+			return Exists
+		}
+	}
+	if err := v.Create(path, false); err != OK {
+		return err
+	}
+	node(v.draft.node[:]).attributes(mode, now)
+	return OK
+}
+
 // Symlink commits the type and the target together. WFS2 itself never
 // traverses a link. The caller resolves it inside the application's root.
 func (v *Volume) Symlink(path, target []byte, modified uint64) Result {
 	if len(target) == 0 || len(target) > MaxPath {
 		return BadName
 	}
-	_, _, slot, err := v.locate(path)
-	if err != OK {
-		return err
-	}
-	if slot >= 0 {
-		return Exists
-	}
-	if err = v.Create(path, false); err != OK {
+	if err := v.CreateFile(path, 0777, modified, true); err != OK {
 		return err
 	}
 	n := node(v.draft.node[:])
-	n.attributes(0777, modified)
 	put32(n[4:], u32(n[4:])|symlinkBit)
-	if err = v.Append(target); err != OK {
+	if err := v.Append(target); err != OK {
 		v.Abort()
 		return err
 	}
@@ -54,7 +64,31 @@ func (v *Volume) Symlink(path, target []byte, modified uint64) Result {
 }
 
 func (v *Volume) SymlinkAt(number int) bool {
-	return number > 0 && number <= v.slots() && v.node(number - 1)[0] == fileNode && u32(v.node(number - 1)[4:])&symlinkBit != 0
+	return v.marked(number, symlinkBit)
+}
+
+// Socket reserves a pathname until unlink. Only the node persists, never
+// the endpoint, which belongs to the application that called bind.
+func (v *Volume) Socket(path []byte, mode, now uint64) (int, Result) {
+	if err := v.CreateFile(path, mode, now, true); err != OK {
+		return 0, err
+	}
+	n := node(v.draft.node[:])
+	put32(n[4:], u32(n[4:])|socketBit)
+	number := v.draft.slot + 1
+	return number, v.Commit()
+}
+
+func (v *Volume) SocketAt(number int) bool {
+	return v.marked(number, socketBit)
+}
+
+func (v *Volume) marked(number int, bit uint32) bool {
+	if number < 1 || number > v.slots() {
+		return false
+	}
+	n := v.node(number - 1)
+	return n.named() && u32(n[4:])&bit != 0
 }
 
 // UnlinkOpen keeps the bytes reachable by their slot until the last
@@ -64,7 +98,7 @@ func (v *Volume) UnlinkOpen(path, hidden []byte) Result {
 }
 
 func (v *Volume) Unlinked(number int) bool {
-	return number > 0 && number <= v.slots() && v.node(number - 1)[0] == fileNode && u32(v.node(number - 1)[4:])&removedBit != 0
+	return v.marked(number, removedBit)
 }
 
 func (v *Volume) Entry(number int) (Info, bool) {
@@ -136,11 +170,31 @@ func (v *Volume) Attributes(number int) (mode, modified uint64) {
 }
 
 func (n node) attributes(mode, modified uint64) {
-	put32(n[4:], u32(n[4:])&(symlinkBit|removedBit)|attributesBit|uint32(mode&0777))
+	put32(n[4:], u32(n[4:])&(symlinkBit|removedBit|socketBit)|attributesBit|uint32(mode&0777))
 	put64(n[24:], modified)
+	if n.extended() {
+		put64(n[unixTimes:], modified)
+		put64(n[unixTimes+8:], modified)
+	}
+}
+
+// Times returns nanosecond timestamps. Legacy nodes have only mtime.
+func (v *Volume) Times(number int) (accessed, modified, changed uint64) {
+	_, modified = v.Attributes(number)
+	if number > 0 && number <= v.slots() {
+		if n := v.node(number - 1); n.named() && n.extended() && u32(n[4:])&attributesBit != 0 {
+			return u64(n[unixTimes:]), modified, u64(n[unixTimes+8:])
+		}
+	}
+	return modified, modified, modified
 }
 
 func (v *Volume) SetAttributes(number int, mode, modified uint64) Result {
+	return v.SetMetadata(number, mode, modified, modified, modified)
+}
+
+// SetMetadata commits permission and time changes in one table sector.
+func (v *Volume) SetMetadata(number int, mode, accessed, modified, changed uint64) Result {
 	if _, ok := v.Entry(number); !ok {
 		return NotFound
 	}
@@ -149,8 +203,17 @@ func (v *Volume) SetAttributes(number int, mode, modified uint64) Result {
 	}
 	n := v.node(number - 1)
 	old := [nodeSize]byte(n)
+	if (accessed != modified || changed != modified) && !n.extended() {
+		if !v.UnixNames || !n.extend() {
+			return NoSpace
+		}
+	}
 	v.begin()
 	n.attributes(mode, modified)
+	if n.extended() {
+		put64(n[unixTimes:], accessed)
+		put64(n[unixTimes+8:], changed)
+	}
 	err := v.commit(number-1, &old)
 	v.end()
 	return err
@@ -202,6 +265,7 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 		return err
 	}
 	mode, _ := v.Attributes(number)
+	accessed, _, _ := v.Times(number)
 	appendTo := offset == e.Size && size == offset+uint64(len(src))
 	if err = v.Create(path, appendTo); err != OK {
 		return err
@@ -209,6 +273,9 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 	draft := node(v.draft.node[:])
 	put32(draft[4:], u32(v.node(number - 1)[4:])&(removedBit|symlinkBit))
 	draft.attributes(mode, modified)
+	if draft.extended() {
+		put64(draft[unixTimes:], accessed)
+	}
 	if appendTo {
 		err = v.Append(src)
 	} else {

@@ -3,6 +3,10 @@ package vm
 const (
 	MachineARM64 = 183
 	MachineAMD64 = 62
+	// Static PIEs relocate themselves. Keep their entire image in the
+	// second executable window, above the devices and below kernel RAM.
+	pieBase  = 0x10000000
+	imageEnd = 0x40000000
 )
 
 // Image describes a static little-endian 64-bit ELF. File bytes remain
@@ -28,10 +32,19 @@ func u64(p []byte) uint64 { return u32(p) | u32(p[4:])<<32 }
 func (img *Image) Parse(file []byte) bool { return img.ParseMachine(file, MachineARM64) }
 
 func (img *Image) ParseMachine(file []byte, machine uint64) bool {
-	img.count, img.PHDR, img.PHNum = 0, 0, 0
+	img.count, img.PHDR, img.PHNum, img.Entry = 0, 0, 0, 0
 	if machine != MachineARM64 && machine != MachineAMD64 || len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
-		u16(file[16:]) != 2 || u16(file[18:]) != machine ||
+		u16(file[18:]) != machine ||
 		u32(file[20:]) != 1 || u16(file[52:]) != 64 || u16(file[54:]) != 56 {
+		return false
+	}
+	var bias, dynamicAddr uint64
+	var dynamic []byte
+	switch u16(file[16:]) {
+	case 2: // ET_EXEC
+	case 3: // ET_DYN with DF_1_PIE, checked below
+		bias = pieBase
+	default:
 		return false
 	}
 	length := uint64(len(file))
@@ -39,23 +52,41 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 	if offset < 64 || offset > length || n > (length-offset)/56 {
 		return false
 	}
-	img.Entry = u64(file[24:])
+	if u64(file[24:]) >= imageEnd-bias {
+		return false
+	}
+	img.Entry = u64(file[24:]) + bias
 	entryInText := false
 	for i := uint64(0); i < n; i++ {
 		p := file[offset+i*56:]
 		switch u32(p) {
-		case 2, 3:
-			return false // PT_DYNAMIC or PT_INTERP
+		case 3: // PT_INTERP
+			return false
+		case 2: // PT_DYNAMIC
+			pos, addr, size := u64(p[8:]), u64(p[16:]), u64(p[32:])
+			if bias == 0 || dynamic != nil || addr >= imageEnd-bias ||
+				size < 16 || size%16 != 0 || size > u64(p[40:]) || pos > length || size > length-pos {
+				return false
+			}
+			dynamicAddr, dynamic = addr+bias, file[pos:pos+size]
+			continue
 		case 1: // PT_LOAD
 		default:
 			continue
 		}
 		flags, pos, start, filesz, memsz := u32(p[4:]), u64(p[8:]), u64(p[16:]), u64(p[32:]), u64(p[40:])
+		if start >= imageEnd-bias {
+			return false
+		}
+		start += bias
+		if align := u64(p[48:]); align > 1 && (align&(align-1) != 0 || bias%align != 0 || start%align != pos%align) {
+			return false
+		}
 		// Small programs start at 64 KiB. Large static programs can
 		// link above the MMIO window, but may never map devices or RAM.
 		limit := uint64(0x08000000)
-		if start >= 0x10000000 {
-			limit = 0x40000000
+		if start >= pieBase {
+			limit = imageEnd
 		}
 		if img.count == len(img.segments) || start%Page != pos%Page || start < 0x10000 ||
 			start >= limit || memsz > limit-start || filesz > memsz ||
@@ -85,12 +116,43 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 		img.segments[img.count] = segment{start, start + Length(memsz), prot, file[pos : pos+filesz]}
 		img.count++
 	}
+	if bias != 0 && (img.PHDR == 0 || !img.staticPIE(dynamicAddr, dynamic)) {
+		return false
+	}
 	prot, data := img.Lookup(img.Entry)
 	alignment := uint64(4)
 	if machine == MachineAMD64 {
 		alignment = 1
 	}
 	return entryInText && img.Entry%alignment == 0 && prot&Exec != 0 && (img.Entry%Page)+alignment <= uint64(len(data))
+}
+
+// Only accept a dynamic table that is actually mapped at the advertised
+// address. The startup code uses the relocated AT_PHDR and AT_ENTRY to
+// find its load bias. The kernel never resolves symbols or loads libraries.
+func (img *Image) staticPIE(addr uint64, table []byte) bool {
+	if len(table) == 0 {
+		return false
+	}
+	for _, s := range img.segments[:img.count] {
+		at := addr - s.start
+		if s.prot&Read == 0 || at >= uint64(len(s.data)) || len(table) > len(s.data)-int(at) || &s.data[at] != &table[0] {
+			continue
+		}
+		pie := false
+		for len(table) >= 16 {
+			switch u64(table) {
+			case 0: // DT_NULL
+				return pie
+			case 1, 0x7ffffffd, 0x7fffffff: // DT_NEEDED, DT_AUXILIARY, DT_FILTER
+				return false
+			case 0x6ffffffb: // DT_FLAGS_1
+				pie = u64(table[8:])&0x08000000 != 0
+			}
+			table = table[16:]
+		}
+	}
+	return false
 }
 
 // Lookup returns the permissions and file-backed prefix of a page.

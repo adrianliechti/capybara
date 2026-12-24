@@ -108,7 +108,7 @@ func (p *process) words(addr, n, access uint64) []uint64 {
 
 func (p *process) wakeFutex(addr, count, mask uint64) uint64 {
 	woken := uint64(0)
-	for i := range p.threads {
+	for i := range p.threads[:p.threadEnd] {
 		w := &p.threads[i]
 		if w.status == waiting && w.futex == addr && w.waitSet&mask != 0 && woken < count {
 			w.status = runnable
@@ -175,13 +175,18 @@ func (p *process) putInt(addr, value uint64) bool {
 	return true
 }
 
+const (
+	cloneSetTLS   = 0x80000
+	parentSetTID  = 0x100000
+	childClearTID = 0x200000
+	childSetTID   = 0x1000000
+	cloneStores   = cloneSetTLS | parentSetTID | childClearTID | childSetTID
+)
+
 func (p *process) clone(t *thread, sp uint64) uint64 {
 	const (
-		threadFlags   = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000
-		parentSetTID  = 0x100000
-		childClearTID = 0x200000
-		childSetTID   = 0x1000000
-		optional      = 0x40000 | 0x80000 | 0x400000 | parentSetTID | childClearTID | childSetTID
+		threadFlags = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000
+		optional    = 0x40000 | 0x400000 | cloneStores
 	)
 	flags := t.x[0]
 	if flags&0x10000 == 0 {
@@ -201,6 +206,7 @@ func (p *process) clone(t *thread, sp uint64) uint64 {
 			if flags&childClearTID != 0 {
 				child.clearTID = t.childTID()
 			}
+			p.threadEnd = max(i+1, p.threadEnd)
 			child.sp = sp
 			child.cloneTLS()
 			child.result(0)
@@ -217,12 +223,14 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	switch n {
 	case sysShadow: // Capybara guest execution
 		return p.shadowCall(t)
+	case 72:
+		return p.selectFiles(t)
 	case 73:
 		return p.pollMany(t, a, b, c, d, x[4], false)
 	case 19, 20, 21, 22, 441:
 		return p.poll(t, n, a, b, c, d)
 	case 23: // dup
-		return p.fcntl(a, 0, 0)
+		return p.fcntl(t, a, 0, 0)
 	case 24: // dup3
 		if a == b || c&^closeOnExec != 0 {
 			return invalid
@@ -231,7 +239,9 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	case 29:
 		return p.ioctl(a, b, c)
 	case 25:
-		return p.fcntl(a, b, c)
+		return p.fcntl(t, a, b, c)
+	case 32:
+		return p.flock(t, a, b)
 	case 436:
 		return p.closeRange(uint32(a), uint32(b), uint32(c))
 	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 56, 61, 62, 78, 79, 80, 88, 276, 439, 452:
@@ -276,13 +286,10 @@ func (p *process) call(t *thread, n uint64) uint64 {
 			p.wakeFutex(t.clearTID, 1, 0xffffffff)
 		}
 		t.status = unused
-		p.exited, p.exitCode = true, a&255
-		for i := range p.threads {
-			if p.threads[i].status != unused {
-				p.exited = false
-				break
-			}
+		for p.threadEnd > 0 && p.threads[p.threadEnd-1].status == unused {
+			p.threadEnd--
 		}
+		p.exited, p.exitCode = p.threadEnd == 0, a&255
 		thisCPU().yield = true
 		return 0
 	case 94: // exit_group

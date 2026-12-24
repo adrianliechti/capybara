@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
@@ -110,6 +111,14 @@ func TestPut(t *testing.T) {
 	if err := run([]string{"put", path, source, "none/big"}); err == nil {
 		t.Fatal("wrote to a missing directory")
 	}
+	for _, args := range [][]string{{"mkdir", path, "lib"}, {"mkdir", path, "lib/data"}, {"put", path, source, "lib/data/in"}} {
+		if err := run(args); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	if err := run([]string{"mkdir", path, "lib/data/in"}); err == nil {
+		t.Fatal("replaced a file with a directory")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +134,9 @@ func TestPut(t *testing.T) {
 		t.Fatal(err, got.Len())
 	}
 	if e, result := v.Stat([]byte("again")); result != fs.OK || e.Size != 0 {
+		t.Fatal(result, e.Size)
+	}
+	if e, result := v.Stat([]byte("lib/data/in")); result != fs.OK || e.Size != uint64(len(want)) {
 		t.Fatal(result, e.Size)
 	}
 }
@@ -188,5 +200,59 @@ func TestExport(t *testing.T) {
 	}
 	if run([]string{"export", path, "w", target + "2"}) == nil {
 		t.Error("exported a missing volume")
+	}
+}
+
+func TestNativeFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private.img")
+	name := "my lib/a-script-name-longer-than-the-shell-file-limit-123456789.ts"
+	if err := create(path, 16); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"mkdir", path, "my lib"}); err == nil {
+		t.Fatal("accepted a space in a shell directory name")
+	}
+	src := filepath.Join(dir, "helper")
+	if err := os.WriteFile(src, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(src, 0751); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Unix(1730000000, 0)
+	if err := os.Chtimes(src, when, when); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--native", "mkdir", path, "my lib"}, {"--native", "put", path, src, name}, {"--native", "cat", path, name}, {"--native", "check", path}} {
+		if err := run(args); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	if err := run([]string{"--native", "mkdir", path, ".."}); err == nil {
+		t.Fatal("accepted parent traversal")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, err := open(f, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := mountFiles(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, result := v.Stat([]byte(name))
+	if result != fs.OK {
+		t.Fatal(result)
+	}
+	if mode, modified := v.Attributes(e.Number); mode != 0751 || modified != uint64(when.UnixNano()) {
+		t.Fatalf("imported mode %#o, mtime %d", mode, modified)
+	}
+	if data, result := v.Read([]byte(name)); result != fs.OK || string(data) != "payload" {
+		t.Fatal(result, string(data))
 	}
 }

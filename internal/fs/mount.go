@@ -172,7 +172,7 @@ func (v *Volume) check() {
 			case freeNode, moreNode:
 				continue
 			case fileNode, dirNode:
-				if n[1] <= MaxName && v.validFileName(n.name()) && n.size() <= maxLength && v.depth(n.parent()) <= MaxDepth-int(n[0]-fileNode) {
+				if (n[1] <= MaxName || n.extended()) && v.validFileName(n.name()) && n.size() <= maxLength && v.depth(n.parent()) <= MaxDepth-int(n[0]-fileNode) {
 					continue
 				}
 			}
@@ -204,7 +204,7 @@ func (v *Volume) claimAll(reached *[MaxFiles / 64]uint64, outside bool) {
 func (v *Volume) claim(n node, reached *[MaxFiles / 64]uint64, outside bool) bool {
 	total := n.blocks()
 	for c := (cursor{}); c.first < total; {
-		if c.opens() {
+		if c.opens(n) {
 			if c.more < 0 || c.more >= v.slots() || v.node(c.more)[0] != moreNode {
 				return false
 			}

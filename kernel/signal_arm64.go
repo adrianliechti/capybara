@@ -33,13 +33,20 @@ func (t *thread) saveContext(frame, uc []uint64, addr, restorer uint64) {
 	t.x[30] = restorer
 }
 
-func (t *thread) restoreContext(uc []uint64) uint64 {
+func (p *process) restoreContext(t *thread, uc []uint64) (uint64, bool) {
 	m := uc[22:]
+	if m[36] != 528<<32|0x46508001 {
+		return 0, false
+	}
+	t.fpcr, t.fpsr = m[37]>>32, uint64(uint32(m[37]))
+	for i := range t.v {
+		t.v[i][0], t.v[i][1] = m[38+2*i], m[39+2*i]
+	}
 	copy(t.x[:], m[1:32])
 	t.sp, t.pc = m[32], m[33]
 	const nzcv = 0xf0000000
 	t.pstate = t.pstate&^nzcv | m[34]&nzcv
-	return t.x[0]
+	return t.x[0], true
 }
 
 func (t *thread) faultSignal() (uint64, signalInfo) {

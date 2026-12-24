@@ -195,3 +195,71 @@ func TestELFMachine(t *testing.T) {
 		t.Fatal("accepted 32-bit machine")
 	}
 }
+
+func TestStaticPIE(t *testing.T) {
+	le := binary.LittleEndian
+	const dynamic = 256
+	build := func() []byte {
+		b := sampleELF()
+		le.PutUint16(b[16:], 3)
+		le.PutUint16(b[56:], 2)
+		le.PutUint64(b[24:], Page)
+		load := b[64:]
+		le.PutUint64(load[8:], 0)
+		le.PutUint64(load[16:], 0)
+		le.PutUint64(load[32:], Page+4)
+		le.PutUint64(load[48:], 65536)
+		d := b[64+56:]
+		le.PutUint32(d, 2)
+		le.PutUint64(d[8:], dynamic)
+		le.PutUint64(d[16:], dynamic)
+		le.PutUint64(d[32:], 32)
+		le.PutUint64(d[40:], 32)
+		le.PutUint64(b[dynamic:], 0x6ffffffb)
+		le.PutUint64(b[dynamic+8:], 0x8000001)
+		return b
+	}
+	var img Image
+	if !img.Parse(build()) || img.Entry != pieBase+Page || img.PHDR != pieBase+64 || img.PHNum != 2 {
+		t.Fatal("static PIE entry or program headers", img.Entry, img.PHDR, img.PHNum)
+	}
+	if prot, data := img.Lookup(img.Entry); prot != Read|Exec || string(data) != "abcd" {
+		t.Fatal("static PIE text")
+	}
+	if prot, _ := img.Lookup(Page); prot != 0 {
+		t.Fatal("unrelocated address mapped")
+	}
+	for name, corrupt := range map[string]func([]byte){
+		"interpreter":   func(b []byte) { le.PutUint32(b[120:], 3) },
+		"shared object": func(b []byte) { le.PutUint64(b[dynamic+8:], 1) },
+		"dependency": func(b []byte) {
+			le.PutUint64(b[dynamic+16:], 1)
+			le.PutUint64(b[120+32:], 48)
+			le.PutUint64(b[120+40:], 48)
+		},
+		"missing terminator": func(b []byte) { le.PutUint64(b[dynamic+16:], 5) },
+		"unmapped table":     func(b []byte) { le.PutUint64(b[120+16:], 5000) },
+		"wrong table offset": func(b []byte) { le.PutUint64(b[120+16:], dynamic+16) },
+		"truncated table":    func(b []byte) { le.PutUint64(b[120+32:], 31) },
+		"invalid alignment":  func(b []byte) { le.PutUint64(b[64+48:], 65535) },
+		"unaligned bias": func(b []byte) {
+			le.PutUint64(b[64+48:], 2*pieBase)
+			le.PutUint64(b[64+16:], pieBase)
+			le.PutUint64(b[24:], pieBase+Page)
+			le.PutUint64(b[120+16:], pieBase+dynamic)
+		},
+		"wrapped entry":   func(b []byte) { le.PutUint64(b[24:], ^uint64(0)) },
+		"wrapped segment": func(b []byte) { le.PutUint64(b[64+16:], ^uint64(0)-Page+1) },
+		"dynamic ET_EXEC": func(b []byte) {
+			le.PutUint16(b[16:], 2)
+			le.PutUint64(b[24:], pieBase+Page)
+			le.PutUint64(b[64+16:], pieBase)
+		},
+	} {
+		b := build()
+		corrupt(b)
+		if img.Parse(b) {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}

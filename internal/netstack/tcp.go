@@ -23,12 +23,14 @@ const (
 )
 
 type tcp struct {
-	keep                  KeepAlive
-	probes                int32
-	probeAt               uint64
-	state                 byte
-	readClosed, ephemeral bool
-	pair                  int // index plus one of a loopback peer
+	keep                         KeepAlive
+	probes                       int32
+	probeAt                      uint64
+	state                        byte
+	readClosed, ephemeral, abort bool
+	pair                         int // index plus one of a loopback peer
+	unix                         byte
+	listener                     *Socket // only while queued for Unix accept
 	reassembly
 	duplicates                               byte
 	passive, pending                         bool
