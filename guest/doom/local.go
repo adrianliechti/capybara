@@ -1,4 +1,4 @@
-//go:build doom && !doomweb
+//go:build doom
 
 package main
 
@@ -19,7 +19,7 @@ type localDisplay struct {
 	events   [panel.MaxEvents]panel.Event
 }
 
-func openDisplay() frontend {
+func openDisplay() *localDisplay {
 	w, err := panel.New(320, 240)
 	if err != nil {
 		log.Fatal("opening the local display: ", err)

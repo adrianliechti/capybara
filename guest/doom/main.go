@@ -27,14 +27,10 @@ type gameFrame struct {
 	Sound   [C.SAMPLE_RATE / C.TICKS_PER_SECOND][2]int16
 }
 
-type frontend interface {
-	exchange(frame *gameFrame, readInput bool) input.State
-}
-
 var (
 	_      [C.sizeof_controls]byte = [unsafe.Sizeof(input.State{})]byte{}
 	_      [C.sizeof_frame]byte    = [unsafe.Sizeof(gameFrame{})]byte{}
-	screen frontend
+	screen *localDisplay
 	next   time.Time
 )
 

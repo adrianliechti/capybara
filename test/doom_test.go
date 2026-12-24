@@ -5,177 +5,265 @@ package test
 import (
 	"bytes"
 	"encoding/binary"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/adrianliechti/capybara/test/firmware"
 )
 
-// TestDoom drives the same display as the browser, using a disposable
-// install of the player's IWAD. It never opens the interactive disk.
+// Read the kernel off the actual SD image. QEMU supplies the hardware
+// model but has no Pi boot firmware. Exercise a card larger than the image.
+func doomBoard(t *testing.T, disk, board string) []string {
+	t.Helper()
+	if err := os.Truncate(disk, 4<<30); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	start, err := firmware.Choose(f, board, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Config["kernel_address"] != "0x80000" || start.Config["arm_64bit"] != "1" {
+		t.Fatal(start.Config)
+	}
+	kernel := filepath.Join(t.TempDir(), "kernel8.img")
+	if err := os.WriteFile(kernel, start.Kernel, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ports, opts := usbPorts()
+	return append(opts, "-kernel", kernel, "-device", "usb-kbd,"+ports[0], "-device", "usb-mouse,"+ports[1])
+}
+
+// TestDoom sends keyboard and mouse events and inspects the display QEMU shows.
 func TestDoom(t *testing.T) {
 	disk := os.Getenv("TEST_DOOM")
 	if disk == "" {
-		t.Skip("run make test-doom-web with DOOM_SRC and IWAD")
+		t.Skip("run make test-doom or make test-doom-pi4/5")
 	}
-	url := nativeForward(t)
-	m := withDisk(t, disk)
-	m.send("attach doom")
-	log := m.until("DOOM ready on port 8182\n")
-	m.detach()
-
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
-	defer client.CloseIdleConnections()
-	request := func(path string, data []byte, status int) []byte {
+	opts := diskArgs(disk)
+	board := os.Getenv("TEST_BOARD")
+	var sound string
+	if board != "" {
+		opts = append(opts, doomBoard(t, disk, board)...)
+	} else if os.Getenv("TEST_DOOM_SOUND") != "" {
+		sound = filepath.Join(t.TempDir(), "effects.wav")
+	}
+	start := func(audio string) (*machine, qemuCommand) {
 		t.Helper()
-		var resp *http.Response
-		var err error
-		if data == nil {
-			resp, err = client.Get(url + path)
-		} else {
-			resp, err = client.Post(url+path, "application/octet-stream", bytes.NewReader(data))
+		socket := controlSocket(t)
+		args := append(opts, "-qmp", "unix:"+socket+",server=on,wait=off")
+		if audio != "" {
+			args = append(args, "-audiodev", "wav,id=effects,out.frequency=11025,path="+audio,
+				"-device", "virtio-sound-device,streams=1,audiodev=effects")
 		}
+		m := boot(t, args...)
+		m.until("doom: Started process ")
+		return m, control(t, socket)
+	}
+	m, cmd := start(sound)
+	// Do not let the serial test harness answer any setup questions.
+	// A physical Pi may have only a monitor and a USB keyboard.
+	m.asks = true
+	setup := os.Getenv("NETWORK") == "on"
+	if board != "" {
+		m.until(which)
+	} else if setup {
+		m.until(question)
+	} else {
+		m.until(prompt)
+	}
+	path := filepath.Join(t.TempDir(), "game.ppm")
+	capture := func() []byte {
+		t.Helper()
+		cmd("screendump", map[string]any{"filename": path})
+		b, err := os.ReadFile(path)
 		if err != nil {
-			m.send("log doom")
-			t.Fatalf("%s: %v\n%s", path, err, m.until(prompt))
+			t.Fatal(err)
 		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil || resp.StatusCode != status || len(body) == 0 {
-			t.Fatalf("%s: HTTP %d, %d bytes, %v", path, resp.StatusCode, len(body), err)
+		picture, ok := bytes.CutPrefix(b, []byte("P6\n640 480\n255\n"))
+		if !ok || len(picture) != 640*480*3 {
+			t.Fatalf("unexpected screen: %q", b[:min(len(b), 20)])
 		}
-		return body
+		return picture
 	}
-	if !bytes.Contains(request("", nil, 200), []byte("<canvas")) {
-		t.Fatal("missing display")
-	}
-	request("display.js", nil, 200)
-	request("style.css", nil, 200)
-	request("frame", make([]byte, 19), 400)
-	request("frame", make([]byte, 21), 400)
-
-	const palette, pixels, audio = 256 * 3, 320 * 200, 11025 / 35 * 2 * 2
-	silent := make([]byte, audio)
-	sound := false
-	send := func(controls [20]byte) []byte {
+	// Poll for a visual change, allowing for slow software emulation.
+	wait := func(action string, ready func([]byte) bool) []byte {
 		t.Helper()
-		b := request("frame", controls[:], 200)
-		if len(b) != palette+pixels+audio {
-			t.Fatalf("frame has %d bytes", len(b))
+		deadline := time.Now().Add(12 * time.Second)
+		if action == "demo" {
+			// DOOM II shows the title for eleven seconds of game time.
+			deadline = time.Now().Add(35 * time.Second)
 		}
-		sound = sound || !bytes.Equal(b[palette+pixels:], silent)
-		return b[palette : palette+pixels]
-	}
-	frame := func(key byte, turn int16) []byte {
-		t.Helper()
-		var controls [20]byte
-		binary.LittleEndian.PutUint16(controls[:], uint16(turn))
-		controls[3] = key
-		return send(controls)
-	}
-	tap := func(key byte) []byte {
-		t.Helper()
-		frame(key, 0)
-		return frame(0, 0)
-	}
-	const enter, tab, fire, save, load = 13, 9, 157, 188, 189
-	title := frame(0, 0)
-	if bytes.Equal(title, tap(enter)) {
-		t.Fatal("Enter did not open the menu")
-	}
-	tap(enter) // New Game
-	if !strings.Contains(log, "DOOM 2:") {
-		tap(enter) // first episode
-	}
-	tap(enter) // difficulty
-	for range 65 {
-		frame(0, 0) // melt transition and weapon raise
-	}
-
-	view := frame(0, 0)
-	if bytes.Equal(view, title) || bytes.Equal(view, frame(0, 80)) {
-		t.Fatal("mouse turn did not change the level view")
-	}
-	if screen := tap(tab); bytes.Count(screen, []byte{0}) < pixels/2 {
-		t.Fatal("Tab did not open the automap")
-	}
-	tap(tab)
-
-	sound = false
-	for range 12 {
-		frame(fire, 0)
-	}
-	if !sound {
-		t.Fatal("no sound when firing")
-	}
-
-	// The D, F and A movement/fire aliases must not insert extra keys
-	// into a typed cheat. Check the armor digits on the status bar.
-	for _, key := range []byte("idfa") {
-		tap(key)
-	}
-	armed := frame(0, 0)
-	if !doomChanged(view, armed, 178, 171, 43, 16) {
-		t.Fatal("typing idfa did not grant armor")
-	}
-	// The cheat prompt sends a whole sequence as ordered taps.
-	// IDKFA adds all three key icons.
-	var code [20]byte
-	code[19] = 1
-	copy(code[3:], "idkfa")
-	send(code)
-	unlocked := frame(0, 0)
-	for _, y := range []int{171, 181, 191} {
-		if !doomChanged(armed, unlocked, 239, y, 8, 5) {
-			t.Fatalf("idkfa did not add the key at y=%d", y)
+		for {
+			time.Sleep(100 * time.Millisecond)
+			picture := capture()
+			if save := os.Getenv("TEST_SCREEN"); save != "" {
+				if err := os.WriteFile(save+"-"+strings.ReplaceAll(action, " ", "-")+".ppm", append([]byte("P6\n640 480\n255\n"), picture...), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ready(picture) {
+				return picture
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no screen change for %s", action)
+			}
 		}
 	}
+	title := func(p []byte) bool { return redPixels(p, 0, 0, 640, 480) > 10000 }
+	wait("title", title)
+	// Both the DOOM II title and the health field contain red pixels.
+	// Require the status bar to have settled across its entire width,
+	// including the zero percent armor indicator on the right.
+	var bottom []byte
+	statusBar := func(p []byte) bool {
+		bar := p[640*3*454:]
+		stable := bytes.Equal(bottom, bar)
+		bottom = bar
+		return stable && redPixels(p, 98, 411, 200, 451) > 1100 &&
+			redPixels(p, 414, 411, 466, 451) > 500 && redPixels(p, 356, 411, 407, 451) < 50
+	}
+	if os.Getenv("TEST_DOOM_DEMO") == "1" {
+		wait("demo", statusBar)
+		bottom = nil
+	}
+	pressKeys(cmd, "ret", "ret")
+	switch strings.ToLower(os.Getenv("TEST_IWAD")) {
+	case "doom1", "doom", "doomu":
+		pressKeys(cmd, "ret")
+	}
+	pressKeys(cmd, "ret")
+	wait("status bar", statusBar)
+	// Most of the automap is black, even with the first rooms visible.
+	automap := func(p []byte) bool {
+		black := 0
+		for i := 0; i < 640*400*3; i += 3 {
+			if p[i] < 4 && p[i+1] < 4 && p[i+2] < 4 {
+				black++
+			}
+		}
+		return black > 640*400/2
+	}
+	pressKeys(cmd, "tab")
+	wait("automap", automap)
+	pressKeys(cmd, "tab")
+	wait("back to level", func(p []byte) bool { return !automap(p) })
 
-	tap(save)
-	tap(enter)
-	for _, key := range []byte("capy") {
-		tap(key)
+	// Direct typing must work even with D, F and A bound to movement and fire.
+	pressKeys(cmd, "i", "d", "f", "a")
+	armored := func(p []byte) bool { return redPixels(p, 356, 411, 407, 451) > 300 }
+	armed := wait("200% armor", armored)
+	pressKeys(cmd, "grave_accent", "i", "d", "k", "f", "a")
+	wait("cheat prompt", func(p []byte) bool { return redPixels(p, 8, 8, 184, 37) > 800 && redPixels(p, 12, 40, 426, 60) > 600 })
+	pressKeys(cmd, "ret")
+	// IDKFA adds all three key icons to the status bar.
+	unlocked := wait("keys", func(p []byte) bool { return changedKeys(armed, p) == 3 })
+	cmd("input-send-event", map[string]any{"events": []any{map[string]any{"type": "rel", "data": map[string]any{"axis": "x", "value": 120}}}})
+	turned := wait("mouse turn", func(p []byte) bool {
+		different := 0
+		for i := 640 * 3 * 72; i < 640*3*310; i += 3 {
+			if p[i] != unlocked[i] {
+				different++
+			}
+		}
+		return different > 25000
+	})
+	// The pistol may still be rising after the transition. Hold the
+	// button until the first shot, even on a slow emulated CPU.
+	fire := func(down bool) {
+		cmd("input-send-event", map[string]any{"events": []any{map[string]any{
+			"type": "btn", "data": map[string]any{"button": "left", "down": down},
+		}}})
 	}
-	tap(enter)
-	for range 4 {
-		frame(0, 0)
+	fire(true)
+	wait("ammo spent", func(p []byte) bool {
+		return redPixels(p, 4, 411, 89, 451) != redPixels(turned, 4, 411, 89, 451)
+	})
+	fire(false)
+	pressKeys(cmd, "f2", "ret", "c", "a", "p", "y", "ret")
+	time.Sleep(400 * time.Millisecond)
+	pressKeys(cmd, "f10", "y")
+	wait("console restored", func(p []byte) bool { return redPixels(p, 0, 0, 640, 480) == 0 })
+	if board != "" {
+		pressKeys(cmd, "ret") // choose US
+		m.until(question)
 	}
-	m.stop()
-	files := filepath.Join(t.TempDir(), "files.img")
+	if setup {
+		pressKeys(cmd, "ret") // defer the password
+	} else {
+		m.until("doom exited with status 0\n")
+	}
+	m.until(prompt)
+	pressKeys(cmd, "l", "s", "ret")
+	if got := m.until(prompt); !strings.Contains(got, "doom.vm") {
+		t.Fatal(got)
+	}
+	pressKeys(cmd, "p", "o", "w", "e", "r", "o", "f", "f", "ret")
+	m.until("Powering off.\n")
+	if err := m.cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if sound != "" {
+		audio, err := os.ReadFile(sound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// QEMU can leave both length fields zero when the guest powers off.
+		if len(audio) <= 44 || string(audio[:4]) != "RIFF" || string(audio[36:40]) != "data" ||
+			binary.LittleEndian.Uint16(audio[22:]) != 2 || binary.LittleEndian.Uint32(audio[24:]) != 11025 ||
+			binary.LittleEndian.Uint16(audio[34:]) != 16 || len(audio[44:])-bytes.Count(audio[44:], []byte{0}) < 1024 {
+			t.Fatal("missing stereo PCM output from VirtIO sound")
+		}
+	}
+	files := filepath.Join(t.TempDir(), "game.img")
 	image(t, "export", disk, "game", files)
 	if data := image(t, "cat", files, "doomsav0.dsg"); !strings.HasPrefix(data, "CAPY\x00") {
-		t.Fatal("missing save description")
+		t.Fatal("missing saved game")
 	}
 
-	// Reopen the saved game in a new process, with fresh memory addresses.
-	client.CloseIdleConnections()
-	m = withDisk(t, disk)
-	m.send("attach doom")
-	m.until("DOOM ready on port 8182\n")
-	m.detach()
-	frame(0, 0)
-	tap(load)
-	tap(enter)
-	for range 65 {
-		frame(0, 0)
-	}
-	restored := frame(0, 0)
-	if doomChanged(unlocked, restored, 239, 171, 8, 25) {
-		t.Fatal("saved keys did not survive a reboot and load")
-	}
+	// Load the save in a fresh process with different memory addresses.
+	m, cmd = start("")
+	m.until(prompt)
+	wait("restart", title)
+	pressKeys(cmd, "f3", "ret")
+	wait("loaded game", func(p []byte) bool { return armored(p) && changedKeys(unlocked, p) == 0 })
+	pressKeys(cmd, "f10", "y")
+	m.until("doom exited with status 0\n")
+	m.until(prompt)
 	m.stop()
 }
 
-// doomChanged reports whether a rectangle of the 320-pixel-wide display changed.
-func doomChanged(before, after []byte, x, y, width, height int) bool {
-	for row := y; row < y+height; row++ {
-		i := row*320 + x
-		if !bytes.Equal(before[i:i+width], after[i:i+width]) {
-			return true
+// Each key occupies 8 by 5 game pixels, scaled to 16 by 12 on the display.
+func changedKeys(a, b []byte) int {
+	changed := 0
+	for _, y := range []int{411, 435, 459} {
+		for row := y; row < y+12; row++ {
+			i := (640*row + 478) * 3
+			if !bytes.Equal(a[i:i+16*3], b[i:i+16*3]) {
+				changed++
+				break
+			}
 		}
 	}
-	return false
+	return changed
+}
+
+func redPixels(rgb []byte, left, top, right, bottom int) int {
+	count := 0
+	for y := top; y < bottom; y++ {
+		for x := left; x < right; x++ {
+			i := (640*y + x) * 3
+			if rgb[i] > 70 && rgb[i+1] < 30 && rgb[i+2] < 30 {
+				count++
+			}
+		}
+	}
+	return count
 }

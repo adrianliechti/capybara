@@ -50,7 +50,7 @@ The kernel implements a subset of the Linux ABI. A program may start and still n
 make doom DOOM_SRC=/path/to/DOOM IWAD=/path/to/doom1.wad
 ```
 
-Press Enter in the QEMU window to open the menu. Saved games stay on a dedicated disk. `make doom-web` keeps the browser option available. `make pi-doom` with the same source and game data builds [one SD image for Pi 4 and Pi 5](docs/doom.md#raspberry-pi-4-and-5). That build uses HDMI and USB and has been tested in emulation.
+Press Enter in the QEMU window to open the menu. Saved games stay on a dedicated disk. `make pi-doom` with the same source and game data builds [one SD image for Pi 4 and Pi 5](docs/doom.md#raspberry-pi-4-and-5). That build uses HDMI and USB and has been tested in emulation.
 
 ## Choose a CPU and execution mode
 
@@ -177,7 +177,6 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, sockets and HTTP/2 |
 | `make test-doom` (optional) | [Play DOOM](docs/doom.md) via VirtIO, check input and a save, and return to the shell |
 | `make test-doom-pi4`, `make test-doom-pi5` (optional) | Boot the DOOM card with emulated HDMI and USB devices |
-| `make test-doom-web` (optional) | Play via the browser protocol, save a game, reboot and load it |
 | `make test-rust` (optional) | Run a Rust standard library application directly. Requires rustc with the matching musl target |
 | `make test-bun BUN_ELF=/path/to/bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |

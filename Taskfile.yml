@@ -62,12 +62,6 @@ tasks:
     cmds:
       - make -s ARCH=arm64 doom
 
-  run:doom:web:
-    desc: Play DOOM with the optional browser display
-    interactive: true
-    cmds:
-      - make -s doom-web
-
   run:arm64:roomette:
     desc: Boot Linux on ARM64 with a BusyBox shell
     interactive: true

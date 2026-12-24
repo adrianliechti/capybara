@@ -7,8 +7,8 @@ disk=$1
 engine=$2
 wad=$3
 out=$4
-vm=${5:-guest/doom/doom.vm}
-base=${6:-}
+vm=guest/doom/doom.vm
+base=${5:-}
 name=$(basename "$wad" | tr '[:upper:]' '[:lower:]')
 case "$name" in
     doom1.wad|doom.wad|doomu.wad|doom2.wad|tnt.wad|plutonia.wad) ;;

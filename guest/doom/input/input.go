@@ -1,5 +1,5 @@
 // Package input turns local display events into one set of DOOM controls
-// per game tic. The browser sends the same layout.
+// per game tic.
 package input
 
 import "github.com/adrianliechti/capybara/internal/display"
