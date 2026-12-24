@@ -1,5 +1,7 @@
 .DEFAULT_GOAL := all
-ARCH ?= arm64
+# microvm and virt are QEMU's own machines. PLATFORM=pc is an x86 PC.
+PLATFORM ?= qemu
+ARCH ?= $(if $(filter pc,$(PLATFORM)),amd64,arm64)
 ifeq ($(ARCH),arm64)
 BUILD := build
 OTHER_ARCH := amd64
@@ -12,6 +14,7 @@ endif
 DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
 DISK_SIZE ?= 65536
+comma := ,
 NETWORK ?= on
 # RAM of the virtual machine in MiB.
 MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,2048)
@@ -61,30 +64,49 @@ MACHINE := -accel kvm -cpu host
 else
 $(error AMD64 supports ACCEL=tcg or ACCEL=kvm on an x86-64 KVM host)
 endif
+ifeq ($(PLATFORM),pc)
+# A PC that boots through UEFI, with an NVMe drive and an Intel 82574L.
+EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
+BOOT := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
+MEMORY := 4096
+MACHINE += -machine q35 -nodefaults
+else
 MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaults
 endif
+endif
+ifeq ($(PLATFORM),pc)
+QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
+	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
+	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) \
+	-drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device qemu-xhci -device usb-storage,drive=efi,bootindex=0
+else
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
 	-smp $(CPUS) -device loader,addr=0x41fff018,data=$(CPUS),data-len=4 \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
 	-global virtio-mmio.force-legacy=false -device virtio-rng-device
+endif
 ifeq ($(NETWORK),on)
 NETTOOL := $(BUILD)/nettool.elf
 # Ports of this computer's loopback interface that lead to Capybara.
 API_PORT ?=
 FORWARD ?=
-comma := ,
 HOSTFWD := $(if $(API_PORT),$(comma)hostfwd=tcp:127.0.0.1:$(API_PORT)-:8443)$(foreach p,$(FORWARD),$(comma)hostfwd=tcp:127.0.0.1:$(p)-:$(p))
-QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD) \
-	-device virtio-net-device,netdev=net0 \
+QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
+ifeq ($(PLATFORM),pc)
+QEMUFLAGS += -device e1000e,netdev=net0
+else
+QEMUFLAGS += -device virtio-net-device,netdev=net0 \
 	-device loader,file=$(NETTOOL),addr=0x41000000,force-raw=on \
 	-device loader,addr=0x41fff008,data=$$(wc -c < $(NETTOOL) | tr -d ' '),data-len=4
+endif
 else ifeq ($(NETWORK),off)
 QEMUFLAGS += -nic none
 else
 $(error NETWORK must be on or off)
 endif
-DRIVE := -drive if=none,id=d0,format=raw,file="$(DISK)" -device virtio-blk-device,drive=d0
+DISK_DEVICE := $(if $(filter pc,$(PLATFORM)),nvme$(comma)serial=capybara,virtio-blk-device)
+DRIVE := -drive if=none,id=d0,format=raw,file="$(DISK)" -device $(DISK_DEVICE),drive=d0
 
 .PHONY: all run clean
 .DELETE_ON_ERROR:
@@ -131,6 +153,12 @@ $(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a
 $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
 	go run ./cmd/bootrom $(BUILD)/reset.o $(BUILD)/kernel.elf $@
+
+$(BUILD)/efi/EFI/BOOT/BOOTX64.EFI: kernel/amd64/efi.c cmd/efiimage/main.go $(BUILD)/kernel.elf $(BUILD)/nettool.elf
+	mkdir -p $(@D)
+	$(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
+		-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar -o $(BUILD)/efi.o $<
+	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
 
 $(BUILD)/disk: cmd/disk/main.go internal/block/block.go $(FS) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
@@ -245,7 +273,7 @@ roomette debian wingman: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(call guest_flags,$@,$(BOOT_MODE)) $(DRIVE)
 
 .PHONY: test test-roomette test-debian test-wingman test-storage test-management
-TEST_ENV := TEST_ARCH=$(ARCH) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
+TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
 
@@ -272,11 +300,16 @@ test-wingman: guest-wingman all $(BUILD)/disk
 	$(call test_guest,wingman,$(BOOT_DEBIAN))
 
 # Several guests at once, and a program that attacks the kernel.
+# The PC's own drivers and boot path, and what depends on them.
+.PHONY: test-pc
+test-pc:
+	$(MAKE) PLATFORM=pc test test-storage test-management
+
 .PHONY: test-processes
-test-processes: guest all
+test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestParallelProcesses)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestParallelProcesses)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles)$$' -count=1 -v ./test
 

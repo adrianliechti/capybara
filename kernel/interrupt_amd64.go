@@ -104,14 +104,15 @@ func initSecondary(int) {
 // _start finds zero there on CPU 0.
 var nextCPU uintptr
 
-// startCPU has another CPU begin at the reset ROM, whose page is the vector.
+// startCPU has another CPU begin at the reset ROM or at a PC's trampoline,
+// whose page is the vector.
 func startCPU(i int, state uintptr) bool {
 	nextCPU = state
 	barrier()
 	sendIPI(i, 0x4500) // INIT
 	delay(10000)
 	for range 2 {
-		sendIPI(i, 0x4600|romPage)
+		sendIPI(i, 0x4600|startPage())
 		delay(200)
 	}
 	return true
@@ -119,13 +120,34 @@ func startCPU(i int, state uintptr) bool {
 
 const romPage = 0xf0 // of kernel/amd64/reset.S
 
+func startPage() uint32 {
+	if onPC() {
+		return load32(bootTrampoline) >> 12
+	}
+	return romPage
+}
+
+func wantedCPUs() int {
+	if onPC() {
+		return acpi.cpus
+	}
+	return int(load32(bootCPUs))
+}
+
+func apicID(cpu int) uint32 {
+	if onPC() {
+		return acpi.apicIDs[cpu&(maxCPUs-1)]
+	}
+	return uint32(cpu)
+}
+
 func delay(us uint64) {
 	for start := counter(); counter()-start < us*(tscHz/1e6); {
 	}
 }
 
 func sendIPI(cpu int, command uint32) {
-	store32(lapicICR+16, uint32(cpu)<<24)
+	store32(lapicICR+16, apicID(cpu)<<24)
 	store32(lapicICR, command)
 	for load32(lapicICR)&(1<<12) != 0 {
 	}
@@ -165,16 +187,8 @@ func initInterrupts() {
 	store32(lapicDivide, 11)
 	store32(lapicTimer, 1<<16)
 	store32(lapicInitial, 0xffffffff)
-	setPIT(65535)
-	start := counter()
-	first := pitCount()
-	var ticks uint16
-	for ticks < 11932 {
-		ticks = first - pitCount()
-	}
-	elapsed := counter() - start
+	elapsed := calibrate()
 	lapicTicks = max(1, uint64(0xffffffff-load32(lapicCurrent))<<32/elapsed)
-	tscHz = elapsed * 1193182 / uint64(ticks)
 	store32(lapicInitial, 0)
 	tscDeadline = hasTSCDeadline()
 	initCPUTimer()
@@ -188,6 +202,31 @@ func routeIRQ(base uintptr, pin, vector uint32) {
 	store32(base+16, 0)
 	store32(base, 0x10+2*pin)
 	store32(base+16, vector)
+}
+
+// calibrate sets tscHz and returns the ticks of the TSC that this took.
+func calibrate() uint64 {
+	if onPC() && acpi.timer != 0 {
+		// Recent PCs may have no PIT, but this timer, of at least 24 bits.
+		first, start := inl(acpi.timer), counter()
+		var ticks uint32
+		for ticks < 35795 {
+			ticks = (inl(acpi.timer) - first) & 0xffffff
+		}
+		elapsed := counter() - start
+		tscHz = elapsed * 3579545 / uint64(ticks)
+		return elapsed
+	}
+	setPIT(65535)
+	start := counter()
+	first := pitCount()
+	var ticks uint16
+	for ticks < 11932 {
+		ticks = first - pitCount()
+	}
+	elapsed := counter() - start
+	tscHz = elapsed * 1193182 / uint64(ticks)
+	return elapsed
 }
 
 func setPIT(divisor uint16) {

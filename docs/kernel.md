@@ -4,7 +4,7 @@
 
 This diagram covers the QEMU targets. The [Raspberry Pi kernels](raspberry-pi.md) share the shell, block interface, WFS1, IPv4 stack and Go runtime. They use board-specific startup code, a framebuffer, a RAM disk, USB keyboard input and wired Ethernet.
 
-Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The kernel can hand the console to one user program, then resume the shell when that program exits. Arrows point from a caller to the component it uses.
+Capybara owns the virtual hardware. Its built-in shell runs in the kernel. The kernel lends the console to one user program at a time while others keep running. Arrows point from a caller to the component it uses.
 
 ```mermaid
 flowchart TD
@@ -59,19 +59,19 @@ The kernel has a fixed stack, static buffers and bounds checks. It has no Go hea
 
 ## Address space and devices
 
-Both targets use a single virtual CPU and four levels of page tables. User pages and the kernel image use 4 KiB mappings. Kernel text is read-only and executable. The stack, data and devices are execute-never. ARM64 has 1 GiB of RAM starting at 1 GiB. AMD64 has 2 GiB starting at zero, with the same upper 1 GiB reserved for Capybara. This keeps the kernel, boot metadata, DMA buffers and loaded images at identical physical addresses on both targets.
+Both targets use up to eight CPUs and four levels of page tables. User pages and the kernel image use 4 KiB mappings. Kernel text is read-only and executable. The stack, data and devices are execute-never. ARM64 has RAM from 1 GiB on, and AMD64 from zero on. All of it, up to 128 GiB, is also mapped for the kernel alone at `0xffff000000000000` on ARM64 and `0xffff800000000000` on AMD64. The fixed addresses below keep the kernel, boot metadata, DMA buffers and loaded images at identical physical addresses on both targets.
 
 | Shared address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40080000` |
 | `0x40200000` | Kernel translation tables |
 | `0x40400000` | Unmapped stack guard |
-| `0x40600000` | 2 MiB kernel stack growing down from `0x40800000` |
-| `0x40800000` | 8 MiB for optional guest execution: its registers, 16 shadow roots and a pool of page tables |
+| `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
+| `0x40800000` | State of every page of RAM |
 | `0x41000000` | Optional network utility ELF |
-| `0x41fff000` | Five little-endian uint32 values holding guest length, boot mode, utility length, GICv3 selection and shadow backend enablement |
+| `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`pc_amd64.go`](../kernel/pc_amd64.go) |
 | `0x42000000` | Optional Roomette ELF, up to 288 MiB |
-| First page after the guest ELF through `0x7fffffff` | Demand-allocated user pages and translation tables |
+| All other RAM | Processes, their pages and translation tables, stacks of other CPUs |
 
 | Device | ARM64 | AMD64 |
 | --- | --- | --- |
@@ -82,6 +82,18 @@ Both targets use a single virtual CPU and four levels of page tables. User pages
 | Power control | PSCI via HVC | [ACPI GED](https://github.com/qemu/qemu/blob/master/include/hw/acpi/generic_event_device.h) at `0xfea00200` |
 
 User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or between 256 MiB and 1 GiB for the large CLI bundle. The gap keeps user mappings clear of device registers. Anonymous user mappings begin at 4 GiB.
+
+## Processes and CPUs
+
+[The page allocator](../internal/vm/frames.go) hands out all free RAM in pages, 2 MiB blocks and runs of blocks. It records the state of each page, so a double release stops the machine instead of corrupting it. Every process has a limit, its own page tables, a console with a 16 KiB log, sockets and volumes. All of that returns when the process ends.
+
+[Each process belongs to one CPU](../kernel/cpu.go) from start to end. The kernel places a new guest on the CPU with the fewest. Only that CPU uses the process's address space, so removing a mapping never has to interrupt another CPU. Different guests run in parallel. The threads of one guest take turns, so **a single guest never gets more than one CPU's worth of time**.
+
+One lock guards the kernel. A CPU holds it except while it runs user code or sleeps. CPU 0 receives the device interrupts and runs the shell, network utility and management service. It wakes another CPU with an interrupt when input or network data arrives for one of its processes. Disk requests are synchronous and hold the lock, so heavy disk traffic of one guest delays system calls of the others.
+
+## PC startup
+
+[`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme_amd64.go) and the [Intel 82574L](../kernel/e1000_amd64.go).
 
 ## Guest memory and execution
 
@@ -130,13 +142,15 @@ WFS1 occupies 8,208 sectors. [The encoder](../internal/fs/layout.go) uses explic
 
 A mutation writes the new contents to a free extent and flushes the device before publishing a new directory snapshot to the inactive slot. A second flush completes the commit. Rename and removal only change the directory. Mount selects the newest structurally valid snapshot with a matching checksum. Reads verify file data separately. After an ambiguous write or flush error, Capybara disables further writes until remount. This design assumes the device honors flush requests. It has no partitions, directories, timestamps, permissions or secure erase.
 
+[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots like WFS1's directory. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
+
 ## Networking
 
-The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. A single CPU serializes all calls into [the Go network stack](../internal/netstack).
+The [VirtIO network driver](../kernel/network.go) keeps 32 receive buffers posted and queues up to 32 packets for transmission without waiting for the device. The UART loop and scheduler drain received packets and advance retransmission timers. The kernel's lock serializes all calls into [the Go network stack](../internal/netstack).
 
-The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. It has 16 socket slots, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
+The VirtIO targets use a static IPv4 configuration matched to QEMU user networking. ARP resolves local destinations and the default gateway. The stack handles ICMP echo, UDP datagrams, and TCP connections with flow control, retransmission, in-order reception and half-close. The QEMU and PC targets have 128 socket slots and the Pi has 16, each with 32 KiB of receive buffering and 16 KiB of TCP transmit buffering. The MTU is 1,500 bytes. IPv6 egress and IP fragment reassembly are unsupported.
 
-The Pi targets use DHCP and can start a [single-client TCP console](raspberry-pi.md#connect-from-a-mac) on the local subnet. A listener and its connection use separate socket slots. The kernel polls the remote shell alongside the keyboard and serial port. The user-mode socket ABI still supports outbound TCP only.
+The Pi targets use DHCP and can start a [single-client TCP console](raspberry-pi.md#connect-from-a-mac) on the local subnet. A listener and its connection use separate socket slots. The kernel polls the remote shell alongside the keyboard and serial port. A user program on the other targets can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages at most one WFS1 file and filters control characters for direct terminal output.
 
@@ -144,8 +158,8 @@ The [socket ABI](../kernel/socket.go) implements the nonblocking operations used
 
 The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots either its BusyBox initramfs or the compressed Debian root from Mola.
 
-Capybara implements a small subset of the Linux syscall ABI for this one process. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads on one CPU, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
+Capybara implements a small subset of the Linux syscall ABI for its processes. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 32 threads for each process, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, one eventfd and epoll pair, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
 
 With networking enabled, Roomette gives Linux its own virtual NIC. The Roomette gateway answers DNS queries and forwards connections by opening Capybara sockets. With the [CLI option](../guest/wingman.go), Roomette also serves a read-only VirtIO filesystem containing the executable and a pinned Bubblewrap package. Debian starts at a Bash prompt in a temporary project directory. Environment variables for the agent are set inside that shell.
 
-This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Capybara supports one guest at a time in QEMU. Running arbitrary applications directly on Capybara and running Roomette on the Raspberry Pi targets remain unsupported.
+This is an experimental environment for trusted builds. The ABI lacks general file access and signal delivery. The runtime starts with asynchronous signal preemption disabled. User faults outside permitted mappings end the process and return to the shell. Roomette requires writable and executable user memory for generated code. Running arbitrary applications directly on Capybara and running Roomette on the Raspberry Pi targets remain unsupported.

@@ -1,0 +1,193 @@
+// Command efiimage writes a UEFI program that contains the compiled loader
+// kernel/amd64/efi.c, the kernel and the network utility. Like cmd/bootrom
+// it needs no host linker.
+package main
+
+import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+)
+
+const (
+	page = 4096
+	base = 0x140000000
+	// marker is payload_offset in efi.c.
+	marker = 0x4341505942415241
+)
+
+func align(n, to int) int { return (n + to - 1) &^ (to - 1) }
+
+// link lays out the sections of the object, .text.start first, and applies
+// its relocations, which are all relative to the instruction.
+func link(object []byte) ([]byte, error) {
+	f, err := elf.NewFile(bytes.NewReader(object))
+	if err != nil {
+		return nil, err
+	}
+	if f.Machine != elf.EM_X86_64 || f.Type != elf.ET_REL {
+		return nil, fmt.Errorf("the loader is not an x86-64 object")
+	}
+	address := map[int]int{}
+	var image []byte
+	for _, first := range []bool{true, false} {
+		for i, s := range f.Sections {
+			if s.Flags&elf.SHF_ALLOC == 0 || s.Size == 0 || (s.Name == ".text.start") != first || s.Type == elf.SectionType(0x70000001) ||
+				strings.HasPrefix(s.Name, ".eh_frame") {
+				continue
+			}
+			if s.Flags&elf.SHF_WRITE != 0 {
+				return nil, fmt.Errorf("the loader has writable data in %s", s.Name)
+			}
+			data, err := s.Data()
+			if err != nil {
+				return nil, err
+			}
+			image = append(image, make([]byte, align(len(image), max(int(s.Addralign), 1))-len(image))...)
+			address[i] = len(image)
+			image = append(image, data...)
+		}
+	}
+	symbols, err := f.Symbols()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range f.Sections {
+		target, ok := address[int(s.Info)]
+		if s.Type != elf.SHT_RELA || !ok {
+			continue
+		}
+		data, err := s.Data()
+		if err != nil {
+			return nil, err
+		}
+		for ; len(data) >= 24; data = data[24:] {
+			offset := binary.LittleEndian.Uint64(data)
+			info := binary.LittleEndian.Uint64(data[8:])
+			addend := int64(binary.LittleEndian.Uint64(data[16:]))
+			kind, symbol := elf.R_X86_64(info&0xffffffff), symbols[info>>32-1]
+			section, ok := address[int(symbol.Section)]
+			if kind != elf.R_X86_64_PC32 && kind != elf.R_X86_64_PLT32 || !ok {
+				return nil, fmt.Errorf("unsupported relocation %v of %q", kind, symbol.Name)
+			}
+			at := target + int(offset)
+			value := int64(section) + int64(symbol.Value) + addend - int64(at)
+			binary.LittleEndian.PutUint32(image[at:], uint32(int32(value)))
+		}
+	}
+	return image, nil
+}
+
+func payload(kernel, tool []byte) ([]byte, error) {
+	f, err := elf.NewFile(bytes.NewReader(kernel))
+	if err != nil {
+		return nil, err
+	}
+	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40080000 || f.Entry >= 0x40200000 {
+		return nil, fmt.Errorf("invalid Capybara AMD64 kernel")
+	}
+	const header = 4*8 + 8*32
+	out := make([]byte, header)
+	put := func(i int, v uint64) { binary.LittleEndian.PutUint64(out[8*i:], v) }
+	put(0, f.Entry)
+	n := 0
+	for _, p := range f.Progs {
+		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
+			continue
+		}
+		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40200000 {
+			return nil, fmt.Errorf("invalid kernel segment at %#x", p.Paddr)
+		}
+		data := make([]byte, p.Filesz)
+		if _, err := p.ReadAt(data, 0); err != nil {
+			return nil, err
+		}
+		out = append(out, make([]byte, align(len(out), 16)-len(out))...)
+		put(4+4*n, p.Paddr)
+		put(5+4*n, uint64(len(out)))
+		put(6+4*n, p.Filesz)
+		put(7+4*n, p.Memsz)
+		out = append(out, data...)
+		n++
+	}
+	put(3, uint64(n))
+	out = append(out, make([]byte, align(len(out), 16)-len(out))...)
+	put(1, uint64(len(out)))
+	put(2, uint64(len(tool)))
+	return append(out, tool...), nil
+}
+
+func build(object, kernel, tool []byte) ([]byte, error) {
+	code, err := link(object)
+	if err != nil {
+		return nil, err
+	}
+	data, err := payload(kernel, tool)
+	if err != nil {
+		return nil, err
+	}
+	var mark [8]byte
+	binary.LittleEndian.PutUint64(mark[:], marker)
+	field := bytes.Index(code, mark[:])
+	if field < 0 || bytes.Count(code, mark[:]) != 1 {
+		return nil, fmt.Errorf("the loader has no place for the payload's address")
+	}
+	codeSize := align(len(code), page)
+	binary.LittleEndian.PutUint64(code[field:], uint64(codeSize-field))
+	code = append(code, make([]byte, codeSize-len(code))...)
+	data = append(data, make([]byte, align(len(data), page)-len(data))...)
+
+	h := new(bytes.Buffer)
+	w := func(v ...any) {
+		for _, v := range v {
+			binary.Write(h, binary.LittleEndian, v)
+		}
+	}
+	h.WriteString("MZ")
+	h.Write(make([]byte, 58))
+	w(uint32(64))
+	h.WriteString("PE\x00\x00")
+	w(uint16(0x8664), uint16(2), uint32(0), uint32(0), uint32(0), uint16(240), uint16(0x22))
+	w(uint16(0x20b), uint16(0), uint32(len(code)), uint32(len(data)), uint32(0), uint32(page), uint32(page))
+	w(uint64(base), uint32(page), uint32(page)) // file and memory layout are the same
+	w(uint32(0), uint32(0), uint32(0), uint32(0))
+	w(uint32(page+len(code)+len(data)), uint32(page), uint32(0), uint16(10), uint16(0x160)) // UEFI application, relocatable, NX
+	w(uint64(1<<20), uint64(1<<20), uint64(0), uint64(0), uint32(0), uint32(16))
+	h.Write(make([]byte, 16*8))
+	section := func(name string, at, size int, flags uint32) {
+		var b [8]byte
+		copy(b[:], name)
+		h.Write(b[:])
+		w(uint32(size), uint32(at), uint32(size), uint32(at), uint64(0), uint32(0), flags)
+	}
+	section(".text", page, len(code), 0x60000020)
+	section(".data", page+len(code), len(data), 0x40000040)
+	h.Write(make([]byte, page-h.Len()))
+	return append(append(h.Bytes(), code...), data...), nil
+}
+
+func main() {
+	log.SetFlags(0)
+	if len(os.Args) != 5 {
+		log.Fatal("usage: efiimage efi.o kernel.elf nettool.elf BOOTX64.EFI")
+	}
+	var files [3][]byte
+	for i := range files {
+		b, err := os.ReadFile(os.Args[1+i])
+		if err != nil {
+			log.Fatal(err)
+		}
+		files[i] = b
+	}
+	image, err := build(files[0], files[1], files[2])
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(os.Args[4], image, 0644); err != nil {
+		log.Fatal(err)
+	}
+}

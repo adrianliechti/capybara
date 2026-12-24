@@ -142,9 +142,19 @@ func checkKernel(t *testing.T, banner string) {
 	}
 }
 
+func onNVMe() bool { return strings.HasPrefix(os.Getenv("TEST_DISK"), "nvme") }
+
+func diskArgs(path string) []string {
+	device := os.Getenv("TEST_DISK")
+	if device == "" {
+		device = "virtio-blk-device"
+	}
+	return []string{"-drive", "if=none,id=d0,format=raw,file=" + path, "-device", device + ",drive=d0"}
+}
+
 func withDisk(t *testing.T, path string) *machine {
 	t.Helper()
-	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	m := boot(t, diskArgs(path)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
 	if !strings.Contains(banner, "WFS1 mounted") {
@@ -188,13 +198,22 @@ func TestCRUD(t *testing.T) {
 	m = withDisk(t, path+",readonly=on")
 	m.expect("cat big", "error: file not found\n")
 	m.expect("cat hello.txt", "updated\n")
-	m.expect("rm hello.txt", "error: filesystem is read-only\n")
+	refused := "error: filesystem is read-only\n"
+	if onNVMe() {
+		refused = "error: disk I/O failed\n" // QEMU does not announce the protection
+	}
+	m.expect("rm hello.txt", refused)
+	m.expect("cat hello.txt", "updated\n")
 	m.stop()
 }
 
 func TestNoDisk(t *testing.T) {
 	m := boot(t)
-	if got := m.until(prompt); !strings.Contains(got, "no VirtIO block device") {
+	missing := "no VirtIO block device"
+	if onNVMe() {
+		missing = "no NVMe drive"
+	}
+	if got := m.until(prompt); !strings.Contains(got, missing) {
 		t.Fatal(got)
 	}
 	m.expect("ls", "error: no filesystem mounted\n")
@@ -209,7 +228,7 @@ func TestUnknownDisk(t *testing.T) {
 	if err := os.Truncate(path, 8<<20); err != nil {
 		t.Fatal(err)
 	}
-	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	m := boot(t, diskArgs(path)...)
 	if got := m.until(prompt); !strings.Contains(got, "no valid WFS1 directory") {
 		t.Fatal(got)
 	}

@@ -3,8 +3,10 @@
 package test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -251,4 +253,61 @@ func TestParallelProcesses(t *testing.T) {
 		t.Errorf("%d KiB are free, %d before", got, free)
 	}
 	m.stop()
+}
+
+// Programs misuse their volumes and die in the middle of writing to them.
+// Nobody else's data, memory or disk space changes.
+func TestHostileVolumes(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "probe" {
+		t.Skip("run task test:processes")
+	}
+	const probe = "probe> "
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	precious := filepath.Join(t.TempDir(), "precious")
+	if err := os.WriteFile(precious, bytes.Repeat([]byte("precious"), 1<<18), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "import", path, "keep", precious)
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(probe))
+	m.key(stopKey)
+	m.until(prompt)
+	free := m.free()
+	m.expect("volume create v 64", "")
+	m.expect("write a.vm disk=v", "")
+	m.send("start a")
+	m.until(prompt)
+	m.attach(1, probe)
+	m.ask(probe, "disk v keep", "disk survived\n")
+	m.detach()
+	m.send("volume rm v")
+	if got := m.until(prompt); !strings.Contains(got, "error") && !strings.Contains(got, "in use") {
+		t.Fatalf("removed a volume in use: %q", got)
+	}
+	m.expect("kill 1", "")
+	for i := range 20 {
+		m.send("start a")
+		m.until(prompt)
+		m.send("attach 1")
+		m.send("scribble v")
+		m.until("scribbling\n")
+		m.detach()
+		time.Sleep(time.Duration(i*7) * time.Millisecond)
+		m.expect("kill 1", "")
+		if got := m.free(); got != free {
+			t.Fatalf("round %d: %d KiB are free, %d before", i, got, free)
+		}
+	}
+	m.expect("volume rm v", "")
+	m.send("volume")
+	if got := m.until(prompt); strings.Contains(got, "disk   v") {
+		t.Fatal(got)
+	}
+	m.stop()
+	out := filepath.Join(t.TempDir(), "out")
+	image(t, "export", path, "keep", out)
+	if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, bytes.Repeat([]byte("precious"), 1<<18)) {
+		t.Fatal("another volume changed")
+	}
 }

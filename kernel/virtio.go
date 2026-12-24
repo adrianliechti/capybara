@@ -297,20 +297,24 @@ func (d *queue) submit() (uint32, bool) {
 
 // Keep the entropy queue separate from disk DMA. Requests use a small
 // kernel buffer so a device never sees a user's virtual address.
-var rng struct {
+type entropy struct {
 	queue
 	data [256]byte
 }
 
-func randomBytes(b []byte) bool {
+var rng entropy
+
+var virtioBlock virtioDisk
+
+func (r *entropy) read(b []byte) bool {
 	for len(b) > 0 {
-		n := min(len(b), len(rng.data))
-		rng.desc[0] = descriptor{uint64(uintptr(unsafe.Pointer(&rng.data))), uint32(n), descWrite, 0}
-		count, ok := rng.submit()
+		n := min(len(b), len(r.data))
+		r.desc[0] = descriptor{uint64(uintptr(unsafe.Pointer(&r.data))), uint32(n), descWrite, 0}
+		count, ok := r.submit()
 		if !ok || count == 0 || count > uint32(n) {
 			return false
 		}
-		copy(b, rng.data[:count])
+		copy(b, r.data[:count])
 		b = b[count:]
 	}
 	return true

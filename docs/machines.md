@@ -1,0 +1,80 @@
+# Run and manage virtual machines
+
+Capybara runs up to 12 processes side by side. Most are Linux guests under [Roomette](https://github.com/adrianliechti/roomette). They are described by files, keep their data on volumes and can be managed over the network.
+
+**Run trusted guests only.** The shadow MMU and Roomette's generated code are not hardened against a hostile guest.
+
+## Prepare the disk
+
+The first 4 MiB of a disk hold the shell's files (WFS1). Volumes for guests take the space from 17 MiB on. `make run` creates a disk of 64 GiB, whose file only takes the space that is used. An older, smaller disk still works for files. With Capybara off, make it larger with `go run ./cmd/disk grow data.img 65536`, then type `volume format` in Capybara.
+
+```text
+volume                      list volumes and free space
+volume create web 8192      a disk of 8 GiB, which takes space as it fills
+volume rm web               refused while a guest uses it
+```
+
+With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
+
+```sh
+go run ./cmd/disk volumes data.img
+go run ./cmd/disk import-image data.img debian build/debian.elf
+go run ./cmd/disk export data.img web web.raw
+```
+
+## Describe a guest
+
+A guest is a file `NAME.vm` with words of the form `key=value`.
+
+```text
+write web.vm image=debian disk=web memory=512 forward=8080:80 autostart=on
+start web
+```
+
+| Key | Meaning |
+| --- | --- |
+| `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
+| `guest` | `roomette` or `debian`, for a program that QEMU's loader supplied |
+| `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
+| `cpus` | Virtual CPUs that Linux sees, 1 by default. They share one real CPU |
+| `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts |
+| `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
+| `autostart` | `on` starts the guest with the machine |
+
+`ps` lists processes, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
+
+## Manage from another computer
+
+`api on` starts the management service, also after each reboot. `api` prints its address, which includes the access token and the hash of the server's key. **Treat this address like a password.** In QEMU, forward the port first and use `127.0.0.1` in the address.
+
+```sh
+API_PORT=8443 FORWARD=8080 make run
+export CAPYBARA='https://127.0.0.1:8443#TOKEN.HASH'
+go run ./cmd/capy image debian build/debian.elf
+go run ./cmd/capy run volume create web 8192
+go run ./cmd/capy run write web.vm image=debian disk=web forward=8080:80
+go run ./cmd/capy start web
+go run ./cmd/capy console web
+```
+
+`guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
+
+The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token and key, type `api off`, remove `api.token`, `api.key` and `api.pin`, and type `api on`.
+
+| Request | Effect |
+| --- | --- |
+| `GET /v1/guests` | List processes |
+| `POST /v1/guests/NAME/start`, `/stop` | Start or end a guest |
+| `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N |
+| `POST /v1/guests/NAME/console` | Type the body |
+| `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
+| `POST /v1/command` | Run a line in a shell |
+
+## Run on a PC
+
+`make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
+
+- The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
+- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone.
+- The only supported network controller is the 82574L. Capybara gets its address by DHCP.
+- The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.

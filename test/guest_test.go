@@ -20,7 +20,7 @@ func TestGuest(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "capybara.img")
 	image(t, "create", path)
-	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	m := boot(t, diskArgs(path)...)
 	if kind == "hello" {
 		log := m.until(prompt)
 		checkKernel(t, log)

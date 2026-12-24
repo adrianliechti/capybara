@@ -33,16 +33,16 @@ type volumeFile struct {
 }
 
 func mountStore() {
-	if disk.base == 0 || disk.sectors < fs.StoreSectors {
+	if disk == nil || disk.Sectors() < fs.StoreSectors {
 		return
 	}
-	size := fs.StoreChunks(disk.sectors) * 8
+	size := fs.StoreChunks(disk.Sectors()) * 8
 	n := (size + blockSize - 1) / blockSize
 	memory := frames.Run(n)
 	if memory == 0 {
 		return
 	}
-	err := store.Mount(&disk, physicalMemory(memory, uint64(n)*blockSize))
+	err := store.Mount(disk, physicalMemory(memory, uint64(n)*blockSize))
 	if err != fs.OK {
 		for i := range n {
 			frames.ReleaseBlock(memory + uint64(i)*blockSize)
@@ -339,7 +339,7 @@ func volumeCommand(args []byte) {
 		}
 		if !volume.Mounted() {
 			err = fs.NoVolume
-		} else if err = store.Format(&disk); err == fs.OK {
+		} else if err = store.Format(disk); err == fs.OK {
 			printText("formatted")
 			mountStore()
 			put('\n')

@@ -30,10 +30,6 @@ func initMemory() {
 	bootTable(rootTable)[0] = kernelL1 | tableDesc
 	bootTable(rootTable)[256] = directL1 | present | writePage
 	bootTable(kernelL1)[1] = kernelRAM | present | writePage
-	// QEMU microvm's GED, VirtIO MMIO and interrupt controllers.
-	for addr := uintptr(0xfea00000); addr < 0xff000000; addr += 2 << 20 {
-		bootTable(kernelIO)[addr>>21&511] = uint64(addr) | largePage | uncached | present | writePage | noExec
-	}
 	bootTable(kernelRAM)[0] = kernelImage | present | writePage
 	for addr := text; addr < end; addr += pageSize {
 		flags := uint64(present)
@@ -50,9 +46,22 @@ func initMemory() {
 			bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
 		}
 	}
+	if onPC() {
+		mapPC()
+	} else {
+		mapMicroVM()
+	}
+	switchRoot(rootTable)
+	addMemory()
+}
+
+func mapMicroVM() {
+	// QEMU microvm's GED, VirtIO MMIO and interrupt controllers.
+	for addr := uintptr(0xfea00000); addr < 0xff000000; addr += 2 << 20 {
+		bootTable(kernelIO)[addr>>21&511] = uint64(addr) | largePage | uncached | present | writePage | noExec
+	}
 	// QEMU places what does not fit below 3 GiB from 4 GiB on.
-	low, high := min(ramSize(), 3<<30), uint64(4<<30)
-	high += ramSize() - low
+	low, high := microVMRAM()
 	for addr := uint64(0); addr < high; addr += 1 << 30 {
 		if addr < low || addr >= 4<<30 {
 			bootTable(directL1)[addr>>30] = addr | largePage | present | writePage | noExec
@@ -60,9 +69,25 @@ func initMemory() {
 	}
 	bootTable(directL1)[1] = kernelRAM | present | writePage
 	bootTable(directL1)[3] = kernelIO | present | writePage
-	switchRoot(rootTable)
-	frames.addRAM(2<<20, low)
-	frames.addRAM(4<<30, high)
+}
+
+func microVMRAM() (low, high uint64) {
+	low = min(ramSize(), 3<<30)
+	return low, 4<<30 + ramSize() - low
+}
+
+func addMemory() {
+	if !onPC() {
+		low, high := microVMRAM()
+		frames.addRAM(2<<20, low)
+		frames.addRAM(4<<30, high)
+		return
+	}
+	for i := range min(int(load32(bootRegions)), maxRegions) {
+		if start, end := bootRAM(i); start < end {
+			frames.addRAM(start, end)
+		}
+	}
 }
 
 func initRoot(root, l1 uintptr) {

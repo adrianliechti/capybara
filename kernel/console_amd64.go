@@ -16,6 +16,12 @@ func outb(port uint16, value byte)
 func store8(addr uintptr, value byte)
 
 func initConsole() {
+	if onPC() {
+		initACPI()
+		if readMSR(0x1b)&(1<<10) != 0 {
+			panicText("the firmware left the APIC in x2APIC mode")
+		}
+	}
 	outb(serial+1, 0)
 	outb(serial+3, 0x80)
 	outb(serial, 1)
@@ -26,8 +32,12 @@ func initConsole() {
 	initInterrupts()    // enables the one for received data
 }
 
-func serialReady() bool { return inb(serial+5)&1 != 0 }
-func serialRead() byte  { return inb(serial) }
+// All bits are set where a PC has no serial port.
+func serialReady() bool {
+	status := inb(serial + 5)
+	return status&1 != 0 && status != 0xff
+}
+func serialRead() byte { return inb(serial) }
 
 // serialRoom is how many bytes the UART's transmit FIFO surely takes. The
 // status register reports only an empty one, so read it once every 16.
@@ -45,6 +55,9 @@ func serialWrite(ch byte) {
 
 // microvm's ACPI generic event device implements sleep and reset.
 func power(function uint32) {
+	if onPC() {
+		pcPower(function)
+	}
 	if function == systemOff {
 		store8(directMap+0xfea00200, 0x20|5<<2)
 	} else {

@@ -66,7 +66,7 @@ func resume(r *registers) {
 // startCPUs runs last in the initialization of the kernel.
 func startCPUs() {
 	cpus[0], cpuCount = thisCPU(), 1
-	wanted := min(int(load32(bootCPUs)), maxCPUs)
+	wanted := min(wantedCPUs(), maxCPUs)
 	for i := 1; i < wanted; i++ {
 		block := frames.Block()
 		if block == 0 {

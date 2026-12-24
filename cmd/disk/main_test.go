@@ -93,3 +93,32 @@ func TestVolumes(t *testing.T) {
 		t.Fatal("wrong contents")
 	}
 }
+
+func TestExport(t *testing.T) {
+	dir := t.TempDir()
+	path, source, target := filepath.Join(dir, "disk.img"), filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	want := make([]byte, 3<<20+100) // with a hole, and not a whole sector
+	copy(want, "start")
+	copy(want[len(want)-3:], "end")
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"create", path, "64"}, {"import", path, "v", source}, {"export", path, "v", target}} {
+		if err := run(args); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimRight(got, "\x00"), want) || len(got) < len(want) || len(got) >= len(want)+1<<20 {
+		t.Fatalf("got %d bytes back, want %d", len(got), len(want))
+	}
+	if run([]string{"export", path, "v", target}) == nil {
+		t.Error("replaced a file")
+	}
+	if run([]string{"export", path, "w", target + "2"}) == nil {
+		t.Error("exported a missing volume")
+	}
+}

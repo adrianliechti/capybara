@@ -160,6 +160,51 @@ func importVolume(path, name, source string, kind fs.VolumeKind) error {
 	return nil
 }
 
+// exportVolume copies a volume to a new file. Parts that were never written
+// stay holes.
+func exportVolume(d image, name, target string) error {
+	s, err := mount(d)
+	if err != nil {
+		return err
+	}
+	index, result := s.Find([]byte(name))
+	if result != fs.OK {
+		return fmt.Errorf("%s: %s", name, result)
+	}
+	_, _, size, _ := s.Volume(index)
+	h := new(fs.Handle)
+	if result := s.Open(h, index, make([]uint32, fs.TableSize(size))); result != fs.OK {
+		return fmt.Errorf("%s: %s", name, result)
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, block.MaxTransfer)
+	for at := uint64(0); at < size && err == nil; at += uint64(len(buf)) {
+		if !s.Mapped(h, at) {
+			continue
+		}
+		n := min(size-at, uint64(len(buf)))
+		sectors := (n + block.SectorSize - 1) &^ (block.SectorSize - 1)
+		if result := s.Read(h, at, buf[:sectors]); result != fs.OK {
+			err = fmt.Errorf("%s: %s", name, result)
+			break
+		}
+		_, err = f.WriteAt(buf[:n], int64(at))
+	}
+	if err == nil {
+		err = f.Truncate(int64(size))
+	}
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		os.Remove(target)
+	}
+	return err
+}
+
 func listVolumes(d image) error {
 	s, err := mount(d)
 	if err != nil {
@@ -178,7 +223,8 @@ const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
        disk {ls|check|volumes} IMAGE
        disk cat IMAGE NAME
-       disk {import|import-image} IMAGE VOLUME FILE`
+       disk {import|import-image} IMAGE VOLUME FILE
+       disk export IMAGE NAME FILE`
 
 func run(args []string) error {
 	op := ""
@@ -201,7 +247,7 @@ func run(args []string) error {
 		return importVolume(args[1], args[2], args[3], fs.DiskVolume)
 	case op == "import-image" && len(args) == 4:
 		return importVolume(args[1], args[2], args[3], fs.ImageVolume)
-	case (op == "ls" || op == "check" || op == "volumes") && len(args) == 2, op == "cat" && len(args) == 3:
+	case (op == "ls" || op == "check" || op == "volumes") && len(args) == 2, op == "cat" && len(args) == 3, op == "export" && len(args) == 4:
 	default:
 		return errors.New(usage)
 	}
@@ -217,6 +263,9 @@ func run(args []string) error {
 	}
 	if op == "volumes" {
 		return listVolumes(d)
+	}
+	if op == "export" {
+		return exportVolume(d, args[2], args[3])
 	}
 	var vol fs.Volume
 	if result := vol.Mount(d); result != fs.OK {

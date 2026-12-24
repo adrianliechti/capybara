@@ -27,6 +27,27 @@ type virtioNet struct {
 var nic virtioNet
 var network netstack.Stack
 
+// link is the network controller, nil without one.
+var link interface {
+	netstack.Link
+	acknowledge()  // the interrupt
+	receive() bool // hands frames to the network, and says whether there were any
+}
+
+func milliseconds() uint64 { return counter() / (frequency() / 1000) }
+
+func attachSockets() bool {
+	size := maxSockets * unsafe.Sizeof(netstack.Socket{})
+	memory := frames.Run(int((size + blockSize - 1) / blockSize))
+	if memory == 0 {
+		return false
+	}
+	b := physicalMemory(memory, uint64(size))
+	clear(b)
+	network.Attach(unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), maxSockets))
+	return true
+}
+
 func (d *virtioNet) init() string {
 	r := &d.rx
 	if msg := r.negotiate(1, netMAC); msg != "" {
@@ -51,15 +72,11 @@ func (d *virtioNet) init() string {
 	enableNetworkIRQ(r.base)
 	seed := uint32(counter())
 	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
-	size := maxSockets * unsafe.Sizeof(netstack.Socket{})
-	memory := frames.Run(int((size + blockSize - 1) / blockSize))
-	if memory == 0 {
+	if !attachSockets() {
 		r.fail()
 		return "no memory for the network"
 	}
-	b := physicalMemory(memory, uint64(size))
-	clear(b)
-	network.Attach(unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), maxSockets))
+	link = d
 	network.Init(d, cfg, seed)
 	return ""
 }
@@ -87,8 +104,7 @@ func (d *virtioNet) Send(frame []byte) bool {
 // Service RX from the scheduler and the idle shell, never from an
 // asynchronous handler. Limit each pass so traffic cannot starve the user process.
 func serviceNetwork() {
-	r := &nic.rx
-	if r.base == 0 || nic.tx.base == 0 {
+	if link == nil {
 		return
 	}
 	c := thisCPU() // only CPU 0 gets the interrupt
@@ -96,25 +112,48 @@ func serviceNetwork() {
 		// Lower the line before looking at the ring. A frame that arrives
 		// after this raises it again.
 		c.irqs &^= irqNetwork
-		if pending := r.read(interruptStatus); pending != 0 {
-			r.write(interruptAck, pending)
+		link.acknowledge()
+	}
+	network.Poll(milliseconds())
+	if !link.receive() {
+		return
+	}
+	for _, p := range processes {
+		if p != nil && p.cpu != int(c.index) && p.wanted() {
+			p.kick()
 		}
 	}
-	network.Poll(counter() / (frequency() / 1000))
+}
+
+func (d *virtioNet) acknowledge() {
+	r := &d.rx
+	if r.base == 0 {
+		return
+	}
+	if pending := r.read(interruptStatus); pending != 0 {
+		r.write(interruptAck, pending)
+	}
+}
+
+func (d *virtioNet) receive() bool {
+	r := &d.rx
+	if r.base == 0 || d.tx.base == 0 {
+		return false
+	}
 	end := r.completed()
 	if end == nic.seen {
-		return
+		return false
 	}
 	barrier()
 	if end-nic.seen > queueSize {
 		r.fail()
-		return
+		return false
 	}
 	for nic.seen != end {
 		used := r.used.ring[nic.seen%queueSize]
 		if used.id >= queueSize {
 			r.fail()
-			return
+			return false
 		}
 		if used.length >= netHeader && used.length <= netBuffer {
 			network.Input(nic.buffers[used.id][netHeader:used.length])
@@ -123,11 +162,7 @@ func serviceNetwork() {
 		nic.seen++
 	}
 	r.notify()
-	for _, p := range processes {
-		if p != nil && p.cpu != int(c.index) && p.wanted() {
-			p.kick()
-		}
-	}
+	return true
 }
 
 func printIP(addr netstack.IP) {

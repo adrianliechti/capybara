@@ -45,7 +45,7 @@ func TestManagement(t *testing.T) {
 	api, web := freePort(t), freePort(t)
 	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443,hostfwd=tcp:127.0.0.1:%d-:8080", api, web)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
-	m := boot(t, "-drive", "if=none,id=d0,format=raw,file="+path, "-device", "virtio-blk-device,drive=d0")
+	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	free := m.free()
 	m.expect("api", "The management service is off. Start it with api on.\n")

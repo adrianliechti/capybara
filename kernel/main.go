@@ -3,12 +3,13 @@
 package main
 
 import (
+	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
 var (
-	disk    virtioDisk
+	disk    block.Device // nil without one
 	volume  fs.Volume
 	console shell.Shell
 )
@@ -20,25 +21,31 @@ func main() {
 	initMemory()
 	lock() // exclusive accesses need the MMU
 	initConsole()
-	rng.init(4, 0)
+	startRandom()
 	printText("\nCapybara OS  /  " + archName + "\n")
-	if msg := disk.init(); msg != "" {
+	if d, msg := initStorage(); msg != "" {
 		printText(msg)
-	} else if err := volume.Mount(&disk); err != fs.OK {
+	} else if err := mountVolume(d); err != fs.OK {
 		printText(err.String())
 	} else {
-		printText("VirtIO block  /  WFS1 mounted")
+		printText(diskName())
+		printText("  /  WFS1 mounted")
 		if volume.ReadOnly() {
 			printText(" read-only")
 		}
 		mountStore()
 	}
 	put('\n')
-	if msg := nic.init(); msg != "" {
+	if msg := initLink(); msg != "" {
 		printText(msg)
 	} else {
-		printText("VirtIO network  /  ")
-		printIP(network.Address)
+		printText(nicName())
+		printText("  /  ")
+		if network.Up() {
+			printIP(network.Address)
+		} else {
+			printText("waiting for DHCP")
+		}
 	}
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
@@ -57,6 +64,11 @@ func main() {
 			powerAction(action)
 		}
 	}
+}
+
+func mountVolume(d block.Device) fs.Result {
+	disk = d
+	return volume.Mount(d)
 }
 
 func powerAction(action shell.Action) {

@@ -123,6 +123,53 @@ TEXT ·outb(SB),NOSPLIT|NOFRAME,$0-3
 	BYTE $0xee  // OUT DX, AL
 	RET
 
+TEXT ·inw(SB),NOSPLIT|NOFRAME,$0-10
+	MOVW port+0(FP), DX
+	BYTE $0x66; BYTE $0xed  // IN AX, DX
+	MOVW AX, ret+8(FP)
+	RET
+
+TEXT ·inl(SB),NOSPLIT|NOFRAME,$0-12
+	MOVW port+0(FP), DX
+	BYTE $0xed  // IN EAX, DX
+	MOVL AX, ret+8(FP)
+	RET
+
+TEXT ·outw(SB),NOSPLIT|NOFRAME,$0-4
+	MOVW port+0(FP), DX
+	MOVW value+2(FP), AX
+	BYTE $0x66; BYTE $0xef  // OUT DX, AX
+	RET
+
+TEXT ·readMSR(SB),NOSPLIT|NOFRAME,$0-16
+	MOVL register+0(FP), CX
+	RDMSR
+	SHLQ $32, DX
+	ORQ DX, AX
+	MOVQ AX, ret+8(FP)
+	RET
+
+// RDRAND, which can have to try again.
+TEXT ·hardwareRandom(SB),NOSPLIT|NOFRAME,$0-9
+	MOVB $0, ok+8(FP)
+	MOVL $1, AX
+	XORL CX, CX
+	CPUID
+	BTL $30, CX
+	JCC none
+	MOVL $100, CX
+again:
+	RDRANDQ AX
+	JCS good
+	DECL CX
+	JNZ again
+none:
+	RET
+good:
+	MOVQ AX, value+0(FP)
+	MOVB $1, ok+8(FP)
+	RET
+
 TEXT ·barrier(SB),NOSPLIT|NOFRAME,$0
 	MFENCE
 	RET

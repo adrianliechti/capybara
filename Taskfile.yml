@@ -97,6 +97,11 @@ tasks:
     cmds:
       - make -s test-storage
 
+  test:pc:
+    desc: Boot through UEFI on an emulated PC with NVMe and an Intel NIC
+    cmds:
+      - make -s test-pc
+
   test:management:
     desc: Install and run a guest over the network only
     cmds:

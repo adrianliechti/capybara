@@ -20,7 +20,7 @@ func TestStorage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	image(t, "import-image", path, "debian", elf)
-	drive := []string{"-drive", "if=none,id=d0,format=raw,file=" + path, "-device", "virtio-blk-device,drive=d0"}
+	drive := diskArgs(path)
 	m := boot(t, drive...)
 	if got := m.until(prompt); !strings.Contains(got, ", volumes 16367 MiB") {
 		t.Fatal(got)

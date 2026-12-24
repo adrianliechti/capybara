@@ -29,14 +29,7 @@ func hostile() error {
 		return err
 	}
 	edge := uintptr(unsafe.Pointer(&page[4096])) - 4
-	pointers := []uintptr{
-		0, 1, 4096,
-		0x40080000, 0x40700000, 0x41fff000, 0x7ffff000, // kernel RAM, identity
-		0xffff000000000000, 0xffff000040080000, // ARM64 direct map
-		0xffff800000000000, 0xffff800040080000, // AMD64 direct map
-		0x7ffffffff000, 0x800000000000, 0xfffffffffffff000, ^uintptr(0),
-		edge, // crosses into an inaccessible page
-	}
+	pointers := badPointers(edge)
 	for _, p := range pointers {
 		for name, errno := range map[string]syscall.Errno{
 			"write":         call(syscall.SYS_WRITE, 1, p, 64, 0, 0, 0),
@@ -78,6 +71,124 @@ func hostile() error {
 	return nil
 }
 
+func badPointers(edge uintptr) []uintptr {
+	return []uintptr{
+		0, 1, 4096,
+		0x40080000, 0x40700000, 0x41fff000, 0x7ffff000, // kernel RAM, identity
+		0xffff000000000000, 0xffff000040080000, // ARM64 direct map
+		0xffff800000000000, 0xffff800040080000, // AMD64 direct map
+		0x7ffffffff000, 0x800000000000, 0xfffffffffffff000, ^uintptr(0),
+		edge, // crosses into an inaccessible page
+	}
+}
+
+func openVolume(name string) (uintptr, syscall.Errno) {
+	path, _ := syscall.BytePtrFromString("/dev/volume/" + name)
+	fd, _, errno := syscall.RawSyscall6(syscall.SYS_OPENAT, ^uintptr(99), uintptr(unsafe.Pointer(path)), syscall.O_RDWR, 0, 0, 0)
+	return fd, errno
+}
+
+// hostileDisk misuses the calls for a volume and then uses it properly.
+func hostileDisk(name, foreign string) error {
+	fd, errno := openVolume(name)
+	if errno != 0 {
+		return fmt.Errorf("open: %v", errno)
+	}
+	if _, errno := openVolume(foreign); errno != syscall.EACCES {
+		return fmt.Errorf("open of a foreign volume: %v", errno)
+	}
+	if _, errno := openVolume(name); errno != syscall.EBUSY {
+		return fmt.Errorf("second open: %v", errno)
+	}
+	page, err := syscall.Mmap(-1, 0, 2*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Mprotect(page[4096:], syscall.PROT_NONE); err != nil {
+		return err
+	}
+	good := uintptr(unsafe.Pointer(&page[0]))
+	for i := range page[:4096] {
+		page[i] = byte(i * 7)
+	}
+	if errno := call(syscall.SYS_PWRITE64, fd, good, 4096, 1<<20, 0, 0); errno != 0 {
+		return fmt.Errorf("write: %v", errno)
+	}
+	for _, p := range badPointers(good + 4092) {
+		vector := [2]uintptr{p, 4096}
+		v := uintptr(unsafe.Pointer(&vector))
+		for what, errno := range map[string]syscall.Errno{
+			"pread":          call(syscall.SYS_PREAD64, fd, p, 4096, 1<<20, 0, 0),
+			"pwrite":         call(syscall.SYS_PWRITE64, fd, p, 4096, 1<<20, 0, 0),
+			"preadv":         call(syscall.SYS_PREADV, fd, p, 1, 1<<20, 0, 0),
+			"pwritev":        call(syscall.SYS_PWRITEV, fd, p, 1, 1<<20, 0, 0),
+			"preadv buffer":  call(syscall.SYS_PREADV, fd, v, 1, 1<<20, 0, 0),
+			"pwritev buffer": call(syscall.SYS_PWRITEV, fd, v, 1, 1<<20, 0, 0),
+		} {
+			if errno == 0 {
+				return fmt.Errorf("%s accepted %#x", what, p)
+			}
+		}
+	}
+	const punch = 3
+	huge := ^uintptr(0) &^ 511
+	for what, errno := range map[string]syscall.Errno{
+		"unaligned offset": call(syscall.SYS_PWRITE64, fd, good, 512, 100, 0, 0),
+		"unaligned size":   call(syscall.SYS_PWRITE64, fd, good, 100, 0, 0, 0),
+		"negative offset":  call(syscall.SYS_PWRITE64, fd, good, 512, huge, 0, 0),
+		"large offset":     call(syscall.SYS_PWRITE64, fd, good, 512, 1<<40, 0, 0),
+		"endless write":    call(syscall.SYS_PWRITE64, fd, good, huge, 0, 0, 0),
+		"many vectors":     call(syscall.SYS_PWRITEV, fd, good, 1<<60, 0, 0, 0),
+		"growth":           call(syscall.SYS_FTRUNCATE, fd, 1<<40, 0, 0, 0, 0),
+		"punch beyond":     call(syscall.SYS_FALLOCATE, fd, punch, 0, 1<<40, 0, 0),
+		"punch overflow":   call(syscall.SYS_FALLOCATE, fd, punch, 4096, huge, 0, 0),
+		"punch unaligned":  call(syscall.SYS_FALLOCATE, fd, punch, 1, 511, 0, 0),
+		"other descriptor": call(syscall.SYS_PWRITE64, fd+1, good, 512, 0, 0, 0),
+	} {
+		if errno == 0 {
+			return fmt.Errorf("accepted %s", what)
+		}
+	}
+	clear(page[:4096])
+	if errno := call(syscall.SYS_PREAD64, fd, good, 4096, 1<<20, 0, 0); errno != 0 {
+		return fmt.Errorf("read: %v", errno)
+	}
+	for i := range page[:4096] {
+		if page[i] != byte(i*7) {
+			return fmt.Errorf("byte %d changed", i)
+		}
+	}
+	if errno := call(syscall.SYS_FDATASYNC, fd, 0, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("sync: %v", errno)
+	}
+	return nil
+}
+
+// scribble writes and discards all over a volume until something stops it.
+func scribble(name string) error {
+	fd, errno := openVolume(name)
+	if errno != 0 {
+		return errno
+	}
+	fmt.Println("scribbling")
+	data := make([]byte, 64<<10)
+	for n := uintptr(1); ; n++ {
+		at := n * 2654435761 % 60 << 20
+		data[n%4096] = byte(n)
+		if errno := call(syscall.SYS_PWRITE64, fd, uintptr(unsafe.Pointer(&data[0])), 64<<10, at, 0, 0); errno != 0 {
+			return errno
+		}
+		if n%5 == 0 {
+			if errno := call(syscall.SYS_FALLOCATE, fd, 3, at, 1<<20, 0, 0); errno != 0 {
+				return errno
+			}
+		}
+		if n%7 == 0 {
+			call(syscall.SYS_FDATASYNC, fd, 0, 0, 0, 0, 0)
+		}
+	}
+}
+
 // eat touches memory until the kernel has no more.
 func eat() {
 	for {
@@ -105,6 +216,15 @@ func main() {
 			} else {
 				fmt.Println("survived")
 			}
+		case "disk":
+			name, foreign, _ := strings.Cut(arg, " ")
+			if err := hostileDisk(name, foreign); err != nil {
+				fmt.Println("FAIL:", err)
+			} else {
+				fmt.Println("disk survived")
+			}
+		case "scribble":
+			fmt.Println("FAIL:", scribble(arg))
 		case "echo":
 			fmt.Println(arg)
 		case "fill": // every byte of a private buffer
