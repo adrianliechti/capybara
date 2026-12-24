@@ -342,6 +342,12 @@ func (s *Shell) execute(line []byte) Action {
 		default:
 			return s.Machine(cmd, args)
 		}
+	case "crash": // for tests, so the help does not have it
+		if s.Machine == nil {
+			s.text("unavailable on this console\n")
+			return Continue
+		}
+		return s.Machine(cmd, args)
 	case "ls":
 		if extra {
 			s.text("usage: ls [DIR]\n")

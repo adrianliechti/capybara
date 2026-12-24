@@ -67,6 +67,7 @@ type process struct {
 	log          [consoleOutput]byte
 	logged       uint64
 	loggedReturn bool
+	history
 }
 
 var _ [blockSize - unsafe.Sizeof(process{})]byte
@@ -310,8 +311,13 @@ func step() {
 	c.irqs &^= irqKick
 	c.leave()
 	serviceNetwork()
+	if c.provoked != 0 {
+		provoke(c.provoked)
+	}
 	if c.index == 0 {
+		superviseMachine()
 		superviseAPI()
+		superviseGuests()
 		superviseTime()
 		serviceConsole()
 	}
@@ -453,11 +459,12 @@ func (p *process) crash(t *thread) {
 	}
 	put('\n')
 	redirect = nil
-	p.exited, p.exitCode = true, 128
+	p.exited, p.exitCode = true, endedKilled
 }
 
 // finish reports the end of a guest on the console.
 func (p *process) finish() {
+	again := p.revive()
 	if attached == nil {
 		put('\n')
 	}
@@ -479,8 +486,16 @@ func (p *process) finish() {
 	printNumber(p.exitCode)
 	put('\n')
 	p.shadow.report()
+	if again != nil {
+		printBytes(nameOf(&p.name))
+		put(' ')
+		again.printPlan()
+		printText(".\n")
+	}
 	p.remove()
-	console.Redraw()
+	if again == nil || !again.attach {
+		console.Redraw()
+	}
 }
 
 func (p *process) readConsole(t *thread, addr, count uint64) uint64 {

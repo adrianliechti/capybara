@@ -120,6 +120,7 @@ func (d *nvmeDrive) address(reg uintptr, value uint64) {
 func (d *nvmeDrive) enabled(want, capabilities uint32) bool {
 	limit := uint64(capabilities>>24+1) * frequency() / 2
 	for start := counter(); load32(d.base+0x1c)&1 != want; {
+		working()
 		if counter()-start > limit {
 			return false
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/recovery"
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
@@ -17,15 +18,21 @@ var (
 )
 
 func main() {
-	// This is outside of the image, so a reboot leaves the old state there.
+	// This is outside of the image, so a reboot leaves the old state there. A
+	// copy of all of it could use unaligned accesses, which need the MMU.
 	c := thisCPU()
-	*c = processor{g: c.g, tls: c.tls, irqs: irqSerial} // bytes can wait in the UART already
+	at := unsafe.Offsetof(c.irqs)
+	clear(bytesOf(uintptr(unsafe.Pointer(c))+at, unsafe.Sizeof(*c)-at))
+	c.irqs = irqSerial // bytes can wait in the UART already
 	initMemory()
 	lock() // exclusive accesses need the MMU
 	initConsole()
 	startRandom()
 	initTime()
+	initRecovery()
+	initRemote()
 	printText("\nCapybara OS  /  " + archName + "\n")
+	tellCrash()
 	if d, msg := initStorage(); msg != "" {
 		printText(msg)
 	} else if err := mountVolume(d); err != fs.OK {
@@ -45,6 +52,9 @@ func main() {
 		mountStore()
 	}
 	put('\n')
+	saveCrash()
+	readStop()
+	working()
 	if msg := initLink(); msg != "" {
 		printText(msg)
 	} else {
@@ -59,12 +69,14 @@ func main() {
 	printText("\nType help for commands.\n\n")
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
 	console.Guest = bundledGuest()
+	working()
 	startCPUs()
-	initRemote()
-	autostart()
+	if crashRow < recovery.MaxRow {
+		autostart()
+	}
 	var name [16]byte
 	n := copy(name[:], console.Guest)
-	if load32(bootMode) == 0 || !startGuest(name[:n], true) {
+	if load32(bootMode) == 0 || crashRow >= recovery.MaxRow || !startGuest(name[:n], true) {
 		console.Prompt()
 	}
 	for {
@@ -108,6 +120,7 @@ func guardStore(on bool) {
 }
 
 func powerAction(action shell.Action) {
+	keep(recovery.Ended)
 	if action == shell.PowerOff {
 		printText("Powering off.\n")
 		power(systemOff)

@@ -116,7 +116,9 @@ func cardVoltage(low bool) {
 // park leaves the card at 3.3 V for the firmware, which starts next.
 func (d *sdCard) park() {
 	if d.base != 0 && d.low {
-		acquire(&drives.turn) // and nobody gets it again
+		if dying == 0 {
+			acquire(&drives.turn) // and nobody gets it again
+		}
 		d.cycle(20000)
 	}
 }

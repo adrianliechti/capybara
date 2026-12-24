@@ -292,6 +292,7 @@ func (d *sdCard) stop() {
 func (d *sdCard) transfer(sector uint64, data []byte, write bool) bool {
 	for !d.gone {
 		for range 3 {
+			working() // a failure can take seconds, and there are not many
 			if d.drifted() && !d.tune() {
 				break
 			}

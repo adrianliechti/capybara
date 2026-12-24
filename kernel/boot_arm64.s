@@ -149,14 +149,27 @@ TEXT fatal<>(SB),NOSPLIT|NOFRAME,$0
 	MRS ESR_EL1, R0
 	MRS ELR_EL1, R1
 	MRS FAR_EL1, R2
+	// Go on below the frames of the callers, for printCalls. If the stack is
+	// used up, start at its top.
 	MOVD RSP, R3
 	AND $~0x1fffff, R3, g
-	ADD $0x1fffd0, g, R3
+	SUB g, R3, R4
+	CMP $0x10000, R4
+	BHI room
+	ADD $0x200000, g, R3
+room:
+	SUB $80, R3
+	AND $~15, R3
 	MOVD R3, RSP
 	STP (R0, R1), 8(RSP)
 	STP (R2, R30), 24(RSP)
+	MOVD R29, 40(RSP)
 	CALL ·fault(SB)
 	B 0(PC)
+
+TEXT ·framePointer(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD R29, ret+0(FP)
+	RET
 
 TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	MOVD $runtime·text(SB), R0

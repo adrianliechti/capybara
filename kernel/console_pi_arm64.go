@@ -159,7 +159,12 @@ func read(addr uintptr) uint32 {
 }
 
 func write(addr uintptr, value uint32) { store32(addr, value) }
-func delayUS(us uint32)                { delayMicros(uint64(us)) }
+
+// delayUS is for USB, where many short waits can follow each other.
+func delayUS(us uint32) {
+	working()
+	delayMicros(uint64(us))
+}
 
 func waitBits(addr uintptr, mask, want, timeout uint32) bool {
 	start := read(timer)

@@ -25,8 +25,9 @@ type machine struct {
 	out *bufio.Reader
 	in  io.WriteCloser
 
-	marks  int // see attach
-	banner string
+	marks   int // see attach
+	banner  string
+	crashes bool // on purpose
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -95,6 +96,12 @@ func (m *machine) until(end string) string {
 		}
 		if len(out) >= len(end) && string(out[len(out)-len(end):]) == end {
 			return string(out)
+		}
+		if c == '\n' && !m.crashes {
+			line := out[bytes.LastIndexByte(out[:len(out)-1], '\n')+1:]
+			if bytes.HasPrefix(line, []byte("Kernel panic: ")) || bytes.HasPrefix(line, []byte("Kernel exception ")) {
+				m.t.Fatalf("waiting for %q: the kernel crashed\n%s", end, out)
+			}
 		}
 	}
 	m.t.Fatalf("excess output waiting for %q", end)

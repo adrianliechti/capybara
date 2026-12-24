@@ -294,6 +294,7 @@ func loadImage(name []byte) *guestImage {
 		return nil
 	}
 	*img = guestImage{id: h.ID(), addr: addr, size: h.Size(), blocks: n, users: 1}
+	showConsole() // this can take a minute on a slow card
 	if store.Read(&h, 0, physicalMemory(addr, size)) != fs.OK {
 		img.release()
 		return nil

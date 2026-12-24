@@ -43,10 +43,14 @@ func (d *sharedDisk) begin() {
 	if thisCPU().away {
 		unlock()
 	}
+	c := thisCPU()
+	c.waits = true
 	acquire(&d.turn)
+	c.waits = false
 }
 
 func (d *sharedDisk) end() {
+	working()
 	releaseLock(&d.turn)
 	if thisCPU().away {
 		lock()
@@ -76,9 +80,12 @@ func (d *sharedDisk) Flush() bool {
 
 // breathe lets another CPU have the kernel, which this one waits for.
 func breathe() {
+	c := thisCPU()
+	c.waits = true
 	unlock()
 	pause()
 	lock()
+	c.waits = false
 }
 
 func lockStore() {

@@ -422,11 +422,15 @@ func serve(port string) error {
 		}
 	})
 	mux.HandleFunc("POST /v1/guests/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
-		g, err := find(r.PathValue("name"), "")
+		name := r.PathValue("name")
+		g, err := find(name, "")
+		if err == nil {
+			err = quiet(fmt.Sprintf("kill %d", g.ID))
+		} else if _, number := strconv.Atoi(name); number != nil && quiet("kill "+name) == nil {
+			err = nil // it was to start again
+		}
 		if err != nil {
 			fail(w, http.StatusNotFound, err)
-		} else if err := quiet(fmt.Sprintf("kill %d", g.ID)); err != nil {
-			fail(w, http.StatusConflict, err)
 		}
 	})
 	mux.HandleFunc("GET /v1/guests/{name}/console", readConsole)

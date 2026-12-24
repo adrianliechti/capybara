@@ -55,7 +55,7 @@ The [Makefile](../Makefile) sets `GOOS=linux` and `GOARCH=arm64` or `amd64` for 
 
 Under a hypervisor every access to a device register leaves the virtual machine, which costs thousands of instructions. The kernel therefore reads a device only after its [interrupt](../kernel/irq.go), sets the timer once per slice, and writes the console in FIFO-sized batches. An interrupt that arrives before the current deadline resumes the same thread. Run `task bench` or `ARCH=amd64 task bench` to count instructions and device accesses in QEMU. The counts repeat from run to run. The wall times depend on the machine.
 
-The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC. Use `build/amd64/kernel.elf` for x86-64. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
+The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC and the calls below it. Use `build/amd64/kernel.elf` for x86-64. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
 
 ## Address space and devices
 
@@ -65,6 +65,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40080000` |
 | `0x40200000` | Kernel translation tables |
+| `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
 | `0x40800000` | State of every page of RAM |
@@ -96,6 +97,37 @@ The lock is not held while [the disk works for a process](../kernel/disk.go), wh
 ## PC startup
 
 [`efi.c`](../kernel/amd64/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables. Its drivers cover [NVMe](../kernel/nvme.go), which a Raspberry Pi 5 shares, and the [Intel 82574L](../kernel/e1000_amd64.go).
+
+## Recovery
+
+Nobody looks after the machine, so it has to go on by itself. [`recovery.go`](../kernel/recovery.go) is the kernel's part. What needs no hardware is in [`internal/recovery`](../internal/recovery/recovery.go), with its tests.
+
+**A crash** is a kernel panic or exception. The kernel prints the registers and the calls, puts them with the last 4 KiB of the console into a record in memory, waits 5 seconds and resets the machine. It never writes to the disk any more, because its own state may be wrong. The next start finds the record by a magic number and a checksum, shows the message, and adds it to the file `crash.log` once the disk is there.
+
+**A hang** needs a watchdog. The kernel starts it right after the console and feeds it once a second, for 15 seconds each. This happens in CPU 0's main loop, and only if every other CPU had the kernel's lock since the last time. All of them come by a hundred times a second, whatever their guests do. An interrupt handler would prove nothing. A CPU that stays away for ten seconds is a kernel panic, which says more than the watchdog and works without one. While CPU 0 has a long job, such as reading a guest's image, every finished request to the disk feeds the watchdog, for ten minutes at most. The record is brought up to date every second, so after a hang there are the last lines of the console too.
+
+| Machine | Watchdog | Memory after a reset |
+| --- | --- | --- |
+| Raspberry Pi 4 and 5 | [The block for power management](../kernel/watchdog_arm64.go) | Not tested on a board, see [below](raspberry-pi.md#recovery) |
+| PC with an Intel chipset up to the ninth series, QEMU's `q35` | [TCO](../kernel/watchdog_amd64.go) | Stays in QEMU. The firmware of a PC may clear it |
+| Other PCs | None | The same |
+| QEMU's `virt` and `microvm` | None | Stays |
+
+If the memory does not survive, the machine still starts again, but without a message, and nobody counts the crashes.
+
+**Crashes in a row** each come within five minutes from a start. After three, guests do not start by themselves until the next `reboot`. The shell and the management service work. If the machine crashes even then, it waits 60 seconds instead of 5.
+
+`crash panic`, `crash exception` and `crash hang` provoke all this, each with the number of a CPU if it is not 0. `crash` alone shows the state. The command is not in `help`. The management service runs it for whoever has the token, who can switch the machine off or erase its volumes anyway.
+
+An update of the kernel that goes back to the version before can rely on this:
+
+- `lastEnd` says how the last run ended: `Ended` after `reboot` or `poweroff`, `Crashed`, `Running` after a hang or a sudden reset, and `Unknown` after power-on or if the memory did not survive. It is set before the disk is mounted. So `Unknown` must not count as a success.
+- `crashRow` counts the crashes in a row, over different versions too, as long as they agree on `recovery.Record`. Change its magic number along with its layout.
+- `byDog` says that the watchdog caused the reset. On a Pi the bit also stays after a `reboot`, so `lastEnd` comes first.
+- The watchdog runs from `initRecovery` on. A kernel that does not get there is not covered. On a Pi, [`kernel_watchdog_timeout`](https://www.raspberrypi.com/documentation/computers/config_txt.html) in `config.txt` has the firmware start the same watchdog before the kernel, and [`tryboot`](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) starts another configuration only once, so any reset goes back. Neither is in use or tested yet.
+- Call `working()` in a long job on CPU 0 that does not use the disk.
+
+A guest that ends is the subject of [`revive.go`](../kernel/revive.go). Roomette's launcher passes on how its Linux ended: 0 after `poweroff`, 1 after `halt` or an error, 3 after `reboot`, and 253 after a kernel panic. 2 is a crash of Roomette, because Go's runtime uses that number, and 128 an end by Capybara's kernel, for a bad access or without memory.
 
 ## Guest memory and execution
 
