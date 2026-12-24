@@ -19,7 +19,7 @@ type host struct {
 	sockets [127]netstack.Socket
 }
 
-const hostBlocks = 3
+const hostBlocks = 10
 
 var (
 	_ [hostBlocks*blockSize - unsafe.Sizeof(host{})]byte

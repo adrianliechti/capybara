@@ -16,6 +16,7 @@ type peer struct {
 	mac      MAC
 	seq, ack uint32
 	window   uint16
+	shift    byte // of its window, if it can do that
 }
 
 func dial(t *testing.T) *peer {
@@ -47,6 +48,9 @@ func (p *peer) send(flags byte, data []byte) {
 	if flags&syn != 0 {
 		size += 4
 	}
+	if flags&syn != 0 && p.shift != 0 {
+		size += 4
+	}
 	b := make([]byte, size+len(data))
 	put16(b, p.remote.Port)
 	put16(b[2:], p.s.Local(p.fd).Port)
@@ -56,6 +60,9 @@ func (p *peer) send(flags byte, data []byte) {
 	put16(b[14:], p.window)
 	if flags&syn != 0 {
 		copy(b[20:], []byte{2, 4, 5, 180}) // MSS 1460
+		if p.shift != 0 {
+			copy(b[24:], []byte{3, 3, p.shift, 0})
+		}
 	}
 	copy(b[size:], data)
 	put16(b[16:], checksum(b, pseudo(p.remote.IP, p.s.Address, TCP, len(b))))
@@ -120,9 +127,9 @@ func TestTCPFlowControlAndRetransmit(t *testing.T) {
 	p := dial(t)
 	p.window = 100
 	p.establish()
-	payload := bytes.Repeat([]byte("123456789"), 2000)
+	payload := bytes.Repeat([]byte("123456789"), 4000)
 	n, err := p.s.Write(p.fd, payload, Endpoint{})
-	if err != 0 || n != 16384 || p.s.Events(p.fd)&Writable != 0 {
+	if err != 0 || n != 32768 || p.s.Events(p.fd)&Writable != 0 {
 		t.Fatal("bad write limit")
 	}
 	if _, err := p.s.Write(p.fd, payload, Endpoint{}); err != Again {
@@ -153,10 +160,10 @@ func TestTCPFlowControlAndRetransmit(t *testing.T) {
 	p.window = 65535
 	p.ack++
 	p.send(ack, nil)
-	if n, err := p.s.Write(p.fd, payload[16384:16485], Endpoint{}); err != 0 || n != 101 {
+	if n, err := p.s.Write(p.fd, payload[32768:32869], Endpoint{}); err != 0 || n != 101 {
 		t.Fatal("cannot wrap transmit ring")
 	}
-	end := 16485
+	end := 32869
 	for pos := 101; pos < end; {
 		segment := p.take(psh | ack)
 		n := len(segment) - 20
@@ -214,7 +221,7 @@ func (p *peer) knock() {
 	p.t.Helper()
 	p.send(syn, nil)
 	b := p.take(syn | ack)
-	if u32(b[8:]) != p.seq+1 || u16(b) != 2323 || peerMSS(b[20:]) != MTU-40 {
+	if u32(b[8:]) != p.seq+1 || u16(b) != 2323 || !bytes.Equal(b[20:24], []byte{2, 4, 5, 180}) {
 		p.t.Fatal("invalid SYN/ACK")
 	}
 	p.seq++
@@ -424,7 +431,7 @@ func TestTCPWindowProbe(t *testing.T) {
 	p := dial(t)
 	p.establish()
 	chunk := make([]byte, 1024)
-	for range 32 {
+	for range 128 {
 		p.send(ack, chunk)
 		p.seq += uint32(len(chunk))
 		p.take(ack)
@@ -443,11 +450,11 @@ func TestTCPWindowProbe(t *testing.T) {
 	if window := probe(); window != 0 {
 		t.Fatalf("window %d with a full buffer", window)
 	}
-	if n, _, err := p.s.Read(p.fd, make([]byte, 32768)); n != 32768 || err != 0 {
+	if n, _, err := p.s.Read(p.fd, make([]byte, 128<<10)); n != 128<<10 || err != 0 {
 		t.Fatal("lost data")
 	}
 	p.take(ack) // the update, which does not arrive
-	if window := probe(); window != 32768 {
+	if window := probe(); window != 65535 {
 		t.Fatalf("window %d with an empty buffer", window)
 	}
 	p.send(ack, nil)
@@ -468,4 +475,54 @@ func TestTCPHalfOpen(t *testing.T) {
 	}
 	p.ack = right
 	p.establish()
+}
+
+// Both windows count larger units if, and only if, both ends offer that.
+func TestTCPWindowScaling(t *testing.T) {
+	offer := []byte{1, 3, 3, windowShift}
+	for _, shift := range []byte{0, 7} {
+		for _, passive := range []bool{false, true} {
+			var p *peer
+			var first []byte
+			if passive {
+				p = listen(t)
+				p.shift = shift
+				p.send(syn, nil)
+				first = p.take(syn | ack)
+				p.seq++
+				p.ack = u32(first[4:]) + 1
+				p.send(ack, nil)
+				p.fd, _ = p.s.Accept(p.fd)
+			} else {
+				s, w := host(15)
+				p = &peer{t: t, s: s, w: w, fd: open(t, s, TCP), remote: Endpoint{s.Gateway, 443}, mac: MAC{2, 0, 0, 0, 0, 2}, window: 65535, shift: shift}
+				s.neighbors[0] = neighbor{p.remote.IP, p.mac, 60000}
+				s.Connect(p.fd, p.remote)
+				first = p.take(syn)
+				p.ack = u32(first[4:]) + 1
+				p.send(syn|ack, nil)
+				p.seq++
+				p.take(ack)
+			}
+			if offered := bytes.Equal(first[24:], offer); offered != (!passive || shift != 0) || u16(first[14:]) != 65535 {
+				t.Fatalf("shift %d, passive %v: SYN % x", shift, passive, first[14:])
+			}
+			want := 65535
+			if shift != 0 {
+				want = 128 << 10 >> windowShift
+			}
+			p.window = 2
+			p.send(ack|psh, nil)
+			p.seq--
+			p.send(ack, nil)
+			p.seq++
+			if got := int(u16(p.take(ack)[14:])); got != want {
+				t.Fatalf("shift %d, passive %v: window %d, not %d", shift, passive, got, want)
+			}
+			p.s.Write(p.fd, make([]byte, 1000), Endpoint{})
+			if got := len(p.take(ack|psh)) - 20; got != 2<<shift || len(p.w.frames) != 0 {
+				t.Fatalf("shift %d, passive %v: sent %d bytes to a window of 2", shift, passive, got)
+			}
+		}
+	}
 }

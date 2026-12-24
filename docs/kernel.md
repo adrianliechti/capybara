@@ -238,7 +238,7 @@ All targets get their address by DHCP. ARP resolves local destinations and the d
 
 A user program with Capybara's address can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
-**A guest with [an address of its own](machines.md#give-a-guest-its-own-address) has its own network stack**, with its MAC, DHCP lease, ARP cache and 127 sockets in 6 MiB of memory. [A small switch](../internal/netstack/switch.go) connects these stacks and Capybara's with the one network controller. It passes a received frame to the stack with that MAC, and a broadcast to all. Frames between two stacks wait in a queue of 1,024 and never get to the wire. [A process](../kernel/address.go) can only name sockets of its own stack, which is what separates the guests.
+**A guest with [an address of its own](machines.md#give-a-guest-its-own-address) has its own network stack**, with its MAC, DHCP lease, ARP cache and 127 sockets in 20 MiB of memory. [A small switch](../internal/netstack/switch.go) connects these stacks and Capybara's with the one network controller. It passes a received frame to the stack with that MAC, and a broadcast to all. Frames between two stacks wait in a queue of 1,024 and never get to the wire. [A process](../kernel/address.go) can only name sockets of its own stack, which is what separates the guests.
 
 The launcher [serves every port](../guest/ports.go) of such a guest with two sockets. The option `IP_TRANSPARENT` makes a socket the one for all ports that have no other. A TCP connection that arrives there gets no answer until the launcher reads from it. It asks the guest first, and closes the connection if the guest refuses, which resets it. A UDP datagram comes with its port in front.
 

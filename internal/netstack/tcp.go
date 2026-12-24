@@ -3,9 +3,13 @@ package netstack
 // TCP supports active opens, listeners and single-client LAN listeners.
 // RX accepts contiguous data, acknowledges
 // duplicates and asks for a missing segment by repeating the last ACK.
-// TX retains bytes until acknowledged. We advertise neither SACK nor
-// window scaling, so the 16-bit window always counts bytes.
+// TX retains bytes until acknowledged. We advertise no SACK. The window counts
+// units of 4 bytes if both ends can do that. To a client that cannot, some
+// large servers first send an empty segment and wait for the answer.
 const (
+	windowShift = 2
+	plainWindow = 65535 // the largest without that
+
 	synSent     = 1
 	established = 2
 	listening   = 3
@@ -24,6 +28,8 @@ type tcp struct {
 	backlog                                  int    // of a listener
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
+	scaled                                   bool // both windows count larger units
+	peerShift                                byte // of the other end's unit
 	txHead, txLen, sent                      int
 	eof, shutdown, finSent, finAcked, closed bool
 	timer, rto, expires                      uint64
@@ -53,9 +59,22 @@ func (c *Socket) txNext() uint32 {
 	return next
 }
 
+// room is the window to advertise.
+func (c *Socket) room() int {
+	free := len(c.rx) - c.used
+	if !c.scaled {
+		return min(free, plainWindow)
+	}
+	return free >> windowShift << windowShift
+}
+
 func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	h := 20
+	offer := flags == syn || flags&syn != 0 && c.scaled
 	if flags&syn != 0 {
+		h += 4
+	}
+	if offer {
 		h += 4
 	}
 	p := s.payload(h + size)
@@ -65,11 +84,20 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	put32(p[4:], seq)
 	put32(p[8:], c.next)
 	p[12], p[13] = byte(h/4)<<4, flags
-	c.advertised = len(c.rx) - c.used
-	put16(p[14:], uint16(c.advertised))
-	if flags&syn != 0 {
+	c.advertised = c.room()
+	switch {
+	case flags&syn != 0: // which always counts bytes
+		c.advertised = min(c.advertised, plainWindow)
+		put16(p[14:], uint16(c.advertised))
 		p[20], p[21] = 2, 4 // MSS
 		put16(p[22:], MTU-40)
+	case c.scaled:
+		put16(p[14:], uint16(c.advertised>>windowShift))
+	default:
+		put16(p[14:], uint16(c.advertised))
+	}
+	if offer {
+		p[24], p[25], p[26], p[27] = 1, 3, 3, windowShift
 	}
 	if size > 0 {
 		start := (c.txHead + offset) % len(c.tx)
@@ -223,24 +251,25 @@ func (s *Stack) lookupTCP(port uint16, peer Endpoint) *Socket {
 	return listener
 }
 
-func peerMSS(options []byte) int {
-	for len(options) > 0 {
-		switch options[0] {
-		case 0:
-			return 536
-		case 1:
+// takeOptions reads what the other end can do from its SYN.
+func (c *Socket) takeOptions(options []byte) {
+	c.mss, c.scaled, c.peerShift = 536, false, 0
+	for len(options) > 0 && options[0] != 0 {
+		if options[0] == 1 {
 			options = options[1:]
 			continue
 		}
 		if len(options) < 2 || options[1] < 2 || int(options[1]) > len(options) {
-			break
+			return
 		}
-		if options[0] == 2 && options[1] == 4 {
-			return min(MTU-40, max(64, int(u16(options[2:]))))
+		switch {
+		case options[0] == 2 && options[1] == 4:
+			c.mss = min(MTU-40, max(64, int(u16(options[2:]))))
+		case options[0] == 3 && options[1] == 3:
+			c.scaled, c.peerShift = true, min(options[2], 14)
 		}
 		options = options[options[1]:]
 	}
-	return 536
 }
 
 func (s *Stack) inputTCP(src IP, b []byte) bool {
@@ -273,7 +302,8 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		child := &s.sockets[i]
 		child.port, child.peer, child.rest = u16(b[2:]), peer, c.rest
 		child.state, child.passive, child.pending = knocking, true, true
-		child.next, child.mss = seq+1, peerMSS(b[20:h])
+		child.next = seq + 1
+		child.takeOptions(b[20:h])
 		if child.timer = s.now + 30000; !child.rest {
 			s.answer(child)
 		}
@@ -319,7 +349,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			return false
 		}
 		c.seq, c.next = a, seq+1
-		c.mss = peerMSS(b[20:h])
+		c.takeOptions(b[20:h])
 		c.cwnd, c.window = 4*c.mss, int(u16(b[14:]))
 		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
 		s.acknowledge(c)
@@ -339,7 +369,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	// Sequence numbers wrap modulo 2^32. Distances within either
 	// window are small enough for a signed 32-bit comparison.
 	if advanced := int32(a - c.seq); advanced >= 0 {
-		c.window = int(u16(b[14:]))
+		c.window = int(u16(b[14:])) << c.peerShift
 		if advanced > 0 {
 			n := min(int(advanced), c.sent)
 			if int(advanced) > n {

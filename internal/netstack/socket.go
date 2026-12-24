@@ -42,8 +42,8 @@ type Socket struct {
 	err        int
 	head, used int
 	tcp
-	rx [32768]byte
-	tx [16384]byte
+	rx [128 << 10]byte
+	tx [32 << 10]byte
 }
 
 // RX is a byte ring for TCP and a queue of length-prefixed records for
@@ -299,7 +299,7 @@ func (s *Stack) Read(i int, dst []byte) (int, Endpoint, int) {
 		c.pop(dst, n)
 		// Reopen a small or zero window immediately. Otherwise batch
 		// window updates to avoid sending one ACK for every short read.
-		if len(c.rx)-c.used-c.advertised >= c.mss || c.advertised < c.mss {
+		if c.room()-c.advertised >= c.mss || c.advertised < c.mss {
 			s.acknowledge(c)
 		}
 		return n, c.peer, 0
