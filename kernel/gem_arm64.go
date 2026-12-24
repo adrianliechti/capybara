@@ -108,14 +108,13 @@ func (d *gem) init(base, bus uintptr) string {
 		}
 	}
 
-	if msg := cable.start(d, d, address); msg != "" {
+	if msg := cable.start(d); msg != "" {
 		return msg
 	}
-	if !attachSockets() {
-		return "no memory for the network"
+	if msg := attach(d, address); msg != "" {
+		return msg
 	}
-	link = d
-	cable.waitForAddress()
+	waitForAddress(5)
 	return ""
 }
 
@@ -188,6 +187,17 @@ func (d *gem) Send(frame []byte) bool {
 
 func (d *gem) acknowledge() {}
 
+// filter has the controller take all frames as soon as a guest has a MAC of
+// its own, as Linux does. It compares with four addresses at most, and a
+// switch hardly sends it anything that is for others.
+func (d *gem) filter() {
+	mode := d.read(gemConfig) &^ (1 << 4)
+	if lan.Hosts() > 1 {
+		mode |= 1 << 4
+	}
+	d.write(gemConfig, mode)
+}
+
 func (d *gem) receive() bool {
 	if thisCPU().index != 0 {
 		return false
@@ -212,7 +222,7 @@ func (d *gem) receive() bool {
 		if status>>14&3 == 3 && size >= 14 && size <= etherLargest {
 			at := direct(etherFrame(etherIn, d.in))
 			flushData(at, size)
-			network.Input(bytesOf(at, size))
+			lan.Input(bytesOf(at, size))
 		}
 		storeEntry(&entry.status, 0)
 		barrier()

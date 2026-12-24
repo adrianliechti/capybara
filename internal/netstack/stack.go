@@ -1,6 +1,7 @@
-// Package netstack implements a single-interface IPv4 host. All storage is
-// bounded and owned by Stack. The kernel serializes Input, Poll and socket
-// calls on one CPU. A Link must finish consuming a frame before returning.
+// Package netstack implements IPv4 hosts with one interface each, and the
+// switch between them. All storage is bounded and owned by Stack. The kernel
+// serializes Input, Poll and socket calls. A Link must finish consuming a
+// frame before returning.
 package netstack
 
 type Link interface {
@@ -23,8 +24,12 @@ type Stats struct {
 type Stack struct {
 	Config
 	Stats
+	Name         [48]byte // which the router learns, padded with zeros
+	Conflict     MAC      // who has the fixed address already, or zero
 	link         Link
-	now          uint64 // monotonic milliseconds
+	lan          *Switch // that the host is at, or nil
+	from         MAC     // who sent the frame that Input looks at
+	now          uint64  // monotonic milliseconds
 	nextID, port uint16
 	sequence     uint32
 	frame        [14 + MTU]byte
@@ -56,12 +61,20 @@ func (s *Stack) Init(link Link, cfg Config, seed uint32) {
 }
 
 // A new network or expired lease invalidates queued datagrams, neighbors
-// and all sockets bound to the old address. Never transmit a TCP FIN after
-// losing the address. The next Open resets its socket buffers.
+// and connections. Never transmit a TCP FIN after losing the address. Their
+// owners learn it from an error. What waits for anybody goes on with the next
+// address.
 func (s *Stack) dropAddress() {
 	s.Config = Config{MAC: s.MAC}
-	for i := range s.sockets {
-		s.sockets[i].proto = 0
+	for i := range s.sockets[:s.top] {
+		c := &s.sockets[i]
+		switch {
+		case c.proto == 0 || c.proto == TCP && c.state == listening:
+		case c.closed || c.pending:
+			c.proto = 0
+		case c.peer.IP != 0:
+			c.err = NetDown
+		}
 	}
 	for i := range s.pending {
 		s.pending[i].hop = 0
@@ -116,9 +129,10 @@ func (s *Stack) ethernet(dst MAC, typ uint16) {
 func (s *Stack) Input(b []byte) {
 	s.Received++
 	if len(b) >= 14 && (MAC(b[:6]) == s.MAC || MAC(b[:6]) == broadcast()) {
+		s.from = MAC(b[6:12])
 		switch u16(b[12:]) {
 		case etherARP:
-			if s.Up() && s.inputARP(b) {
+			if s.inputARP(b) {
 				return
 			}
 		case etherIP:
@@ -230,7 +244,7 @@ type pending struct {
 
 func broadcast() MAC { return MAC{255, 255, 255, 255, 255, 255} }
 
-func (s *Stack) arp(ip IP, mac MAC, op uint16) {
+func (s *Stack) arp(ip IP, mac MAC, op uint16) bool {
 	s.ethernet(mac, etherARP)
 	b := s.frame[14:42]
 	put16(b, 1)
@@ -244,32 +258,32 @@ func (s *Stack) arp(ip IP, mac MAC, op uint16) {
 		copy(b[18:24], mac[:])
 	}
 	put32(b[24:], uint32(ip))
-	s.send(s.frame[:42])
+	return s.send(s.frame[:42])
 }
 
 func (s *Stack) inputARP(frame []byte) bool {
 	b := frame[14:]
-	if len(b) < 28 || u16(b) != 1 || u16(b[2:]) != etherIP || b[4] != 6 || b[5] != 4 || IP(u32(b[24:])) != s.Address {
+	if len(b) < 28 || u16(b) != 1 || u16(b[2:]) != etherIP || b[4] != 6 || b[5] != 4 {
 		return false
 	}
 	op := u16(b[6:])
 	src, mac := IP(u32(b[14:])), MAC(b[8:14])
+	if s.dhcp.state == probing && src == s.dhcp.offered && mac != s.MAC {
+		s.Conflict = mac
+		return true
+	}
+	if !s.Up() || IP(u32(b[24:])) != s.Address {
+		return false
+	}
+	// Somebody who looks whether our address is free has none yet.
+	if op == 1 && src == 0 && mac == MAC(frame[6:12]) && mac[0]&1 == 0 {
+		return s.arp(0, mac, 2)
+	}
 	if (op != 1 && op != 2) || mac != MAC(frame[6:12]) || mac[0]&1 != 0 || mac == (MAC{}) ||
 		src == s.Address || src&s.Mask != s.Address&s.Mask || (op == 2 && MAC(b[18:24]) != s.MAC) {
 		return false
 	}
-	entry := &s.neighbors[0]
-	for i := range s.neighbors {
-		e := &s.neighbors[i]
-		if e.ip == src {
-			entry = e
-			break
-		}
-		if e.expires < entry.expires {
-			entry = e
-		}
-	}
-	*entry = neighbor{src, mac, s.now + 60000}
+	s.learn(src, mac)
 	if op == 1 {
 		s.arp(src, mac, 2)
 	}
@@ -284,6 +298,22 @@ func (s *Stack) inputARP(frame []byte) bool {
 		}
 	}
 	return true
+}
+
+// learn remembers a neighbor in place of the oldest one.
+func (s *Stack) learn(ip IP, mac MAC) {
+	entry := &s.neighbors[0]
+	for i := range s.neighbors {
+		e := &s.neighbors[i]
+		if e.ip == ip {
+			entry = e
+			break
+		}
+		if e.expires < entry.expires {
+			entry = e
+		}
+	}
+	*entry = neighbor{ip, mac, s.now + 60000}
 }
 
 // Poll advances DHCP, ARP and TCP timers. now is in milliseconds.

@@ -31,10 +31,14 @@ func (p *process) infoData(path uint64) []byte {
 	if string(p.user(path, uint64(len(aux)), vm.Read)) == aux {
 		return unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8)
 	}
-	if network.Up() && string(p.user(path, uint64(len(dns)), vm.Read)) == dns {
+	if p.network.Up() && string(p.user(path, uint64(len(dns)), vm.Read)) == dns {
+		server := p.network.DNS
+		if server == 0 { // as with a fixed address
+			server = network.DNS
+		}
 		n := copy(p.dns[:], "nameserver ")
 		for i := 24; i >= 0; i -= 8 {
-			part := byte(network.DNS >> i)
+			part := byte(server >> i)
 			for unit := byte(100); unit != 0; unit /= 10 {
 				if part >= unit || unit == 1 {
 					p.dns[n] = '0' + part/unit%10
@@ -92,7 +96,14 @@ func (p *process) statInfo(data []byte, addr uint64) uint64 {
 	if data == nil {
 		return noEntry
 	}
-	return p.stat(uint64(len(data)), addr)
+	err := p.stat(uint64(len(data)), addr)
+	if st := p.words(addr, statWords, vm.Write); err == 0 && st != nil {
+		// Go reads resolv.conf again when its time of change is another.
+		for _, ch := range data {
+			st[11] = st[11]*31&0xffffff + uint64(ch)
+		}
+	}
+	return err
 }
 
 func (p *process) stat(size, addr uint64) uint64 {

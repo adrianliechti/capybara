@@ -89,19 +89,33 @@ func (d *e1000) init() string {
 	}
 	store32(d.base+e1000Enable, 1<<7|1<<6|1<<4|1<<2)
 
-	seed := uint32(counter())
-	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
-	if !attachSockets() {
+	if msg := attach(d, mac); msg != "" {
 		d.base = 0
-		return "no memory for the network"
+		return msg
 	}
-	link = d
-	network.StartDHCP(d, mac, seed, milliseconds())
-	for start := counter(); !network.Up() && counter()-start < 4*frequency(); {
-		serviceNetwork()
-	}
+	findAddresses()
+	waitForAddress(4)
 	return ""
 }
+
+// filter fills the 15 receive addresses. The first stays as it is.
+func (d *e1000) filter() {
+	for i := 1; i < netstack.MaxHosts; i++ {
+		lo, hi := uint32(0), uint32(0)
+		if h := lan.Host(i); h != nil {
+			lo = uint32(h.MAC[0]) | uint32(h.MAC[1])<<8 | uint32(h.MAC[2])<<16 | uint32(h.MAC[3])<<24
+			hi = uint32(h.MAC[4]) | uint32(h.MAC[5])<<8 | 1<<31
+		}
+		// A bridge must not combine the two.
+		at := d.base + e1000Address + uintptr(i)*8
+		store32(at, lo)
+		load32(d.base + e1000Status)
+		store32(at+4, hi)
+		load32(d.base + e1000Status)
+	}
+}
+
+var _ [15 - netstack.MaxHosts]byte
 
 func (d *e1000) ring(reg uintptr, addr uint64) {
 	store32(d.base+reg, uint32(addr))
@@ -149,7 +163,7 @@ func (d *e1000) receive() bool {
 		// One buffer has a whole frame. Skip those with errors.
 		size := uint32(entry[1]) & 0xffff
 		if status&2 != 0 && status>>8&0xff == 0 && size <= e1000Buffer {
-			network.Input(d.in[slot][:size])
+			lan.Input(d.in[slot][:size])
 		}
 		entry[1] = 0
 		barrier()

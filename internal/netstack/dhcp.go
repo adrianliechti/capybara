@@ -8,13 +8,25 @@ const (
 	bound
 	renewing
 	rebinding
+	probing // for a host that has the fixed address
+
+	probes    = 3
+	probeWait = 500   // for each of them
+	pause     = 10000 // after an address turned out to be in use
+
+	discover = 1
+	request  = 3
+	decline  = 4
+	release  = 7
 )
 
 type lease struct {
 	state, tries                 byte
 	xid                          uint32
 	server, offered              IP
+	router                       MAC // that the server's messages come from
 	next, renew, rebind, expires uint64
+	fixed                        Config // while probing
 }
 
 func (s *Stack) StartDHCP(link Link, mac MAC, seed uint32, now uint64) {
@@ -27,16 +39,73 @@ func (s *Stack) StartDHCP(link Link, mac MAC, seed uint32, now uint64) {
 	s.discover()
 }
 
+// StartFixed takes an address without a server, unless some host of the
+// network answers for it (RFC 5227).
+func (s *Stack) StartFixed(link Link, cfg Config, seed uint32, now uint64) {
+	s.Init(link, Config{MAC: cfg.MAC}, seed)
+	s.now = now
+	s.dhcp = lease{state: probing, offered: cfg.Address, fixed: cfg}
+	s.probe()
+}
+
+// Fixed says whether StartFixed still looks for another host.
+func (s *Stack) Fixed() bool { return s.dhcp.state == probing }
+
+func (s *Stack) probe() {
+	d := &s.dhcp
+	switch {
+	case s.Conflict != MAC{}:
+		// Ask again, as the other one may leave. Conflict stays until then.
+		if d.tries != 0 {
+			d.tries, d.next = 0, s.now+pause
+			return
+		}
+		s.Conflict = MAC{}
+	case d.tries == probes:
+		s.Config, s.dhcp = d.fixed, lease{}
+		s.arp(s.Address, broadcast(), 1) // tell those who knew another host there
+		return
+	}
+	d.next = s.now + probeWait
+	if s.arp(d.offered, broadcast(), 1) { // which fails without a cable
+		d.tries++
+	}
+}
+
+// Release gives the address back to the server.
+func (s *Stack) Release() {
+	d := &s.dhcp
+	if d.state < bound || d.state > rebinding {
+		return
+	}
+	// The way to the server is known, and there is no time to look for it.
+	hop := d.server
+	if hop&s.Mask != s.Address&s.Mask {
+		hop = s.Gateway
+	}
+	s.learn(hop, d.router)
+	d.xid++
+	s.sendDHCP(release)
+	s.dropAddress()
+	s.dhcp = lease{}
+}
+
 func (s *Stack) discover() {
 	if s.Address != 0 {
 		s.dropAddress()
 	}
 	s.dhcp = lease{state: selecting, xid: s.dhcp.xid + 1}
-	s.sendDHCP()
+	s.askDHCP()
 }
 
 func (s *Stack) pollDHCP() {
 	d := &s.dhcp
+	if d.state == probing {
+		if s.now >= d.next {
+			s.probe()
+		}
+		return
+	}
 	if d.state >= bound {
 		if s.now >= d.expires {
 			s.discover()
@@ -57,12 +126,12 @@ func (s *Stack) pollDHCP() {
 		s.discover()
 		return
 	}
-	s.sendDHCP()
+	s.askDHCP()
 }
 
-func (s *Stack) sendDHCP() {
+func (s *Stack) sendDHCP(kind byte) {
 	d := &s.dhcp
-	p := s.payload(8 + 300)
+	p := s.payload(8 + 348) // the options take up to 82 of 108 bytes
 	clear(p)
 	put16(p, 68)
 	put16(p[2:], 67)
@@ -77,23 +146,31 @@ func (s *Stack) sendDHCP() {
 	}
 	copy(b[28:], s.MAC[:])
 	put32(b[236:], 0x63825363)
-	b[240], b[241], b[242] = 53, 1, 3 // DHCPREQUEST
-	if d.state == selecting {
-		b[242] = 1
-	}
+	b[240], b[241], b[242] = 53, 1, kind
 	b[243], b[244], b[245] = 61, 7, 1
 	copy(b[246:], s.MAC[:])
 	o := b[252:]
-	if d.state == requesting {
-		o[0], o[1], o[6], o[7] = 50, 4, 54, 4
+	if d.state == requesting { // or declining
+		o[0], o[1] = 50, 4
 		put32(o[2:], uint32(d.offered))
-		put32(o[8:], uint32(d.server))
-		o = o[12:]
+		o = o[6:]
 	}
-	// Ask for subnet mask, router, DNS, time server and lease duration.
-	copy(o, []byte{55, 5, 1, 3, 6, 42, 51, 255})
+	if d.state == requesting || kind == release {
+		o[0], o[1] = 54, 4
+		put32(o[2:], uint32(d.server))
+		o = o[6:]
+	}
+	if kind == discover || kind == request {
+		if n := s.hostName(o[2:]); n != 0 {
+			o[0], o[1] = 12, byte(n)
+			o = o[2+n:]
+		}
+		// Ask for subnet mask, router, DNS, time server and lease duration.
+		o = o[copy(o, []byte{55, 5, 1, 3, 6, 42, 51}):]
+	}
+	o[0] = 255
 	dst := IP(0xffffffff)
-	if d.state == renewing {
+	if d.state == renewing || kind == release {
 		dst = d.server
 	}
 	sum := checksum(p, pseudo(s.Address, dst, UDP, len(p)))
@@ -102,6 +179,30 @@ func (s *Stack) sendDHCP() {
 	}
 	put16(p[6:], sum)
 	s.output(dst, UDP, len(p))
+}
+
+// hostName writes the name with the characters that DNS allows.
+func (s *Stack) hostName(b []byte) int {
+	n := copy(b, s.Name[:])
+	for i, c := range b[:n] {
+		switch {
+		case c == 0:
+			return i
+		case !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'):
+			b[i] = '-'
+		}
+	}
+	return n
+}
+
+// askDHCP sends the request of the current state, and says when to do so again.
+func (s *Stack) askDHCP() {
+	d := &s.dhcp
+	if d.state == selecting {
+		s.sendDHCP(discover)
+	} else {
+		s.sendDHCP(request)
+	}
 	// RFC 2131 section 4.4.5. Poll still observes the transition to
 	// rebinding or expiry even when the lease is shorter than 60 seconds.
 	if d.state == renewing || d.state == rebinding {
@@ -172,7 +273,7 @@ func (o *options) parse(data []byte) bool {
 
 func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 	d := &s.dhcp
-	if d.state == bound || len(udp) < 8+240 || u16(udp) != 67 || int(u16(udp[4:])) != len(udp) ||
+	if d.state == bound || d.state == probing || len(udp) < 8+240 || u16(udp) != 67 || int(u16(udp[4:])) != len(udp) ||
 		u16(udp[6:]) != 0 && checksum(udp, pseudo(src, dst, UDP, len(udp))) != 0 {
 		return false
 	}
@@ -191,7 +292,7 @@ func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 			return false
 		}
 		d.state, d.tries, d.offered, d.server = requesting, 0, ip, o.server
-		s.sendDHCP()
+		s.askDHCP()
 		return true
 	}
 	if d.state != rebinding && o.server != d.server {
@@ -203,6 +304,12 @@ func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 	}
 	if o.kind != 5 || ip != d.offered || o.seconds == 0 {
 		return false
+	}
+	if d.state == requesting && s.lan.Has(ip, s) {
+		// The server does not know of a fixed address.
+		s.sendDHCP(decline)
+		*d = lease{state: selecting, xid: d.xid + 1, next: s.now + pause}
+		return true
 	}
 	if o.mask == 0 {
 		o.mask = s.Mask
@@ -220,7 +327,7 @@ func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 		o.time = 0
 	}
 	s.Config = Config{MAC: s.MAC, Address: ip, Mask: o.mask, Gateway: o.router, DNS: o.dns, Time: o.time}
-	d.state, d.server = bound, o.server
+	d.state, d.server, d.router = bound, o.server, s.from
 	duration := uint64(o.seconds) * 1000
 	d.renew, d.rebind, d.expires = s.now+duration/2, s.now+duration*7/8, s.now+duration
 	if o.t1 != 0 && o.t1 < o.t2 && o.t2 < o.seconds {

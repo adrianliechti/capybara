@@ -99,7 +99,7 @@ func (p *process) deliver(addr, maxEvents uint64) uint64 {
 			if !w.registered {
 				continue
 			}
-			ready = network.Events(f.socket - 1)
+			ready = p.network.Events(f.socket - 1)
 		}
 		if !w.registered {
 			continue
@@ -133,7 +133,7 @@ func (p *process) wanted() bool {
 		waits = waits || p.threads[i].status == polling
 	}
 	for i := 0; waits && i < p.top; i++ {
-		if f := &p.sockets[i]; f.watch.registered && network.Events(f.socket-1)&f.watch.mask&^f.watch.reported != 0 {
+		if f := &p.sockets[i]; f.watch.registered && p.network.Events(f.socket-1)&f.watch.mask&^f.watch.reported != 0 {
 			return true
 		}
 	}

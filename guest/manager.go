@@ -26,6 +26,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -89,10 +90,12 @@ type guest struct {
 	CPU    uint64 `json:"cpu_ms"`
 	Memory uint64 `json:"memory_bytes"`
 	Output uint64 `json:"output_bytes"`
+	// Address is there if the guest has one of its own in the network.
+	Address string `json:"address,omitempty"`
 }
 
 func guests() ([]guest, error) {
-	const size = 80
+	const size = 88
 	b := make([]byte, 64*size)
 	n, _, err := control(controlList, 0, nil, 0, b)
 	if err != nil {
@@ -101,7 +104,11 @@ func guests() ([]guest, error) {
 	list := []guest{}
 	for b = b[:n]; len(b) >= size; b = b[size:] {
 		u := func(i int) uint64 { return binary.LittleEndian.Uint64(b[i*8:]) }
-		list = append(list, guest{int(u(0)), strings.TrimRight(string(b[32:size]), "\x00"), u(1), u(2), u(3)})
+		g := guest{ID: int(u(0)), Name: strings.TrimRight(string(b[40:size]), "\x00"), CPU: u(1), Memory: u(2), Output: u(3)}
+		if ip := uint32(u(4)); ip != 0 {
+			g.Address = netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, ip))).String()
+		}
+		list = append(list, g)
 	}
 	return list, nil
 }

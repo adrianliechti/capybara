@@ -219,7 +219,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 }
 
 func listProcesses() {
-	printText("ID  NAME      CPU ms  MEMORY KiB  CPU\n")
+	printText("ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n")
 	for i, p := range processes {
 		if p == nil {
 			continue
@@ -248,6 +248,14 @@ func listProcesses() {
 				}
 				first = false
 				printNumber(uint64(i))
+			}
+		}
+		if p.network != &network {
+			printText("  ")
+			if p.network.Up() {
+				printIP(p.network.Address)
+			} else {
+				printText("none yet, see net")
 			}
 		}
 		if p.times != 0 {

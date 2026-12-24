@@ -9,8 +9,8 @@ import (
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
-// QEMU's user network on the virt machine. The QEMU command line pins
-// both the subnet and the gateway/DNS addresses. No DHCP server is needed.
+// The VirtIO controller filters nothing before a driver asks for that, so it
+// also receives frames for the MACs of guests.
 const (
 	netHeader = 12 // modern virtio_net_hdr, including num_buffers
 	netBuffer = netHeader + 14 + netstack.MTU
@@ -27,26 +27,17 @@ type virtioNet struct {
 var nic virtioNet
 var network netstack.Stack
 
-// link is the network controller, nil without one.
-var link interface {
+type controller interface {
 	netstack.Link
 	acknowledge()  // the interrupt
-	receive() bool // hands frames to the network, and says whether there were any
+	receive() bool // hands frames to lan, and says whether there were any
+	filter()       // has it receive what is for the hosts at lan
 }
+
+// link is the network controller, nil without one.
+var link controller
 
 func milliseconds() uint64 { return counter() / (frequency() / 1000) }
-
-func attachSockets() bool {
-	size := maxSockets * unsafe.Sizeof(netstack.Socket{})
-	memory := frames.Run(int((size + blockSize - 1) / blockSize))
-	if memory == 0 {
-		return false
-	}
-	b := physicalMemory(memory, uint64(size))
-	clear(b)
-	network.Attach(unsafe.Slice((*netstack.Socket)(unsafe.Pointer(&b[0])), maxSockets))
-	return true
-}
 
 func (d *virtioNet) init() string {
 	r := &d.rx
@@ -59,10 +50,7 @@ func (d *virtioNet) init() string {
 		return "VirtIO network setup failed"
 	}
 	lo, hi := r.read(0x100), r.read(0x104)
-	cfg := netstack.Config{
-		MAC:     netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)},
-		Address: 0x0a00020f, Mask: 0xffffff00, Gateway: 0x0a000202, DNS: 0x0a000203,
-	}
+	mac := netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
 	for i := range d.buffers {
 		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&d.buffers[i]))), netBuffer, descWrite, 0}
 		r.publish(uint16(i))
@@ -70,16 +58,16 @@ func (d *virtioNet) init() string {
 	r.ready()
 	r.notify()
 	enableNetworkIRQ(r.base)
-	seed := uint32(counter())
-	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
-	if !attachSockets() {
+	if msg := attach(d, mac); msg != "" {
 		r.fail()
-		return "no memory for the network"
+		return msg
 	}
-	link = d
-	network.Init(d, cfg, seed)
+	findAddresses()
+	waitForAddress(4)
 	return ""
 }
+
+func (d *virtioNet) filter() {}
 
 func (d *virtioNet) Send(frame []byte) bool {
 	if len(frame) > netBuffer-netHeader || d.tx.base == 0 {
@@ -114,10 +102,12 @@ func serviceNetwork() {
 		c.irqs &^= irqNetwork
 		link.acknowledge()
 	}
-	network.Poll(milliseconds())
-	if !link.receive() {
+	lan.Poll(milliseconds())
+	received := link.receive()
+	if !lan.Waiting() && !received {
 		return
 	}
+	lan.Exchange()
 	for _, p := range processes {
 		if p != nil && p.cpu != int(c.index) && p.wanted() {
 			p.kick()
@@ -156,7 +146,7 @@ func (d *virtioNet) receive() bool {
 			return false
 		}
 		if used.length >= netHeader && used.length <= netBuffer {
-			network.Input(nic.buffers[used.id][netHeader:used.length])
+			lan.Input(nic.buffers[used.id][netHeader:used.length])
 		}
 		r.publish(uint16(used.id))
 		nic.seen++
@@ -180,24 +170,9 @@ func printNetwork() {
 		return
 	}
 	printText("eth0  ")
-	const digits = "0123456789abcdef"
-	for i, b := range network.MAC {
-		if i != 0 {
-			put(':')
-		}
-		put(digits[b>>4])
-		put(digits[b&15])
-	}
+	printMAC(network.MAC)
 	printText("  mtu 1500\nIPv4  ")
-	printIP(network.Address)
-	put('/')
-	bits := uint64(0)
-	for mask := network.Mask; mask != 0; mask <<= 1 {
-		bits++
-	}
-	printNumber(bits)
-	printText("  gateway ")
-	printIP(network.Gateway)
+	printAddress(&network)
 	printText("  DNS ")
 	printIP(network.DNS)
 	printText("\nRX ")
@@ -209,6 +184,7 @@ func printNetwork() {
 	printText("  TCP retransmits ")
 	printNumber(network.Retransmits)
 	put('\n')
+	printGuestAddresses()
 }
 
 // The utility only gets stdout and stderr. What it writes goes to this buffer

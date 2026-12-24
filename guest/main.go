@@ -68,6 +68,7 @@ type options struct {
 	cpus    int
 	volumes []string
 	ports   [][2]string // of Capybara and the guest
+	own     bool        // the address is the guest's alone
 }
 
 func parse(text string) (options, error) {
@@ -87,6 +88,10 @@ func parse(text string) (options, error) {
 		case "forward":
 			host, to, _ := strings.Cut(value, ":")
 			o.ports = append(o.ports, [2]string{host, to})
+		case "network":
+			o.own = value == "own"
+		case "address":
+			o.own = true
 		}
 		if err != nil {
 			return o, fmt.Errorf("%s: %w", word, err)
@@ -124,6 +129,11 @@ func run() error {
 				return err
 			}
 			if err := network.Publish("tcp", "0.0.0.0:"+p[0], uint16(port)); err != nil {
+				return err
+			}
+		}
+		if o.own {
+			if err := serveAllPorts(network); err != nil {
 				return err
 			}
 		}

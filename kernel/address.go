@@ -1,0 +1,241 @@
+//go:build baremetal
+
+package main
+
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/netstack"
+)
+
+// Capybara and the guests that have an address of their own are hosts at one
+// switch, which has the network controller. A process gets the sockets of one
+// host, and so can neither use nor see the address of another. The programs
+// of all others share those of Capybara.
+
+// host is the network of one guest.
+type host struct {
+	netstack.Stack
+	sockets [127]netstack.Socket
+}
+
+const hostBlocks = 3
+
+var (
+	_ [hostBlocks*blockSize - unsafe.Sizeof(host{})]byte
+	_ [netstack.MaxHosts - 1 - maxProcesses]byte
+)
+
+// lan connects the hosts. Capybara is the first.
+var lan netstack.Switch
+
+// uplink leads from the switch to the controller. The kernel cannot convert
+// one interface to another.
+var uplink wire
+
+type wire byte
+
+func (*wire) Send(frame []byte) bool { return link.Send(frame) }
+
+// attach makes a controller the link of the machine, and asks for an address.
+func attach(d controller, address netstack.MAC) string {
+	type buffers struct {
+		sockets [maxSockets]netstack.Socket
+		queue   [netstack.SwitchFrames]netstack.Frame
+	}
+	const size = uint64(unsafe.Sizeof(buffers{}))
+	memory := frames.Run(int((size + blockSize - 1) / blockSize))
+	if memory == 0 {
+		return "no memory for the network"
+	}
+	b := physicalMemory(memory, size)
+	clear(b)
+	own := (*buffers)(unsafe.Pointer(&b[0]))
+	network.Attach(own.sockets[:])
+	lan.Attach(own.queue[:])
+	copy(network.Name[:], "capybara")
+	network.MAC = address
+	lan.Connect(&uplink)
+	lan.Join(&network)
+	link = d
+	return ""
+}
+
+func randomSeed() uint32 {
+	seed := uint32(counter())
+	randomBytes(unsafe.Slice((*byte)(unsafe.Pointer(&seed)), 4))
+	return seed
+}
+
+// findAddresses asks for one for each host that has none, at the start and
+// when the cable is back.
+func findAddresses() {
+	for i := range netstack.MaxHosts {
+		s := lan.Host(i)
+		if s == nil || s.Up() {
+			continue
+		}
+		for _, p := range processes {
+			if p != nil && p.network == s && p.config.Address != 0 {
+				p.takeAddress()
+				s = nil
+				break
+			}
+		}
+		if s != nil {
+			s.StartDHCP(&lan, s.MAC, randomSeed(), milliseconds())
+		}
+	}
+}
+
+// waitForAddress waits a moment. The address may come later.
+func waitForAddress(seconds uint64) {
+	for start := counter(); !network.Up() && counter()-start < seconds*frequency(); {
+		link.acknowledge() // interrupts are not served yet
+		serviceNetwork()
+	}
+}
+
+// passFrames delivers what a system call sent from one host to another. The
+// receiver need not wait until the sender's time is over.
+func passFrames() {
+	if !lan.Waiting() {
+		return
+	}
+	lan.Exchange()
+	c := thisCPU()
+	for _, p := range processes {
+		if p == nil || !p.wanted() {
+			continue
+		}
+		if p.cpu == int(c.index) {
+			c.yield = true
+		} else {
+			p.kick()
+		}
+	}
+}
+
+// joinNetwork makes a guest a host of its own, if it is to be one.
+func (p *process) joinNetwork() string {
+	if !p.config.Own || link == nil {
+		return ""
+	}
+	if p.config.Address != 0 && lan.Has(p.config.Address, nil) {
+		return "The address of the configuration is in use on this machine. See net."
+	}
+	memory := frames.Run(hostBlocks)
+	if memory == 0 {
+		return "Out of memory."
+	}
+	b := physicalMemory(memory, hostBlocks*blockSize)
+	clear(b)
+	h := (*host)(unsafe.Pointer(&b[0]))
+	h.Attach(h.sockets[:])
+	h.Name = p.name
+	h.MAC = netstack.DeriveMAC(network.MAC, nameOf(&p.name))
+	if !lan.Join(&h.Stack) {
+		h.free()
+		return "A guest with this name runs already, and has its network address."
+	}
+	p.network = &h.Stack
+	link.filter()
+	if p.config.Address != 0 {
+		p.takeAddress()
+	} else {
+		h.StartDHCP(&lan, h.MAC, randomSeed(), milliseconds())
+	}
+	return ""
+}
+
+func (p *process) takeAddress() {
+	c := &p.config.Network
+	p.network.StartFixed(&lan, netstack.Config{MAC: p.network.MAC, Address: c.Address, Mask: c.Mask, Gateway: c.Gateway}, randomSeed(), milliseconds())
+}
+
+func (h *host) free() {
+	at := uint64(uintptr(unsafe.Pointer(h)) - directMap)
+	for i := range uint64(hostBlocks) {
+		if !frames.ReleaseBlock(at + i*blockSize) {
+			panicText("released a host that is not in use")
+		}
+	}
+}
+
+// leaveNetwork closes the sockets of a process. A host says goodbye to those
+// that it talks to, and to the router.
+func (p *process) leaveNetwork() {
+	if p.network == &network {
+		for i := range p.sockets {
+			if id := p.sockets[i].socket - 1; id >= 0 {
+				p.closeSocket(uint64(socketBase+i), id)
+			}
+		}
+		return
+	}
+	h := (*host)(unsafe.Pointer(p.network)) // whose first part it is
+	h.Reset()
+	h.Release()
+	lan.Leave(&h.Stack)
+	link.filter()
+	clear(p.sockets[:])
+	p.network, p.top = &network, 0
+	h.free()
+}
+
+func printMAC(mac netstack.MAC) {
+	for i, b := range mac {
+		if i != 0 {
+			put(':')
+		}
+		put("0123456789abcdef"[b>>4])
+		put("0123456789abcdef"[b&15])
+	}
+}
+
+// printAddress shows the address of a host, or why it has none.
+func printAddress(s *netstack.Stack) {
+	switch {
+	case s.Up():
+		printIP(s.Address)
+		put('/')
+		bits := uint64(0)
+		for mask := s.Mask; mask != 0; mask <<= 1 {
+			bits++
+		}
+		printNumber(bits)
+		printText("  gateway ")
+		printIP(s.Gateway)
+	case s.Conflict != netstack.MAC{}:
+		printText("the address is in use by ")
+		printMAC(s.Conflict)
+	case s.Fixed():
+		printText("asking if the address is free")
+	default:
+		printText("waiting for DHCP")
+	}
+}
+
+// printGuestAddresses lists the guests that are hosts of their own.
+func printGuestAddresses() {
+	for _, p := range processes {
+		if p == nil || p.network == &network {
+			continue
+		}
+		put('\n')
+		printBytes(nameOf(&p.name))
+		printText("  ")
+		printMAC(p.network.MAC)
+		printText("\nIPv4  ")
+		printAddress(p.network)
+		printText("\nRX ")
+		printNumber(p.network.Received)
+		printText("  TX ")
+		printNumber(p.network.Sent)
+		printText("  dropped ")
+		printNumber(p.network.Dropped)
+		printText("  TCP retransmits ")
+		printNumber(p.network.Retransmits)
+		put('\n')
+	}
+}

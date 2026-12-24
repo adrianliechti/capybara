@@ -115,6 +115,18 @@ func startGenerator(base uintptr) {
 	store32(base, 3<<13|0x1fff)
 }
 
+func restartGenerator(base uintptr) {
+	store32(base, load32(base)&^0x1fff)
+	store32(base+0x18, 0xffffffff)
+	for _, reset := range [...]uintptr{8, 4} {
+		store32(base+reset, 1)
+	}
+	for _, reset := range [...]uintptr{4, 8} {
+		store32(base+reset, 0)
+	}
+	startGenerator(base)
+}
+
 // Both boards have Broadcom's RNG200.
 func randomBase() uintptr {
 	if board == pi4 {
@@ -128,27 +140,25 @@ func randomBytes(b []byte) bool {
 		return rng.read(b)
 	}
 	base := randomBase()
-	start := counter()
+	start, again := counter(), false
 	for i := 0; i < len(b); {
 		if status := load32(base + 0x18); status&(1<<31|1<<5) != 0 {
 			// It found a flaw in its own output and has locked itself.
-			store32(base, load32(base)&^0x1fff)
-			store32(base+0x18, 0xffffffff)
-			for _, reset := range [...]uintptr{8, 4} {
-				store32(base+reset, 1)
-			}
-			for _, reset := range [...]uintptr{4, 8} {
-				store32(base+reset, 0)
-			}
-			startGenerator(base)
+			restartGenerator(base)
 		}
 		if load32(base+0x0c) <= 16 || load32(base+0x24)&0xff == 0 {
 			if counter()-start > frequency() {
-				return false
+				if again {
+					return false
+				}
+				// QEMU's Pi 4 stops after the 32 KiB that startGenerator
+				// has it count.
+				restartGenerator(base)
+				start, again = counter(), true
 			}
 			continue
 		}
-		start = counter() // each word may take that long
+		start, again = counter(), false // each word may take that long
 		word := load32(base + 0x20)
 		for range min(4, len(b)-i) {
 			b[i] = byte(word)

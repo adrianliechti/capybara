@@ -33,6 +33,7 @@ type Config struct {
 	DiskCount    int
 	Forwards     [MaxForwards]Forward
 	ForwardCount int
+	Network
 }
 
 // Parse reads words of the form key=value, separated by spaces or newlines.
@@ -120,8 +121,17 @@ func (c *Config) Parse(text []byte) string {
 			}
 			c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
 			c.ForwardCount++
+		case "network":
+			if string(value) != "own" && string(value) != "shared" {
+				return "network must be own or shared"
+			}
+			c.Own = string(value) == "own"
+		case "address":
+			if !c.Network.parse(value) {
+				return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
+			}
 		default:
-			return "unknown key, expected image, guest, memory, cpus, disk, forward, autostart or restart"
+			return "unknown key, expected image, guest, memory, cpus, disk, forward, network, address, autostart or restart"
 		}
 	}
 	return ""
