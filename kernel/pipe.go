@@ -13,6 +13,7 @@ type pipe struct {
 	page           uint64
 	head, used     int
 	reader, writer *description
+	busy           bool // a splice is using this page during disk I/O
 }
 
 func (p *process) newPipe(addr, flags uint64) uint64 {
@@ -69,6 +70,9 @@ func (q *pipe) close(f *description) {
 }
 
 func (q *pipe) events(f *description) uint32 {
+	if q.busy {
+		return 0
+	}
 	var ready uint32
 	if q.reader == f {
 		if q.used != 0 {
@@ -108,6 +112,9 @@ func (p *process) pipeIO(t *thread, fd, addr, size uint64, write bool) uint64 {
 
 func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 	q := f.pipe
+	if q.busy {
+		return again
+	}
 	b := physicalMemory(q.page, pageSize)
 	var count uint64
 	if f == q.reader {
@@ -142,13 +149,17 @@ func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 		copy(b, src[n:])
 		q.used += int(count)
 	}
+	p.pipeChanged(f)
+	return count
+}
+
+func (p *process) pipeChanged(f *description) {
 	p.settle(f)
 	for _, other := range processes {
 		if other != nil && other.app == p.app {
 			other.kick()
 		}
 	}
-	return count
 }
 
 func (p *process) wakePipe(t *thread) {

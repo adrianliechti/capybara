@@ -142,8 +142,8 @@ func (p *process) stopPeers() {
 }
 
 // The child gets its own page tables and a snapshot of resident user
-// pages, including partially protected and huge mappings. Untouched pages
-// stay lazy. No reference counts or writeable aliases in the parent.
+// private pages, including partially protected and huge mappings. Shared
+// pages stay with the object inherited through fileMappings.
 func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 	for i, entry := range pageTable(src) {
 		if entry == 0 {
@@ -169,6 +169,9 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 		size := uint64(pageSize)
 		var fresh uintptr
 		switch {
+		case shift == 12 && entry&sharedPage != 0:
+			*out = entry &^ aliased
+			continue
 		case shift == 12:
 			fresh = m.allocate()
 		case shift == 21 && isBlock(entry):
@@ -244,6 +247,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	q.hz, q.started = p.hz, counter()
 	q.textSize = copy(q.text[:], p.text[:p.textSize])
 	q.config.Parse(q.text[:q.textSize])
+	q.initConsole()
 	n := copy(q.name[:36], nameOf(&p.name))
 	q.name[n] = '.'
 	var digits [11]byte

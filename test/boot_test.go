@@ -120,7 +120,8 @@ func (m *machine) until(end string) string {
 		}
 		if c == '\n' && !m.crashes {
 			line := out[bytes.LastIndexByte(out[:len(out)-1], '\n')+1:]
-			if bytes.HasPrefix(line, []byte("Kernel panic: ")) || bytes.HasPrefix(line, []byte("Kernel exception ")) {
+			if bytes.HasPrefix(line, []byte("Kernel panic: ")) || bytes.HasPrefix(line, []byte("Kernel exception ")) ||
+				bytes.HasPrefix(line, []byte("The kernel stopped without a message.")) {
 				m.t.Fatalf("waiting for %q: the kernel crashed\n%s", end, out)
 			}
 		}
@@ -177,6 +178,13 @@ func image(t *testing.T, args ...string) string {
 		}
 		args = []string{"grow", args[1], size}
 	}
+	return diskTool(t, args...)
+}
+
+// Use the disk tool directly for private application volumes. Only the
+// outer disk gets a firmware partition and SD card geometry on a board.
+func diskTool(t *testing.T, args ...string) string {
+	t.Helper()
 	data, err := exec.Command(os.Getenv("DISK_TOOL"), args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("disk %v: %v, %s", args, err, data)

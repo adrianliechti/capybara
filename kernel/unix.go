@@ -24,6 +24,10 @@ type unixSocket struct {
 	kind         byte
 	bound        bool
 	node         int // a pathname binding follows rename and holds an unlinked node
+	listener     int // listener slot plus one, until accept
+	passCred     bool
+	read, sent   uint64 // bytes for streams, messages otherwise
+	first, last  *unixControl
 }
 
 func (p *process) initUnix(fd uint64, kind byte) *unixSocket {
@@ -166,7 +170,7 @@ func (p *process) unixCall(f *description, n, a, b uint64) uint64 {
 		if u.kind != netstack.UnixGram {
 			p.app.unix[id] = unixSocket{
 				kind: u.kind, local: u.peer, peer: u.local,
-				pid: u.peerPID, peerPID: p.pid,
+				pid: u.peerPID, peerPID: p.pid, listener: other.id + 1, passCred: other.unix.passCred,
 			}
 		}
 		return 0

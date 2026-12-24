@@ -351,7 +351,7 @@ func (p *process) fileOp(n, a, b, c, d, e uint64) uint64 {
 	}
 	if n == 80 {
 		if f := p.volume(a); f != nil {
-			return p.putStat(fileStat{ino: f.Size(), mode: 0100444, size: f.Size()}, b)
+			return p.putStat(n, fileStat{ino: f.Size(), mode: 0100444, size: f.Size()}, b)
 		}
 	}
 	if v := p.app.disk; v != nil {
@@ -380,6 +380,16 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		if d&^(0x100|0x800|0x1000) != 0 {
 			return invalid
 		}
+	case 291: // statx(dirfd, name, flags, mask, buffer)
+		if c&^(0x100|0x800|0x1000|0x6000) != 0 || c&0x6000 == 0x6000 || d&0x80000000 != 0 {
+			return invalid
+		}
+		c, d = e, c // same path and buffer handling as newfstatat
+	case 54: // fchownat
+		if e&^(0x100|0x1000) != 0 {
+			return invalid
+		}
+		c, d = uint64(uint32(c))|d<<32, e
 	case 88: // utimensat
 		if d&^(0x100|0x1000) != 0 || b == 0 && d != 0 {
 			return invalid
@@ -439,8 +449,10 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		copy(out, path)
 		out[len(path)] = 0
 		return size
-	case 46, 50, 52, 61, 62, 80, 82, 83:
+	case 46, 50, 52, 55, 61, 62, 80, 82, 83:
 		return p.descriptorOp(n, a, b, c)
+	case 47:
+		return p.allocateFile(p.file(a), b, c, d)
 	case 36: // symlinkat uses target, dirfd, linkpath
 		a, b, c = b, c, a
 	case 88:
@@ -453,8 +465,8 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 	case 45, 49: // truncate, chdir use a single path
 		a, b, c = atCWD, a, b
 	}
-	if d&0x1000 != 0 && (n == 79 || n == 88 || n == 439 || n == 452) { // AT_EMPTY_PATH
-		if first := p.user(b, 1, vm.Read); first != nil && first[0] == 0 || b == 0 && n == 79 {
+	if d&0x1000 != 0 && (n == 54 || n == 79 || n == 88 || n == 291 || n == 439 || n == 452) { // AT_EMPTY_PATH
+		if first := p.user(b, 1, vm.Read); first != nil && first[0] == 0 || b == 0 && (n == 79 || n == 291) {
 			f := p.file(a)
 			if int32(a) == -100 {
 				f = &description{kind: directoryFile, id: p.cwd}
@@ -471,7 +483,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		follow = false
 	case 56:
 		follow = c&noFollow == 0 && c&(createFile|exclusiveFile) != createFile|exclusiveFile
-	case 79, 88, 439, 452:
+	case 54, 79, 88, 291, 439, 452:
 		follow = d&0x100 == 0
 	}
 	path, err := p.pathAt(a, b, buf[:], follow, n == 34)
@@ -487,18 +499,18 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		switch n {
 		case 78:
 			return p.putLink(target, c, d)
-		case 79:
+		case 79, 291:
 			if follow {
-				return p.putStat(p.statData(fd), c)
+				return p.putStat(n, p.statData(fd), c)
 			}
 			number := parseNumber(path[len(procFD)+1:], volumeBase-1)
-			return p.putStat(fileStat{ino: fs.MaxFiles + 128 + number, mode: 0120700, size: uint64(len(target))}, c)
+			return p.putStat(n, fileStat{ino: fs.MaxFiles + 128 + number, mode: 0120700, size: uint64(len(target))}, c)
 		case 56, 49, 48, 439:
 			if !follow {
 				return loop
 			}
 			// Only real filesystem objects can be reopened by path.
-			if target[0] != '/' || fd.kind == consoleFile {
+			if target[0] != '/' {
 				return noOperation
 			}
 			path = target
@@ -551,12 +563,12 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		return err
 	}
 	switch n {
-	case 79: // newfstatat
+	case 79, 291: // newfstatat, statx
 		st := p.statData(&f)
 		if d&0x100 != 0 && string(path) == "/proc/self/exe" {
 			st.mode, st.size = 0120777, uint64(p.programLen)
 		}
-		return p.putStat(st, c)
+		return p.putStat(n, st, c)
 	case 78:
 		if f.kind != linkFile || d == 0 {
 			return invalid
@@ -569,7 +581,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		return p.putLink(target[:n], c, d)
 	case 88:
 		return p.utimens(&f, c)
-	case 48, 439, 53, 452:
+	case 48, 439, 53, 54, 452:
 		return p.attributeOp(&f, n, c)
 	case 49:
 		if f.kind != directoryFile {
@@ -617,8 +629,8 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 
 func (p *process) attributeOp(f *description, n, arg uint64) uint64 {
 	switch n {
-	case 79:
-		return p.putStat(p.statData(f), arg)
+	case 79, 291:
+		return p.putStat(n, p.statData(f), arg)
 	case 88:
 		return p.utimens(f, arg)
 	case 48, 439: // faccessat, faccessat2
@@ -632,14 +644,23 @@ func (p *process) attributeOp(f *description, n, arg uint64) uint64 {
 			return accessDenied
 		}
 		return 0
-	case 53, 452:
-		if f.kind == linkFile {
+	case 53, 54, 452:
+		if f.kind == linkFile && n != 54 {
 			return noOperation
 		}
 		if !f.diskEntry() {
 			return readOnlyFS
 		}
 		v := p.app.disk
+		if n == 54 {
+			// The only owner and group are root. Each -1 keeps the
+			// existing value. A successful chown still changes ctime.
+			uid, gid := uint32(arg), uint32(arg>>32)
+			if uid != 0 && uid != ^uint32(0) || gid != 0 && gid != ^uint32(0) {
+				return notPermitted
+			}
+			arg, _ = v.Attributes(f.id)
+		}
 		accessed, modified, _ := v.Times(f.id)
 		return fileError(v.SetMetadata(f.id, arg, accessed, modified, fileTime()))
 	}

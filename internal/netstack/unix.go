@@ -31,6 +31,15 @@ func (s *Stack) join(a, b int) {
 	c.state, c.pair, d.state, d.pair = established, b+1, established, a+1
 }
 
+// UnixPeer returns the receiving slot of a connected local socket,
+// including a server end that is still waiting for accept.
+func (s *Stack) UnixPeer(i int) int {
+	if !s.Valid(i) || s.sockets[i].unix == 0 {
+		return -1
+	}
+	return s.sockets[i].pair - 1
+}
+
 func (s *Stack) SocketPair(scope uint32, kind byte) (int, int, int) {
 	a, err := s.OpenUnix(scope, kind)
 	if err != 0 {

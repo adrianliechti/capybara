@@ -96,6 +96,7 @@ func (d *virtioNet) Send(frame []byte) bool {
 // asynchronous handler. Limit each pass so traffic cannot starve the user process.
 func serviceNetwork() {
 	if link == nil {
+		network.Poll(milliseconds()) // loopback still has deferred accepts
 		return
 	}
 	c := thisCPU() // only CPU 0 gets the interrupt

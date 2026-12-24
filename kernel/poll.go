@@ -184,7 +184,7 @@ func (p *process) events(f *description) uint32 {
 		return f.pipe.events(f)
 	case consoleFile:
 		var flags uint32
-		if term := p.terminal(); term.head != term.tail {
+		if p.terminal().input.Readable() {
 			flags = netstack.Readable
 		}
 		if f.flags&3 != 0 {
@@ -249,7 +249,7 @@ func (p *process) wanted() bool {
 	}
 	for i := range p.threads[:p.threadEnd] {
 		t := &p.threads[i]
-		if t.status == pollList || t.status == selecting || t.status == descriptorWait && p.events(t.blocked)&(uint32(t.ioSize)|netstack.Error|netstack.Hangup) != 0 {
+		if t.status == pollList || t.status == selecting || t.status == descriptorWait && p.ioReady(t) {
 			return true
 		}
 		if t.status == polling && p.events(t.blocked) != 0 {

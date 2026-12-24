@@ -16,7 +16,11 @@ func pythonDisk(t *testing.T, dir string) (string, string) {
 	lib := filepath.Join(tmp, "library.img")
 	image(t, "create", path, "256")
 	image(t, "import-image", path, "program", filepath.Join(dir, "python.elf"))
-	copyImage(t, filepath.Join(dir, "library.img"), lib)
+	source := "library.img"
+	if os.Getenv("TEST_PYTHON_DUCKDB") != "" {
+		source = "duckdb.img"
+	}
+	copyImage(t, filepath.Join(dir, source), lib)
 	return path, lib
 }
 
@@ -34,10 +38,18 @@ func TestPython(t *testing.T) {
 	m.send("attach python")
 	if banner := m.until(">>> "); !strings.Contains(banner, "Python 3.15.3") {
 		t.Fatal(banner)
+	} else if _, err := os.Stat(filepath.Join(dir, "dumb")); err == nil && strings.Contains(banner, "Cannot read termcap") {
+		t.Fatal(banner)
 	}
 	m.send("print(6 * 7)")
-	if result := m.until(">>> "); !strings.Contains(result, "42\n") {
+	if result := m.until(">>> "); !strings.Contains(result, "print(6 * 7)\n42\n") {
 		t.Fatal(result)
+	}
+	if os.Getenv("TEST_PYTHON_DUCKDB") != "" {
+		m.send("import query; query.example()")
+		if result := m.until(">>> "); !strings.Contains(result, "DuckDB verified 4096 rows, sum 8386560\n") {
+			t.Fatal(result)
+		}
 	}
 	m.send("exit()")
 	if exit := m.until(prompt); !strings.Contains(exit, "python exited with status 0") {

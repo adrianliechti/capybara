@@ -154,21 +154,21 @@ func (s *Stack) inputIP(b []byte) bool {
 		return false
 	}
 	src, dst := IP(u32(b[12:])), IP(u32(b[16:]))
-	if !unicast(src) || src == dst {
+	if !unicast(src) || s.isBroadcast(src) || src == dst {
 		return false
 	}
 	data := b[n:total]
 	if s.dhcp.state != 0 && b[9] == UDP && len(data) >= 8 && u16(data[2:]) == 68 {
 		return s.inputDHCP(src, dst, data)
 	}
-	if !s.Up() || dst != s.Address {
+	if !s.Up() || dst != s.Address && !(b[9] == UDP && s.isBroadcast(dst)) {
 		return false
 	}
 	switch b[9] {
 	case ICMP:
 		return s.inputICMP(src, data)
 	case UDP:
-		return s.inputUDP(src, data)
+		return s.inputUDP(src, dst, data)
 	case TCP:
 		return s.inputTCP(src, data)
 	}
@@ -177,6 +177,11 @@ func (s *Stack) inputIP(b []byte) bool {
 
 func unicast(ip IP) bool {
 	return ip>>24 != 0 && ip>>24 != 127 && ip>>24 < 224
+}
+
+// A /31 or /32 has no directed broadcast address.
+func (s *Stack) isBroadcast(ip IP) bool {
+	return ip == 0xffffffff || ^s.Mask > 1 && ip == s.Address|^s.Mask
 }
 
 // The caller builds its segment directly after the IPv4 header.
@@ -194,7 +199,7 @@ func (s *Stack) output(dst IP, proto byte, n int) bool {
 	put32(h[12:], uint32(s.Address))
 	put32(h[16:], uint32(dst))
 	put16(h[10:], checksum(h, 0))
-	if dst == 0xffffffff {
+	if s.isBroadcast(dst) {
 		s.ethernet(broadcast(), etherIP)
 		return s.send(s.frame[:34+n])
 	}

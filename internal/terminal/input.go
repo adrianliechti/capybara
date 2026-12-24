@@ -49,13 +49,14 @@ const (
 // boundaries in the ring so a change to the control keys cannot move them.
 // EOF terminates a line without contributing a byte, even on an empty line.
 const (
-	lineEnd = 1 << 8
-	endFile = 1 << 9
+	lineEnd   = 1 << 8
+	endFile   = 1 << 9
+	inputSize = 4096
 )
 
 type Input struct {
 	mode            Termios
-	data            [4096]uint16
+	data            [inputSize]uint16
 	head, end, tail uint64 // consumed, ready to read, typed
 	quoted          bool
 }
@@ -81,19 +82,22 @@ func (q *Input) Flush() {
 
 func (q *Input) Mode() Termios { return q.mode }
 
+// CRLF reports whether OPOST and ONLCR are both enabled.
+func (q *Input) CRLF() bool { return q.mode.Output&5 == 5 }
+
 func (q *Input) Set(mode Termios) {
 	if (q.mode.Local^mode.Local)&canon != 0 {
 		// Make existing input available immediately in either direction.
 		// A pending EOF is a delimiter, never a NUL in a raw byte stream.
 		to := q.head
 		for i := q.head; i < q.tail; i++ {
-			if ch := q.data[i%4096]; ch&endFile == 0 {
-				q.data[to%4096] = ch & 255
+			if ch := q.data[i%inputSize]; ch&endFile == 0 {
+				q.data[to%inputSize] = ch & 255
 				to++
 			}
 		}
 		if mode.Local&canon != 0 && to != q.head {
-			q.data[(to-1)%4096] |= lineEnd
+			q.data[(to-1)%inputSize] |= lineEnd
 		}
 		q.end, q.tail, q.quoted = to, to, false
 	}
@@ -108,7 +112,7 @@ func (q *Input) Available() uint64 {
 	n := q.end - q.head
 	if q.mode.Local&canon != 0 {
 		for i := q.head; i < q.end; i++ {
-			if q.data[i%4096]&endFile != 0 {
+			if q.data[i%inputSize]&endFile != 0 {
 				n--
 			}
 		}
@@ -148,7 +152,7 @@ func (q *Input) Wait(size uint64) (bool, uint64) {
 func (q *Input) Read(dst []byte) (int, bool) {
 	n := 0
 	for q.head != q.end {
-		ch := q.data[q.head%4096]
+		ch := q.data[q.head%inputSize]
 		if ch&endFile != 0 {
 			q.head++
 			return n, true
@@ -181,7 +185,7 @@ func (q *Input) show(ch byte, out func(byte)) {
 func (q *Input) backspace(out func(byte)) {
 	for q.tail > q.end {
 		q.tail--
-		ch := byte(q.data[q.tail%4096])
+		ch := byte(q.data[q.tail%inputSize])
 		if q.mode.Input&utf8 != 0 && ch&0xc0 == 0x80 {
 			continue
 		}
@@ -261,7 +265,7 @@ func (q *Input) Put(ch byte, out func(byte)) byte {
 			case ch != 0 && m.Local&extended != 0 && ch == m.Chars[wordErase]:
 				word := false
 				for q.tail > q.end {
-					b := byte(q.data[(q.tail-1)%4096])
+					b := byte(q.data[(q.tail-1)%inputSize])
 					if b == ' ' || b == '\t' {
 						if word {
 							break
@@ -286,7 +290,7 @@ func (q *Input) Put(ch byte, out func(byte)) byte {
 	if c != endFile && (m.Local&echo != 0 || cooked && ch == '\n' && m.Local&echoNL != 0) {
 		q.show(ch, out)
 	}
-	q.data[q.tail%4096] = c
+	q.data[q.tail%inputSize] = c
 	q.tail++
 	if !cooked || c >= 256 {
 		q.end = q.tail

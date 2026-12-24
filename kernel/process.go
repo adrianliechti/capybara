@@ -8,6 +8,7 @@ import (
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/netstack"
+	"github.com/adrianliechti/capybara/internal/terminal"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -38,6 +39,7 @@ type thread struct {
 	restoreMask                  bool
 	tid, deadline, futex         uint64
 	blocked                      *description
+	source                       *description // input retained by a blocked transfer
 	ioAddr, ioSize               uint64
 	mask, alt, altSize, waitCall uint64
 	threadSignals
@@ -49,10 +51,7 @@ type thread struct {
 // maxProcesses bounds the address space identifiers in mmu_arm64.go.
 const maxProcesses = 12
 
-const (
-	consoleInput  = 4096
-	consoleOutput = 16 << 10 // what attach repeats
-)
+const consoleOutput = 16 << 10 // what attach repeats
 
 // A process lives in a block of its own, behind the direct map.
 type process struct {
@@ -92,8 +91,9 @@ type process struct {
 	exitCode     uint64
 	hz           uint64
 	started, ran uint64 // counter
-	input        [consoleInput]byte
-	head, tail   uint64
+	input        terminal.Input
+	window       [4]uint16
+	ttyGroup     uint64
 	log          [consoleOutput]byte
 	logged       uint64
 	loggedReturn bool
@@ -210,6 +210,7 @@ func (p *process) prepare(cmd, arg []byte) string {
 	if p.truncated {
 		return "configuration too long"
 	}
+	p.initConsole()
 	if !p.tool && !p.admin {
 		p.chooseCPUs(p.config.CPUs)
 	}
@@ -322,18 +323,12 @@ func step() {
 	if c.index == 0 {
 		pollDevices(now, &deadline)
 	}
-	var next *process
+	// Only the owning CPU completes waits. A wakeup can retry a disk
+	// operation or release the last reference to an unlinked file. Both
+	// may drop the kernel lock and let another CPU schedule a thread.
 	for i := 1; i <= maxProcesses; i++ {
 		p := processes[(c.turn+i)%maxProcesses]
-		if p == nil || p.execing || p.stopped && !p.exited || !p.uses(c.index) {
-			continue
-		}
-		if p.cpu != int(c.index) {
-			if !p.exited && next == nil {
-				if id := p.pick(); id >= 0 {
-					next, p.current = p, id
-				}
-			}
+		if p == nil || p.cpu != int(c.index) || p.execing || p.stopped && !p.exited {
 			continue
 		}
 		if p.exited {
@@ -347,25 +342,33 @@ func step() {
 			}
 			continue
 		}
-		if ready := p.ready(now, &deadline); ready >= 0 && next == nil {
-			next, p.current = p, ready
-		}
+		p.ready(now, &deadline)
 	}
 	c.nextTimer = deadline
 	armTimer(deadline)
-	if next != nil {
-		c.turn = next.slot
-		t := &next.threads[next.current]
-		next.run()
-		next.accountTime(t, counter()-now)
-	} else if c.index != 0 || !typed() {
+	// Hold the lock continuously from selection until run marks the
+	// thread as running. Give each process a turn regardless of its size.
+	for i := 1; i <= maxProcesses; i++ {
+		p := processes[(c.turn+i)%maxProcesses]
+		if p == nil || p.execing || p.stopped || p.exited || !p.uses(c.index) {
+			continue
+		}
+		if id := p.pick(); id >= 0 {
+			c.turn, p.current = p.slot, id
+			t := &p.threads[id]
+			start := counter()
+			p.run()
+			p.accountTime(t, counter()-start)
+			return
+		}
+	}
+	if c.index != 0 || !typed() {
 		idle()
 	}
 }
 
-// ready wakes blocked threads and picks the next one, or returns -1. Every
-// process gets its turn, whatever the number of its threads.
-func (p *process) ready(now uint64, deadline *uint64) int {
+// ready wakes blocked threads and updates the next timer deadline.
+func (p *process) ready(now uint64, deadline *uint64) {
 	if timer := &p.timers[0]; timer.deadline != 0 {
 		if timer.due(now) {
 			p.queueSignal(nil, 14, signalInfo{code: 128})
@@ -389,7 +392,7 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 		if t.status != runnable && (p.pending.bits|t.pending.bits)&^t.mask != 0 {
 			p.handleSignals(t)
 			if p.exited || p.stopped {
-				return -1
+				return
 			}
 		}
 		p.wakePoll(t)
@@ -405,9 +408,8 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 		if t.status == lockWait {
 			p.wakeLock(t)
 		}
-		if term := p.terminal(); t.status == reading && term.head != term.tail {
-			t.status = runnable
-			t.result(p.readConsole(t, t.x[1], t.x[2]))
+		if t.status == reading {
+			p.wakeConsole(t, now)
 		}
 		if t.status != runnable && t.deadline != 0 {
 			if now >= t.deadline {
@@ -432,7 +434,6 @@ func (p *process) ready(now uint64, deadline *uint64) int {
 	for ; woken > 1; woken-- {
 		p.share() // this CPU takes one of them
 	}
-	return p.pick()
 }
 
 // pick returns the next thread that can run and does not already.
@@ -580,27 +581,4 @@ func (p *process) finish() {
 	if again == nil || !again.attach {
 		console.Redraw()
 	}
-}
-
-func (p *process) readConsole(t *thread, addr, count uint64) uint64 {
-	if count == 0 {
-		return 0
-	}
-	term := p.terminal()
-	if term.head == term.tail {
-		t.status, t.deadline = reading, 0
-		thisCPU().yield = true
-		return 0
-	}
-	n := min(count, term.tail-term.head)
-	p.activate()
-	dst := p.user(addr, n, vm.Write)
-	if dst == nil {
-		return badAddress
-	}
-	for i := range dst {
-		dst[i] = term.input[term.head%uint64(len(term.input))]
-		term.head++
-	}
-	return n
 }

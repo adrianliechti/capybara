@@ -75,8 +75,6 @@ func route(ch byte) {
 		foreground.exited, foreground.exitCode = true, 130
 	case p == nil || foreground != nil:
 		queueInput(ch)
-	case ch == keyInterrupt && p.native():
-		p.kill(129, 0, 2, 0)
 	case ch == keyStop && !p.asks:
 		printText("\nGuest stopped.\n")
 		p.exited, p.exitCode = true, endedStopped
@@ -87,9 +85,8 @@ func route(ch byte) {
 		printNumber(uint64(p.slot + 1))
 		printText(".\n")
 		console.Prompt()
-	case p.tail-p.head < consoleInput:
-		p.input[p.tail%consoleInput] = ch
-		p.tail++
+	default:
+		p.consoleByte(ch)
 		p.kick()
 	}
 }
@@ -110,7 +107,11 @@ func (p *process) emit(ch byte) {
 	p.log[p.logged%consoleOutput] = ch
 	p.logged++
 	if attached == p {
-		serialPut(ch)
+		if ch == '\n' && p.native() && !p.input.CRLF() {
+			serialByte(ch)
+		} else {
+			serialPut(ch)
+		}
 	}
 }
 
@@ -131,6 +132,10 @@ func serialPut(ch byte) {
 	if ch == '\n' && !sentCR {
 		serialPut('\r')
 	}
+	serialByte(ch)
+}
+
+func serialByte(ch byte) {
 	serialWrite(ch)
 	tail.Put(ch)
 	sentCR = ch == '\r'

@@ -43,6 +43,7 @@ func (s *Stack) connectLocal(i int, remote Endpoint) int {
 	d.keep = l.keep
 	d.bound, d.port, d.peer = Loopback, remote.Port, s.Local(i)
 	d.passive, d.pending, d.state, d.pair = true, true, established, i+1
+	d.queuedAt = s.now
 	c.peer, c.state, c.pair = remote, established, j+1
 	return 0
 }

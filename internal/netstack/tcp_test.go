@@ -228,6 +228,48 @@ func (p *peer) knock() {
 	p.ack = u32(b[4:]) + 1
 }
 
+func TestDeferredTCPAccept(t *testing.T) {
+	p := listen(t)
+	s, l := p.s, p.fd
+	s.SetDeferAccept(l, 3)
+	p.knock()
+	s.Poll(500)
+	p.take(syn | ack) // retransmitted before the handshake completed
+	p.send(ack, nil)
+	s.Poll(3499)
+	if _, err := s.Accept(l); err != Again || s.Events(l) != 0 {
+		t.Fatal("empty connection delivered before the timeout")
+	}
+	if info := s.TCPInfo(l); info[0] != 10 || info[6] != 1 || info[7] != 1 {
+		t.Fatal("listener queue", info)
+	}
+	s.Poll(3500)
+	if s.Events(l) != Readable {
+		t.Fatal("timeout did not wake listener")
+	}
+	fd, err := s.Accept(l)
+	if err != 0 {
+		t.Fatal(err)
+	}
+	if info := s.TCPInfo(fd); info[0]&255 != 1 || info[2] != 500000 || info[4] == 0 ||
+		info[15] != MTU || info[20] != 4 || info[25] != 1 {
+		t.Fatal("connection statistics", info)
+	}
+	p = listen(t)
+	s, l = p.s, p.fd
+	s.SetDeferAccept(l, 10)
+	p.knock()
+	p.send(ack, nil)
+	p.send(ack|psh, []byte("query"))
+	if s.Events(l) != Readable {
+		t.Fatal("first data did not wake listener")
+	}
+	fd, err = s.Accept(l)
+	if err != 0 || s.Events(fd)&Readable == 0 {
+		t.Fatal("missing data")
+	}
+}
+
 func TestTCPAccept(t *testing.T) {
 	p := listen(t)
 	s, l := p.s, p.fd

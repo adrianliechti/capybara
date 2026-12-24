@@ -169,7 +169,9 @@ func (m *memory) freeTable(addr uintptr, shift uint) {
 		pa := uintptr(entry & physMask)
 		switch {
 		case shift == 12:
-			m.freePage(pa)
+			if entry&sharedPage == 0 {
+				m.freePage(pa)
+			}
 		case isTable(entry):
 			if frames.Contains(uint64(pa)) {
 				m.freeTable(pa, shift-9)
@@ -290,11 +292,12 @@ func (m *memory) split(entry *uint64) bool {
 func (m *memory) fault(va, access uint64) bool {
 	var prot uint64
 	var src []byte
+	var f *fileMapping
 	if va < vm.Base {
 		prot, src = m.space.LookupImage(&m.exe, va)
 	} else {
 		prot = m.space.Protection(va)
-		src = m.source(va)
+		f = m.mapping(va)
 	}
 	if prot&access == 0 {
 		return false
@@ -306,16 +309,29 @@ func (m *memory) fault(va, access uint64) bool {
 	if entry == nil || *entry != 0 {
 		return false
 	}
-	pa := m.allocate()
+	var pa uintptr
+	flags := permissions(prot)
+	if f != nil && f.shared != nil {
+		pa = f.shared.page(va-f.base, m.limit)
+		flags |= sharedPage
+	} else {
+		pa = m.allocate()
+		if f != nil {
+			at := (va &^ pageMask) - f.base
+			src = f.data[at:min(at+pageSize, uint64(len(f.data)))]
+		}
+	}
 	if pa == 0 {
 		return false
 	}
-	copy(physicalMemory(uint64(pa), pageSize), src)
+	if len(src) != 0 {
+		copy(physicalMemory(uint64(pa), pageSize), src)
+	}
 	if prot&vm.Exec != 0 {
 		cleanCode(direct(pa)) // the frame may have held other code
 		syncGuestCode()
 	}
-	publish(entry, uint64(pa)|permissions(prot))
+	publish(entry, uint64(pa)|flags)
 	return true
 }
 
@@ -380,12 +396,15 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 				*entry = 0
 				m.freeBlock(uintptr(pa))
 			case discard:
+				owned := *entry&sharedPage == 0
 				*entry = 0
-				m.freePage(uintptr(pa))
+				if owned {
+					m.freePage(uintptr(pa))
+				}
 			case block:
 				*entry = pa | toBlock(permissions(prot))
 			default:
-				*entry = pa | permissions(prot)
+				*entry = pa | permissions(prot) | *entry&sharedPage
 			}
 		}
 		addr = next
@@ -399,4 +418,91 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 		invalidateSpace(m.asid)
 	}
 	return ok
+}
+
+// remap resizes a private anonymous mapping. Allocators such as musl's
+// realloc allow a move if something else already follows the allocation.
+func (p *process) remap(addr, oldSize, newSize, flags uint64) uint64 {
+	const mayMove = 1
+	if addr&pageMask != 0 || oldSize == 0 || newSize == 0 || flags&^mayMove != 0 {
+		return invalid
+	}
+	old, size := vm.Length(oldSize), vm.Length(newSize)
+	if size == 0 {
+		return noMemory
+	}
+	if !vm.Valid(addr, old) || !p.space.Uniform(addr, old) {
+		return badAddress
+	}
+	end := addr + old
+	if p.shadow.blocks[0] != 0 {
+		return noOperation
+	}
+	if p.overlap(addr, end) {
+		f := p.mapping(addr)
+		if f == nil || f.shared == nil || end > f.end || size > old {
+			return noOperation
+		}
+	}
+	if size == old {
+		return addr
+	}
+	if size < old {
+		// Allocate any tables needed for partial blocks before releasing
+		// pages. Failure must leave the original range accessible.
+		for _, edge := range [2]uint64{addr + size, end} {
+			if edge&blockMask != 0 {
+				if e, _ := p.leaf(edge, false); e != nil && isBlock(*e) && !p.split(e) {
+					return noMemory
+				}
+			}
+		}
+		if err := p.vmCall(215, addr+size, old-size, 0); err != 0 {
+			return err
+		}
+		return addr
+	}
+	prot := p.space.Protection(addr)
+	if p.space.Gap(end, size-old) == end && p.space.Set(end, size-old, prot, false) {
+		return addr
+	}
+	if flags&mayMove == 0 {
+		return noMemory
+	}
+	dst := p.space.Gap(0, size)
+	space := p.space
+	if dst == 0 || !space.Set(addr, old, 0, true) || !space.Set(dst, size, prot, false) {
+		return noMemory
+	}
+	// Reserve destination page tables before moving any entries. Walking
+	// only resident pages preserves holes, including very large ones.
+	for va := addr; va < end; {
+		e, next := p.leaf(va, false)
+		if e != nil && *e != 0 {
+			if isBlock(*e) {
+				if !p.split(e) {
+					return noMemory
+				}
+				continue
+			}
+			if target, _ := p.leaf(dst+(va-addr), true); target == nil || *target != 0 {
+				return noMemory
+			}
+		}
+		va = next
+	}
+	// No other thread may see both translations. Physical pages stay
+	// charged to the same process and the extension faults in as zeros.
+	p.stopPeers()
+	for va := addr; va < end; {
+		e, next := p.leaf(va, false)
+		if e != nil && *e != 0 {
+			target, _ := p.leaf(dst+(va-addr), false)
+			*target, *e = *e, 0
+		}
+		va = next
+	}
+	p.space = space
+	invalidateSpace(p.asid)
+	return dst
 }

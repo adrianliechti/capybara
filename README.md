@@ -30,19 +30,20 @@ Capybara can also run a **static Linux executable for its own CPU** directly. Fo
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildmode=exe -o /tmp/app.elf .
 ```
 
-From the Capybara checkout, with a new disk name, import the executable and boot.
+From the Capybara checkout, check the executable, import it to a new disk and boot.
 
 ```sh
+go run ./cmd/disk check-image /tmp/app.elf arm64
 go run ./cmd/disk create apps.img 256
 go run ./cmd/disk import-image apps.img program /tmp/app.elf
 make run ARCH=arm64 DISK=apps.img
 ```
 
-At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 use `amd64` in both commands that choose a CPU.
+At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
 
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers fixed executables and static PIEs, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
 
-For an interactive [Python demo](docs/native.md#python), run `make python-demo`, then `make run DISK=build/python-demo.img` and enter `attach python`. This downloads a checksum-verified static CPython build. The [DuckDB demo](docs/native.md#duckdb) uses the database project's published static libraries.
+For an interactive [Python demo](docs/native.md#python), run `make python-demo`, then `make run DISK=build/python-demo.img` and enter `attach python`. This downloads a checksum-verified static CPython build. With the optional static builds, `make duckdb-demo` prepares a [persistent SQL console](docs/native.md#duckdb), `make WITH_DUCKDB=1 python-demo` lets [Python query DuckDB](docs/native.md#use-duckdb-from-python) and `make bun-demo` prepares a [TypeScript HTTP server](docs/native.md#serve-a-typescript-file).
 
 ## Choose a CPU and execution mode
 
@@ -166,12 +167,12 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 
 | Command | Coverage |
 | --- | --- |
-| `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, sockets and HTTP/2 |
+| `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, the terminal, descriptor passing and HTTP/2 |
 | `make test-rust` (optional) | Run a Rust application and launch a Go helper. Requires rustc with the matching musl target |
 | `make test-busybox` (optional) | Download a verified static BusyBox and run a shell script with pipes and background processes |
 | `make test-python` (optional) | Run [CPython](docs/native.md#python), asyncio, subprocesses and persistent SQLite |
-| `make test-duckdb` (optional) | Test the [static DuckDB CLI](docs/native.md#duckdb), transactions, Parquet and CSV across a reboot |
-| `make test-bun BUN_ELF=/path/to/bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
+| `make test-duckdb` (optional) | Test the [static DuckDB CLI](docs/native.md#duckdb), transactions, Parquet, CSV and interactive SQL across reboots |
+| `make test-bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |

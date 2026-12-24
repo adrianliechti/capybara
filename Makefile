@@ -230,8 +230,9 @@ $(LIB)/usb.a: $(USB) $(LIB)/block.a
 $(LIB)/sata.a: internal/sata/sata.go $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/sata -o $@ $<
 
-$(LIB)/terminal.a: internal/terminal/terminal.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $<
+TERMINAL := $(filter-out %_test.go,$(wildcard internal/terminal/*.go))
+$(LIB)/terminal.a: $(TERMINAL) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $(TERMINAL)
 
 $(BUILD)/kernel.elf: $(LIB)/update.a $(BUILD)/.version
 $(LIB)/update.a: $(UPDATE) $(LIB)/fs.a $(LIB)/recovery.a
@@ -278,7 +279,7 @@ $(BUILD)/capybara-pc.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE) $(BU
 	$(EFI_CC) -o $(BUILD)/choose.o $<
 	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI $@
 
-$(BUILD)/disk: cmd/disk/main.go internal/block/block.go $(FS) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/disk: cmd/disk/main.go internal/block/block.go $(FS) $(VM) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
 
 # Only public CA certificates enter the image. Use the build machine's
@@ -440,10 +441,27 @@ test-busybox: all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestBusyBox$$' -count=1 -v ./test
 
+# Build each demo beside its destination. The final link installs only a
+# finished disk and never replaces an existing one, even on concurrent runs.
+demo_start = set -e; tmp=$$(mktemp -d "$@.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+	$(BUILD)/disk check-image "$(2)" $(ARCH); \
+	$(BUILD)/disk create "$$tmp/disk" $(1); \
+	$(BUILD)/disk import-image "$$tmp/disk" program "$(2)"
+demo_finish = $(BUILD)/disk import "$$tmp/disk" $(2) "$(3)"; \
+	$(BUILD)/disk put "$$tmp/disk" test/native/$(1)/$(1).vm $(1).vm; \
+	ln "$$tmp/disk" "$@"
+
 # The pinned +static distribution includes its C extensions. Keep Python
 # and its standard library out of the regular kernel and guest builds.
 CPYTHON := $(BUILD)/cpython
+DUCKDB_ELF ?= build/duckdb/duckdb-$(ARCH)-static
+ifeq ($(WITH_DUCKDB),1)
+PYTHON_LIBRARY := $(CPYTHON)/duckdb.img
+PYTHON_DISK ?= $(BUILD)/python-duckdb-demo.img
+else
+PYTHON_LIBRARY := $(CPYTHON)/library.img
 PYTHON_DISK ?= $(BUILD)/python-demo.img
+endif
 $(CPYTHON)/library.img: test/native/python/pack.py $(BUILD)/disk
 	python3 $< $(ARCH) $(CPYTHON)
 	rm -f "$@.tmp"
@@ -452,24 +470,35 @@ $(CPYTHON)/library.img: test/native/python/pack.py $(BUILD)/disk
 		$(BUILD)/disk --native mkdir "$@.tmp" "$$dir"; done
 	$(BUILD)/disk --native put "$@.tmp" $(CPYTHON)/python315.zip install/lib/python315.zip
 	$(BUILD)/disk --native put "$@.tmp" $(CPYTHON)/os.py install/lib/python3.15/os.py
+	@if test -f $(CPYTHON)/dumb; then set -e; \
+		$(BUILD)/disk --native mkdir "$@.tmp" install/terminfo; \
+		$(BUILD)/disk --native mkdir "$@.tmp" install/terminfo/d; \
+		$(BUILD)/disk --native put "$@.tmp" $(CPYTHON)/dumb install/terminfo/d/dumb; fi
+	mv "$@.tmp" "$@"
+
+# The static interpreter can launch the CLI even though it cannot load
+# the DuckDB Python extension. Keep the plain interpreter image unchanged.
+$(CPYTHON)/duckdb.img: $(CPYTHON)/library.img $(DUCKDB_ELF) test/native/python/query.py
+	$(BUILD)/disk check-image "$(DUCKDB_ELF)" $(ARCH)
+	cp "$<" "$@.tmp"
+	$(BUILD)/disk grow "$@.tmp" 144
+	$(BUILD)/disk --native mkdir "$@.tmp" bin
+	$(BUILD)/disk --native put "$@.tmp" "$(DUCKDB_ELF)" bin/duckdb
+	$(BUILD)/disk --native put "$@.tmp" test/native/python/query.py query.py
+	$(BUILD)/disk --native check "$@.tmp"
 	mv "$@.tmp" "$@"
 
 .PHONY: python-demo test-python test-python-stdlib
 python-demo: $(PYTHON_DISK)
 	@echo "Run make ARCH=$(ARCH) run DISK=$(PYTHON_DISK), then attach python"
 
-# Install a finished disk without replacing one the user has written to.
-# Keep an interrupted import from looking like a usable demo on the next run.
-$(PYTHON_DISK): | $(CPYTHON)/library.img
-	set -e; tmp=$$(mktemp -d "$@.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
-		$(BUILD)/disk create "$$tmp/disk" 256; \
-		$(BUILD)/disk import-image "$$tmp/disk" program $(CPYTHON)/python.elf; \
-		$(BUILD)/disk import "$$tmp/disk" library $(CPYTHON)/library.img; \
-		$(BUILD)/disk put "$$tmp/disk" test/native/python/python.vm python.vm; \
-		ln "$$tmp/disk" "$@"
+$(PYTHON_DISK): | $(PYTHON_LIBRARY)
+	$(call demo_start,256,$(CPYTHON)/python.elf); \
+		$(call demo_finish,python,library,$(PYTHON_LIBRARY))
 
-test-python: all $(CPYTHON)/library.img
+test-python: all $(PYTHON_LIBRARY)
 	$(TEST_ENV) TEST_PYTHON="$(abspath $(CPYTHON))" QEMUFLAGS="$(QEMUFLAGS)" \
+		TEST_PYTHON_DUCKDB="$(filter 1,$(WITH_DUCKDB))" \
 		TEST_LONG=1 TEST_TIMEOUT="$${TEST_TIMEOUT:-4m}" \
 		go test -tags=integration -run '^TestPython$$' -count=1 -v ./test
 
@@ -480,7 +509,6 @@ test-python-stdlib: all $(CPYTHON)/library.img $(NATIVE_BUSYBOX)
 
 # Optional statically linked CLI and SQL logic test runner. Supply the
 # executables from test/native/duckdb/Dockerfile or a matching local build.
-DUCKDB_ELF ?= build/duckdb/duckdb-$(ARCH)-static
 DUCKDB_TEST_ELF ?= build/duckdb/unittest-$(ARCH)-static
 DUCKDB_DISK ?= $(BUILD)/duckdb-demo.img
 .PHONY: duckdb-demo test-duckdb test-duckdb-upstream
@@ -489,13 +517,9 @@ duckdb-demo: $(DUCKDB_DISK)
 
 $(DUCKDB_DISK): | $(BUILD)/disk
 	@test -f "$(DUCKDB_ELF)" || { echo 'Set DUCKDB_ELF to the static DuckDB CLI'; exit 1; }
-	set -e; tmp=$$(mktemp -d "$@.XXXXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
-		$(BUILD)/disk create "$$tmp/disk" 256; \
-		$(BUILD)/disk import-image "$$tmp/disk" program "$(DUCKDB_ELF)"; \
+	$(call demo_start,256,$(DUCKDB_ELF)); \
 		$(BUILD)/disk create "$$tmp/database" 128; \
-		$(BUILD)/disk import "$$tmp/disk" database "$$tmp/database"; \
-		$(BUILD)/disk put "$$tmp/disk" test/native/duckdb/duckdb.vm duckdb.vm; \
-		ln "$$tmp/disk" "$@"
+		$(call demo_finish,duckdb,database,$$tmp/database)
 
 test-duckdb: all $(BUILD)/disk
 	@test -f "$(DUCKDB_ELF)" || { echo 'Set DUCKDB_ELF to the static DuckDB CLI'; exit 1; }
@@ -511,7 +535,19 @@ test-duckdb-upstream: all $(BUILD)/disk
 
 # Supply a locally built static executable. The official musl archives
 # still require a dynamic loader and a shared C++ runtime.
-.PHONY: test-bun
+BUN_ELF ?= build/bun/bun-$(ARCH)-static
+BUN_DISK ?= $(BUILD)/bun-demo.img
+.PHONY: bun-demo test-bun
+bun-demo: $(BUN_DISK)
+	@echo "Run make ARCH=$(ARCH) run DISK=$(BUN_DISK) FORWARD=8080, then log bun"
+
+$(BUN_DISK): | $(BUILD)/disk
+	@test -f "$(BUN_ELF)" || { echo 'Set BUN_ELF to a static Linux Bun executable'; exit 1; }
+	$(call demo_start,512,$(BUN_ELF)); \
+		$(BUILD)/disk create "$$tmp/scripts" 64; \
+		$(BUILD)/disk --native put "$$tmp/scripts" test/native/bun/server.ts server.ts; \
+		$(call demo_finish,bun,scripts,$$tmp/scripts)
+
 test-bun: all $(BUILD)/disk
 	@test -f "$(BUN_ELF)" || { echo 'Set BUN_ELF to a static Linux Bun executable'; exit 1; }
 	$(TEST_ENV) TEST_BUN="$(abspath $(BUN_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
@@ -525,7 +561,8 @@ test-go-stdlib: all $(BUILD)/disk
 	$(TARGET) $(NATIVE_GO) test -c -trimpath -tags=timetzdata -o $(BUILD)/go-stdlib/ os os/exec os/signal syscall net time runtime
 	$(TEST_ENV) TEST_GO_STDLIB="$(BUILD_ABS)/go-stdlib" TEST_GOROOT="$$($(NATIVE_GO) env GOROOT)" \
 		TEST_APPLETS="$(abspath $(BUSYBOX_ELF))" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestGoStdlib$$' -count=1 -v ./test
+		TEST_TIMEOUT="$${TEST_TIMEOUT:-$(if $(TEST_LONG),30m,90s)}" \
+		go test -tags=integration -run '^TestGoStdlib$$' -count=1 -timeout=35m -v ./test
 
 # Build unmodified rust-src integration tests with their test-only dependencies.
 CARGO ?= cargo

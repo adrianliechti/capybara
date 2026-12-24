@@ -1,0 +1,9 @@
+# DuckDB 2.0.1's tpch_sf001 loops cover queries 1–8 and 10–22.
+set variable sf 0.01
+
+include test/sql/tpch/tpch_setup.test_template
+
+query I
+PRAGMA tpch(9)
+----
+<FILE>:extension/tpch/dbgen/answers/sf0.01/q09.csv

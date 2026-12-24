@@ -2,14 +2,67 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
+
+func TestCheckImage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hello.elf")
+	// One loadable segment covers the header, its own program header
+	// and the first instruction. No section headers are necessary.
+	data := make([]byte, 124)
+	copy(data, "\x7fELF\x02\x01\x01")
+	le := binary.LittleEndian
+	le.PutUint16(data[16:], 2)
+	le.PutUint16(data[18:], vm.MachineARM64)
+	le.PutUint32(data[20:], 1)
+	le.PutUint64(data[24:], 0x10078)
+	le.PutUint64(data[32:], 64)
+	le.PutUint16(data[52:], 64)
+	le.PutUint16(data[54:], 56)
+	le.PutUint16(data[56:], 1)
+	le.PutUint32(data[64:], 1)
+	le.PutUint32(data[68:], 5)
+	le.PutUint64(data[80:], 0x10000)
+	le.PutUint64(data[96:], uint64(len(data)))
+	le.PutUint64(data[104:], uint64(len(data)))
+	check := func(want string, target ...string) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := run(append([]string{"check-image", path}, target...))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("checking for %v, got %v, want %q", target, err, want)
+		}
+	}
+	check("")
+	check("", "arm64")
+	check("built for arm64", "amd64")
+	check("unknown target", "arm")
+	le.PutUint16(data[18:], vm.MachineAMD64)
+	check("", "amd64")
+	le.PutUint32(data[68:], 7)
+	check("write and execute")
+	le.PutUint32(data[64:], 3)
+	check("PT_INTERP")
+	data = data[:16]
+	check("ELF64")
+	if err := os.Truncate(path, vm.MaxImageSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"check-image", path}); err == nil || !strings.Contains(err.Error(), "1 GiB") {
+		t.Fatal(err)
+	}
+}
 
 func TestCreationIsExclusive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.img")

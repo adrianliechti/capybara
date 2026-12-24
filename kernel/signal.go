@@ -308,10 +308,7 @@ func (p *process) handleSignals(t *thread) {
 					}
 				}
 			}
-			if t.blocked != nil {
-				p.dropFile(t.blocked)
-				t.blocked = nil
-			}
+			p.releaseWait(t)
 			t.status = runnable
 		}
 		p.signalHandler(t, sig, info)
@@ -437,7 +434,7 @@ func (p *process) signalCall(t *thread, n, a, b, c, d uint64) uint64 {
 
 func (t *thread) pipeSignal(n uint64) bool {
 	switch n {
-	case 64, 66:
+	case 64, 66, 71, 76, 287:
 		return true
 	case 206:
 		return t.x[3]&msgNoSignal == 0

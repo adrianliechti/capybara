@@ -43,6 +43,7 @@ func rootCertificates() []byte {
 // the configured program, even when a descendant execs another file.
 var virtualFiles = [...]string{
 	"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
+	"/dev/console", "/dev/tty",
 	"/proc/self/exe", "/proc/self/auxv", "/etc/passwd", "/etc/group",
 	"/etc/hostname", "/etc/hosts", "/etc/resolv.conf",
 	"/etc/ssl/certs/ca-certificates.crt", "",
@@ -141,6 +142,11 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 		f.kind = zeroFile
 	case "/dev/random", "/dev/urandom":
 		f.kind = randomFile
+	case "/dev/console", "/dev/tty":
+		if !p.native() || string(path) == "/dev/tty" && p.sid != p.terminal().sid {
+			return false
+		}
+		f.kind = consoleFile
 	case "/proc/self/auxv":
 		f.size = copy(f.data[:], unsafe.Slice((*byte)(unsafe.Pointer(&p.auxv[0])), len(p.auxv)*8))
 	case "/etc/ssl/certs/ca-certificates.crt":
@@ -235,22 +241,44 @@ func (p *process) statData(f *description) fileStat {
 	return st
 }
 
-func (p *process) putStat(st fileStat, addr uint64) uint64 {
+func putFileTime(dst []uint64, ns uint64) {
+	sec, nsec := int64(ns)/1e9, int64(ns)%1e9
+	if nsec < 0 {
+		sec--
+		nsec += 1e9
+	}
+	dst[0], dst[1] = uint64(sec), uint64(nsec)
+}
+
+func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
+	dev := uint64(p.app.scope)
+	if call == 291 { // statx has the same 256-byte layout on both CPUs.
+		b := p.words(addr, 32, vm.Write)
+		if b == nil {
+			return badAddress
+		}
+		clear(b)
+		b[0] = 0x7ff | vm.Page<<32  // STATX_BASIC_STATS, stx_blksize
+		b[2], b[3] = 1, st.mode<<32 // nlink, uid and gid 0, mode
+		b[4], b[5], b[6] = st.ino, st.size, (st.size+511)/512
+		putFileTime(b[8:], st.accessed)
+		putFileTime(b[12:], st.changed)
+		putFileTime(b[14:], st.modified)
+		// Decode the same 32-bit device number that stat reports.
+		major, minor := dev>>8&0xfff, dev&0xff|dev>>12&0xfff00
+		b[17] = major | minor<<32
+		return 0
+	}
 	b := p.words(addr, statWords, vm.Write)
 	if b == nil {
 		return badAddress
 	}
 	clear(b)
-	b[0], b[1] = uint64(p.app.scope), st.ino
+	b[0], b[1] = dev, st.ino
 	setStatMode(b, st.mode)
 	b[6], b[7], b[8] = st.size, vm.Page, (st.size+511)/512
-	for i, ns := range [3]uint64{st.accessed, st.modified, st.changed} {
-		sec, nsec := int64(ns)/1e9, int64(ns)%1e9
-		if nsec < 0 {
-			sec--
-			nsec += 1e9
-		}
-		b[9+2*i], b[10+2*i] = uint64(sec), uint64(nsec)
-	}
+	putFileTime(b[9:], st.accessed)
+	putFileTime(b[11:], st.modified)
+	putFileTime(b[13:], st.changed)
 	return 0
 }

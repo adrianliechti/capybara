@@ -180,12 +180,20 @@ func (d *appDisk) ReadOnly() bool {
 	return d.backing.store != nil && store.ReadOnly()
 }
 
+// Like a guest disk request, a transfer uses kernel buffers and holds
+// the store's lock. Let the other CPUs run while the device works. An
+// exec on a worker can read an entire executable from an SD card, long
+// enough to keep CPU 0 from feeding the watchdog otherwise.
 func (d *appDisk) Read(sector uint64, b []byte) bool {
 	if !block.Valid(d.Sectors(), sector, len(b)) {
 		return false
 	}
 	if d.backing.store != nil {
-		return store.Read(&d.backing.Handle, sector*block.SectorSize, b) == fs.OK
+		c := thisCPU()
+		c.away = true
+		err := store.Read(&d.backing.Handle, sector*block.SectorSize, b)
+		c.away = false
+		return err == fs.OK
 	}
 	return d.transfer(sector*block.SectorSize, b, false)
 }
@@ -195,13 +203,24 @@ func (d *appDisk) Write(sector uint64, b []byte) bool {
 		return false
 	}
 	if d.backing.store != nil {
-		return store.Write(&d.backing.Handle, sector*block.SectorSize, b) == fs.OK
+		c := thisCPU()
+		c.away = true
+		err := store.Write(&d.backing.Handle, sector*block.SectorSize, b)
+		c.away = false
+		return err == fs.OK
 	}
 	return d.transfer(sector*block.SectorSize, b, true)
 }
 
 func (d *appDisk) Flush() bool {
-	return d.backing.store == nil || store.Flush() == fs.OK
+	if d.backing.store == nil {
+		return true
+	}
+	c := thisCPU()
+	c.away = true
+	err := store.Flush()
+	c.away = false
+	return err == fs.OK
 }
 
 func (d *appDisk) transfer(offset uint64, b []byte, write bool) bool {

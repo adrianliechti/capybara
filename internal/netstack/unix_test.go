@@ -26,7 +26,7 @@ func TestUnixListeners(t *testing.T) {
 	}
 	c := unix(1, UnixStream)
 	d, err := s.ConnectUnix(c, a)
-	if err != 0 || s.Events(a) != Readable || s.Events(b) != 0 {
+	if err != 0 || s.UnixPeer(c) != d || s.UnixPeer(d) != c || s.Events(a) != Readable || s.Events(b) != 0 {
 		t.Fatal("listener readiness", err)
 	}
 	e := unix(1, UnixStream)
@@ -44,7 +44,7 @@ func TestUnixListeners(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close(a)
-	if s.Valid(pending) || s.Status(e) != ResetByPeer || s.Status(c) != 0 || s.Available(d) != 6 {
+	if s.Valid(pending) || s.UnixPeer(e) >= 0 || s.Status(e) != ResetByPeer || s.Status(c) != 0 || s.Available(d) != 6 {
 		t.Fatal("close must reset only the pending connection")
 	}
 	if len(w.frames) != 0 {

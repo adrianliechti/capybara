@@ -46,6 +46,7 @@ type description struct {
 	owner              int    // stable open-description lock owner
 	signalOwner        uint64 // f_owner_ex (type and PID)
 	unix               *unixSocket
+	reuseAddr          bool
 	recvTime, sendTime uint64                           // socket timeouts in counter ticks
 	data               [len(auxiliaryVector{}) * 8]byte // a snapshot for /proc or /etc
 	size               int
@@ -56,12 +57,15 @@ type description struct {
 
 type application struct {
 	images  [64]guestImage
+	shared  [64]sharedMemory
+	nextKey uint64
 	charged uint64
 	scope   uint32
 	refs    int
 	files   [512]description
 	locks   fs.FileLocks
 	unix    [maxSockets]unixSocket
+	control [64]unixControl
 	auto    uint32
 	epolls  [32]epollSet
 	pipes   [128]pipe
@@ -191,9 +195,10 @@ func (p *process) dropFile(f *description) {
 			f.image.release()
 		}
 	case socketFile:
-		p.network.Close(f.id)
-		if f.unix != nil && f.unix.node != 0 {
-			p.releaseNode(f.unix.node)
+		if f.unix != nil {
+			p.closeUnix(f.id)
+		} else {
+			p.network.Close(f.id)
 		}
 	case pipeFile:
 		f.pipe.close(f)
@@ -212,15 +217,23 @@ func (p *process) releaseNode(id int) {
 	}
 }
 
+func (p *process) releaseWait(t *thread) {
+	blocked, src := t.blocked, t.source
+	t.blocked, t.source = nil, nil
+	if blocked != nil {
+		p.dropFile(blocked)
+	}
+	if src != nil {
+		p.dropFile(src)
+	}
+}
+
 func (p *process) closeFiles(exec bool) {
 	if p.app == nil {
 		return
 	}
 	for i := range p.threads[:p.threadEnd] {
-		if t := &p.threads[i]; t.blocked != nil {
-			p.dropFile(t.blocked)
-			t.blocked = nil
-		}
+		p.releaseWait(&p.threads[i])
 	}
 	for i := range p.fds[:p.top] {
 		if f := &p.fds[i]; f.file != nil && (!exec || f.cloexec) {
@@ -369,9 +382,13 @@ func (p *process) fileOwner(f *description, cmd, arg uint64) uint64 {
 	return 0
 }
 
+func (f *description) permitsIO(write bool) bool {
+	return f != nil && f.flags&pathOnly == 0 && (write && f.flags&3 != 0 || !write && f.flags&3 != 1)
+}
+
 func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 	f := p.file(fd)
-	if f == nil || f.flags&pathOnly != 0 || write && f.flags&3 == 0 || !write && f.flags&3 == 1 {
+	if !f.permitsIO(write) {
 		return badFD
 	}
 	switch f.kind {
@@ -381,7 +398,7 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 		return p.event(f, addr, count, write)
 	case consoleFile:
 		if !write {
-			return p.readConsole(t, addr, count)
+			return p.readConsole(t, f, addr, count, false)
 		}
 		return p.writeConsole(t, f.id, addr, count)
 	case pipeFile:
@@ -392,14 +409,25 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 
 // readv/writev may stop at a short transfer. UDP must be handled as one
 // datagram, not as a series of writes.
-func (p *process) vectorIO(t *thread, fd, addr, n, offset uint64, write, positioned bool) uint64 {
+func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, positioned bool) uint64 {
 	if n > 1024 {
 		return invalid
 	}
 	f := p.file(fd)
-	if f == nil {
+	if !f.permitsIO(write) {
 		return badFD
 	}
+	const rwfHiPri, rwfDSync, rwfSync, rwfAppend, rwfNoAppend = 1, 2, 4, 16, 32
+	// The disk drivers already poll for completion (RWF_HIPRI) and
+	// every WFS2 commit flushes its data and metadata. Append overrides
+	// apply only to this call, even on a shared open description.
+	if flags&^(rwfHiPri|rwfDSync|rwfSync|rwfAppend|rwfNoAppend) != 0 || flags != 0 && f.kind != regularFile {
+		return noOperation
+	}
+	if flags&rwfAppend != 0 && flags&rwfNoAppend != 0 {
+		return invalid
+	}
+	atEnd := flags&rwfAppend != 0 || flags&rwfNoAppend == 0 && f.flags&appendFile != 0
 	if positioned {
 		if int64(offset) < 0 {
 			return invalid
@@ -407,18 +435,26 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset uint64, write, positio
 		if f.kind == socketFile || f.kind == pipeFile || f.kind == consoleFile {
 			return notSeekable
 		}
-	} else if f.kind == socketFile && !p.network.Stream(f.id) {
+	} else if f.kind == consoleFile && !write {
+		return p.readConsole(t, f, addr, n, true)
+	} else if f.kind == socketFile && (f.unix != nil || !p.network.Stream(f.id)) {
 		return p.packetIO(f, write, addr, n, 0, 0)
 	}
 	// A disk operation may yield and another thread may reuse fd.
 	// Pin the description for the entire vector.
 	f.refs++
-	result := p.vectorTransfer(t, f, fd, addr, n, offset, write, positioned)
+	if f.kind == regularFile {
+		p.app.disk.lock()
+	}
+	result := p.vectorTransfer(t, f, fd, addr, n, offset, write, positioned, atEnd)
+	if f.kind == regularFile {
+		p.app.disk.unlock()
+	}
 	p.dropFile(f)
 	return result
 }
 
-func (p *process) vectorTransfer(t *thread, f *description, fd, addr, n, offset uint64, write, positioned bool) uint64 {
+func (p *process) vectorTransfer(t *thread, f *description, fd, addr, n, offset uint64, write, positioned, atEnd bool) uint64 {
 	done := uint64(0)
 	for i := range n {
 		v := p.words(addr+i*16, 2, vm.Read)
@@ -433,10 +469,13 @@ func (p *process) vectorTransfer(t *thread, f *description, fd, addr, n, offset 
 			continue
 		}
 		var result uint64
-		if positioned {
+		if f.kind == regularFile {
+			if done == transferMax {
+				break
+			}
+			result = p.regularTransfer(f, data, min(size, transferMax-done), offset+done, write, !positioned, atEnd)
+		} else if positioned {
 			result = p.fileAt(f, data, size, offset+done, write, false)
-		} else if f.kind == regularFile {
-			result = p.fileAt(f, data, size, f.pos, write, true)
 		} else if f.kind == pipeFile && done != 0 {
 			result = p.fileIO(nil, fd, data, size, write)
 		} else {

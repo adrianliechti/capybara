@@ -130,6 +130,7 @@ func TestHang(t *testing.T) {
 	}
 	time.Sleep(2 * time.Second) // the kernel keeps the console once a second
 	start = time.Now()
+	m.crashes = true
 	m.send("crash hang")
 	got := m.again()
 	t.Logf("the watchdog took %v", time.Since(start))

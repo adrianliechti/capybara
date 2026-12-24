@@ -35,6 +35,9 @@ type tcp struct {
 	duplicates                               byte
 	passive, pending                         bool
 	backlog                                  int    // of a listener
+	deferAccept                              int32  // seconds to wait for data
+	queuedAt                                 uint64 // when the handshake completed
+	retransmits                              uint32
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
 	scaled                                   bool // both windows count larger units
@@ -198,6 +201,7 @@ func (s *Stack) tickTCP(c *Socket) {
 		return
 	}
 	s.Retransmits++
+	c.retransmits++
 	c.retries++
 	c.duplicates = 0
 	c.rto = min(4000, c.rto*2)
@@ -344,6 +348,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		}
 		c.seq, c.cwnd = a, 4*c.mss
 		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		c.queuedAt = s.now
 		// The final ACK can carry both data and FIN.
 	case synSent:
 		if flags&ack != 0 && a != c.seq+1 {
@@ -407,6 +412,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 				c.duplicates++
 				if c.duplicates == 3 {
 					s.Retransmits++
+					c.retransmits++
 					c.cwnd = max(2*c.mss, c.sent/2)
 					c.timer = s.now + c.rto
 					s.segment(c, ack|psh, c.seq, 0, min(c.sent, c.mss))

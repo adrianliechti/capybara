@@ -116,7 +116,8 @@ func (p *process) control(t *thread) uint64 {
 			t.second(from)
 			return n
 		}
-		n := min(x[3], consoleInput-(q.tail-q.head))
+		q = q.terminal()
+		n := min(x[3], q.input.Space())
 		if n == 0 && x[3] != 0 {
 			return again
 		}
@@ -125,12 +126,7 @@ func (p *process) control(t *thread) uint64 {
 			return badAddress
 		}
 		for _, ch := range src {
-			if ch == keyInterrupt && q.native() {
-				q.kill(129, 0, 2, 0)
-				continue
-			}
-			q.input[q.tail%consoleInput] = ch
-			q.tail++
+			q.consoleByte(ch)
 		}
 		q.kick()
 		return n

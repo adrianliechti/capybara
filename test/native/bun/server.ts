@@ -14,4 +14,4 @@ process.on("SIGINT", () => {
   server.stop(true);
   console.log("server stopped");
 });
-console.log("listening on", server.port);
+console.log(`listening on ${server.port}`);

@@ -484,7 +484,7 @@ func (store *volumeStore) loadImage(name []byte) *guestImage {
 	return img
 }
 
-var imageChunks [1024]uint32 // images of up to 1 GiB
+var imageChunks [vm.MaxImageSize / fs.ChunkSize]uint32
 
 func (img *guestImage) release() {
 	if img.users--; img.users != 0 {

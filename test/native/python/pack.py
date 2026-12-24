@@ -48,6 +48,21 @@ def prepare(arch, out):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp) / "python"
         lib = root / "install/lib/python3.15"
+        # libedit can use a small terminfo entry for our serial console.
+        # tic uses hex directory names on some hosts, initials on others.
+        term = out / "dumb"
+        if term.exists():
+            term.unlink()
+        if shutil.which("tic"):
+            source = Path(tmp) / "console.ti"
+            source.write_text(
+                "dumb|Capybara serial console,\n"
+                "    am, cols#80, lines#24, bel=^G, cr=^M, cud1=^J, ind=^J,\n",
+                encoding="ascii",
+            )
+            database = Path(tmp) / "terminfo"
+            subprocess.run(["tic", "-o", database, source], check=True)
+            shutil.copyfile(next(database.glob("*/dumb")), term)
         subprocess.run(
             ["tar", "-xf", archive, "-C", tmp, "python/install/bin/python3.15",
              "python/install/lib/python3.15", "python/licenses"],
@@ -73,6 +88,9 @@ def prepare(arch, out):
         for name in ("test_epoll", "test_select", "test_poll", "test_signal",
                      "signalinterproctester", "test_tempfile", "tf_inherit_check"):
             shutil.copyfile(lib / "test" / (name + ".py"), tests / (name + ".py"))
+        (tests / "test_os").mkdir(exist_ok=True)
+        for name in ("__init__.py", "test_os.py", "utils.py"):
+            shutil.copyfile(lib / "test/test_os" / name, tests / "test_os" / name)
 
 
 if __name__ == "__main__":

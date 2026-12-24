@@ -113,6 +113,50 @@ func TestARPAndUDP(t *testing.T) {
 	}
 }
 
+func TestUDPBroadcast(t *testing.T) {
+	for _, address := range []IP{0xffffffff, 0x0a0002ff} {
+		a, wire := host(15)
+		b, _ := host(19)
+		send, receive := open(t, a, UDP), open(t, b, UDP)
+		to := Endpoint{address, 9876}
+		if b.Bind(receive, Endpoint{Port: to.Port}) != 0 {
+			t.Fatal("bind")
+		}
+		if _, err := a.Write(send, nil, to); err != 13 || a.Connect(send, to) != 13 || len(wire.frames) != 0 {
+			t.Fatal("broadcast without SO_BROADCAST")
+		}
+		a.SetBroadcast(send, true)
+		if a.Connect(send, to) != 0 {
+			t.Fatal("connect")
+		}
+		if n, err := a.Write(send, []byte("hello"), Endpoint{}); err != 0 || n != 5 {
+			t.Fatal("send", n, err)
+		}
+		frame := wire.take(t, etherIP)
+		if MAC(frame[:6]) != broadcast() || IP(u32(frame[30:])) != address {
+			t.Fatal("wrong broadcast address")
+		}
+		b.Input(frame)
+		var buf [5]byte
+		if n, from, err := b.Read(receive, buf[:]); n != 5 || string(buf[:]) != "hello" || from != a.Local(send) || err != 0 {
+			t.Fatal(n, from, err)
+		}
+		frame[len(frame)-1] ^= 1
+		b.Input(frame)
+		if b.Events(receive)&Readable != 0 {
+			t.Fatal("accepted corrupt UDP broadcast")
+		}
+		a.Close(send)
+		if a.Broadcast(open(t, a, UDP)) {
+			t.Fatal("reused SO_BROADCAST")
+		}
+		tcp := open(t, a, TCP)
+		if a.Connect(tcp, to) != Unreachable {
+			t.Fatal("broadcast TCP")
+		}
+	}
+}
+
 func TestRouteAndRetry(t *testing.T) {
 	a, wa := host(15)
 	i := open(t, a, UDP)

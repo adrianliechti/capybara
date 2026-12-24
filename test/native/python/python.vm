@@ -1,2 +1,3 @@
 guest=native image=program files=library cpus=2 memory=512
+env=TERM=dumb env=TERMINFO=/install/terminfo
 env=PYTHONHOME=/install env=PYTHON_BASIC_REPL=1 arg=-B arg=-i autostart=on

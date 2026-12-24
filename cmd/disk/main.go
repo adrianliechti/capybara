@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/vm"
 )
 
 type image struct {
@@ -248,6 +250,50 @@ func put(v *fs.Volume, source, name string) error {
 	return nil
 }
 
+// checkImage applies the kernel's ELF checks without importing or running
+// the file. Runtime dependencies such as system calls need a separate test.
+func checkImage(path, target string) error {
+	if target != "" && target != "arm64" && target != "amd64" {
+		return fmt.Errorf("unknown target %q, use arm64 or amd64", target)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 64 {
+		return fmt.Errorf("%s: expected an ELF64 executable", path)
+	}
+	if info.Size() > vm.MaxImageSize {
+		return fmt.Errorf("%s: program image exceeds the 1 GiB limit", path)
+	}
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, data); err != nil {
+		return err
+	}
+	machine := uint64(binary.LittleEndian.Uint16(data[18:]))
+	var img vm.Image
+	if result := img.CheckMachine(data, machine); result != vm.ImageOK {
+		return fmt.Errorf("%s: %s", path, result)
+	}
+	arch, kind := "arm64", "static executable"
+	if machine == vm.MachineAMD64 {
+		arch = "amd64"
+	}
+	if target != "" && arch != target {
+		return fmt.Errorf("%s: built for %s, requested %s", path, arch, target)
+	}
+	if binary.LittleEndian.Uint16(data[16:]) == 3 {
+		kind = "static PIE"
+	}
+	fmt.Printf("%s: %s %s, %d bytes, entry %#x\n", path, arch, kind, len(data), img.Entry)
+	return nil
+}
+
 // importVolume copies a file to a new volume, or a program's image.
 func importVolume(path, name, source string, kind fs.VolumeKind) error {
 	src, err := os.Open(source)
@@ -369,6 +415,7 @@ func listVolumes(d image) error {
 
 const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
+       disk check-image FILE [arm64|amd64]
        disk volumes IMAGE
        disk [--native] {ls|check} IMAGE
        disk [--native] cat IMAGE NAME
@@ -391,6 +438,12 @@ func run(args []string) error {
 		return errors.New(usage)
 	}
 	switch {
+	case op == "check-image" && (len(args) == 2 || len(args) == 3):
+		var target string
+		if len(args) == 3 {
+			target = args[2]
+		}
+		return checkImage(args[1], target)
 	case op == "create" && len(args) == 2:
 		return create(args[1], 0)
 	case (op == "create" || op == "grow") && len(args) == 3:

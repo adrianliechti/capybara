@@ -7,13 +7,14 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// Each MAP_PRIVATE mapping holds an immutable source. Its user pages
-// fault in just like ELF segments, independently of the original file
-// descriptor. A fork can share this source, never a writable page.
+// Private file mappings hold an immutable source. Shared anonymous
+// mappings refer to a sparse object instead. Splitting a mapping keeps
+// its original base, so all fragments index the same backing.
 type fileMapping struct {
-	start, end uint64
-	data       []byte
-	image      *guestImage
+	start, end, base uint64
+	data             []byte
+	image            *guestImage
+	shared           *sharedMemory
 }
 
 type fileMappings struct {
@@ -21,15 +22,23 @@ type fileMappings struct {
 	count int
 }
 
-func (m *fileMappings) source(va uint64) []byte {
+func (m *fileMappings) mapping(va uint64) *fileMapping {
 	for i := 0; i < m.count; i++ {
 		f := &m.maps[i]
 		if va >= f.start && va < f.end {
-			at := (va &^ pageMask) - f.start
-			return f.data[at:min(at+pageSize, uint64(len(f.data)))]
+			return f
 		}
 	}
 	return nil
+}
+
+func (f *fileMapping) retain() {
+	if f.image != nil {
+		f.image.users++
+	}
+	if f.shared != nil {
+		f.shared.users++
+	}
 }
 
 func (m *fileMappings) overlap(start, end uint64) bool {
@@ -43,10 +52,8 @@ func (m *fileMappings) overlap(start, end uint64) bool {
 
 func (m *fileMappings) inherit(from *fileMappings) {
 	*m = *from
-	for _, f := range m.maps[:m.count] {
-		if f.image != nil {
-			f.image.users++
-		}
+	for i := range m.maps[:m.count] {
+		m.maps[i].retain()
 	}
 }
 
@@ -75,23 +82,22 @@ func (m *fileMappings) forget(start, end uint64) {
 			if f.image != nil {
 				f.image.release()
 			}
+			if f.shared != nil {
+				f.shared.release()
+			}
 			m.count--
 			m.maps[i] = m.maps[m.count]
 			m.maps[m.count] = fileMapping{}
 		case start <= f.start:
-			f.data = f.data[end-f.start:]
 			f.start = end
 		case end >= f.end:
 			f.end = start
-			f.data = f.data[:start-f.start]
 		default:
-			if f.image != nil {
-				f.image.users++
-			}
-			m.maps[m.count] = fileMapping{end, f.end, f.data[end-f.start:], f.image}
+			f.retain()
+			m.maps[m.count] = *f
+			m.maps[m.count].start = end
 			m.count++
 			f.end = start
-			f.data = f.data[:start-f.start]
 		}
 	}
 }
@@ -179,19 +185,25 @@ func (p *process) mapFile(addr, length, prot, flags, fd, offset uint64) uint64 {
 	if err != 0 {
 		return err
 	}
+	result := p.mapBacked(addr, size, prot, flags, fileMapping{data: data, image: img})
+	if int64(result) < 0 && img != nil {
+		img.release()
+	}
+	return result
+}
+
+func (p *process) mapBacked(addr, size, prot, flags uint64, source fileMapping) uint64 {
 	m := &p.fileMappings
 	// A fixed mapping may also split one old interval.
 	result := noMemory
 	if m.count < len(m.maps) && (flags&0x10 == 0 || m.count+1 < len(m.maps)) {
-		result = p.mmap(addr, size, prot, flags|0x20)
+		result = p.mmap(addr, size, prot, flags&^3|0x22)
 	}
 	if int64(result) < 0 {
-		if img != nil {
-			img.release()
-		}
 		return result
 	}
-	m.maps[m.count] = fileMapping{result, result + size, data, img}
+	source.start, source.end, source.base = result, result+size, result
+	m.maps[m.count] = source
 	m.count++
 	return result
 }

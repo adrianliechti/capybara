@@ -28,7 +28,7 @@ type registers struct {
 	x                       [15]uint64 // DI SI DX R10 R8 R9 BX CX AX R11 R12 R13 R14 R15 BP
 	sp, pc, pstate, tls, gs uint64
 	esr, far, irq, code     uint64
-	fp                      [832 + 96]byte // see fx
+	fp                      [832 + 88]byte // see fx
 }
 
 // Offsets used by the interrupt and SYSCALL stubs in user_amd64.s.
@@ -200,6 +200,12 @@ func (r *registers) syscallNumber() uint64 {
 		return 66 // writev
 	case 32:
 		return 23 // dup
+	case 40:
+		return 71 // sendfile
+	case 275:
+		return 76 // splice
+	case 326:
+		return 285 // copy_file_range
 	case 46:
 		return 211 // sendmsg
 	case 47:
@@ -252,6 +258,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 226 // mprotect
 	case 11:
 		return 215 // munmap
+	case 25:
+		return 216 // mremap
 	case 13:
 		return 134 // rt_sigaction
 	case 14:
@@ -272,6 +280,10 @@ func (r *registers) syscallNumber() uint64 {
 		return 69 // preadv
 	case 296:
 		return 70 // pwritev
+	case 327:
+		return 286 // preadv2
+	case 328:
+		return 287 // pwritev2
 	case 24:
 		return 124 // sched_yield
 	case 28:
@@ -346,6 +358,12 @@ func (r *registers) syscallNumber() uint64 {
 		return 56 // openat
 	case 262:
 		return 79 // newfstatat
+	case 332:
+		return 291 // statx
+	case 260:
+		return 54 // fchownat
+	case 93:
+		return 55 // fchown
 	case 290:
 		return 19 // eventfd2
 	case 291:
@@ -363,8 +381,16 @@ func (p *process) archCall(t *thread) uint64 {
 	switch t.x[8] {
 	case 2:
 		return p.fileOp(56, atCWD, a, b, c, 0)
-	case 4, 6:
+	case 4:
 		return p.fileOp(79, atCWD, a, b, 0, 0)
+	case 6: // lstat
+		return p.fileOp(79, atCWD, a, b, 0x100, 0)
+	case 92, 94: // chown, lchown
+		flags := uint64(0)
+		if t.x[8] == 94 {
+			flags = 0x100
+		}
+		return p.fileOp(54, atCWD, a, b, c, flags)
 	case 7:
 		return p.pollMany(t, a, b, c, 0, 0, true)
 	case 21:

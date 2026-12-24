@@ -13,6 +13,7 @@ const (
 	pxn        = 1 << 53
 	uxn        = 1 << 54
 	aliased    = 1 << 55 // for software use
+	sharedPage = 1 << 56 // owned by sharedMemory, not by this page table
 	noExec     = pxn | uxn
 )
 

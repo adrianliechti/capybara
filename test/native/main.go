@@ -86,6 +86,45 @@ func files() {
 	clear(right)
 	call(syscall.SYS_PREADV)
 	require(string(left) == "hello" && string(right) == "there", "vector data")
+	preadv2 := uintptr(286)
+	if runtime.GOARCH == "amd64" {
+		preadv2 = 327
+	}
+	// The sixth register holds RWF_* flags, even on 64-bit CPUs.
+	vector := func(n, at, flags uintptr) syscall.Errno {
+		count, _, errno := syscall.Syscall6(n, f.Fd(), uintptr(unsafe.Pointer(&iov)), 2, at, 0, flags)
+		require(errno != 0 || count == 10, "short vector")
+		return errno
+	}
+	require(vector(preadv2+1, 0, 0x12) == 0, "pwritev2 append and dsync")
+	require(vector(preadv2+1, 0, 0x30) == syscall.EINVAL, "conflicting append flags")
+	require(vector(preadv2, 0, 8) == syscall.EOPNOTSUPP, "unsupported RWF_NOWAIT")
+	pos, err := f.Seek(0, io.SeekCurrent)
+	check(err)
+	require(pos == 0, "pwritev2 changed position")
+	clear(left)
+	clear(right)
+	require(vector(preadv2, 4104, 1) == 0 && string(left)+string(right) == "hellothere", "preadv2 data")
+	require(vector(preadv2+1, ^uintptr(0), 4) == 0, "pwritev2 at file position")
+	pos, err = f.Seek(0, io.SeekCurrent)
+	check(err)
+	require(pos == 10, "pwritev2 lost position")
+	_, err = f.Seek(0, io.SeekStart)
+	check(err)
+	check(f.Chown(-1, 0))
+	require(errors.Is(f.Chown(1, 0), syscall.EPERM), "changed file owner")
+	fd := int(f.Fd())
+	check(syscall.Fallocate(fd, 0, 4096, 65536))
+	check(syscall.Fallocate(fd, 0, 0, 8))
+	require(syscall.Fallocate(fd, 0, 0, 0) == syscall.EINVAL, "fallocate zero length")
+	require(syscall.Fallocate(fd, 3, 0, 4096) == syscall.EOPNOTSUPP, "hole punch")
+	st, err := f.Stat()
+	check(err)
+	require(st.Size() == 4096+65536, "fallocate size")
+	var edge [11]byte
+	_, err = f.ReadAt(edge[:], 4104)
+	check(err)
+	require(string(edge[:]) == "hellothere\x00", "fallocate changed data")
 	name := f.Name()
 	data := bytes.Repeat([]byte("large"), 33000)
 	_, err = f.Write(data)
@@ -170,6 +209,7 @@ func links() {
 	fi, err = os.Stat(dir + "/café 1")
 	check(err)
 	require(when.Equal(fi.ModTime()), "utimensat")
+	metadata(dir+"/abs/file", when)
 	_, err = os.Stat(dir + "/missing/../abs")
 	require(errors.Is(err, syscall.ENOENT), "missing intermediate directory")
 	_, err = os.Stat(dir + "/café 1/../abs")
@@ -218,6 +258,38 @@ func links() {
 	fmt.Println("paths ok")
 }
 
+func metadata(name string, when time.Time) {
+	path, err := syscall.BytePtrFromString(name)
+	check(err)
+	statx := uintptr(291)
+	if runtime.GOARCH == "amd64" {
+		statx = 332
+		var link syscall.Stat_t
+		_, _, errno := syscall.Syscall(6, uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&link)), 0)
+		require(errno == 0 && link.Mode&syscall.S_IFMT == syscall.S_IFLNK, "AMD64 lstat")
+	}
+	var st [32]uint64
+	get := func(fd uintptr, name *byte, flags, mask uintptr) syscall.Errno {
+		_, _, errno := syscall.Syscall6(statx, fd, uintptr(unsafe.Pointer(name)), flags, mask, uintptr(unsafe.Pointer(&st)), 0)
+		return errno
+	}
+	const cwd = ^uintptr(99)
+	require(get(cwd, path, 0x100, 0x7ff) == 0 && st[3]>>32&syscall.S_IFMT == syscall.S_IFLNK, "statx nofollow")
+	check(os.Chown(name, 0, -1))
+	require(get(cwd, path, 0, 0xfff) == 0, "statx")
+	require(st[0] == 0x7ff|4096<<32 && st[2] == 1 && st[3]>>32 == syscall.S_IFREG|0640 &&
+		st[5] == 4 && st[6] == 1 && st[10] == 0 && st[11] == 0 && st[14] == uint64(when.Unix()) &&
+		st[15] == uint64(when.Nanosecond()), "statx metadata")
+	pathStat := st
+	f, err := os.Open(name)
+	check(err)
+	st = [32]uint64{}
+	require(get(f.Fd(), nil, 0x1000, 0) == 0 && st == pathStat, "statx empty path")
+	check(f.Close())
+	require(get(cwd, path, 0x6000, 0) == syscall.EINVAL, "statx sync flags")
+	require(get(cwd, path, 0, 1<<31) == syscall.EINVAL, "statx reserved bit")
+}
+
 func mappings() {
 	const page = 4096
 	data := bytes.Repeat([]byte{0x5a}, 4*page-3)
@@ -249,8 +321,51 @@ func mappings() {
 	check(err)
 	check(exe.Close())
 	require(string(b[:4]) == "\x7fELF", "mapped executable")
+	_, _, e = syscall.Syscall6(syscall.SYS_MREMAP, uintptr(unsafe.Pointer(&b[0])), page, 2*page, 1, 0, 0)
+	require(e == syscall.EOPNOTSUPP && b[1] == 'E', "remap file mapping")
 	check(syscall.Munmap(b))
+	remap()
 	fmt.Println("mappings ok")
+}
+
+func remap() {
+	// Reserve an extra page after the range so growth has to move it.
+	// Use the raw calls together because syscall.Munmap remembers the
+	// original address and length of every syscall.Mmap slice.
+	const page, block = 4096, 2 << 20
+	const old, size = block + 2*page, block + 5*page
+	addr, _, e := syscall.Syscall6(syscall.SYS_MMAP, 0, old+page, syscall.PROT_READ|syscall.PROT_WRITE,
+		syscall.MAP_PRIVATE|syscall.MAP_ANON, ^uintptr(0), 0)
+	require(e == 0, "mmap for remap")
+	memory := func(at, size uintptr) []byte {
+		return unsafe.Slice((*byte)(unsafe.Pointer(at)), size)
+	}
+	b := memory(addr, old+page)
+	check(syscall.Madvise(b[:block], syscall.MADV_HUGEPAGE))
+	b[0], b[block-1], b[old-1], b[old] = 7, 8, 9, 10
+	resize := func(at, from, to, flags uintptr, errno syscall.Errno) uintptr {
+		result, _, got := syscall.Syscall6(syscall.SYS_MREMAP, at, from, to, flags, 0, 0)
+		require(got == errno, fmt.Sprintf("mremap %v, expected %v", got, errno))
+		return result
+	}
+	resize(addr, old, size, 0, syscall.ENOMEM)
+	resize(addr+1, old, size, 1, syscall.EINVAL)
+	require(b[0] == 7 && b[old-1] == 9, "failed mremap lost data")
+	moved := resize(addr, old, size, 1, 0)
+	require(moved != addr && b[old] == 10, "mremap replaced next page")
+	var vec [size / page]byte
+	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, addr, page, uintptr(unsafe.Pointer(&vec[0])))
+	require(e == syscall.ENOMEM, "mremap retained old translation")
+	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, moved, size, uintptr(unsafe.Pointer(&vec[0])))
+	require(e == 0 && vec[0] == 1 && vec[block/page] == 0 && vec[old/page-1] == 1 && vec[old/page] == 0, "mremap residency")
+	b = memory(moved, size)
+	require(b[0] == 7 && b[block-1] == 8 && b[old-1] == 9 && b[size-1] == 0, "mremap data")
+	require(resize(moved, size, page, 0, 0) == moved, "mremap shrink")
+	require(resize(moved, page, size, 0, 0) == moved && b[0] == 7 && b[old-1] == 0, "mremap in place")
+	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, moved, size, 0)
+	require(e == 0, "unmap moved")
+	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, addr+old, page, 0)
+	require(e == 0, "unmap neighbor")
 }
 
 func fileLocks() {
@@ -507,7 +622,71 @@ func https() {
 	fmt.Println("https ok")
 }
 
+// A descriptor in transit keeps the open description alive. MSG_PEEK
+// gives a new descriptor without consuming that reference.
+func passFile(kind int) {
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, kind, 0)
+	check(err)
+	defer syscall.Close(pair[0])
+	defer syscall.Close(pair[1])
+	send := func(fd int) error {
+		return syscall.Sendmsg(pair[0], []byte("x"), syscall.UnixRights(fd), nil, 0)
+	}
+	require(send(-1) == syscall.EBADF, "accepted bad descriptor")
+	require(send(pair[1]) == syscall.EOPNOTSUPP, "allowed socket reference cycle")
+	f, err := os.CreateTemp("", "in-transit")
+	check(err)
+	check(os.Remove(f.Name()))
+	_, err = f.WriteString("ab")
+	check(err)
+	_, err = f.Seek(0, 0)
+	check(err)
+	check(send(int(f.Fd())))
+	check(f.Close())
+	var data [1]byte
+	control := make([]byte, syscall.CmsgSpace(4))
+	for i, flags := range []int{syscall.MSG_PEEK, syscall.MSG_CMSG_CLOEXEC} {
+		n, size, _, _, err := syscall.Recvmsg(pair[1], data[:], control, flags)
+		check(err)
+		require(n == 1 && data[0] == 'x', "file message")
+		records, err := syscall.ParseSocketControlMessage(control[:size])
+		check(err)
+		require(len(records) == 1, "missing control message")
+		fds, err := syscall.ParseUnixRights(&records[0])
+		check(err)
+		require(len(fds) == 1, "wrong descriptor count")
+		fd := fds[0]
+		got, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+		require(errno == 0 && int(got) == i, "received FD_CLOEXEC")
+		n, err = syscall.Read(fd, data[:])
+		check(err)
+		require(n == 1 && data[0] == "ab"[i], "received file lost its offset")
+		check(syscall.Close(fd))
+	}
+
+	// Dropping ancillary data must release the queued writer so the pipe
+	// reader sees EOF. Repeat beyond the size of the control record pool.
+	for range 70 {
+		var pipe [2]int
+		check(syscall.Pipe2(pipe[:], syscall.O_NONBLOCK))
+		check(send(pipe[1]))
+		check(syscall.Close(pipe[1]))
+		_, err = syscall.Read(pipe[0], data[:])
+		require(err == syscall.EAGAIN, "lost queued writer")
+		n, err := syscall.Read(pair[1], data[:])
+		check(err)
+		require(n == 1, "missing message")
+		n, err = syscall.Read(pipe[0], data[:])
+		check(err)
+		require(n == 0, "leaked queued writer")
+		check(syscall.Close(pipe[0]))
+	}
+}
+
 func unixSockets() {
+	for _, kind := range []int{syscall.SOCK_STREAM, syscall.SOCK_DGRAM, syscall.SOCK_SEQPACKET} {
+		passFile(kind)
+	}
 	const name = "/tmp/server.sock"
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: name, Net: "unix"})
 	check(err)
@@ -563,7 +742,68 @@ func unixSockets() {
 	fmt.Println("Unix sockets ok")
 }
 
+func deferredAccept() {
+	open := func(flags int) int {
+		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|flags, 0)
+		check(err)
+		return fd
+	}
+	listener := open(syscall.SOCK_NONBLOCK)
+	defer syscall.Close(listener)
+	check(syscall.SetsockoptInt(listener, syscall.IPPROTO_TCP, syscall.TCP_DEFER_ACCEPT, 30))
+	value, err := syscall.GetsockoptInt(listener, syscall.IPPROTO_TCP, syscall.TCP_DEFER_ACCEPT)
+	check(err)
+	require(value == 30, "TCP_DEFER_ACCEPT")
+	check(syscall.Bind(listener, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	check(syscall.Listen(listener, 2))
+	addr, err := syscall.Getsockname(listener)
+	check(err)
+	first, second := open(0), open(0)
+	defer syscall.Close(first)
+	defer syscall.Close(second)
+	check(syscall.Connect(first, addr))
+	_, _, err = syscall.Accept(listener)
+	require(err == syscall.EAGAIN, "accepted before first data")
+	check(syscall.Connect(second, addr))
+	_, err = syscall.Write(second, []byte("x"))
+	check(err)
+	peer, _, err := syscall.Accept(listener)
+	check(err)
+	defer syscall.Close(peer)
+	info := func(fd int, state byte, n uint32) {
+		buf := [128]byte{1: 0xaa}
+		size := n
+		_, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), syscall.IPPROTO_TCP,
+			syscall.TCP_INFO, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size)), 0)
+		require(e == 0 && size == min(n, 104) && buf[0] == state && (n != 1 || buf[1] == 0xaa), "TCP_INFO")
+	}
+	info(listener, 10, 128)
+	info(peer, 1, 1)
+	var b [1]byte
+	n, err := syscall.Read(peer, b[:])
+	check(err)
+	require(n == 1 && b[0] == 'x', "accept blocked behind an idle client")
+	check(syscall.Shutdown(second, syscall.SHUT_WR))
+	info(peer, 8, 128)
+	check(syscall.Shutdown(first, syscall.SHUT_WR))
+	ended, _, err := syscall.Accept(listener)
+	check(err)
+	check(syscall.Close(ended))
+}
+
 func sockets() {
+	deferredAccept()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	check(err)
+	for _, key := range []int{syscall.SO_REUSEADDR, syscall.SO_BROADCAST} {
+		for _, v := range []int{0, 1, 0} {
+			check(syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, key, v))
+			got, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, key)
+			check(err)
+			require(got == v, "UDP socket option")
+		}
+	}
+	check(syscall.Close(fd))
 	ln, err := net.Listen("tcp4", "localhost:0")
 	check(err)
 	defer ln.Close()
@@ -630,6 +870,12 @@ func sockets() {
 // A fork child has a single surviving thread. Until exec it can only
 // make raw system calls, never take locks in Go's runtime.
 func fork() {
+	const page = 4096
+	shared, err := syscall.Mmap(-1, 0, 3*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_SHARED)
+	check(err)
+	shared[8] = 21
+	word := uintptr(unsafe.Pointer(&shared[0]))
+	timeout := syscall.Timespec{Sec: 10}
 	f, err := os.Create("/tmp/fork")
 	check(err)
 	fd := f.Fd()
@@ -650,6 +896,17 @@ func fork() {
 		if parent != 0 || uintptr(child) != tid {
 			syscall.RawSyscall(syscall.SYS_EXIT, 24, 0, 0)
 		}
+		// Split only the child's mapping. This child faults in the last
+		// page for the first time, after fork and after the split.
+		_, _, code := syscall.RawSyscall(syscall.SYS_MUNMAP, word+page, page, 0)
+		if code != 0 || shared[8] != 21 {
+			syscall.RawSyscall(syscall.SYS_EXIT, 25, 0, 0)
+		}
+		shared[8], shared[2*page] = 42, 73
+		_, _, code = syscall.RawSyscall6(syscall.SYS_FUTEX, word, 0, 0, uintptr(unsafe.Pointer(&timeout)), 0, 0)
+		if code != 0 {
+			syscall.RawSyscall(syscall.SYS_EXIT, 26, 0, 0)
+		}
 		data[0] = 'H'
 		syscall.RawSyscall(syscall.SYS_WRITE, fd, ptr, uintptr(len(data)))
 		syscall.RawSyscall(syscall.SYS_EXIT, 23, 0, 0)
@@ -659,11 +916,27 @@ func fork() {
 	if errNo != 0 {
 		panic(errNo)
 	}
+	until := time.Now().Add(8 * time.Second)
+	for {
+		n, _, code := syscall.Syscall6(syscall.SYS_FUTEX, word, 129, 1, 0, 0, 0)
+		require(code == 0 && n == 0, "private futex woke a child")
+		n, _, code = syscall.Syscall6(syscall.SYS_FUTEX, word, 1, 1, 0, 0, 0)
+		require(code == 0 && time.Now().Before(until), "shared futex wake")
+		if n == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	var status syscall.WaitStatus
 	n, err := syscall.Wait4(int(pid), &status, 0, nil)
 	check(err)
 	require(uintptr(parent) == pid && child == 0, "fork TID stores")
 	require(n == int(pid) && status.ExitStatus() == 23 && string(data[:]) == "hello", "fork exit or memory")
+	check(syscall.Mprotect(shared, syscall.PROT_READ))
+	require(shared[8] == 42 && shared[page] == 0 && shared[2*page] == 73, "shared memory after fork")
+	check(syscall.Madvise(shared, syscall.MADV_DONTNEED))
+	require(shared[8] == 42 && shared[2*page] == 73, "shared memory after madvise")
+	check(syscall.Munmap(shared))
 	offset, err := f.Seek(0, io.SeekCurrent)
 	check(err)
 	require(offset == 5, "fork offset")
@@ -1022,8 +1295,72 @@ func wire() {
 	fmt.Println("wire ok")
 }
 
+func terminal() {
+	fd, err := syscall.Open("/dev/tty", syscall.O_RDWR, 0)
+	check(err)
+	defer syscall.Close(fd)
+	ioctl := func(op uintptr, addr unsafe.Pointer) {
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), op, uintptr(addr))
+		if errno != 0 {
+			panic(errno)
+		}
+	}
+	var group int32
+	ioctl(syscall.TIOCGPGRP, unsafe.Pointer(&group))
+	require(int(group) == syscall.Getpgrp(), "foreground group")
+	ioctl(syscall.TIOCSPGRP, unsafe.Pointer(&group))
+	var window [4]uint16
+	ioctl(syscall.TIOCGWINSZ, unsafe.Pointer(&window))
+	require(window[0] == 24 && window[1] == 80, "initial terminal size")
+	changed := make(chan os.Signal, 1)
+	signal.Notify(changed, syscall.SIGWINCH)
+	defer signal.Stop(changed)
+	window[1] = 100
+	ioctl(syscall.TIOCSWINSZ, unsafe.Pointer(&window))
+	select {
+	case <-changed:
+	case <-time.After(3 * time.Second):
+		panic("no SIGWINCH")
+	}
+	var mode syscall.Termios
+	ioctl(syscall.TCGETS, unsafe.Pointer(&mode))
+	require(mode.Lflag&syscall.ICANON != 0, "initial terminal mode")
+	var b [8]byte
+	check(syscall.SetNonblock(fd, true))
+	_, err = syscall.Read(fd, b[:])
+	require(err == syscall.EAGAIN, "nonblocking console")
+	check(syscall.SetNonblock(fd, false))
+	fmt.Println("enter line")
+	v := [2]syscall.Iovec{{Base: &b[0], Len: 2}, {Base: &b[2], Len: 6}}
+	n, _, errno := syscall.Syscall(syscall.SYS_READV, 0, uintptr(unsafe.Pointer(&v)), 2)
+	require(errno == 0 && n == 4 && string(b[:4]) == "abc\n", "canonical readv")
+	size, err := syscall.Read(fd, b[:])
+	check(err)
+	require(size == 0, "terminal EOF")
+	raw := mode
+	raw.Lflag &^= syscall.ECHO | syscall.ICANON | syscall.ISIG
+	raw.Iflag &^= syscall.ICRNL
+	raw.Cc[syscall.VMIN], raw.Cc[syscall.VTIME] = 0, 1
+	ioctl(syscall.TCSETS, unsafe.Pointer(&raw))
+	start := time.Now()
+	size, err = syscall.Read(0, b[:])
+	check(err)
+	require(size == 0 && time.Since(start) >= 90*time.Millisecond, "terminal timeout")
+	raw.Cc[syscall.VMIN], raw.Cc[syscall.VTIME] = 2, 0
+	ioctl(syscall.TCSETS, unsafe.Pointer(&raw))
+	fmt.Println("raw mode")
+	size, err = syscall.Read(0, b[:])
+	check(err)
+	require(size == 2 && b[0] == 3 && b[1] == '\r', "raw input")
+	ioctl(syscall.TCSETS, unsafe.Pointer(&mode))
+	fmt.Println("terminal ok")
+}
+
 func main() {
 	switch os.Args[0] {
+	case "/bin/terminal":
+		terminal()
+		return
 	case "/bin/wire":
 		wire()
 		return

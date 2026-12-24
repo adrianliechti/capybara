@@ -10,7 +10,7 @@ import (
 )
 
 func (p *process) fileAt(f *description, addr, count, offset uint64, write, advance bool) uint64 {
-	if f.flags&pathOnly != 0 || write && f.flags&3 == 0 || !write && f.flags&3 == 1 {
+	if !f.permitsIO(write) {
 		return badFD
 	}
 	if int64(offset) < 0 {
@@ -26,10 +26,7 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 		v := p.app.disk
 		f.refs++
 		v.lock()
-		if advance {
-			offset = f.pos
-		}
-		n := p.regularIO(f, addr, min(count, fs.MaxSize), offset, write, advance)
+		n := p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
 		v.unlock()
 		p.dropFile(f)
 		return n
@@ -79,14 +76,40 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 	return size
 }
 
-func (p *process) regularIO(f *description, addr, count, offset uint64, write, advance bool) uint64 {
+// A device transaction is smaller than a user transfer. The caller locks
+// the file position across all chunks and vectors. Reacquire user memory
+// after each disk operation and report prior progress on a later error.
+func (p *process) regularTransfer(f *description, addr, count, offset uint64, write, advance, atEnd bool) uint64 {
+	if advance {
+		offset = f.pos
+	}
+	count = min(count, transferMax)
+	n := uint64(0)
+	for n < count {
+		chunk := min(count-n, fs.MaxSize)
+		done := p.regularIO(f, addr+n, chunk, offset+n, write, advance, atEnd)
+		if int64(done) < 0 {
+			if n == 0 {
+				return done
+			}
+			break
+		}
+		n += done
+		if done < chunk {
+			break
+		}
+	}
+	return n
+}
+
+func (p *process) regularIO(f *description, addr, count, offset uint64, write, advance, atEnd bool) uint64 {
 	v := p.app.disk
 	e, ok := v.Entry(f.id)
 	if !ok {
 		return badFD
 	}
 	if write {
-		if f.flags&appendFile != 0 {
+		if atEnd {
 			offset = e.Size
 		}
 		if offset > v.Sectors()*512 || count > v.Sectors()*512-offset {
@@ -132,6 +155,24 @@ func (p *process) resize(f *description, size uint64) uint64 {
 	return fileError(v.Rewrite(f.id, 0, nil, size, fileTime()))
 }
 
+// WFS2 allocates every block up to EOF. Growing a file reserves and
+// zeroes the new blocks in the same transaction as the size change.
+func (p *process) allocateFile(f *description, mode, offset, length uint64) uint64 {
+	if !f.permitsIO(true) {
+		return badFD
+	}
+	if int64(offset) < 0 || int64(length) <= 0 {
+		return invalid
+	}
+	if f.kind != regularFile || mode != 0 {
+		return noOperation
+	}
+	if end := offset + length; end > p.statData(f).size {
+		return p.resize(f, end)
+	}
+	return 0
+}
+
 func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 	f := p.file(fd)
 	if f == nil || f.flags&pathOnly != 0 && n != 80 && n != 50 {
@@ -154,6 +195,8 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 			return notPermitted
 		}
 		return p.attributeOp(f, 53, a)
+	case 55: // fchown
+		return p.attributeOp(f, 54, uint64(uint32(a))|b<<32)
 	case 61:
 		return p.getdents(f, a, b)
 	case 62: // lseek
@@ -180,7 +223,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		f.pos = base + a
 		return f.pos
 	case 80:
-		return p.putStat(p.statData(f), a)
+		return p.putStat(n, p.statData(f), a)
 	case 82, 83: // WFS2 commits each write
 		if f.kind == directoryFile || f.kind == regularFile {
 			return 0

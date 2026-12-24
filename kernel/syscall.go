@@ -138,6 +138,15 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 	if b == nil {
 		return badAddress
 	}
+	// FUTEX_PRIVATE_FLAG always addresses this process. Other futexes
+	// on a shared mapping identify the object and offset, so reusing an
+	// unmapped address cannot wake a waiter on the previous object.
+	key := addr
+	if op&0x80 == 0 {
+		if f := p.mapping(addr); f != nil && f.shared != nil {
+			key = f.shared.key + (addr - f.base)
+		}
+	}
 	switch command {
 	case 0, 9: // FUTEX_WAIT, FUTEX_WAIT_BITSET
 		if *(*uint32)(unsafe.Pointer(&b[0])) != uint32(val) {
@@ -157,11 +166,23 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 				return timedOut
 			}
 		}
-		t.status, t.futex, t.deadline, t.waitSet = waiting, addr, deadline, mask
+		t.status, t.futex, t.deadline, t.waitSet = waiting, key, deadline, mask
 		thisCPU().yield = true
 		return 0
 	case 1, 10: // FUTEX_WAKE, FUTEX_WAKE_BITSET
-		return p.wakeFutex(addr, uint64(uint32(val)), mask)
+		count := uint64(uint32(val))
+		woken := p.wakeFutex(key, count, mask)
+		if key != addr && woken < count {
+			for _, q := range processes {
+				if q != nil && q != p && q.app == p.app && !q.exited && !q.execing {
+					woken += q.wakeFutex(key, count-woken, mask)
+					if woken == count {
+						break
+					}
+				}
+			}
+		}
+		return woken
 	}
 	return unsupported
 }
@@ -244,7 +265,7 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.flock(t, a, b)
 	case 436:
 		return p.closeRange(uint32(a), uint32(b), uint32(c))
-	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 56, 61, 62, 78, 79, 80, 88, 276, 439, 452:
+	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 54, 55, 56, 61, 62, 78, 79, 80, 88, 276, 291, 439, 452:
 		return p.fileOp(n, a, b, c, d, x[4])
 	case 46, 47, 67, 68, 69, 70, 82, 83:
 		if p.volume(a) != nil {
@@ -258,10 +279,7 @@ func (p *process) call(t *thread, n uint64) uint64 {
 			return p.fileAt(f, b, c, d, n == 68, false)
 		}
 		if n == 69 || n == 70 {
-			return p.vectorIO(t, a, b, c, d, n == 70, true)
-		}
-		if n == 47 {
-			return unsupported
+			return p.vectorIO(t, a, b, c, d, 0, n == 70, true)
 		}
 		return p.fileOp(n, a, b, c, d, x[4])
 	case 57:
@@ -276,7 +294,11 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	case 63, 64:
 		return p.fileIO(t, a, b, c, n == 64)
 	case 65, 66:
-		return p.vectorIO(t, a, b, c, 0, n == 66, false)
+		return p.vectorIO(t, a, b, c, 0, 0, n == 66, false)
+	case 286, 287: // preadv2, pwritev2. Offset -1 uses the file position.
+		return p.vectorIO(t, a, b, c, d, uint64(uint32(x[5])), n == 287, d != ^uint64(0))
+	case 71, 76, 285:
+		return p.transferFile(t, n)
 	case 166: // umask
 		old := p.umask
 		p.umask = a & 0777
@@ -376,6 +398,8 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.socketCall(t, n)
 	case 215, 226, 233:
 		return p.vmCall(n, a, b, c)
+	case 216:
+		return p.remap(a, b, c, d)
 	case 220:
 		return p.clone(t, b)
 	case 221:
@@ -383,6 +407,9 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	case 222:
 		if d&0x20 == 0 {
 			return p.mapFile(a, b, c, d, x[4], x[5])
+		}
+		if d&3 == 1 {
+			return p.mapShared(a, b, c, d)
 		}
 		return p.mmap(a, b, c, d)
 	case 278: // getrandom
@@ -430,7 +457,7 @@ func (p *process) writeConsole(t *thread, a int, b, c uint64) uint64 {
 	if attached == out && len(data) != 0 {
 		// A serial line is slower than a guest, which then has to wait.
 		if data = data[:min(len(data), consoleRoom()/2)]; len(data) == 0 {
-			t.status, t.deadline = sleeping, counter()+p.hz/500
+			t.status, t.deadline, t.ioAddr = sleeping, counter()+p.hz/500, 0
 			thisCPU().yield = true
 			return ^uint64(3) // EINTR
 		}

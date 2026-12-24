@@ -69,7 +69,7 @@ func TestBun(t *testing.T) {
 	image(t, "create", path, "512")
 	image(t, "import-image", path, "program", elf)
 	scripts := filepath.Join(t.TempDir(), "scripts.img")
-	image(t, "create", scripts, "64")
+	diskTool(t, "create", scripts, "64")
 	image(t, "put", scripts, "native/bun/server.ts", "server.ts")
 	image(t, "import", path, "scripts", scripts)
 	url := nativeForward(t)
@@ -78,7 +78,7 @@ func TestBun(t *testing.T) {
 	free := m.free()
 	run := func(args, want string) {
 		t.Helper()
-		m.expect("write bun.vm image=program guest=native files=scripts cpus=2 memory=512 "+args, "")
+		m.expect("write bun.vm image=program guest=native files=scripts cpus=2 memory=512 env=NO_COLOR=1 "+args, "")
 		m.send("start bun")
 		if got := m.until(prompt); !strings.Contains(got, "Started process") {
 			t.Fatal(got)
@@ -108,7 +108,7 @@ func TestBun(t *testing.T) {
 	run(`arg=-e arg=Bun.write('/main.ts',"console.log('typescript',(<number>7)*6)").then(()=>console.log('saved'))`, "saved\n")
 	run("arg=/main.ts", "typescript 42\n")
 	if url != "" {
-		m.expect("write bun.vm image=program guest=native files=scripts cpus=2 memory=512 forward=8182:8182 env=PORT=8182 arg=/server.ts", "")
+		m.expect("write bun.vm image=program guest=native files=scripts cpus=2 memory=512 forward=8182:8182 env=PORT=8182 env=NO_COLOR=1 arg=/server.ts", "")
 		m.send("start bun")
 		m.until(prompt)
 		m.send("attach bun")
@@ -134,7 +134,7 @@ func TestRust(t *testing.T) {
 	image(t, "create", path, "128")
 	image(t, "import-image", path, "program", elf)
 	tools := filepath.Join(t.TempDir(), "tools.img")
-	image(t, "create", tools, "32")
+	diskTool(t, "create", tools, "32")
 	image(t, "--native", "mkdir", tools, "bin")
 	image(t, "--native", "put", tools, os.Getenv("TEST_NATIVE"), "bin/helper")
 	image(t, "import", path, "tools", tools)
@@ -213,6 +213,25 @@ func TestNative(t *testing.T) {
 	if now := m.free(); now != free {
 		t.Fatalf("mount or signal leaked memory %d -> %d", free, now)
 	}
+	m.expect("write terminal.vm image=program guest=native", "")
+	m.send("start terminal")
+	m.until(prompt)
+	m.send("attach terminal")
+	m.until("enter line\n")
+	for _, ch := range []byte("abx\x7fc\r\x04") {
+		m.key(ch)
+	}
+	if got := m.until("raw mode\n"); !strings.Contains(got, "abx\b \bc\n") {
+		t.Fatal(got)
+	}
+	m.key(3)
+	m.key(13)
+	if got := m.until(prompt); !strings.HasPrefix(got, "terminal ok\n") || !strings.Contains(got, "terminal exited with status 0") {
+		t.Fatal(got)
+	}
+	if now := m.free(); now != free {
+		t.Fatalf("terminal leaked memory %d -> %d", free, now)
+	}
 	if url != "" {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := io.ReadAll(r.Body)
@@ -289,7 +308,7 @@ func TestBusyBox(t *testing.T) {
 	image(t, "create", path, "128")
 	image(t, "import-image", path, "program", elf)
 	files := filepath.Join(t.TempDir(), "files.img")
-	image(t, "create", files, "32")
+	diskTool(t, "create", files, "32")
 	image(t, "--native", "put", files, "native/busybox.sh", "check.sh")
 	image(t, "import", path, "files", files)
 	m := boot(t, diskArgs(path)...)

@@ -3,6 +3,7 @@ package vm
 const (
 	MachineARM64 = 183
 	MachineAMD64 = 62
+	MaxImageSize = 1 << 30 // kernel image volume table
 	// Static PIEs relocate themselves. Keep their entire image in the
 	// second executable window, above the devices and below kernel RAM.
 	pieBase  = 0x10000000
@@ -32,11 +33,75 @@ func u64(p []byte) uint64 { return u32(p) | u32(p[4:])<<32 }
 func (img *Image) Parse(file []byte) bool { return img.ParseMachine(file, MachineARM64) }
 
 func (img *Image) ParseMachine(file []byte, machine uint64) bool {
+	return img.CheckMachine(file, machine) == ImageOK
+}
+
+// ImageResult lets the disk tool explain the kernel's load decisions
+// without needing a second ELF parser.
+type ImageResult uint8
+
+const (
+	ImageOK ImageResult = iota
+	badELF
+	badMachine
+	badType
+	badHeaders
+	interpreter
+	badDynamic
+	sharedLibrary
+	badAlignment
+	badSegment
+	badWindow
+	tooManySegments
+	writableText
+	overlap
+	badEntry
+)
+
+func (r ImageResult) String() string {
+	switch r {
+	case ImageOK:
+		return "ok"
+	case badMachine:
+		return "wrong CPU architecture"
+	case badType:
+		return "expected ET_EXEC or a static PIE"
+	case badHeaders:
+		return "invalid program header table"
+	case interpreter:
+		return "PT_INTERP requires a dynamic loader"
+	case badDynamic:
+		return "only static PIEs with mapped headers and DF_1_PIE may have a dynamic table"
+	case sharedLibrary:
+		return "requires a shared library"
+	case badAlignment:
+		return "invalid PT_LOAD alignment or page offset"
+	case badSegment:
+		return "invalid PT_LOAD file range or memory size"
+	case badWindow:
+		return "PT_LOAD outside the executable address windows"
+	case tooManySegments:
+		return "more than eight PT_LOAD segments"
+	case writableText:
+		return "PT_LOAD requests both write and execute permissions"
+	case overlap:
+		return "PT_LOAD segments share a page"
+	case badEntry:
+		return "entry point must be aligned and in file-backed executable code"
+	}
+	return "expected a little-endian ELF64 executable"
+}
+
+// CheckMachine initializes img on success. The returned image refers
+// directly to the original file bytes.
+func (img *Image) CheckMachine(file []byte, machine uint64) ImageResult {
 	img.count, img.PHDR, img.PHNum, img.Entry = 0, 0, 0, 0
-	if machine != MachineARM64 && machine != MachineAMD64 || len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
-		u16(file[18:]) != machine ||
+	if len(file) < 64 || u32(file) != 0x464c457f || file[4] != 2 || file[5] != 1 || file[6] != 1 ||
 		u32(file[20:]) != 1 || u16(file[52:]) != 64 || u16(file[54:]) != 56 {
-		return false
+		return badELF
+	}
+	if machine != MachineARM64 && machine != MachineAMD64 || u16(file[18:]) != machine {
+		return badMachine
 	}
 	var bias, dynamicAddr uint64
 	var dynamic []byte
@@ -45,15 +110,15 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 	case 3: // ET_DYN with DF_1_PIE, checked below
 		bias = pieBase
 	default:
-		return false
+		return badType
 	}
 	length := uint64(len(file))
 	offset, n := u64(file[32:]), u16(file[56:])
 	if offset < 64 || offset > length || n > (length-offset)/56 {
-		return false
+		return badHeaders
 	}
 	if u64(file[24:]) >= imageEnd-bias {
-		return false
+		return badEntry
 	}
 	img.Entry = u64(file[24:]) + bias
 	entryInText := false
@@ -61,12 +126,12 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 		p := file[offset+i*56:]
 		switch u32(p) {
 		case 3: // PT_INTERP
-			return false
+			return interpreter
 		case 2: // PT_DYNAMIC
 			pos, addr, size := u64(p[8:]), u64(p[16:]), u64(p[32:])
 			if bias == 0 || dynamic != nil || addr >= imageEnd-bias ||
 				size < 16 || size%16 != 0 || size > u64(p[40:]) || pos > length || size > length-pos {
-				return false
+				return badDynamic
 			}
 			dynamicAddr, dynamic = addr+bias, file[pos:pos+size]
 			continue
@@ -76,11 +141,11 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 		}
 		flags, pos, start, filesz, memsz := u32(p[4:]), u64(p[8:]), u64(p[16:]), u64(p[32:]), u64(p[40:])
 		if start >= imageEnd-bias {
-			return false
+			return badWindow
 		}
 		start += bias
 		if align := u64(p[48:]); align > 1 && (align&(align-1) != 0 || bias%align != 0 || start%align != pos%align) {
-			return false
+			return badAlignment
 		}
 		// Small programs start at 64 KiB. Large static programs can
 		// link above the MMIO window, but may never map devices or RAM.
@@ -88,10 +153,17 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 		if start >= pieBase {
 			limit = imageEnd
 		}
-		if img.count == len(img.segments) || start%Page != pos%Page || start < 0x10000 ||
-			start >= limit || memsz > limit-start || filesz > memsz ||
-			pos > length || filesz > length-pos || flags&3 == 3 {
-			return false
+		switch {
+		case img.count == len(img.segments):
+			return tooManySegments
+		case start%Page != pos%Page:
+			return badAlignment
+		case start < 0x10000 || start >= limit || memsz > limit-start:
+			return badWindow
+		case filesz > memsz || pos > length || filesz > length-pos:
+			return badSegment
+		case flags&3 == 3:
+			return writableText
 		}
 		if memsz == 0 {
 			continue
@@ -109,30 +181,38 @@ func (img *Image) ParseMachine(file []byte, machine uint64) bool {
 		start, pos, filesz, memsz = start-prefix, pos-prefix, filesz+prefix, memsz+prefix
 		for _, other := range img.segments[:img.count] {
 			if start < other.end && start+memsz > other.start {
-				return false
+				return overlap
 			}
 		}
 		prot := (flags&4)>>2 | flags&2 | (flags&1)<<2
 		img.segments[img.count] = segment{start, start + Length(memsz), prot, file[pos : pos+filesz]}
 		img.count++
 	}
-	if bias != 0 && (img.PHDR == 0 || !img.staticPIE(dynamicAddr, dynamic)) {
-		return false
+	if bias != 0 {
+		if img.PHDR == 0 {
+			return badDynamic
+		}
+		if r := img.staticPIE(dynamicAddr, dynamic); r != ImageOK {
+			return r
+		}
 	}
 	prot, data := img.Lookup(img.Entry)
 	alignment := uint64(4)
 	if machine == MachineAMD64 {
 		alignment = 1
 	}
-	return entryInText && img.Entry%alignment == 0 && prot&Exec != 0 && (img.Entry%Page)+alignment <= uint64(len(data))
+	if !entryInText || img.Entry%alignment != 0 || prot&Exec == 0 || (img.Entry%Page)+alignment > uint64(len(data)) {
+		return badEntry
+	}
+	return ImageOK
 }
 
 // Only accept a dynamic table that is actually mapped at the advertised
 // address. The startup code uses the relocated AT_PHDR and AT_ENTRY to
 // find its load bias. The kernel never resolves symbols or loads libraries.
-func (img *Image) staticPIE(addr uint64, table []byte) bool {
+func (img *Image) staticPIE(addr uint64, table []byte) ImageResult {
 	if len(table) == 0 {
-		return false
+		return badDynamic
 	}
 	for _, s := range img.segments[:img.count] {
 		at := addr - s.start
@@ -143,16 +223,19 @@ func (img *Image) staticPIE(addr uint64, table []byte) bool {
 		for len(table) >= 16 {
 			switch u64(table) {
 			case 0: // DT_NULL
-				return pie
+				if !pie {
+					return badDynamic
+				}
+				return ImageOK
 			case 1, 0x7ffffffd, 0x7fffffff: // DT_NEEDED, DT_AUXILIARY, DT_FILTER
-				return false
+				return sharedLibrary
 			case 0x6ffffffb: // DT_FLAGS_1
 				pie = u64(table[8:])&0x08000000 != 0
 			}
 			table = table[16:]
 		}
 	}
-	return false
+	return badDynamic
 }
 
 // Lookup returns the permissions and file-backed prefix of a page.
