@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and remote management. See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management from a browser or the command line. See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on emulated boards and still need testing on physical ones.
 
@@ -142,7 +142,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | --- | --- |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
-| `make test-management` | Install and use a guest over the network only |
+| `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |
 | `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, correct the clock under running programs, and start guests again after errors |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |

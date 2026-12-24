@@ -84,7 +84,7 @@ With `restart=on`, a guest starts again if its Linux panics or halts, if Roomett
 
 `poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. In the BusyBox guest that is `reboot -f`, and `poweroff -f` ends it.
 
-If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, also the address that `api` prints, with its token. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
+If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, except for the token in the address that `api` prints. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
 
 To read a message on the screen instead, type `touch crash.stop`. As long as this file exists, a crash stops the machine for good, a hang too, and there is no watchdog. `rm crash.stop` ends this. The file counts from the moment the disk is mounted.
 
@@ -127,7 +127,7 @@ The answers are not signed, so whoever controls the network controls the time. A
 
 ## Manage from another computer
 
-`api on` starts the management service, also after each reboot. `api` prints its address, which includes the access token and the hash of the server's key. **Treat this address like a password.** In QEMU, forward the port first and use `127.0.0.1` in the address.
+`api on` starts the management service, also after each reboot. It has a [web interface](#use-the-web-interface) and serves `capy`, a program for the command line. `api` prints the address for both, which includes the access token and the hash of the server's key. **Treat this address like a password.** In QEMU, forward the port first and use `127.0.0.1` in the address.
 
 ```sh
 API_PORT=8443 FORWARD=8080 make run
@@ -151,20 +151,61 @@ build/capy export backup web.raw
 build/capy run volume rm backup
 ```
 
-`guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
+`guests`, `stop`, `logs`, `run` and `web` complete the list. `make guest-debian` builds `build/debian.elf`.
 
-The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token and key, type `api off`, remove `api.token`, `api.key` and `api.pin`, and type `api on`.
+The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token, except for the empty pages of the web interface. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token, key and certificate, type `api off`, remove `api.token`, `api.key`, `api.pin`, `api.cert` and `api.print`, and type `api on`.
+
+After ten wrong tokens from one address, that address can try one more every five seconds.
+
+### Use the web interface
+
+Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints. **Leave out the part from the `#` on**, because browsers remember addresses. The token for the login is the 32 characters after the `#`, up to the dot.
+
+- **Guests** shows what runs, creates a guest with its disk in one step, and changes the settings, which are the file `NAME.vm`. It also has the console of each guest.
+- **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `debian.elf`.
+- **Machine** shows the hardware, disks, network, time and the crash log, and it can reboot and power off.
+
+**The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
+
+1. Type `api` on the machine, or `capy web` on a computer that already has `CAPYBARA`. Both show the SHA-256 fingerprint of the certificate.
+2. Have the browser show the certificate. In Chrome, click "Not secure" beside the address and then the certificate's details. Firefox has "View Certificate" behind "Advanced". Safari shows it behind "Show Details". The exact words change with the versions.
+3. Compare the SHA-256 fingerprint of the certificate, not the one of the public key that Chrome shows below. Some browsers write it in small letters and without colons.
+4. If all of it is the same, go on past the warning and log in. **If it differs, do not enter the token**: something between you and the machine could read it.
+
+The browser remembers your decision, some of them only for a few days. The certificate stays the same across reboots, so a new warning with another fingerprint means another machine, or that somebody removed `api.cert`.
+
+The page does not keep the token. It gets a session, which ends when you log out or close the window, after an hour without a request, after 12 hours, and when the service starts again. Up to 16 sessions can be open, and another one ends the one that was idle for the longest time. If you let the browser store the token as a password, its store protects the machine. A session cannot use Capybara's shell, so it cannot read the token there, but it can do all that the pages offer.
+
+By name, the page only opens under one of your own network: one without a dot, or one that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`. Otherwise the owner of a public name could make it lead to your machine. An IP address always works.
+
+**The console** is a terminal with 80 columns and 24 rows, which is what Linux in a guest expects. "Fit to window" makes it as large as the window and types `stty` with the new size, so use it at the prompt of a shell. "Keys" shows the keys that a phone lacks, or that a browser keeps for itself, such as Ctrl-W. Shift-Tab leaves the terminal. `export TERM=xterm-256color` gives programs their colors. If a guest writes faster than the network carries it, output between is missing.
+
+"Stop" is like pulling the plug. To shut a guest down in order, type `poweroff` in its console, or `poweroff -f` with BusyBox.
+
+### Requests
+
+The pages use the same requests as `capy` and as your own programs. Send the header `Authorization: Bearer TOKEN`. Errors are a sentence of text with a status from 400 on.
 
 | Request | Effect |
 | --- | --- |
-| `GET /v1/guests` | List processes |
+| `GET /v1/guests` | List what runs, what is about to start again, and what has a file `NAME.vm`, with the settings |
+| `POST /v1/guests` | Create a guest: `name`, `settings`, `start`, and for a new disk `new_disk` with a `name` and `size_mib`, or `from` to clone |
+| `PUT /v1/guests/NAME`, `DELETE` | Change the settings, or delete them but not the disks |
+| `GET /v1/guests/NAME/log` | The last output, also of a guest that ended |
 | `POST /v1/guests/NAME/start`, `/stop` | Start or end a guest |
 | `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N. `id=ID` tells guests of one name apart |
 | `POST /v1/guests/NAME/console` | Type the body |
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
-| `PUT /v1/volumes/NAME` | Store a gzip-compressed disk, whose size is in the header `Volume-Size` |
-| `GET /v1/volumes/NAME` | Return a volume in the same form |
-| `POST /v1/command` | Run a line in the shell |
+| `GET /v1/volumes` | List the volumes of all disks with their sizes, and the guests that need them |
+| `POST /v1/volumes` | Create a volume: `name`, and `size_mib` or `from` to clone |
+| `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
+| `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
+| `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without the token, as a link needs it, or the state of these downloads |
+| `GET /v1/machine` | Describe the machine |
+| `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
+| `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
+| `POST /v1/session`, `DELETE` | Start a session with the token, or end it. A page sends `Authorization: Session ID` from then on |
+| `POST /v1/command` | Run a line in the shell, with the token only |
 
 ## Run on a PC
 

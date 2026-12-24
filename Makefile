@@ -164,7 +164,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestWeb|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -209,7 +209,7 @@ GUEST := $(filter-out %_test.go,$(wildcard internal/guest/*.go))
 $(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $(GUEST)
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/recovery.a
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/recovery.a $(LIB)/facts.a
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
@@ -217,6 +217,9 @@ $(LIB)/usb.a: $(USB) $(LIB)/block.a
 
 $(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
+
+$(LIB)/facts.a: internal/facts/facts.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/facts -o $@ $<
 
 ifeq ($(ARCH),arm64)
 $(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a $(LIB)/health.a
@@ -257,7 +260,8 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
+WEB := $(filter-out %_test.go,$(wildcard internal/web/*.go)) $(wildcard internal/web/static/*)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go $(WEB) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(BUILD)/nettool/nettool.go $(BUILD)/nettool/manager.go
 	@test $$(wc -c < $@) -le 16773120
@@ -356,7 +360,7 @@ test-storage: guest-debian all $(BUILD)/disk
 
 test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run ^TestManagement$$ -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestWeb)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest all $(BUILD)/disk

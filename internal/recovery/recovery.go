@@ -74,6 +74,7 @@ func (r *Record) Next() uint32 {
 // Tail has the last output of the console.
 type Tail struct {
 	Count uint64
+	Hide  bool // what comes is secret, so only its length is kept
 	data  [MaxText]byte
 }
 
@@ -83,6 +84,9 @@ func (t *Tail) Put(ch byte) {
 	}
 	if ch != '\n' && (ch < 32 || ch >= 127) {
 		ch = '.' // a guest may write anything
+	}
+	if t.Hide {
+		ch = '*'
 	}
 	t.data[t.Count%MaxText] = ch
 	t.Count++
