@@ -169,6 +169,15 @@ func (m *memory) freeTable(addr uintptr, shift uint) {
 	m.freePage(addr)
 }
 
+// publish enters a page or a table that is ready for use. The other CPUs walk
+// the tables at any time, without the lock, and must not find it before its
+// contents: what they write to a page that still gets cleared would be lost.
+func publish(entry *uint64, value uint64) {
+	barrier()
+	*entry = value
+	publishPage()
+}
+
 // leaf returns a page's PTE, or the entry of a 2 MiB block, and the next
 // address to inspect. Skipping a missing subtree keeps munmap cheap even
 // for multi-gigabyte sparse reservations.
@@ -187,7 +196,7 @@ func (m *memory) walk(va uint64, last uint, create bool) (*uint64, uint64) {
 			if pa == 0 {
 				return nil, next
 			}
-			*entry = uint64(pa) | tableDesc
+			publish(entry, uint64(pa)|tableDesc)
 		}
 		if !isTable(*entry) {
 			return nil, next
@@ -241,8 +250,7 @@ func (m *memory) faultBlock(va, prot uint64) bool {
 	for page := pa; page < pa+blockSize; page += pageSize {
 		zeroPage(direct(page))
 	}
-	*entry = uint64(pa) | toBlock(permissions(prot))
-	publishPage()
+	publish(entry, uint64(pa)|toBlock(permissions(prot)))
 	return true
 }
 
@@ -261,8 +269,7 @@ func (m *memory) split(entry *uint64) bool {
 	for i := range pageTable(addr) {
 		pageTable(addr)[i] = page + uint64(i)*pageSize
 	}
-	*entry = uint64(addr) | tableDesc
-	publishPage()
+	publish(entry, uint64(addr)|tableDesc)
 	return true
 }
 
@@ -295,8 +302,7 @@ func (m *memory) fault(va, access uint64) bool {
 		cleanCode(direct(pa)) // the frame may have held other code
 		syncGuestCode()
 	}
-	*entry = uint64(pa) | permissions(prot)
-	publishPage()
+	publish(entry, uint64(pa)|permissions(prot))
 	return true
 }
 

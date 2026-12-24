@@ -257,7 +257,7 @@ retry:
 			if next == 0 {
 				goto retry
 			}
-			*desc = uint64(next) | tableDesc
+			publish(desc, uint64(next)|tableDesc)
 		}
 		next := uintptr(*desc & physMask)
 		if !isTable(*desc) || !s.owns(next) {
