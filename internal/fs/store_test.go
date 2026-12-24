@@ -2,7 +2,10 @@ package fs
 
 import (
 	"bytes"
+	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/block"
@@ -15,12 +18,14 @@ type flaky struct {
 	durable map[uint64][block.SectorSize]byte
 	pending map[uint64][block.SectorSize]byte
 	budget  int // requests until the power fails
+	hiccup  int // requests until one fails, but may have been done in part
+	random  *rand.Rand
 	written int // bytes
 }
 
 func newFlaky(chunks int) *flaky {
 	return &flaky{
-		sectors: dataSector + uint64(chunks)*chunkSectors, budget: -1,
+		sectors: dataSector + uint64(chunks)*chunkSectors, budget: -1, hiccup: -1,
 		durable: map[uint64][block.SectorSize]byte{}, pending: map[uint64][block.SectorSize]byte{},
 	}
 }
@@ -30,7 +35,8 @@ func (d *flaky) alive() bool {
 		return false
 	}
 	d.budget--
-	return true
+	d.hiccup--
+	return d.hiccup != 0
 }
 func (d *flaky) Sectors() uint64 { return d.sectors }
 func (d *flaky) ReadOnly() bool  { return false }
@@ -48,17 +54,31 @@ func (d *flaky) Read(sector uint64, b []byte) bool {
 	return true
 }
 func (d *flaky) Write(sector uint64, b []byte) bool {
-	if !block.Valid(d.sectors, sector, len(b)) || !d.alive() {
+	if !block.Valid(d.sectors, sector, len(b)) {
+		return false
+	}
+	ok := d.alive()
+	if !ok && d.budget == 0 {
 		return false
 	}
 	d.written += len(b)
 	for ; len(b) > 0; sector, b = sector+1, b[block.SectorSize:] {
-		d.pending[sector] = [block.SectorSize]byte(b)
+		if !ok && d.random.IntN(2) == 0 {
+			continue
+		}
+		data := [block.SectorSize]byte(b)
+		if data == [block.SectorSize]byte{} && d.pending[sector] == data && d.durable[sector] == data {
+			continue // which saves memory
+		}
+		d.pending[sector] = data
 	}
-	return true
+	return ok
 }
 func (d *flaky) Flush() bool {
 	if !d.alive() {
+		if d.budget != 0 {
+			d.lose(d.random)
+		}
 		return false
 	}
 	for sector, data := range d.pending {
@@ -68,19 +88,22 @@ func (d *flaky) Flush() bool {
 	return true
 }
 func (d *flaky) powerCycle(r *rand.Rand) {
+	d.lose(r)
+	d.budget, d.hiccup = -1, -1
+}
+func (d *flaky) lose(r *rand.Rand) {
 	for sector, data := range d.pending {
 		if r.IntN(2) == 0 {
 			d.durable[sector] = data
 		}
 	}
 	clear(d.pending)
-	d.budget = -1
 }
 
 func mountStore(t *testing.T, d block.Device) *Store {
 	t.Helper()
 	s := new(Store)
-	if err := s.Mount(d, make([]byte, block.MaxTransfer)); err != OK {
+	if err := s.Mount(d, make([]byte, StoreMemory(StoreChunks(d.Sectors())))); err != OK {
 		t.Fatal(err)
 	}
 	return s
@@ -101,9 +124,9 @@ func openStore(t *testing.T, s *Store, name string) *Handle {
 }
 
 func TestStore(t *testing.T) {
-	d := newFlaky(4)
+	d := newFlaky(6) // two for maps
 	s := new(Store)
-	if err := s.Mount(d, make([]byte, block.MaxTransfer)); err != Corrupt {
+	if err := s.Mount(d, make([]byte, StoreMemory(StoreChunks(d.Sectors())))); err != Corrupt {
 		t.Fatal("mounted an empty disk", err)
 	}
 	if err := s.Format(d); err != OK {
@@ -139,14 +162,14 @@ func TestStore(t *testing.T) {
 	}
 	check(s.Write(a, 0, one), OK)
 	check(s.Write(a, ChunkSize, one), OK)
-	check(s.Write(a, 2*ChunkSize, one), Full)
+	check(s.Write(a, 2*ChunkSize, one), NoSpace)
 	check(s.Discard(a, 512, 2*ChunkSize), OK) // contains one whole chunk
 	check(s.Read(a, ChunkSize, got), OK)
 	if !bytes.Equal(got, make([]byte, len(got))) || s.Free() != ChunkSize {
 		t.Fatal("discarded data is still there")
 	}
 	check(s.Remove([]byte("a")), OK)
-	if s.Free() != s.Total() {
+	if s.Free() != s.Total()-ChunkSize {
 		t.Fatal("space is lost")
 	}
 	// The next owner of a chunk sees nothing of the previous one.
@@ -161,7 +184,7 @@ func TestStore(t *testing.T) {
 		}
 	}
 	check(s.Clear(b), OK)
-	if s = mountStore(t, d); s.Free() != s.Total() {
+	if s = mountStore(t, d); s.Free() != 4*ChunkSize {
 		t.Fatal("cleared volume has space")
 	}
 }
@@ -169,7 +192,7 @@ func TestStore(t *testing.T) {
 // Data that arrives in order goes to the disk once, although nobody may see
 // what a chunk had before. Everything else gets zeros in time.
 func TestStoreWritesOnce(t *testing.T) {
-	d := newFlaky(4)
+	d := newFlaky(5)
 	if err := new(Store).Format(d); err != OK {
 		t.Fatal(err)
 	}
@@ -220,107 +243,484 @@ func TestStoreWritesOnce(t *testing.T) {
 	}
 }
 
-// Cut the power after any request. Each volume then has what it flushed, or
-// what it wrote later, but never anything of another volume.
-func TestStorePowerLoss(t *testing.T) {
-	names := []string{"red", "green"}
-	const chunks = 5
-	for seed := range uint64(150) {
-		r := rand.New(rand.NewPCG(seed, 7))
-		d := newFlaky(chunks)
-		if new(Store).Format(d) != OK {
-			t.Fatal("format")
+// audit compares what the store counts with all maps, after a flush.
+func audit(t *testing.T, s *Store) {
+	t.Helper()
+	type holder struct {
+		volumes []int
+		place   int
+	}
+	held, taken := map[uint32]holder{}, 0
+	for i := range MaxVolumes {
+		name, _, size, used := s.Volume(i)
+		if name == nil {
+			continue
 		}
-		s := mountStore(t, d)
-		// The first byte of a sector is its volume, the rest a serial number.
-		type key struct {
-			volume int
-			sector uint64
-		}
-		flushed, written := map[key]uint32{}, map[key]map[uint32]bool{}
-		handles := make([]*Handle, len(names))
-		for i, name := range names {
-			if s.Create([]byte(name), DiskVolume, chunks*ChunkSize) != OK {
-				t.Fatal("create")
+		for at := 0; at < TableSize(size); at += mapPlaces {
+			c := u32(s.table().entry(i).mapped(at))
+			if _, twice := held[c]; twice {
+				t.Fatalf("chunk %d has a map and something else", c)
 			}
-			handles[i] = openStore(t, s, name)
+			held[c], taken = holder{[]int{mapUser}, -1}, taken+1
 		}
-		latest := map[key]uint32{}
-		d.budget = r.IntN(250)
-		for serial := uint32(1); ; serial++ {
-			v := r.IntN(len(names))
+		h := new(Handle)
+		if err := s.Open(h, i, make([]uint32, TableSize(size))); err != OK {
+			t.Fatal(err)
+		}
+		for place, c := range h.chunks {
+			if c == 0 {
+				continue
+			}
+			o, shared := held[c]
+			if shared && (o.place != place || slices.Contains(o.volumes, i)) {
+				t.Fatalf("chunk %d is at %d of volume %d and at %d of %v", c, place, i, o.place, o.volumes)
+			}
+			held[c] = holder{append(o.volumes, i), place}
+			used -= ChunkSize
+		}
+		if used != 0 {
+			t.Fatalf("%s: %d bytes of its use are wrong", name, int64(used))
+		}
+	}
+	for c, o := range held {
+		x := 0
+		for _, i := range o.volumes {
+			x ^= i
+		}
+		if s.count(c) != len(o.volumes) || int(s.users[(c-1)*2+1]) != x {
+			t.Fatalf("chunk %d has %d users, want %v", c, s.count(c), o.volumes)
+		}
+	}
+	if want := s.Total() - uint64(len(held))*ChunkSize; s.Free() != want {
+		t.Fatalf("%d MiB are free, want %d", s.Free()>>20, want>>20)
+	}
+	for i := range MaxVolumes {
+		common := uint64(0)
+		for _, o := range held {
+			if len(o.volumes) > 1 && slices.Contains(o.volumes, i) {
+				common += ChunkSize
+			}
+		}
+		if name, _, _, _ := s.Volume(i); name != nil && s.Common(i) != common {
+			t.Fatalf("%s has %d in common, want %d", name, s.Common(i), common)
+		}
+	}
+}
+
+func TestClone(t *testing.T) {
+	d := newFlaky(12)
+	want(t, new(Store).Format(d), OK)
+	s := mountStore(t, d)
+	expect := func(h *Handle, place int, first string) {
+		t.Helper()
+		got := make([]byte, ChunkSize)
+		want(t, s.Read(h, uint64(place)*ChunkSize, got), OK)
+		if string(got[:len(first)]) != first || !bytes.Equal(got[len(first):], make([]byte, ChunkSize-len(first))) {
+			t.Fatalf("place %d has %q", place, got[:8])
+		}
+	}
+	write := func(h *Handle, place int, text string) Result {
+		b := make([]byte, block.SectorSize)
+		copy(b, text)
+		return s.Write(h, uint64(place)*ChunkSize, b)
+	}
+	free := func(chunks uint64) {
+		t.Helper()
+		if s.Free() != chunks*ChunkSize {
+			t.Fatalf("%d chunks are free, want %d", s.Free()/ChunkSize, chunks)
+		}
+	}
+	want(t, s.Create([]byte("a"), ImageVolume, 5*ChunkSize-100), OK)
+	a := openStore(t, s, "a")
+	for i := range 3 {
+		want(t, write(a, i, "old"), OK)
+	}
+	free(8)
+	want(t, s.Clone([]byte("a"), []byte("b")), OK)
+	free(7) // a map and no data
+	audit(t, s)
+	for _, tc := range []struct {
+		from, to string
+		err      Result
+	}{{"a", "b", Exists}, {"c", "d", NotFound}, {"a", "x/y", BadName}, {filesName, "c", NotFound}, {"a", filesName, BadName}} {
+		want(t, s.Clone([]byte(tc.from), []byte(tc.to)), tc.err)
+	}
+	i, _ := s.Find([]byte("b"))
+	if _, kind, size, used := s.Volume(i); kind != ImageVolume || size != a.Size() || used != 3*ChunkSize || s.Common(i) != used {
+		t.Fatal(kind, size, used, s.Common(i))
+	}
+	b := openStore(t, s, "b")
+	if a.ID() == b.ID() {
+		t.Fatal("two volumes with one number")
+	}
+
+	// Each writes, and the other does not see it.
+	want(t, write(a, 0, "new a"), OK)
+	want(t, write(b, 1, "new b"), OK)
+	want(t, write(b, 4, "far"), OK)
+	want(t, s.Discard(b, 2*ChunkSize, ChunkSize), OK)
+	free(4)
+	for range 2 {
+		for i, text := range []string{"new a", "old", "old", "", ""} {
+			expect(a, i, text)
+		}
+		for i, text := range []string{"old", "new b", "", "", "far"} {
+			expect(b, i, text)
+		}
+		audit(t, s)
+		s = mountStore(t, d)
+		a, b = openStore(t, s, "a"), openStore(t, s, "b")
+	}
+	// Nothing is shared now, so nothing gets copied.
+	before := d.written
+	want(t, write(a, 0, "again"), OK)
+	if d.written != before+block.SectorSize {
+		t.Fatal("copied a chunk that was not shared")
+	}
+
+	// A clone of a clone does not need the ones before it.
+	want(t, s.Clone([]byte("b"), []byte("c")), OK)
+	want(t, s.Clone([]byte("c"), []byte("d")), OK)
+	free(2)
+	want(t, s.Remove([]byte("b")), OK)
+	want(t, s.Remove([]byte("c")), OK)
+	free(4)
+	audit(t, s)
+	expect(openStore(t, s, "d"), 1, "new b")
+
+	// Without space only the write to a shared chunk fails.
+	want(t, s.Clone([]byte("a"), []byte("e")), OK)
+	e := openStore(t, s, "e")
+	want(t, write(a, 3, "x"), OK)
+	want(t, write(a, 4, "y"), OK)
+	want(t, write(a, 0, "last"), OK)
+	free(0)
+	want(t, write(e, 0, "alone"), OK) // which a shared until its last write
+	want(t, write(a, 1, "none"), NoSpace)
+	want(t, s.Clone([]byte("a"), []byte("f")), NoSpace)
+	expect(a, 1, "old")
+	expect(e, 0, "alone")
+	expect(a, 0, "last")
+	audit(t, s)
+	want(t, s.Remove([]byte("e")), OK)
+	free(2)
+	want(t, write(a, 1, "fits"), OK)
+	free(2)
+	want(t, s.Remove([]byte("a")), OK)
+	want(t, s.Remove([]byte("d")), OK)
+	free(12)
+}
+
+// More changes than the store remembers, and a map of several chunks.
+func TestLargeClone(t *testing.T) {
+	d := newFlaky(1500)
+	want(t, new(Store).Format(d), OK)
+	s := mountStore(t, d)
+	want(t, s.Create([]byte("a"), DiskVolume, 300<<30), OK)
+	const n = 600
+	place := func(i int) uint64 { return uint64(mapPlaces-n/2+i) * ChunkSize }
+	fill := func(h *Handle, tag byte) {
+		t.Helper()
+		for i := range n {
+			want(t, s.Write(h, place(i), bytes.Repeat([]byte{tag, byte(i)}, 256)), OK)
+		}
+	}
+	check := func(name string, tag byte) {
+		t.Helper()
+		h := openStore(t, s, name)
+		var b [block.SectorSize]byte
+		for i := range n {
+			want(t, s.Read(h, place(i), b[:]), OK)
+			if b[0] != tag || b[1] != byte(i) {
+				t.Fatalf("%s: %d has %v", name, i, b[:2])
+			}
+		}
+	}
+	a := openStore(t, s, "a")
+	fill(a, 1)
+	want(t, s.Clone([]byte("a"), []byte("b")), OK)
+	fill(a, 2)
+	check("a", 2) // as another handle sees it before the flush
+	want(t, s.Flush(), OK)
+	s = mountStore(t, d)
+	audit(t, s)
+	check("a", 2)
+	check("b", 1)
+	a = openStore(t, s, "a")
+	want(t, s.Discard(a, place(10), (n-20)*ChunkSize), OK)
+	audit(t, s)
+	for i := range uint64(n) {
+		if h := i < 10 || i >= n-10; s.Mapped(a, place(int(i))) != h {
+			t.Fatalf("place %d is mapped: %v", i, !h)
+		}
+	}
+	want(t, s.Clear(a), OK)
+	s = mountStore(t, d)
+	audit(t, s)
+	check("b", 1)
+	if want := s.Total() - (n+4)*ChunkSize; s.Free() != want {
+		t.Fatal(s.Free(), want)
+	}
+}
+
+// A map that points behind the end of the disk stops changes, not the kernel.
+func TestDamagedMap(t *testing.T) {
+	d := newFlaky(8)
+	want(t, new(Store).Format(d), OK)
+	s := mountStore(t, d)
+	want(t, s.Create([]byte("a"), DiskVolume, 4*ChunkSize), OK)
+	a, b := openStore(t, s, "a"), make([]byte, block.SectorSize)
+	want(t, s.Write(a, 0, b), OK)
+	want(t, s.Write(a, 3*ChunkSize, b), OK)
+	want(t, s.Flush(), OK)
+	d.sectors -= 6 * chunkSectors
+	s = mountStore(t, d)
+	a = openStore(t, s, "a")
+	want(t, s.Read(a, 0, b), OK)
+	want(t, s.Read(a, 3*ChunkSize, b), IOError)
+	if s.Settled(a, 3*ChunkSize) || s.Shared(a, 3*ChunkSize) {
+		t.Fatal("a chunk that is not there")
+	}
+	for _, err := range []Result{s.Write(a, 0, b), s.Discard(a, 0, ChunkSize), s.Remove([]byte("a")), s.Clone([]byte("a"), []byte("b")), s.Claim(a, 0)} {
+		want(t, err, ReadOnly)
+	}
+}
+
+// contents has what the sectors of a volume may have: serial numbers, or zero.
+type contents map[uint64][]uint32
+
+func (c contents) at(sector uint64) []uint32 {
+	if v, ok := c[sector]; ok {
+		return v
+	}
+	return []uint32{0}
+}
+
+// A modeled volume knows what a read may return now, and after a power loss.
+type modeled struct {
+	h         *Handle
+	now, disk contents
+}
+
+// Cut the power after any request, or have one fail. Each volume then has what
+// it flushed, or what it wrote later, but never anything of its clones or of
+// deleted volumes. No space is lost.
+func TestStorePowerLoss(t *testing.T) {
+	for part := range uint64(8) {
+		t.Run(fmt.Sprint(part), func(t *testing.T) {
+			t.Parallel()
+			for seed := range uint64(20) {
+				storePowerLoss(t, part*1000+seed)
+			}
+		})
+	}
+}
+
+func storePowerLoss(t *testing.T, seed uint64) {
+	const places = 5
+	names := []string{"red", "green", "blue", "white", "black"}
+	r := rand.New(rand.NewPCG(seed, 7))
+	d := newFlaky(10 + r.IntN(15))
+	d.random = r
+	want(t, new(Store).Format(d), OK)
+	model := map[string]*modeled{}
+	serial := uint32(0)
+	for range 5 { // and go on after it
+		s := mountStore(t, d)
+		audit(t, s)
+		for name, m := range model {
+			m.h = openStore(t, s, name)
+		}
+		if r.IntN(3) == 0 {
+			d.hiccup = 1 + r.IntN(300)
+		} else {
+			d.budget = 1 + r.IntN(400)
+		}
+		failed := false // then some space is in use until the next mount
+		// What the last command created or removed may be there or not.
+		var name string
+		var before, after *modeled
+		durable := func() {
+			for _, m := range model {
+				m.disk = maps.Clone(m.now)
+			}
+		}
+		for steps := 0; steps < 400; steps++ {
+			name = names[r.IntN(len(names))]
+			before, after = model[name], model[name]
+			m := before
 			var err Result
-			switch n := r.IntN(12); {
-			case n == 0: // any flush is for all volumes
+			switch n := r.IntN(40); {
+			case m == nil:
+				if n < 20 && len(model) != 0 {
+					from := slices.Sorted(maps.Keys(model))[r.IntN(len(model))]
+					after = &modeled{now: maps.Clone(model[from].now)}
+					err = s.Clone([]byte(from), []byte(name))
+				} else {
+					after = &modeled{now: contents{}}
+					err = s.Create([]byte(name), DiskVolume, places*ChunkSize)
+				}
+				after.disk = maps.Clone(after.now)
+				if err == OK {
+					durable()
+					after.h = openStore(t, s, name)
+				}
+			case n == 0:
+				if err = s.Remove([]byte(name)); err == OK {
+					durable()
+				}
+				after = nil
+			case n < 4:
 				if err = s.Flush(); err == OK {
-					clear(written)
-					clear(flushed)
-					for k, n := range latest {
-						flushed[k] = n
+					if durable(); !failed {
+						audit(t, s)
 					}
 				}
-			case n == 1:
-				at := uint64(r.IntN(chunks))
-				for k := range latest {
-					if k.volume == v && k.sector/chunkSectors == at {
-						if written[k] == nil {
-							written[k] = map[uint32]bool{}
-						}
-						written[k][0] = true
-						delete(latest, k)
-					}
-				}
-				err = s.Discard(handles[v], at*ChunkSize, ChunkSize)
-				if err == OK { // which flushes, if it freed anything
-					for k := range flushed {
-						if k.volume == v && k.sector/chunkSectors == at {
-							delete(flushed, k)
-							if written[k] == nil {
-								written[k] = map[uint32]bool{}
+			case n < 7:
+				first := r.IntN(places)
+				last := first + 1 + r.IntN(places-first)
+				err = s.Discard(m.h, uint64(first)*ChunkSize, uint64(last-first)*ChunkSize)
+				for _, c := range []contents{m.now, m.disk} {
+					for k := range c {
+						if at := int(k / chunkSectors); at >= first && at < last {
+							if err == OK {
+								delete(c, k)
+							} else {
+								c[k] = append(slices.Clone(c[k]), 0)
 							}
-							written[k][0] = true
 						}
 					}
+				}
+			case n < 10:
+				sector := uint64(r.IntN(places)*chunkSectors + r.IntN(3))
+				var b [block.SectorSize]byte
+				if err = s.Read(m.h, sector*block.SectorSize, b[:]); err == OK && !slices.Contains(m.now.at(sector), u32(b[:])) {
+					t.Fatalf("seed %d: %s has %d in sector %d, want %v", seed, name, u32(b[:]), sector, m.now.at(sector))
 				}
 			default:
-				k := key{v, uint64(r.IntN(chunks))*chunkSectors + uint64(r.IntN(3))}
-				var b [block.SectorSize]byte
-				b[0] = byte(v + 1)
-				put32(b[1:], serial)
-				if err = s.Write(handles[v], k.sector*block.SectorSize, b[:]); err != Full {
-					if written[k] == nil {
-						written[k] = map[uint32]bool{}
+				serial++
+				sector := uint64(r.IntN(places)*chunkSectors + r.IntN(3))
+				if r.IntN(4) == 0 && sector >= chunkSectors {
+					sector -= 3 // which may cross into the next chunk
+				}
+				b := make([]byte, (1+r.IntN(4))*block.SectorSize)
+				for i := range len(b) / block.SectorSize {
+					put32(b[i*block.SectorSize:], serial)
+				}
+				err = s.Write(m.h, sector*block.SectorSize, b)
+				for k := sector; k < sector+uint64(len(b)/block.SectorSize); k++ {
+					m.disk[k] = append(slices.Clone(m.disk.at(k)), serial)
+					if err == OK {
+						m.now[k] = []uint32{serial}
+					} else {
+						m.now[k] = append(slices.Clone(m.now.at(k)), serial)
 					}
-					written[k][serial] = true
-					latest[k] = serial
-				} else {
-					err = OK
 				}
 			}
-			if err != OK {
+			switch {
+			case err == OK:
+				if model[name] = after; after == nil {
+					delete(model, name)
+				}
+			case err == NoSpace:
+				if s.Free() != 0 {
+					t.Fatalf("seed %d: no space with %d chunks", seed, s.Free()/ChunkSize)
+				}
+			case d.budget < 0 && d.hiccup <= 0 && !s.ReadOnly():
+				failed = true
+				continue // the store goes on after one failure
+			case err != IOError && err != ReadOnly:
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			if d.budget == 0 || s.ReadOnly() {
 				break
 			}
 		}
 		d.powerCycle(r)
 		s = mountStore(t, d)
-		for v, name := range names {
-			h := openStore(t, s, name)
-			for sector := uint64(0); sector < chunks*chunkSectors; sector++ {
-				if sector%chunkSectors >= 4 {
-					continue
+		audit(t, s)
+		if before != after {
+			if _, err := s.Find([]byte(name)); err == OK {
+				model[name] = before
+				if before == nil {
+					model[name] = after
 				}
-				var b [block.SectorSize]byte
-				if s.Read(h, sector*block.SectorSize, b[:]) != OK {
-					t.Fatal("read")
-				}
-				k, serial := key{v, sector}, u32(b[1:])
-				if b[0] != 0 && int(b[0]) != v+1 {
-					t.Fatalf("seed %d: %s has data of volume %d", seed, name, b[0])
-				}
-				if serial != flushed[k] && !written[k][serial] {
-					t.Fatalf("seed %d: %s sector %d has %d, flushed %d, then %v", seed, name, sector, serial, flushed[k], written[k])
-				}
+			} else {
+				delete(model, name)
 			}
 		}
+		count := 0
+		for i := range MaxVolumes {
+			if name, _, _, _ := s.Volume(i); name != nil {
+				count++
+			}
+		}
+		if count != len(model) {
+			t.Fatalf("seed %d: %d volumes, want %d", seed, count, len(model))
+		}
+		b := make([]byte, block.MaxTransfer)
+		for name, m := range model {
+			h := openStore(t, s, name)
+			found := contents{}
+			for at := uint64(0); at < places*ChunkSize; at += block.MaxTransfer {
+				if !s.Mapped(h, at) {
+					clear(b)
+				} else if s.Read(h, at, b) != OK {
+					t.Fatal("read")
+				}
+				for i := range uint64(block.MaxTransfer / block.SectorSize) {
+					sector, got := at/block.SectorSize+i, u32(b[i*block.SectorSize:])
+					if !slices.Contains(m.disk.at(sector), got) {
+						t.Fatalf("seed %d: %s has %d in sector %d, want %v", seed, name, got, sector, m.disk.at(sector))
+					}
+					if got != 0 {
+						found[sector] = []uint32{got}
+					}
+				}
+			}
+			m.now, m.disk = found, maps.Clone(found)
+		}
+	}
+}
+
+// The first write to a place takes a chunk, and later ones only the data.
+func BenchmarkStoreWrite(b *testing.B) {
+	const chunks = 256
+	d := &memoryDisk{b: make([]byte, (dataSector+(chunks+4)*chunkSectors)*block.SectorSize)}
+	if err := new(Store).Format(d); err != OK {
+		b.Fatal(err)
+	}
+	part := make([]byte, 4096)
+	for _, again := range []bool{false, true} {
+		b.Run(map[bool]string{false: "new", true: "again"}[again], func(b *testing.B) {
+			s := new(Store)
+			if err := s.Mount(d, make([]byte, StoreMemory(chunks+4))); err != OK {
+				b.Fatal(err)
+			}
+			s.Create([]byte("v"), DiskVolume, chunks*ChunkSize)
+			i, _ := s.Find([]byte("v"))
+			var h Handle
+			if err := s.Open(&h, i, make([]uint32, chunks)); err != OK {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(len(part)))
+			n := 0
+			for b.Loop() {
+				if n == chunks*ChunkSize/len(part) {
+					n = 0
+					if !again {
+						b.StopTimer()
+						s.Clear(&h)
+						b.StartTimer()
+					}
+				}
+				if s.Write(&h, uint64(n*len(part)), part) != OK {
+					b.Fatal("write")
+				}
+				if n++; n%64 == 0 {
+					s.Flush()
+				}
+			}
+		})
 	}
 }

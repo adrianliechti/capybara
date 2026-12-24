@@ -98,7 +98,7 @@ func partitioned(t *testing.T, path string, size int64) func() {
 
 const (
 	linux    = "linux# "
-	mounted  = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, WFS2 mounted, volumes 1007 MiB, free "
+	mounted  = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free "
 	stranger = "USB disk usb: 1024 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n"
 	fromCard = "card    3839 MiB, Capybara's disk, in use"
 )
@@ -132,7 +132,7 @@ func TestBoardUSBDisk(t *testing.T) {
 	unchanged()
 	m.expect("write note card", "")
 	m.expect("volume create data 20", "")
-	m.expect("disk format usb erase", "WFS2 mounted, volumes 1007 MiB, free 1007\n"+
+	m.expect("disk format usb erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
 		"The names of its files and volumes start with usb:\n")
 	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's")
 	m.expect("write usb:note stick", "")
@@ -147,13 +147,13 @@ func TestBoardUSBDisk(t *testing.T) {
 	m.expect("volume create usb:data 100", "error: destination already exists\n")
 	m.send("reboot")
 	m.until(prompt)
-	m.appears(mounted + "1006\n")
+	m.appears(mounted + "1012\n")
 	m.expect("cat note", "card\n")
 	m.expect("cat usb:etc/note", "stick\n")
 	m.expect("ls usb:", "dir  etc/\n70000  long\n")
 	m.send("volume")
 	got := m.until(prompt)
-	for _, want := range []string{"\ndisk   data  20 MiB", "\ndisk   usb:data  100 MiB", "\nfree   3822 of 3822 MiB\n", "\nfree   usb:  1006 of 1007 MiB\n"} {
+	for _, want := range []string{"\ndisk   data  20 MiB", "\ndisk   usb:data  100 MiB", "\nfree   3828 of 3830 MiB\n", "\nfree   usb:  1012 of 1015 MiB\n"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("no %q in %s", want, got)
 		}
@@ -173,12 +173,12 @@ func TestBoardUSBDisk(t *testing.T) {
 
 	// It can also start again without anything.
 	m, _ = bootCard(t, "base", usbStick(path)...)
-	m.appears(mounted + "1006\n")
-	m.expect("disk format usb erase", "WFS2 mounted, volumes 1007 MiB, free 1007\n"+
+	m.appears(mounted + "1012\n")
+	m.expect("disk format usb erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
 		"The names of its files and volumes start with usb:\n")
 	m.expect("ls usb:", "(empty)\n")
 	m.send("volume")
-	if got := m.until(prompt); strings.Contains(got, "usb:data") || !strings.Contains(got, "\nfree   usb:  1007 of 1007 MiB\n") {
+	if got := m.until(prompt); strings.Contains(got, "usb:data") || !strings.Contains(got, "\nfree   usb:  1014 of 1015 MiB\n") {
 		t.Fatal(got)
 	}
 	m.expect("write usb:note again", "")
@@ -195,7 +195,7 @@ func TestBoardUSBVolume(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stick.img")
 	usbImage(t, path, "1024")
 	m, _ := bootCard(t, "roomette", usbStick(path)...)
-	m.appears(mounted + "1007\n")
+	m.appears(mounted + "1014\n")
 	free := m.free()
 	m.expect("volume create data 50", "")
 	m.expect("volume create usb:data 50", "")
@@ -316,7 +316,7 @@ func TestBoardUSBPull(t *testing.T) {
 	m, _ := bootCard(t, "roomette", opts...)
 	command := control(t, socket)
 	command("device_add", stick)
-	m.appears(mounted + "1007\n")
+	m.appears(mounted + "1014\n")
 	free := m.free()
 	m.expect("volume create usb:data 500", "")
 	m.expect("write usb:note kept", "")
@@ -360,7 +360,7 @@ func TestBoardUSBPull(t *testing.T) {
 		time.Sleep(500 * time.Millisecond) // QEMU is done with the old one
 		plug(ports[1])
 		command("device_add", stick)
-		m.appears("QEMU QEMU HARDDISK, WFS2 mounted, volumes 1007 MiB, free ")
+		m.appears("QEMU QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free ")
 		m.expect("cat usb:note", "kept\n")
 		// The guest from before does not get the disk back.
 		m.attach(1, linux)
@@ -390,14 +390,14 @@ func TestBoardUSBMain(t *testing.T) {
 	unchanged := foreignDrive(t, other, 64<<20)
 	socket := controlSocket(t)
 	m := boot(t, append(twoSticks(path, other, ""), "-qmp", "unix:"+socket+",server=on,wait=off")...)
-	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822") {
+	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, first start, volumes 3830 MiB, free 3829") {
 		t.Fatal(got)
 	}
 	m.appears("64 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n")
 	m.expect("write note kept", "")
 	m.expect("volume create data 20", "")
 	m.send("reboot")
-	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, volumes 3822 MiB, free 3822") {
+	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, volumes 3830 MiB, free 3828") {
 		t.Fatal(got)
 	}
 	m.appears("not Capybara's, see disk\n")

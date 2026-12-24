@@ -32,7 +32,7 @@ Raspberry Pi 5  /  8 GiB  /  2400 MHz
 
 Capybara OS  /  arm64
 PCIe  /  nothing connected
-SD card  /  WFS2 mounted, first start, volumes 29530 MiB, free 29530
+SD card  /  WFS2 mounted, first start, volumes 29538 MiB, free 29537
 2 USB devices, keyboard (US layout), presses 0
 Ethernet  /  192.168.1.20
 Type help for commands.

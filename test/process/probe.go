@@ -225,6 +225,9 @@ func race(name, large, small string) error {
 				case 1: // zeros in the middle, and a whole chunk of its own
 					clear(data[4096:12288])
 					e1 := call(syscall.SYS_FALLOCATE, fd, 3, at+4096, 8192, 0, 0)
+					if e1 == syscall.EBUSY { // a clone has the chunk as well
+						e1 = call(syscall.SYS_PWRITE64, fd, uintptr(unsafe.Pointer(&data[4096])), 8192, at+4096, 0, 0)
+					}
 					e2 := call(syscall.SYS_FALLOCATE, fd, 3, (20+id)<<20, 1<<20, 0, 0)
 					if e1 != 0 || e2 != 0 {
 						failed <- fmt.Errorf("punch: %v, %v", e1, e2)

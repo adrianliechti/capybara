@@ -16,9 +16,10 @@ import (
 // the memory of the process may change meanwhile. The process itself stays,
 // see evacuate.
 //
-// Reads, and writes to space that a volume has already, run at the same time.
-// A process that closes a volume or gives back space waits for them. All that
-// changes a store, and all that the shell does with it, has the store's lock.
+// Reads, and writes to space that a volume has for itself, run at the same
+// time. Who closes a volume, takes chunks away from it or clones it waits for
+// them first. All that changes a store, and all that the shell does with it,
+// has the store's lock.
 //
 // A USB disk can take many seconds, and may be gone. Everybody lets go of the
 // kernel for it, and CPU 0 serves its devices while it waits. The files of such
@@ -152,6 +153,46 @@ func (f *volumeFile) settle() {
 	}
 }
 
+// settled returns the open file of a volume, if a process has one, after it has
+// settled. The caller has the store's lock, and has it again afterwards. Nobody
+// can open the volume then. A file that is held stays, since its process waits
+// before it closes it or ends.
+func (s *volumeStore) settled(index int) *volumeFile {
+	for {
+		f := openFile(s, index)
+		if f == nil {
+			return nil
+		}
+		s.Unlock() // which requests may wait for
+		if !f.held {
+			f.settle()
+			s.Lock()
+			return f
+		}
+		breathe()
+		s.Lock()
+	}
+}
+
+// claim gives a volume a chunk of its own instead of one that clones have as
+// well.
+func (f *volumeFile) claim(offset uint64) fs.Result {
+	store := f.store
+	f.settle()
+	store.Lock()
+	c := thisCPU()
+	c.away = true
+	err := fs.OK
+	// Another thread may have closed it, and even opened something else.
+	if f.index != 0 && f.store == store && f.Valid(offset, block.SectorSize) && store.Shared(&f.Handle, offset) {
+		err = store.Claim(&f.Handle, offset)
+	}
+	c.away = false
+	store.Unlock()
+	f.held = false
+	return err
+}
+
 // transfer copies whole sectors, and possibly fewer than wanted.
 func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool) uint64 {
 	if size == 0 {
@@ -188,6 +229,12 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 			return inputOutput
 		}
 		store := f.store
+		if write && !f.whole() && store.Shared(&f.Handle, offset+done) {
+			if err := f.claim(offset + done); err != fs.OK {
+				return storeError(err)
+			}
+			continue
+		}
 		var err fs.Result
 		f.requests++
 		if f.whole() {

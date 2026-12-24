@@ -214,9 +214,7 @@ func (v *Volume) transfer(start int, offset uint64, b []byte, write bool) Result
 			return v.store.Read(&v.handle, at, b)
 		}
 		err := v.store.Write(&v.handle, at, b)
-		if err == Full {
-			err = NoSpace
-		} else if err != OK {
+		if err != OK && err != NoSpace {
 			v.broken()
 		}
 		return err

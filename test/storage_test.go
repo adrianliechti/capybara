@@ -22,9 +22,9 @@ func TestStorage(t *testing.T) {
 	image(t, "import-image", path, "debian", elf)
 	drive := diskArgs(path)
 	m := boot(t, drive...)
-	size := ", volumes 16367 MiB"
+	size := ", volumes 16375 MiB"
 	if os.Getenv("TEST_BOARD") != "" {
-		size = ", volumes 32494 MiB"
+		size = ", volumes 32502 MiB"
 	}
 	if got := m.until(prompt); !strings.Contains(got, size) {
 		t.Fatal(got)

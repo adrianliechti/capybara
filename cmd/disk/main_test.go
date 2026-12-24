@@ -86,7 +86,7 @@ func TestVolumes(t *testing.T) {
 	}
 	index, _ := s.Find([]byte("a"))
 	name, kind, size, used := s.Volume(index)
-	if string(name) != "a" || kind != fs.ImageVolume || size != uint64(len(data)) || used != 2<<20 || s.Total() != 23<<20 {
+	if string(name) != "a" || kind != fs.ImageVolume || size != uint64(len(data)) || used != 2<<20 || s.Total() != 31<<20 {
 		t.Fatalf("%s, kind %d, %d bytes, %d used of %d", name, kind, size, used, s.Total())
 	}
 	h, got := new(fs.Handle), make([]byte, 1500160)
@@ -152,6 +152,39 @@ func TestExport(t *testing.T) {
 	}
 	if run([]string{"export", path, "v", target}) == nil {
 		t.Error("replaced a file")
+	}
+	// A clone keeps what the volume had.
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, _ := open(f, false)
+	s, err := mount(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := s.Clone([]byte("v"), []byte("clone")); result != fs.OK {
+		t.Fatal(result)
+	}
+	index, _ := s.Find([]byte("v"))
+	h := new(fs.Handle)
+	if s.Open(h, index, make([]uint32, 4)) != fs.OK || s.Write(h, 0, make([]byte, 512)) != fs.OK || s.Flush() != fs.OK {
+		t.Fatal("write")
+	}
+	for name, first := range map[string]string{"v": "\x00\x00\x00\x00\x00", "clone": "start"} {
+		target := filepath.Join(dir, name)
+		if err := run([]string{"export", path, name, target}); err != nil {
+			t.Fatal(err)
+		}
+		copy(want, first)
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got[:len(want)], want) {
+			t.Errorf("%s has %q, %v", name, got[:8], err)
+		}
+	}
+	if err := run([]string{"volumes", path}); err != nil {
+		t.Error(err)
 	}
 	if run([]string{"export", path, "w", target + "2"}) == nil {
 		t.Error("exported a missing volume")

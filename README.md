@@ -141,7 +141,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | Command | Coverage |
 | --- | --- |
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
-| `make test-storage` | Keep Debian's files across a sudden end of the machine |
+| `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only |
 | `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, and correct the clock under running programs |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |

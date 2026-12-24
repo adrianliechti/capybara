@@ -80,8 +80,7 @@ func create(path string, mib uint64) error {
 
 func mount(d image) (*fs.Store, error) {
 	s := new(fs.Store)
-	memory := make([]byte, fs.StoreChunks(d.sectors)*8+block.MaxTransfer)
-	if result := s.Mount(d, memory); result != fs.OK {
+	if result := s.Mount(d, make([]byte, fs.StoreMemory(fs.StoreChunks(d.sectors)))); result != fs.OK {
 		return nil, fmt.Errorf("volumes: %s", result)
 	}
 	return s, nil
@@ -354,7 +353,11 @@ func listVolumes(d image) error {
 				fmt.Printf("files  %d used by large files\n", used)
 			}
 		} else if name != nil {
-			fmt.Printf("%-5s  %s  %d bytes, %d used\n", []string{"disk", "image"}[kind&1], name, size, used)
+			fmt.Printf("%-5s  %s  %d bytes, %d used", []string{"disk", "image"}[kind&1], name, size, used)
+			if common := s.Common(i); common != 0 {
+				fmt.Printf(", %d of it shared", common)
+			}
+			fmt.Println()
 		}
 	}
 	fmt.Printf("free   %d of %d bytes\n", s.Free(), s.Total())

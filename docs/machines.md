@@ -6,13 +6,16 @@ Capybara runs up to 12 processes side by side. Most are Linux guests under [Room
 
 ## Prepare the disk
 
-The first 8 MiB of a disk hold the shell's files. Volumes for guests and files over 64 KiB share the space from 17 MiB on. `make run` creates a disk of 64 GiB, whose file only takes the space that is used. A disk of 8 MiB is enough for files alone. With Capybara off, make it larger with `go run ./cmd/disk grow data.img 65536`, then type `volume format` in Capybara.
+The first 8 MiB of a disk hold the shell's files. Volumes for guests and files over 64 KiB share the space from 9 MiB on. `make run` creates a disk of 64 GiB, whose file only takes the space that is used. A disk of 8 MiB is enough for files alone. With Capybara off, make it larger with `go run ./cmd/disk grow data.img 65536`, then type `volume format` in Capybara.
 
 ```text
 volume                      list volumes and free space
 volume create web 8192      a disk of 8 GiB, which takes space as it fills
+volume clone web test       another disk with the same contents, at once
 volume rm web               refused while a guest uses it
 ```
+
+Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its space.
 
 `disk` lists the drives of the machine, and `disk format NAME` makes one of them Capybara's. If it is not empty, the command shows what is on it and asks for another word, `erase`. A Raspberry Pi can also have [USB disks](raspberry-pi.md#use-usb-disks), whose volumes are called `usb:NAME`. `disk test` measures the speed of the main disk with a temporary volume.
 
@@ -22,6 +25,33 @@ With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 go run ./cmd/disk volumes data.img
 go run ./cmd/disk import-image data.img debian build/debian.elf
 go run ./cmd/disk export data.img web web.raw
+```
+
+## Clone a volume
+
+`volume clone web test` makes a second volume with the contents of the first. It takes a moment, whatever the size, because no data is copied. Both are ordinary volumes from then on: a guest can write to either of them without the other noticing, both can be cloned again, and either can go first. A snapshot is a clone that nobody writes to.
+
+**A guest can go on while its volume is cloned.** Its requests to the disk wait for that moment. The clone has what the disk had at this moment: all that the guest flushed, as after a loss of power. What Linux still kept in its memory is missing, so type `sync` in the guest first if it matters. The volumes of a guest with several disks are cloned one after another, not at one moment.
+
+Two volumes share what they have in common, in parts of 1 MiB. The first write to a shared part copies it, which costs a guest up to 2 MiB of disk transfers more for that write. Later writes to it are as fast as before.
+
+```text
+disk   web  8192 MiB, 1200 used, 1160 of it shared
+disk   test  8192 MiB, 1170 used, 1160 of it shared
+free   14000 of 16375 MiB
+```
+
+`used` is what a volume holds, and `shared` the part that others hold as well. That part takes space only once. Removing a volume frees what it does not share, and so does a guest that discards data.
+
+**A clone can fill the disk later.** The guest's old data stays for the clone, so a guest needs new space even to change what it already has. When there is none, Linux gets an I/O error for that write. Nothing else is lost: what was there before stays readable, and the clone does not change. Remove a volume to make space, then restart the guest, since Linux may have made its file system read-only.
+
+To go back to a clone, stop the guest and put another clone in the place of its volume:
+
+```text
+kill 1
+volume rm web
+volume clone test web
+start web
 ```
 
 ## Describe a guest
@@ -78,7 +108,15 @@ build/capy console
 
 `console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `roomette`, `debian` and `attach ID` open the console of a guest, and Ctrl-T returns to the shell. `wget` shows a page but saves no file there.
 
-`import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. `guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
+`import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. For a backup of a guest that runs, export a clone:
+
+```sh
+build/capy run volume clone web backup
+build/capy export backup web.raw
+build/capy run volume rm backup
+```
+
+`guests`, `stop`, `logs` and `run` complete the list. `make guest-debian` builds `build/debian.elf`.
 
 The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token and key, type `api off`, remove `api.token`, `api.key` and `api.pin`, and type `api on`.
 

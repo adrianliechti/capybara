@@ -73,21 +73,21 @@ func TestBoardNVMe(t *testing.T) {
 	unchanged()
 	m.expect("disk format nvme erase", "This is Capybara's disk from the next start on.\n")
 	m.expect("cat note", "card\n")
-	restart := func() {
+	restart := func(free string) {
 		t.Helper()
 		m.send("reboot")
-		if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, volumes 1007 MiB, free 1007") {
+		if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, volumes 1015 MiB, free "+free) {
 			t.Fatal(got)
 		}
 	}
-	restart()
+	restart("1014")
 	m.expect("cat note", "error: file not found\n")
 	m.expect("write note drive", "")
 	m.expect("volume create web 500", "")
 	m.drives("card    3839 MiB, not in use", "nvme    1024 MiB, Capybara's disk, in use")
 	m.expect("disk format nvme erase", "error: the disk is in use\n")
 	m.expect("disk format card erase", "error: a card also has the boot files, so write an image to it on another computer\n")
-	restart()
+	restart("1013")
 	m.expect("cat note", "drive\n")
 	m.send("volume")
 	if got := m.until(prompt); !strings.Contains(got, "disk   web") {
@@ -112,12 +112,12 @@ func TestBoardNVMeImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := boot(t, slotDrive(path, "")...)
-	if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822") {
+	if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, first start, volumes 3830 MiB, free 3829") {
 		t.Fatal(got)
 	}
 	m.expect("write note kept", "")
 	m.send("reboot")
-	if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, volumes 3822 MiB") {
+	if got := m.until(prompt); !strings.Contains(got, "NVMe  /  WFS2 mounted, volumes 3830 MiB") {
 		t.Fatal(got)
 	}
 	m.expect("cat note", "kept\n")
@@ -183,7 +183,7 @@ func TestFormatDisk(t *testing.T) {
 	m.expect("disk format "+strings.TrimSpace(name)+" erase", "This is Capybara's disk from the next start on.\n")
 	m.drives(name + "64 MiB, Capybara's disk from the next start on")
 	m.send("reboot")
-	if got := m.until(prompt); !strings.Contains(got, "WFS2 mounted, volumes 47 MiB, free 47") {
+	if got := m.until(prompt); !strings.Contains(got, "WFS2 mounted, volumes 55 MiB, free 54") {
 		t.Fatal(got)
 	}
 	m.drives(name + "64 MiB, Capybara's disk, in use")
