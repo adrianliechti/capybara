@@ -185,9 +185,9 @@ func (p *process) openVolume(path, flags uint64) uint64 {
 }
 
 // findDisk returns what a name of a configuration stands for, or an error: a
-// volume or, without a store, a whole USB disk. The caller has the lock.
+// volume or, without a store, a whole disk. The caller has the lock.
 func findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
-	if n := guest.USBDisk(name); n != 0 {
+	if n := guest.WholeDisk(name); n != 0 {
 		u = findUnit(n)
 		if u == nil || u.volume.Mounted() {
 			return nil, nil, 0, noEntry
@@ -523,8 +523,8 @@ func (store *volumeStore) manage(op, name, size []byte) {
 			return
 		}
 	}
-	if store.unit == nil && op[0] == 'c' && guest.USBDisk(created) != 0 {
-		printText("error: a USB disk has this name\n")
+	if store.unit == nil && op[0] == 'c' && guest.WholeDisk(created) != 0 {
+		printText("error: a whole disk has this name\n")
 		return
 	}
 	err := fs.OK

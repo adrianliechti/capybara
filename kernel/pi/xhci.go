@@ -1,4 +1,4 @@
-//go:build baremetal && arm64
+//go:build baremetal
 
 package main
 
@@ -8,15 +8,16 @@ import (
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
-// Polled xHCI, one fixed 512 KiB uncached arena per controller. DMA pointers
-// use the controller's inbound PCIe window. CPU addresses are identity mapped.
+// Polled xHCI, one 512 KiB arena per controller, which is uncached where
+// devices do not see the caches. DMA pointers use the controller's view of
+// memory, and the CPU's addresses are offset from that.
 //
 // 00000  DCBAA, ERST, scratchpad pointers and control transfer buffer
 // 01000  command ring        02000  event ring     03000  input context
 // 04000  output contexts     20000  per-slot rings/data
-// 60000  scratchpads
+// 60000  scratchpads, to the end or as many as there is room for
 //
-// Larger requests go through bulkMemory, with 64 KiB for each slot. It is
+// Larger requests go through other memory, with 64 KiB for each slot. It is
 // cached where flushData does something, since the CPU copies all of it.
 //
 // Several CPUs use a controller. Its state belongs to the one with lockUSB, and
@@ -25,18 +26,17 @@ import (
 const (
 	xSlots   = 16
 	xStride  = 0x80000
-	xMemory  = ramBase + 0x01200000
 	xEvents  = 256
 	xEntries = 64
 	xIOC     = 1 << 5
 	xBulk    = 64 << 10 // the most in one request
-	xSmall   = 2048     // the most without bulkMemory
+	xSmall   = 2048     // the most without the other memory
 
 	xStalled = 6 // completion codes
 	xShort   = 13
 )
 
-var controllers [2]xhci
+var controllers [xControllers]xhci
 
 type xhci struct {
 	op, door, irq      uintptr
@@ -45,10 +45,13 @@ type xhci struct {
 	cmdResult, cmdSlot uint32
 	event, eventCycle  uint32
 	slots              [xSlots + 1]xslot
-	commanding         bool    // see take
-	bulk               uintptr // of bulkMemory
-	careful            bool    // the VL805 garbles bursts to a drive behind a hub
+	commanding         bool // see take
 	offline            bool
+
+	// Set before init.
+	bulk    uintptr // memory for larger requests, or zero
+	pads    uint32  // scratchpads that have room, or zero for 32
+	careful bool    // the VL805 garbles bursts to a drive behind a hub
 }
 
 type xslot struct {
@@ -87,18 +90,18 @@ func (x *xhci) pointer(ptr, physical uintptr) {
 
 func (x *xhci) init(base, mem, offset uintptr) bool {
 	cap := read(base)
-	if cap>>16 < 0x100 || cap>>16 > 0x120 || cap&255 < 0x20 {
+	if cap>>16 < 0x100 || cap>>24 > 1 || cap&255 < 0x20 {
 		return false
 	}
 	x.mem, x.offset = mem, offset
-	x.bulk = bulkMemory + (mem-xMemory)/xStride*xSlots*xBulk
+	x.pads = max(x.pads, 32)
 	x.op = base + uintptr(cap&255)
 	x.door = base + uintptr(read(base+0x14)&^3)
 	x.irq = base + uintptr(read(base+0x18)&^31) + 0x20
 	hcs1, hcs2, hcc := read(base+4), read(base+8), read(base+16)
-	slots, ports := min(hcs1&255, uint32(xSlots)), hcs1>>24
+	slots, ports := min(hcs1&255, uint32(xSlots)), min(hcs1>>24, usb.MaxPorts)
 	scratch := hcs2>>27 | (hcs2>>16)&0x3e0
-	if slots == 0 || ports == 0 || ports > 32 || scratch > 32 || offset>>32 != 0 && hcc&1 == 0 {
+	if slots == 0 || ports == 0 || scratch > min(x.pads, 448) || (offset+mem)>>32 != 0 && hcc&1 == 0 {
 		return false
 	}
 	x.ctx = 32
@@ -111,10 +114,11 @@ func (x *xhci) init(base, mem, offset uintptr) bool {
 		return false
 	}
 	write(x.op, 2)
+	x.Delay(1) // Intel's need a moment before the next access
 	if !waitBits(x.op, 2, 0, 1000000) || !waitBits(x.op+4, 1<<11, 0, 1000000) || read(x.op+8)&1 == 0 {
 		return false
 	}
-	clear((*[xStride]byte)(unsafe.Pointer(mem))[:])
+	clear(unsafe.Slice((*byte)(unsafe.Pointer(mem)), 0x60000+uintptr(x.pads)*4096))
 	if scratch != 0 {
 		x.pointer(mem, mem+0x200)
 		for i := uintptr(0); i < uintptr(scratch); i++ {

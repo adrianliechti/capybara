@@ -88,7 +88,7 @@ func autostart() {
 	}
 }
 
-// awaitDisks gives the USB disks that a guest needs some time to appear, and
+// awaitDisks gives the USB and SATA disks that a guest needs some time to appear, and
 // more to those that turn.
 func awaitDisks(config *guest.Config, start uint64) {
 	last := 0
@@ -97,7 +97,7 @@ func awaitDisks(config *guest.Config, start uint64) {
 		for n < len(name) && name[n] != ':' {
 			n++
 		}
-		last = max(last, guest.USBDisk(name[:n]))
+		last = max(last, guest.WholeDisk(name[:n]))
 	}
 	need(config.Image)
 	for _, name := range config.Disks[:config.DiskCount] {

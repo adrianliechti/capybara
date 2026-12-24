@@ -2,8 +2,6 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/block"
-
 // The PCIe connector of the Raspberry Pi 5: controller 1 of the BCM2712, with
 // one lane of the second generation. The addresses are those that Linux
 // assigns. Only an NVMe drive right behind the connector is supported.
@@ -168,23 +166,4 @@ func chooseNVMe() bool {
 	printText(msg)
 	put('\n')
 	return nvmeInUse
-}
-
-// find looks for Capybara's disk, which is all of the drive or, if it has the
-// image of an SD card, the partition behind the boot files.
-func (d *nvmeDrive) find() string {
-	var sector [block.SectorSize]byte
-	if !d.Read(0, sector[:]) {
-		d.sectors = 0 // nobody should format it now
-		return "NVMe I/O failed"
-	}
-	if volume.Found(d) {
-		return ""
-	}
-	first := block.CardStart(sector[:])
-	if first == 0 || first >= d.sectors {
-		return "the NVMe drive is not Capybara's and stays as it is, see disk"
-	}
-	d.first, d.sectors = first, d.sectors-first
-	return ""
 }

@@ -11,14 +11,15 @@ import (
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
-// A unit is a USB disk, usb or usb2 and so on, which can come and go at any
-// time. One that Capybara has prepared has files and volumes like the main
+// A unit is a USB or SATA disk, usb or usb2 or sata and so on, which can come and
+// go at any time. One that Capybara has prepared has files and volumes like the main
 // disk, whose names start with that of the unit: usb:dir/name for a file and
 // usb:name for a volume. Any other stays as it is, and one guest can have all
 // of it.
 type unit struct {
-	sharedDisk // without a device if there is no disk
-	disk       usb.Disk
+	sharedDisk          // without a device if there is no disk
+	disk       unitDisk // the same one
+	stick      usb.Disk // what it is for USB
 	volume     fs.Volume
 	store      volumeStore
 	first      uint64 // sector of Capybara's part, behind boot files
@@ -28,9 +29,23 @@ type unit struct {
 	told       bool   // that it is gone or has a problem
 }
 
-const maxUnits = 4
+type unitDisk interface {
+	block.Device
+	Start() bool // returns false for one that needs more time, or never works
+	Ready() bool
+	Gone() bool
+	Problem() string
+	Model() []byte
+	Narrow(first uint64)
+	Close()
+}
 
-var units []unit // none without USB
+const usbUnits = 4 // the others are for SATA
+
+var (
+	units    []unit // none without USB
+	mainUnit = -1   // the one that is the main disk
+)
 
 var _ [blockSize - maxUnits*unsafe.Sizeof(unit{})]byte
 
@@ -46,10 +61,16 @@ func initUnits() {
 
 // findUnit returns the disk with a number from one on, if it can be used.
 func findUnit(n int) *unit {
-	if n < 1 || n > len(units) {
+	i := n - 1
+	if n > 10 {
+		i += usbUnits - 10
+	} else if n > usbUnits {
 		return nil
 	}
-	if u := &units[n-1]; u.ready && !u.disk.Gone() && !u.main {
+	if i < 0 || i >= len(units) {
+		return nil
+	}
+	if u := &units[i]; u.ready && !u.disk.Gone() && !u.main {
 		return u
 	}
 	return nil
@@ -66,17 +87,54 @@ func unitStarts() bool {
 }
 
 func (u *unit) name() []byte {
-	const names = "usb usb2usb3usb4"
-	for i := range units {
-		if u == &units[i] {
-			n := 4
-			if i == 0 {
-				n = 3
-			}
-			return unsafe.Slice(unsafe.StringData(names[4*i:]), n)
-		}
+	const names = "usb  usb2 usb3 usb4 sata sata2sata3sata4sata5"
+	i := (uintptr(unsafe.Pointer(u)) - uintptr(unsafe.Pointer(&units[0]))) / unsafe.Sizeof(*u)
+	n := 5
+	for names[5*int(i)+n-1] == ' ' {
+		n--
 	}
-	return nil
+	return unsafe.Slice(unsafe.StringData(names[5*i:]), n)
+}
+
+func (u *unit) isSATA() bool { return u.name()[0] == 's' }
+
+// announce starts a message about the disk.
+func (u *unit) announce() {
+	if u.isSATA() {
+		printText("\nSATA disk ")
+	} else {
+		printText("\nUSB disk ")
+	}
+	printBytes(u.name())
+	printText(": ")
+}
+
+// findMain looks for a disk that can be the main one, among the units from one
+// to another. That is the first of Capybara's that was not prepared to be next
+// to another. Poll takes those that are new.
+func findMain(from, to int, wait uint64, poll func()) bool {
+	for start, ms := counter(), frequency()/1000; ; {
+		poll()
+		open := false
+		for i := from; i < to; i++ {
+			u := &units[i]
+			switch {
+			case u.Device == nil || u.disk.Problem() != "" || u.disk.Gone():
+			case !u.disk.Start():
+				open = true
+			case u.volume.Found(u.Device) && !u.volume.Beside || u.skipBoot():
+				mainUnit = i
+				u.main, u.ready, drives.slow = true, true, true
+				return true
+			}
+		}
+		// Drives that turn take some seconds.
+		if passed := counter() - start; passed > 15000*ms || passed > wait*ms && !open {
+			return false
+		}
+		working()
+		delayUS(10000)
+	}
 }
 
 // splitName divides usb:rest, and returns no unit for another name. A name
@@ -87,7 +145,7 @@ func splitName(name []byte) (u *unit, rest []byte, good bool) {
 			break
 		}
 		if ch == ':' {
-			u = findUnit(guest.USBDisk(name[:i]))
+			u = findUnit(guest.WholeDisk(name[:i]))
 			return u, name[i+1:], u != nil && u.volume.Mounted() && !u.reserved
 		}
 	}
@@ -99,7 +157,7 @@ func splitName(name []byte) (u *unit, rest []byte, good bool) {
 func storeOf(name []byte) (*volumeStore, []byte) {
 	u, rest, good := splitName(name)
 	switch {
-	case !good || guest.USBDisk(name) != 0:
+	case !good || guest.WholeDisk(name) != 0:
 		return nil, nil
 	case u != nil:
 		return &u.store, rest
@@ -161,9 +219,7 @@ func pollUnits() bool {
 		}
 		switch {
 		case problem != "" && !u.told:
-			printText("\nUSB disk ")
-			printBytes(u.name())
-			printText(": ")
+			u.announce()
 			printText(problem)
 			printText(".\n")
 			news, u.told = true, true
@@ -180,9 +236,7 @@ func pollUnits() bool {
 
 // arrive has a look at a disk that is ready.
 func (u *unit) arrive() {
-	printText("\nUSB disk ")
-	printBytes(u.name())
-	printText(": ")
+	u.announce()
 	u.describe()
 	if u.volume.Found(u) || u.skipBoot() {
 		printText(", ")
@@ -267,7 +321,7 @@ func (u *unit) describe() {
 	printNumber(u.Sectors() >> 11)
 	printText(" MiB")
 	space, some := true, false // several count as one
-	for _, ch := range u.disk.Name {
+	for _, ch := range u.disk.Model() {
 		if ch != ' ' {
 			if !some {
 				printText(", ")
@@ -284,7 +338,7 @@ func (u *unit) describe() {
 func listUnitVolumes() {
 	for i := range units {
 		if u := findUnit(i + 1); u != nil && u.volume.Mounted() {
-			var prefix [6]byte
+			var prefix [7]byte
 			n := copy(prefix[:], u.name())
 			prefix[n] = ':'
 			u.store.Lock()

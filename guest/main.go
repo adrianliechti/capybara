@@ -146,8 +146,9 @@ func run() error {
 	data := o.debian
 	for _, name := range o.volumes {
 		// Debian keeps the changes to its root on the first volume. A whole
-		// USB disk, usb or usb2, stays as it is.
-		whole := strings.TrimRight(name, "23456789") == "usb"
+		// disk, such as usb or sata2, stays as it is.
+		kind := strings.TrimRight(name, "23456789")
+		whole := kind == "usb" || kind == "sata"
 		disk, err := openVolume(name, data && !whole)
 		data = data && whole
 		if err != nil {

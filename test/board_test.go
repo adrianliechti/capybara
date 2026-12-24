@@ -166,6 +166,41 @@ func TestBoardGuests(t *testing.T) {
 	}
 }
 
+type qemuCommand func(name string, args map[string]any)
+
+func pressKeys(command qemuCommand, keys ...string) {
+	for _, key := range keys {
+		command("send-key", map[string]any{"keys": []map[string]string{{"type": "qcode", "data": key}}, "hold-time": 30})
+		time.Sleep(60 * time.Millisecond)
+	}
+}
+
+// brightPixels tells how much text is on the screen.
+func brightPixels(t *testing.T, command qemuCommand) int {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond)
+	file := filepath.Join(t.TempDir(), "screen.ppm")
+	command("screendump", map[string]any{"filename": file})
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if save := os.Getenv("TEST_SCREEN"); save != "" {
+		os.WriteFile(save, data, 0o644)
+	}
+	var width, height int
+	if _, err := fmt.Sscanf(string(data), "P6\n%d %d", &width, &height); err != nil || width < 640 {
+		t.Fatal(width, height, err)
+	}
+	n := 0
+	for p := data[len(data)-3*width*height:]; len(p) >= 3; p = p[3:] {
+		if p[0] > 128 && p[1] > 128 && p[2] > 128 {
+			n++
+		}
+	}
+	return n
+}
+
 // A USB keyboard and the display, without the serial line.
 func TestBoardKeyboard(t *testing.T) {
 	path := controlSocket(t)
@@ -178,42 +213,12 @@ func TestBoardKeyboard(t *testing.T) {
 		t.Fatal(banner)
 	}
 	command := control(t, path)
-	write := func(keys ...string) {
-		for _, key := range keys {
-			command("send-key", map[string]any{"keys": []map[string]string{{"type": "qcode", "data": key}}, "hold-time": 30})
-			time.Sleep(60 * time.Millisecond)
-		}
-	}
-	ink := func() int {
-		t.Helper()
-		time.Sleep(300 * time.Millisecond)
-		file := filepath.Join(t.TempDir(), "screen.ppm")
-		command("screendump", map[string]any{"filename": file})
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if save := os.Getenv("TEST_SCREEN"); save != "" {
-			os.WriteFile(save, data, 0o644)
-		}
-		var width, height int
-		if _, err := fmt.Sscanf(string(data), "P6\n%d %d", &width, &height); err != nil || width < 640 {
-			t.Fatal(width, height, err)
-		}
-		n := 0
-		for p := data[len(data)-3*width*height:]; len(p) >= 3; p = p[3:] {
-			if p[0] > 128 && p[1] > 128 && p[2] > 128 {
-				n++
-			}
-		}
-		return n
-	}
-	before := ink()
-	write("h", "e", "l", "p", "ret")
+	before := brightPixels(t, command)
+	pressKeys(command, "h", "e", "l", "p", "ret")
 	if got := m.until(prompt); !strings.HasPrefix(got, "help\n  ls") {
 		t.Fatal(got)
 	}
-	if after := ink(); before < 500 || after < 3*before {
+	if after := brightPixels(t, command); before < 500 || after < 3*before {
 		t.Fatalf("%d bright pixels before help, %d after", before, after)
 	}
 	command("device_del", map[string]any{"id": "keys"})
@@ -224,7 +229,7 @@ func TestBoardKeyboard(t *testing.T) {
 	if got := m.until(prompt); !strings.Contains(got, "USB keyboard connected") {
 		t.Fatal(got)
 	}
-	write("l", "s", "ret")
+	pressKeys(command, "l", "s", "ret")
 	if got := m.until(prompt); got != "ls\n(empty)\n"+prompt {
 		t.Fatal(got)
 	}

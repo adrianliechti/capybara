@@ -170,8 +170,33 @@ The service is an ordinary process. It speaks TLS 1.3 and answers only requests 
 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc all` and copy `build/amd64/efi/EFI` to a USB stick with FAT32.
 
-- The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free.
-- Storage is the first NVMe drive, with sectors of 512 bytes. It must hold an image that `cmd/disk create` made. Capybara leaves an unknown drive alone. `disk format nvme` prepares an empty one for the next start, and `disk format nvme erase` one that has data, **which is lost**.
-- The only supported network controller is the 82574L. Capybara gets its address by DHCP.
+- The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
+- The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard with US layout.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
-- The shell needs a serial port (COM1). There is no screen or USB keyboard support on a PC.
+- A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
+
+| Part of the PC | Works in QEMU | Never run at all |
+| --- | --- | --- |
+| Screen | UEFI's picture with 32 bits for each dot | Other formats. The screen then stays dark |
+| Disks | NVMe, SATA through AHCI | Disks that turn, SATA behind a controller in RAID mode |
+| USB keyboards and disks | xHCI, the controller for USB 3 | Taking it over from the firmware, ports that an older chipset shares with USB 2 |
+| Network | Intel 82574L, Intel 82576 | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
+
+The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. If there are several, Capybara takes the first with a cable.
+
+### Disks of a PC
+
+**The main disk is the first that belongs to Capybara:** NVMe, then SATA in the order of the connectors, then USB. Capybara leaves all others alone until you decide. `disk` shows them:
+
+```text
+nvme    244198 MiB, not in use
+sata    476940 MiB, Samsung SSD 860, not Capybara's
+```
+
+`disk format sata` prepares an empty disk, and `disk format sata erase` one that has data, **which is lost**. The first disk that you prepare is the main one from the next start on. An image that `cmd/disk create` made also works.
+
+A SATA disk that you prepare while there is a main disk is next to it, like [a USB disk](raspberry-pi.md#use-usb-disks): its files and volumes have `sata:` before their names, and it never takes the place of the main disk. A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. A CD drive counts too, and the names change if you use other connectors.
+
+- Disks need sectors of 512 bytes. Those with 4096 inside that show 512 are fine, which are most of the large ones.
+- If a request fails, the shell shows it in the list of `disk`, with the sector. A disk that does not answer for 40 seconds is given up until the next start. The rest of the machine goes on.
+- If the firmware's setup has the SATA controller in RAID or IDE mode, choose AHCI. Another system on the PC may not start any more after that.

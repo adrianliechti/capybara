@@ -8,7 +8,10 @@ var devices usb.Bus
 
 // The USB driver also serves the kernel with several CPUs and with disks. Here
 // there is one CPU, and only small requests.
-const bulkMemory = 0
+const (
+	xMemory      = ramBase + 0x01200000
+	xControllers = 2
+)
 
 func lockUSB()               {}
 func unlockUSB()             {}

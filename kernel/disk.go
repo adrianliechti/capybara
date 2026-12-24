@@ -21,14 +21,17 @@ import (
 // them first. All that changes a store, and all that the shell does with it,
 // has the store's lock.
 //
-// A USB disk can take many seconds, and may be gone. Everybody lets go of the
+// A USB or SATA disk can take many seconds, and may be gone. Everybody lets go of the
 // kernel for it, and CPU 0 serves its devices while it waits. The files of such
 // a disk are safe because only CPU 0 has to do with files.
 type sharedDisk struct {
 	block.Device
 	turn struct{ next, serving uint32 }
-	slow bool // a USB disk
+	slow bool // a USB or SATA disk
 	busy bool // which one CPU uses at a time, instead of turn
+
+	errors int    // requests that failed
+	bad    uint64 // sector of the last one
 }
 
 var (
@@ -80,9 +83,18 @@ func (d *sharedDisk) end() {
 	}
 }
 
+// note counts a request that failed.
+func (d *sharedDisk) note(ok bool, sector uint64) {
+	if !ok {
+		d.errors++
+		d.bad = sector
+	}
+}
+
 func (d *sharedDisk) Read(sector uint64, dst []byte) bool {
 	d.begin()
 	ok := d.Device.Read(sector, dst)
+	d.note(ok, sector)
 	d.end()
 	return ok
 }
@@ -90,6 +102,7 @@ func (d *sharedDisk) Read(sector uint64, dst []byte) bool {
 func (d *sharedDisk) Write(sector uint64, src []byte) bool {
 	d.begin()
 	ok := d.Device.Write(sector, src)
+	d.note(ok, sector)
 	d.end()
 	return ok
 }
@@ -97,6 +110,7 @@ func (d *sharedDisk) Write(sector uint64, src []byte) bool {
 func (d *sharedDisk) Flush() bool {
 	d.begin()
 	ok := d.Device.Flush()
+	d.note(ok, d.bad)
 	d.end()
 	return ok
 }

@@ -54,6 +54,7 @@ struct info {
 	u32 trampoline, regions;
 	u64 reserved[2];
 	struct { u64 start, end; } region[MAX_REGIONS];
+	struct { u64 address; u32 width, height, pitch, swapped; } screen;
 };
 
 // Another CPU starts at the first byte in real mode, on a page below 1 MiB.
@@ -125,6 +126,45 @@ static int usable(u32 type)
 	return type >= 1 && type <= 4 || type == 7;
 }
 
+// The firmware's graphics, whose memory the kernel goes on to use.
+struct graphics {
+	void *query, *set, *blt;
+	struct {
+		u32 count, number;
+		struct { u32 version, width, height, format, masks[4], stride; } *mode;
+		u64 size, address;
+	} *now;
+};
+
+static void find_screen(struct boot_services *bs, struct info *info)
+{
+	static const u64 graphics[2] = { 0x4a3823dc9042a9de, 0x6a5180d0de7afb96 };
+	static const u64 console[2] = { 0x11d4d551d3b36f2c, 0x4dc13f279000469a };
+	u64 (EFI *locate)(u32 how, const u64 *guid, void *key, u64 *count, void ***handles) = *(void **)((u8 *)bs + 312);
+	u64 (EFI *handle)(void *handle, const u64 *guid, void **interface) = *(void **)((u8 *)bs + 152);
+	u64 count, chosen = 0;
+	void **handles, *any;
+	struct graphics *g;
+
+	if (locate(2, graphics, 0, &count, &handles))
+		return;
+	// With several, take one that shows the firmware's own text. One without
+	// memory or with other colors than these is of no use.
+	for (u64 i = 0; i < count && !chosen; i++) {
+		if (handle(handles[i], graphics, (void **)&g) || !g->now || !g->now->mode ||
+		    !g->now->address || g->now->mode->format > 1)
+			continue;
+		chosen = !handle(handles[i], console, &any);
+		if (info->screen.address && !chosen)
+			continue;
+		info->screen.address = g->now->address;
+		info->screen.width = g->now->mode->width;
+		info->screen.height = g->now->mode->height;
+		info->screen.pitch = g->now->mode->stride * 4;
+		info->screen.swapped = !g->now->mode->format;
+	}
+}
+
 __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system_table *st)
 {
 	struct boot_services *bs = st->boot;
@@ -171,6 +211,8 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 		tables[512 + i] = TABLES + 0x2003 + (i << 12);
 	for (u64 i = 0; i < 2048; i++)
 		tables[1024 + i] = i << 21 | 0x83;
+
+	find_screen(bs, info);
 
 	u8 *map;
 	u64 room = 256 << 10, size, key, step;

@@ -153,8 +153,8 @@ func TestBoardConnector(t *testing.T) {
 // The command that prepares a disk, on QEMU's machine and on a PC. One that is
 // all zero needs no second word.
 func TestFormatDisk(t *testing.T) {
-	if os.Getenv("TEST_BOARD") != "" {
-		t.Skip("the boards have tests of their own")
+	if os.Getenv("TEST_BOARD") != "" || onSATA() {
+		t.Skip("the boards and SATA disks have tests of their own")
 	}
 	name := "virtio  "
 	if onNVMe() {
@@ -172,7 +172,7 @@ func TestFormatDisk(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "drive.img")
 	unchanged := foreignDrive(t, path, 64<<20)
 	m = boot(t, diskArgs(path)...)
-	if got := m.until(prompt); !strings.Contains(got, "no valid filesystem") {
+	if got := m.until(prompt); !strings.Contains(got, strangeDisk()) {
 		t.Fatal(got)
 	}
 	m.drives(name + "64 MiB, not in use")

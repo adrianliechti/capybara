@@ -1,4 +1,4 @@
-//go:build baremetal && arm64
+//go:build baremetal
 
 package main
 
@@ -233,7 +233,7 @@ func (x *xhci) control(d *usb.Device, s *xslot, req usb.Request, data []byte) in
 }
 
 func (x *xhci) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte, wait bool) int {
-	if x.offline || d.Address == 0 || len(data) > xSmall && (bulkMemory == 0 || len(data) > xBulk) {
+	if x.offline || d.Address == 0 || len(data) > xSmall && (x.bulk == 0 || len(data) > xBulk) {
 		return usb.Failed
 	}
 	id := endpointID(ep)

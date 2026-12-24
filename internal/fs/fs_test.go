@@ -514,6 +514,26 @@ func TestFound(t *testing.T) {
 	}
 }
 
+// The mark for a disk next to the main one stays when a superblock comes back.
+func TestBeside(t *testing.T) {
+	_, d := small(t)
+	for _, beside := range []bool{true, false} {
+		want(t, (&Volume{Beside: beside}).Format(d), OK)
+		for i := range 2 {
+			clear(d.b[i*BlockSize:][:block.SectorSize])
+			v := &Volume{Beside: !beside}
+			if !v.Found(d) || v.Beside != beside {
+				t.Fatal("wrong mark")
+			}
+			v.Beside = !beside
+			want(t, mount(v, d), OK)
+			if v.Beside != beside || !validSuper(d.b[i*BlockSize:]) || d.b[i*BlockSize+8] != d.b[(1-i)*BlockSize+8] {
+				t.Fatal("wrong mark after a repair")
+			}
+		}
+	}
+}
+
 // The kernel asks for files to start even if there is no disk.
 func TestWithoutDisk(t *testing.T) {
 	broken, d := small(t)

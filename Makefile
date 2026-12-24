@@ -28,9 +28,10 @@ KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
 TEXT_ADDR := 0x40080000
+KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
 # The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
-KERNEL += $(addprefix kernel/pi/,font.go rp1.go xhci.go xhci_device.go)
+KERNEL += kernel/pi/rp1.go
 ASM += kernel/pi_arm64.s
 TEXT_ADDR := 0x40081000
 endif
@@ -73,6 +74,9 @@ ifeq ($(PLATFORM),pc)
 # A PC that boots through UEFI, with an NVMe drive and an Intel 82574L.
 EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
 BOOT := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
+# The firmware starts from a disk that the kernel does not know, so that it
+# leaves the tests alone.
+EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device virtio-blk-pci,drive=efi,bootindex=0
 MEMORY := 4096
 MACHINE += -machine q35 -nodefaults
 else
@@ -82,8 +86,7 @@ endif
 ifeq ($(PLATFORM),pc)
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
-	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) \
-	-drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device qemu-xhci -device usb-storage,drive=efi,bootindex=0
+	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK)
 else
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
@@ -99,7 +102,8 @@ FORWARD ?=
 HOSTFWD := $(if $(API_PORT),$(comma)hostfwd=tcp:127.0.0.1:$(API_PORT)-:8443)$(foreach p,$(FORWARD),$(comma)hostfwd=tcp:127.0.0.1:$(p)-:$(p))
 QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 ifeq ($(PLATFORM),pc)
-QEMUFLAGS += -device e1000e,netdev=net0
+NIC ?= e1000e
+QEMUFLAGS += -device $(NIC),netdev=net0
 else
 QEMUFLAGS += -device virtio-net-device,netdev=net0 \
 	-device loader,file=$(NETTOOL),addr=0x41000000,force-raw=on \
@@ -209,17 +213,23 @@ GUEST := $(filter-out %_test.go,$(wildcard internal/guest/*.go))
 $(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $(GUEST)
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/recovery.a
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/terminal.a
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
 
+$(LIB)/sata.a: internal/sata/sata.go $(LIB)/block.a
+	$(COMPILE) -p $(MODULE)/internal/sata -o $@ $<
+
+$(LIB)/terminal.a: internal/terminal/terminal.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $<
+
 $(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
 
 ifeq ($(ARCH),arm64)
-$(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a $(LIB)/health.a
+$(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/sdhci.a $(LIB)/health.a
 
 $(LIB)/health.a: internal/health/health.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/health -o $@ $<
@@ -230,9 +240,6 @@ $(LIB)/sdhci.a: internal/sdhci/sdhci.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 PIBOOT := $(filter-out %_test.go,$(wildcard internal/piboot/*.go))
 $(LIB)/piboot.a: $(PIBOOT) $(LIB)/fs.a
 	$(COMPILE) -p $(MODULE)/internal/piboot -o $@ $(PIBOOT)
-
-$(LIB)/terminal.a: internal/terminal/terminal.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $<
 endif
 
 $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
@@ -352,7 +359,7 @@ test-debian: guest-debian all $(BUILD)/disk
 # The guest is on the disk. The boot loader supplies only the kernel.
 test-storage: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestStorage|TestClones)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestStorage|TestClones|TestPCWhole)$$' -count=1 -v ./test
 
 test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
