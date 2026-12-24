@@ -8,9 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
@@ -157,20 +155,7 @@ func bundle(kernel, tool, kind, guest string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown guest %q", kind)
 	}
-	built, err := buildTime()
-	if err != nil {
-		return nil, err
-	}
-	put(raw[176:], built)
 	binary.LittleEndian.PutUint32(raw, 0x10000014) // ADR x20, .
 	binary.LittleEndian.PutUint32(raw[4:], 0x14000000|uint32(start-ramStart-4)/4)
 	return raw, nil
-}
-
-// The clock of a board without a battery starts here.
-func buildTime() (uint64, error) {
-	if text := os.Getenv("SOURCE_DATE_EPOCH"); text != "" {
-		return strconv.ParseUint(text, 10, 63)
-	}
-	return uint64(time.Now().Unix()), nil
 }

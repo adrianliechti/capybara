@@ -18,19 +18,15 @@ TEXT clockGettime<>(SB),NOSPLIT|NOFRAME,$0
 	AND $~4095, R3
 	ADD $0x200, R3
 	LDP (R3), (R4, R5)
-	MOVD 16(R3), R6
-	CBZ R0, wall
-	MOVD ZR, R5
-	MOVD ZR, R6
-wall:
-	SUB R5, R2
 	MUL R4, R2, R7
 	UMULH R4, R2, R8
 	EXTR $32, R7, R8, R7
+	CBNZ R0, monotonic
+	ADD R5, R7
+monotonic:
 	MOVD $1000000000, R8
 	UDIV R8, R7, R9
 	MSUB R8, R7, R9, R10
-	ADD R6, R9
 	STP (R9, R10), (R1)
 	MOVD ZR, R0
 	RET

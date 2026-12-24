@@ -34,6 +34,9 @@ KERNEL += $(addprefix kernel/pi/,font.go rp1.go xhci.go xhci_device.go)
 ASM += kernel/pi_arm64.s
 TEXT_ADDR := 0x40081000
 endif
+# The build date is where a machine without a clock starts, and no time server
+# may set an earlier one.
+KERNEL_LDFLAGS = -X main.built=$${SOURCE_DATE_EPOCH:-$$(date +%s)}
 include kernel/go.mk
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
@@ -158,7 +161,7 @@ run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
 run-pi4 test-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -352,9 +355,9 @@ test-pc:
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
 # binaries out of the interactive BusyBox and Debian images.

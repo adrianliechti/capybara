@@ -85,9 +85,15 @@ func rtcField(index byte, binary bool) uint64 {
 	return uint64(v)
 }
 
+// The clock of a PC stays alone. Another system there may keep local time.
+func setWallTime(uint64) {}
+
+// wallTime returns zero if the machine does not know the time. The clock
+// changes for 2 ms at most, so one that does not stop with that is missing.
 func wallTime() uint64 {
-	for {
-		for cmos(10)&0x80 != 0 {
+	for start := counter(); counter()-start < frequency()/10; {
+		if cmos(10)&0x80 != 0 {
+			continue
 		}
 		binary := cmos(11)&4 != 0
 		s := rtcField(0, binary)
@@ -107,4 +113,5 @@ func wallTime() uint64 {
 		}
 		return days*86400 + hour*3600 + minute*60 + s
 	}
+	return 0
 }

@@ -131,6 +131,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 	switch string(cmd) {
 	case "api":
 		apiCommand(args)
+	case "date":
+		dateCommand(args)
 	case "log":
 		printLog(arg)
 	case "roomette", "debian":

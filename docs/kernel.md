@@ -117,7 +117,7 @@ Roomette opens a VM for the guest and creates a vCPU on a locked OS thread. The 
 
 ARM64 programs see the [CPU features](../internal/vm/cpu.go) that Capybara reads from the ID registers, so a guest on a Cortex-A72 uses exclusive loads and stores instead of trapping on each atomic instruction.
 
-The VMM itself reads the time through a [vDSO page](../kernel/clock.go) that the kernel maps into every process. Its code and the `clock_gettime` system call share one conversion, so their results compare.
+The VMM itself reads the time through a [vDSO page](../kernel/clock.go) that the kernel maps into every process. Its code and the `clock_gettime` system call share one conversion, so their results compare. Monotonic time comes from the CPU's counter alone. The wall clock adds one 64-bit number of nanoseconds. To correct the time, the kernel writes this one word to the page of every process, so a program on another CPU sees the old or the new time and nothing between. Roomette notices the change within a second and has Linux follow.
 
 Capybara was the first Roomette backend. Roomette's `accel/kvm` runs the same guests on a Linux host. Today's `ACCEL=kvm` and `ACCEL=hvf` options belong to QEMU.
 
@@ -156,6 +156,8 @@ The VirtIO targets use a static IPv4 configuration matched to QEMU user networki
 The Raspberry Pi and PC targets get their address by DHCP. A user program can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
 The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages the text of up to 64 KiB and filters control characters for direct terminal output.
+
+The machine's own clock is read once, at boot. After that the kernel [asks a time server](../kernel/time.go), without a user program, so this also works on an image without the network utility. [The client](../internal/netstack/sntp.go) speaks SNTP. Its request has a random number in place of the time, and only an answer from the same address with the same number counts. It turns down servers that refuse to answer, that have no source or an error of over 5 seconds themselves, and times from before the build. NTP's 32-bit seconds start again in 2036. The client reads them as a time from 1970 to 2104. The scheduler looks for the answer on CPU 0, so nothing waits for it, and a boot without a network takes no longer. The kernel sets the clock and does not adjust the rate of the counter.
 
 ## Roomette
 
