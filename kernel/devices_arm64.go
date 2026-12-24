@@ -29,11 +29,13 @@ func initLink() string {
 		powerUSB(base)
 		for i := range controllers {
 			at := base + 0x200000 + uintptr(i)*0x100000
+			hostUSB(at)
 			if controllers[i].init(at, xMemory+uintptr(i)*xStride, bus-directMap) {
 				usbReady = true
 			}
 		}
 		printUSB()
+		startEthernetClock(base)
 		resetPHY(base)
 		return pi5NIC.init(base+0x100000, bus)
 	}

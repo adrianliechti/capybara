@@ -32,7 +32,7 @@ func bootPi(t *testing.T, opts ...string) (*machine, string) {
 	}
 	m := boot(t, opts...)
 	banner := m.until(prompt)
-	if !strings.Contains(banner, board) || !strings.Contains(banner, "PASS    WFS1") ||
+	if !strings.Contains(banner, board) || !strings.Contains(banner, "PASS    WFS2") ||
 		strings.Contains(banner, "HDMI unavailable") || strings.Contains(banner, "run.txt") {
 		t.Fatalf("boot failed: %q", banner)
 	}
@@ -58,7 +58,7 @@ func TestPiBoot(t *testing.T) {
 	m.expect("mv note message", "")
 	m.expect("ls", "9  message\n")
 	m.expect("rm message", "")
-	m.expect("df", "WFS1  0/63 files, 0 bytes used, 65536 bytes max per file\n")
+	m.expect("df", "WFS2  0/4096 files, 0 bytes used, 6136 KiB free\n")
 	m.expect("roomette", "unavailable on this board\n")
 	m.expect("clear", "\x1b[2J\x1b[H")
 	m.expect("ls", "(empty)\n")

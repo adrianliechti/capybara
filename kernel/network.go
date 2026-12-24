@@ -211,19 +211,37 @@ func printNetwork() {
 	put('\n')
 }
 
-// The utility only gets stdout and stderr. Only a successful command can
-// replace a file, via the same WFS1 commit as the shell's write command.
+// The utility only gets stdout and stderr. What it writes goes to this buffer
+// for the console, or to a file, which only a successful command commits.
 var download [fs.MaxSize]byte
+
+func printError(err fs.Result) {
+	printText("error: ")
+	printText(err.String())
+	put('\n')
+}
 
 func networkCommand(cmd, arg, file []byte) {
 	if string(cmd) == "net" || !network.Up() {
 		printNetwork()
 		return
 	}
+	saving := len(file) != 0
+	if saving {
+		if err := volume.Create(file, false); err != fs.OK {
+			printError(err)
+			return
+		}
+		cmd = []byte("save")
+	}
 	p := launch(nil, nil, cmd, arg)
 	if p == nil {
+		if saving {
+			volume.Abort()
+		}
 		return
 	}
+	p.saving = saving
 	for foreground = p; !p.exited; {
 		step()
 	}
@@ -231,27 +249,32 @@ func networkCommand(cmd, arg, file []byte) {
 	code, size := p.exitCode, p.output
 	p.remove()
 	if code != 0 {
+		if saving {
+			volume.Abort()
+		}
+		return
+	}
+	if saving {
+		c := thisCPU()
+		c.away = true
+		err := volume.Commit()
+		c.away = false
+		if err != fs.OK {
+			printError(err)
+			return
+		}
+		printText("saved ")
+		printNumber(uint64(size))
+		printText(" bytes\n")
 		return
 	}
 	data := download[:size]
-	if len(file) == 0 {
-		for _, ch := range data {
-			putRemote(ch)
-		}
-		if len(data) == 0 || data[len(data)-1] != '\n' {
-			put('\n')
-		}
-		return
+	for _, ch := range data {
+		putRemote(ch)
 	}
-	if err := volume.Write(file, data, false); err != fs.OK {
-		printText("error: ")
-		printText(err.String())
+	if len(data) == 0 || data[len(data)-1] != '\n' {
 		put('\n')
-		return
 	}
-	printText("saved ")
-	printNumber(uint64(len(data)))
-	printText(" bytes\n")
 }
 
 // Do not interpret terminal control sequences in network responses.

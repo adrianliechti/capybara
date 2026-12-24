@@ -42,14 +42,15 @@ func text(s string) {
 
 var disk piboot.RAMDisk
 var volume fs.Volume
+var table [fs.Memory]byte
 var console shell.Shell
 
 func discard(byte) {}
 
-// Exercise the real parser and both WFS1 directory snapshots on each boot.
+// Exercise the real parser and both copies of the WFS2 table on each boot.
 // Only this newly formatted RAM disk is eligible for the destructive test.
 func selfTest() bool {
-	if volume.Format(&disk) != fs.OK || volume.Mount(&disk) != fs.OK {
+	if volume.Format(&disk) != fs.OK || volume.Mount(&disk, table[:]) != fs.OK {
 		return false
 	}
 	console.FS, console.Put = &volume, discard
@@ -57,7 +58,7 @@ func selfTest() bool {
 	for i := 0; i < len(commands); i++ {
 		console.Feed(commands[i])
 	}
-	if volume.Mount(&disk) != fs.OK {
+	if volume.Mount(&disk, table[:]) != fs.OK {
 		return false
 	}
 	data, err := volume.Read([]byte("verified"))
@@ -86,11 +87,11 @@ func main() {
 	text(boardName())
 	text("\n\n")
 	if !selfTest() {
-		text("FAIL    WFS1 file test failed.\n")
+		text("FAIL    WFS2 file test failed.\n")
 		poll(3)
 		return
 	}
-	text("PASS    WFS1 write, append, rename, remount, read and delete\n\n")
+	text("PASS    WFS2 write, append, rename, remount, read and delete\n\n")
 	ink = muted
 	text("Files live in RAM until power-off. Two ACT flashes mean PASS.\n")
 

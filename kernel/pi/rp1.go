@@ -49,6 +49,29 @@ func powerUSB(base uintptr) {
 	barrier()
 }
 
+// hostUSB has a DWC3 controller act as a host. The firmware may not have used
+// it when it starts from the SD card.
+func hostUSB(at uintptr) {
+	if id := read(at+0xc120) >> 16; id != 0x5533 && id != 0x3331 {
+		return
+	}
+	write(at+0xc110, read(at+0xc110)&^(3<<12)|1<<12)
+	barrier()
+}
+
+// startEthernetClock turns on the 125 MHz for sent frames, unless the
+// firmware did. They come from the system PLL. The controller divides them
+// for a slower network.
+func startEthernetClock(base uintptr) {
+	const enable = 1 << 11
+	control := base + 0x18064
+	if value := read(control); value&enable == 0 {
+		write(control+4, 1)
+		write(control, value&^0x3e0|enable)
+		barrier()
+	}
+}
+
 // RP1 GPIO 32 (bank 1, bit 4) is the active-low PHY reset line. Use
 // atomic GPIO set/clear aliases so adjacent pins retain their state.
 func resetPHY(base uintptr) {

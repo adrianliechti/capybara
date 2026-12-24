@@ -32,7 +32,7 @@ func startGuest(name []byte, attach bool) bool {
 	n += copy(file[n:], guest.Suffix)
 	data, err := volume.Read(file[:n])
 	switch {
-	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file):
+	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file) && !isPath(name):
 		config = data
 	case len(name) != 0 && string(name) == bundledGuest():
 		if config = []byte("guest=roomette"); name[0] == 'd' {
@@ -64,8 +64,8 @@ func startGuest(name []byte, attach bool) bool {
 
 // autostart runs the guests that are to run whenever the machine does.
 func autostart() {
-	for i := range fs.MaxFiles {
-		name, _ := volume.Entry(i)
+	for entry, ok := volume.Next(0, nil); ok; entry, ok = volume.Next(0, entry.Name) {
+		name := entry.Name
 		n := len(name) - len(guest.Suffix)
 		if n <= 0 || string(name[n:]) != guest.Suffix {
 			continue
@@ -78,6 +78,16 @@ func autostart() {
 			startGuest(name[:n], false)
 		}
 	}
+}
+
+// isPath tells whether a name is in a directory. Guests are not.
+func isPath(name []byte) bool {
+	for _, ch := range name {
+		if ch == '/' {
+			return true
+		}
+	}
+	return false
 }
 
 func printBytes(b []byte) {

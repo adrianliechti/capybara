@@ -6,7 +6,7 @@ Capybara runs up to 12 processes side by side. Most are Linux guests under [Room
 
 ## Prepare the disk
 
-The first 4 MiB of a disk hold the shell's files (WFS1). Volumes for guests take the space from 17 MiB on. `make run` creates a disk of 64 GiB, whose file only takes the space that is used. An older, smaller disk still works for files. With Capybara off, make it larger with `go run ./cmd/disk grow data.img 65536`, then type `volume format` in Capybara.
+The first 8 MiB of a disk hold the shell's files. Volumes for guests and files over 64 KiB share the space from 17 MiB on. `make run` creates a disk of 64 GiB, whose file only takes the space that is used. A disk of 8 MiB is enough for files alone. With Capybara off, make it larger with `go run ./cmd/disk grow data.img 65536`, then type `volume format` in Capybara.
 
 ```text
 volume                      list volumes and free space

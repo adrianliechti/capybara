@@ -26,7 +26,7 @@ func TestCreationIsExclusive(t *testing.T) {
 	}
 	d := image{file: f, sectors: fs.Sectors}
 	var vol fs.Volume
-	if result := vol.Mount(d); result != fs.OK {
+	if result := vol.Mount(d, make([]byte, fs.Memory)); result != fs.OK {
 		t.Fatal(result)
 	}
 	if result := vol.Write([]byte("file"), []byte("preserved"), false); result != fs.OK {
@@ -38,7 +38,7 @@ func TestCreationIsExclusive(t *testing.T) {
 	if err := run([]string{"check", path}); err != nil {
 		t.Fatal(err)
 	}
-	if result := vol.Mount(d); result != fs.OK {
+	if result := vol.Mount(d, make([]byte, fs.Memory)); result != fs.OK {
 		t.Fatal(result)
 	}
 	if b, result := vol.Read([]byte("file")); result != fs.OK || string(b) != "preserved" {
@@ -84,13 +84,48 @@ func TestVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, kind, size, used := s.Volume(0)
+	index, _ := s.Find([]byte("a"))
+	name, kind, size, used := s.Volume(index)
 	if string(name) != "a" || kind != fs.ImageVolume || size != uint64(len(data)) || used != 2<<20 || s.Total() != 23<<20 {
 		t.Fatalf("%s, kind %d, %d bytes, %d used of %d", name, kind, size, used, s.Total())
 	}
 	h, got := new(fs.Handle), make([]byte, 1500160)
-	if s.Open(h, 0, make([]uint32, 2)) != fs.OK || s.Read(h, 0, got) != fs.OK || !bytes.Equal(got[:len(data)], data) {
+	if s.Open(h, index, make([]uint32, 2)) != fs.OK || s.Read(h, 0, got) != fs.OK || !bytes.Equal(got[:len(data)], data) {
 		t.Fatal("wrong contents")
+	}
+}
+
+func TestPut(t *testing.T) {
+	dir := t.TempDir()
+	path, source := filepath.Join(dir, "disk.img"), filepath.Join(dir, "in")
+	want := bytes.Repeat([]byte("capybara"), 300000)
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"create", path, "40"}, {"put", path, source, "big"}, {"put", path, source, "again"}, {"put", path, os.DevNull, "again"}, {"check", path}} {
+		if err := run(args); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	if err := run([]string{"put", path, source, "none/big"}); err == nil {
+		t.Fatal("wrote to a missing directory")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, _ := open(f, true)
+	v, err := files(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bytes.Buffer
+	if err := show(v, "big", &got); err != nil || !bytes.Equal(got.Bytes(), want) {
+		t.Fatal(err, got.Len())
+	}
+	if e, result := v.Stat([]byte("again")); result != fs.OK || e.Size != 0 {
+		t.Fatal(result, e.Size)
 	}
 }
 

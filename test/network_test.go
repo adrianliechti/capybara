@@ -3,6 +3,7 @@
 package test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log"
@@ -38,11 +39,11 @@ func checkGuestNetwork(t *testing.T, kind string, check func(string, string)) {
 	}
 }
 
-// Exercise the real NIC, QEMU NAT, user-mode Go client and WFS1 commit. The
+// Exercise the real NIC, QEMU NAT, user-mode Go client and WFS2 commit. The
 // response crosses multiple TCP windows and contains non-text bytes.
 func TestNetwork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "download.img")
-	image(t, "create", path)
+	image(t, "create", path, "1024")
 	m := withDisk(t, path)
 	if os.Getenv("NETWORK") == "off" {
 		m.expect("net", "network offline\n")
@@ -73,6 +74,10 @@ func TestNetwork(t *testing.T) {
 			fmt.Fprint(w, "hello over TCP\n")
 		case "/full":
 			w.Write(content)
+		case "/large":
+			for i := range 24 { // each MiB is different
+				w.Write(bytes.Repeat([]byte{byte(i), byte(i >> 3), 3, 7}, 1<<18))
+			}
 		case "/overflow":
 			w.Write(content)
 			w.Write([]byte{0})
@@ -99,7 +104,6 @@ func TestNetwork(t *testing.T) {
 	m.expect(wget+"/full binary", fmt.Sprintf("saved %d bytes\n", len(content)))
 	m.expect("write note original", "")
 	for _, tc := range []struct{ path, err string }{
-		{"/overflow", "response exceeds 65536 bytes"},
 		{"/short", "unexpected EOF"},
 		{"/missing", "HTTP 404"},
 	} {
@@ -108,6 +112,22 @@ func TestNetwork(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", tc.path, got, tc.err)
 		}
 		m.expect("cat note", "original\n")
+	}
+	m.send(wget + "/overflow")
+	if got := m.until(prompt); !strings.Contains(got, "response exceeds 65536 bytes") {
+		t.Error(got)
+	}
+	m.expect("mkdir web", "")
+	for range 2 { // the second one replaces the first
+		m.expect(wget+"/large web/large", fmt.Sprintf("saved %d bytes\n", 24<<20))
+	}
+	m.send("volume")
+	if got := m.until(prompt); !strings.Contains(got, "files  24 MiB used by large files\n") {
+		t.Error(got)
+	}
+	m.send("cat web/large")
+	if got := m.until(prompt); !strings.HasSuffix(got, "(the first 65536 of 25165824 bytes)\n"+prompt) {
+		t.Error("no note about the rest")
 	}
 	// QEMU maps the host to 10.0.2.2. The test server presents an
 	// untrusted certificate. The client must fail without replacing note.
@@ -143,5 +163,14 @@ func TestNetwork(t *testing.T) {
 	m.stop()
 	if got := image(t, "cat", path, "binary"); got != string(content) {
 		t.Fatalf("downloaded data mismatch, got %d bytes", len(got))
+	}
+	large := image(t, "cat", path, "web/large")
+	for i := range 24 {
+		if len(large) != 24<<20 || large[i<<20:][:4] != string([]byte{byte(i), byte(i >> 3), 3, 7}) {
+			t.Fatalf("large download mismatch in MiB %d, got %d bytes", i, len(large))
+		}
+	}
+	if got := image(t, "check", path); got != "WFS2 OK, 3 files verified\n" {
+		t.Fatal(got)
 	}
 }

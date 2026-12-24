@@ -174,14 +174,15 @@ func word(b []byte) ([]byte, []byte) {
 	return b, nil
 }
 
-const fileHelp = `  ls                  list files and sizes in bytes
+const fileHelp = `  ls [DIR]            list files and sizes in bytes
   touch NAME          create an empty file if absent
   write NAME [TEXT]   create or replace, no implicit newline
   append NAME TEXT    add text to the end of a file
   cat NAME            display a file
-  mv OLD NEW          rename a file
-  rm NAME             remove a file
-  df                  show volume usage
+  mkdir DIR           create a directory
+  mv OLD NEW          rename a file, or move it to a directory
+  rm NAME             remove a file or an empty directory
+  df                  show how many files and bytes there are
 `
 
 const networkHelp = `  net                 show network configuration and counters
@@ -200,47 +201,86 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 `
 
 const editingHelp = `
-Names use letters, digits, dot, dash and underscore (1-48 bytes).
+Names use letters, digits, dot, dash and underscore (1-48 bytes). A path is
+like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
-func (s *Shell) list(usage bool) fs.Result {
+func (s *Shell) list(dir []byte) fs.Result {
+	number, err := s.FS.Directory(dir)
+	if err == fs.NotDirectory {
+		if file, err := s.FS.Stat(dir); err == fs.OK {
+			s.entry(file)
+		}
+		return fs.OK
+	} else if err != fs.OK {
+		return err
+	}
+	entry, ok := s.FS.Next(number, nil)
+	if !ok {
+		s.text("(empty)\n")
+	}
+	for ; ok; entry, ok = s.FS.Next(number, entry.Name) {
+		s.entry(entry)
+	}
+	return fs.OK
+}
+
+func (s *Shell) entry(e fs.Info) {
+	if e.Directory {
+		s.text("dir  ")
+		s.bytes(e.Name)
+		s.text("/\n")
+		return
+	}
+	s.number(int(e.Size))
+	s.text("  ")
+	s.bytes(e.Name)
+	s.Put('\n')
+}
+
+func (s *Shell) usage() fs.Result {
 	if !s.FS.Mounted() {
 		return fs.NoVolume
 	}
-	count, total := 0, 0
-	for i := 0; i < fs.MaxFiles; i++ {
-		name, size := s.FS.Entry(i)
-		if len(name) == 0 {
-			continue
-		}
-		count++
-		total += size
-		if !usage {
-			s.number(size)
-			s.text("  ")
-			s.bytes(name)
-			s.Put('\n')
-		}
+	count, limit, total := s.FS.Usage()
+	s.text("WFS2  ")
+	s.number(count)
+	s.Put('/')
+	s.number(limit)
+	s.text(" files, ")
+	s.number(int(total))
+	s.text(" bytes used, ")
+	if free := int(s.FS.FreeBytes() >> 10); free < 10<<10 {
+		s.number(free)
+		s.text(" KiB free")
+	} else {
+		s.number(free >> 10)
+		s.text(" MiB free")
 	}
-	if usage {
-		s.text("WFS1  ")
-		s.number(count)
-		s.Put('/')
-		s.number(fs.MaxFiles)
-		s.text(" files, ")
-		s.number(total)
-		s.text(" bytes used, ")
-		s.number(fs.MaxSize)
-		s.text(" bytes max per file")
-		if s.FS.ReadOnly() {
-			s.text(" (read-only)")
-		}
-		s.Put('\n')
-	} else if count == 0 {
-		s.text("(empty)\n")
+	if s.FS.ReadOnly() {
+		s.text(" (read-only)")
 	}
+	s.Put('\n')
 	return fs.OK
+}
+
+// rename moves a file into a directory if there is one of the new name.
+func (s *Shell) rename(old, name []byte) fs.Result {
+	if _, err := s.FS.Directory(name); err != fs.OK {
+		return s.FS.Rename(old, name)
+	}
+	var path [MaxLine]byte
+	base := len(old)
+	for base > 0 && old[base-1] != '/' {
+		base--
+	}
+	n := copy(path[:], name)
+	if n > 0 && path[n-1] != '/' {
+		n += copy(path[n:], "/")
+	}
+	n += copy(path[n:], old[base:])
+	return s.FS.Rename(old, path[:n])
 }
 
 // Run executes one command. The caller has checked that it is a line.
@@ -299,7 +339,13 @@ func (s *Shell) execute(line []byte) Action {
 		default:
 			return s.Machine(cmd, args)
 		}
-	case "help", "ls", "df", "clear", "poweroff", "reboot":
+	case "ls":
+		if extra {
+			s.text("usage: ls [DIR]\n")
+			return Continue
+		}
+		result = s.list(name)
+	case "help", "df", "clear", "poweroff", "reboot":
 		if len(name) != 0 {
 			s.text("error: unexpected argument\n")
 			return Continue
@@ -327,10 +373,8 @@ func (s *Shell) execute(line []byte) Action {
 				s.text(machineHelp)
 			}
 			s.text(editingHelp)
-		case "ls":
-			result = s.list(false)
 		case "df":
-			result = s.list(true)
+			result = s.usage()
 		case "clear":
 			s.text("\x1b[2J\x1b[H")
 		case "poweroff":
@@ -350,8 +394,8 @@ func (s *Shell) execute(line []byte) Action {
 			s.text("usage: mv OLD NEW\n")
 			return Continue
 		}
-		result = s.FS.Rename(name, dst)
-	case "cat", "rm", "touch":
+		result = s.rename(name, dst)
+	case "cat", "rm", "touch", "mkdir":
 		if len(name) == 0 || extra {
 			s.text("usage: ")
 			s.bytes(cmd)
@@ -362,16 +406,25 @@ func (s *Shell) execute(line []byte) Action {
 		case 'c':
 			var buf []byte
 			buf, result = s.FS.Read(name)
-			if result == fs.OK {
+			if result == fs.OK || result == fs.TooLarge {
 				s.bytes(buf)
 				if len(buf) == 0 || buf[len(buf)-1] != '\n' {
 					s.Put('\n')
 				}
 			}
+			if result == fs.TooLarge {
+				file, _ := s.FS.Stat(name)
+				s.text("(the first 65536 of ")
+				s.number(int(file.Size))
+				s.text(" bytes)\n")
+				result = fs.OK
+			}
 		case 'r':
 			result = s.FS.Remove(name)
 		case 't':
 			result = s.FS.Touch(name)
+		case 'm':
+			result = s.FS.MakeDirectory(name)
 		}
 	default:
 		s.text("unknown command, try help\n")

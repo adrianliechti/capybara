@@ -78,7 +78,7 @@ wget https://example.com index.html
 cat index.html
 ```
 
-`wget URL` prints a text response. Adding a filename saves the original bytes to WFS1. A failed request, invalid certificate, interruption or response over 65,536 bytes leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
+`wget URL` prints a text response of up to 64 KiB. Adding a filename saves the original bytes, up to the size of the disk. A failed request, invalid certificate or interruption leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
 
 QEMU provides outbound IPv4 through NAT. Capybara uses `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`. Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. QEMU forwards no inbound ports unless you set `API_PORT` or `FORWARD`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
@@ -93,16 +93,18 @@ touch todo
 write todo build
 append todo  a kernel
 cat todo
-mv todo done.txt
-ls
+mkdir lists
+mv todo lists/done.txt
+ls lists
 reboot
 ```
 
-After the prompt returns, `cat done.txt` prints `build a kernel`. Try `write done.txt updated` to replace it, `rm done.txt` to delete it and `df` for usage. Use `help` for the full command list.
+After the prompt returns, `cat lists/done.txt` prints `build a kernel`. Try `write lists/done.txt updated` to replace it, `rm lists/done.txt` to delete it and `df` for usage. Use `help` for the full command list.
 
 - `write` and `append` take the literal text after one space following the filename. The two spaces after `todo` above preserve one leading space in the appended text. Neither command adds a newline.
 - A line holds 1,024 printable ASCII bytes. Use Backspace to edit, Up to recall the last command, Ctrl-U to clear, or Ctrl-C to cancel.
-- WFS1 has a single directory with 63 files of up to 64 KiB each. Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. The names `.` and `..` are reserved.
+- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. The names `.` and `..` are reserved. A path starts at the root, with or without a slash in front, and has up to 16 directories.
+- A disk has at least 8 MiB and holds up to 4,096 files and directories. A file can be as large as the free space, which volumes share. `cat` shows the first 64 KiB.
 
 ### Inspect a disk on the host
 
@@ -110,7 +112,8 @@ The first run creates a formatted raw image if it is missing. An unknown disk is
 
 ```sh
 go run ./cmd/disk ls data.img
-go run ./cmd/disk cat data.img done.txt
+go run ./cmd/disk cat data.img lists/done.txt
+go run ./cmd/disk put data.img README.md lists/readme
 go run ./cmd/disk check data.img
 ```
 
@@ -118,7 +121,7 @@ go run ./cmd/disk check data.img
 
 ## Build and test
 
-ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both targets use the same WFS1 format. Stop one QEMU instance before using its disk with the other.
+ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both targets use the same disk format. Stop one QEMU instance before using its disk with the other.
 
 | Command | Coverage |
 | --- | --- |

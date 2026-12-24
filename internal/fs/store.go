@@ -21,14 +21,14 @@ const (
 
 	ownersPerSector = block.SectorSize / 8
 	storeMagic      = 0x31534f56 // "VOS1"
-	MaxVolumes      = MaxFiles
+	MaxVolumes      = pageRecords
 	MaxVolumeName   = 32
 
 	// StoreSectors is the smallest disk with a volume store.
 	StoreSectors = dataSector + chunkSectors
 )
 
-// The table has the format of a directory page, with a CRC, a magic number
+// The table is a page, with a CRC, a magic number
 // and a generation, then the next unique number. A record is a name length,
 // a kind, two reserved bytes, the unique number, the length in bytes as
 // uint64, 16 reserved bytes and the name.
@@ -37,7 +37,10 @@ type VolumeKind uint8
 const (
 	DiskVolume  VolumeKind = 0
 	ImageVolume VolumeKind = 1 // a program that starts a virtual machine
+	FilesVolume VolumeKind = 2 // the shell's large files, see Volume.Extend
 )
+
+const filesName = ".files"
 
 type Store struct {
 	dev      block.Device
@@ -263,13 +266,13 @@ func (s *Store) Volume(i int) (name []byte, kind VolumeKind, size, used uint64) 
 	return r.title(), VolumeKind(r[1]), r.length(), used
 }
 
-// Find returns the slot of a volume.
+// Find returns the slot of a volume, but not of the one for files.
 func (s *Store) Find(name []byte) (int, Result) {
 	if !s.Mounted() {
 		return -1, NoVolume
 	}
 	for i := range MaxVolumes {
-		if r := s.table().entry(i); r[0] != 0 && same(r.title(), name) {
+		if r := s.table().entry(i); r[0] != 0 && VolumeKind(r[1]) != FilesVolume && same(r.title(), name) {
 			return i, OK
 		}
 	}
@@ -300,6 +303,29 @@ func takeID(p *page) uint32 {
 	return id
 }
 
+// openFiles opens the volume for files, which is as large as the disk.
+func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
+	index := -1
+	for i := range MaxVolumes {
+		if r := s.table().entry(i); r[0] != 0 && VolumeKind(r[1]) == FilesVolume {
+			index = i
+		}
+	}
+	if index < 0 {
+		if err := s.add([]byte(filesName), FilesVolume, s.Total()); err != OK {
+			return err
+		}
+		return s.openFiles(h, chunks)
+	}
+	if s.table().entry(index).length() < s.Total() && !s.readOnly {
+		put64(s.edit().entry(index)[8:], s.Total())
+		if err := s.commitTable(); err != OK {
+			return err
+		}
+	}
+	return s.Open(h, index, chunks)
+}
+
 // Create adds a volume that reads as zeros.
 func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
 	if i, err := s.Find(name); err == NoVolume {
@@ -307,6 +333,13 @@ func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
 	} else if i >= 0 {
 		return Exists
 	}
+	if string(name) == filesName || kind == FilesVolume {
+		return BadName
+	}
+	return s.add(name, kind, size)
+}
+
+func (s *Store) add(name []byte, kind VolumeKind, size uint64) Result {
 	if s.readOnly {
 		return ReadOnly
 	}

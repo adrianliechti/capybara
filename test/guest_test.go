@@ -46,7 +46,7 @@ func TestGuest(t *testing.T) {
 	}
 	banner := m.until(guestPrompt)
 	checkKernel(t, banner)
-	if !strings.Contains(banner, "WFS1 mounted") ||
+	if !strings.Contains(banner, "WFS2 mounted") ||
 		!strings.Contains(banner, "Linux ") || !strings.Contains(banner, machine) {
 		t.Fatal(banner)
 	}

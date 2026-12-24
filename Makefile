@@ -158,7 +158,7 @@ run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
 run-pi4 test-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
-PI_TESTS ?= TestBoard.*|TestCRUD|TestFullSizeFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestStorage|TestManagement
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }

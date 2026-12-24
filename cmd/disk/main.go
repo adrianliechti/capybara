@@ -1,5 +1,5 @@
 // Command disk creates and inspects Capybara disks from the host: the shell's
-// files (WFS1) and the volumes of virtual machines behind them.
+// files (WFS2) and the volumes of virtual machines behind them.
 package main
 
 import (
@@ -98,8 +98,8 @@ func grow(path string, mib uint64) error {
 	if err != nil {
 		return err
 	}
-	if result := new(fs.Volume).Mount(d); result != fs.OK {
-		return fmt.Errorf("mount %s: %s", path, result)
+	if _, err := files(d); err != nil {
+		return err
 	}
 	sectors := mib << 20 / block.SectorSize
 	if sectors < d.first+d.sectors {
@@ -115,8 +115,135 @@ func grow(path string, mib uint64) error {
 			return fmt.Errorf("volumes: %s", result)
 		}
 	}
-	_, err = mount(d)
+	_, err = files(d)
 	return err
+}
+
+// files mounts the shell's files, with the store if there is one.
+func files(d image) (*fs.Volume, error) {
+	v := new(fs.Volume)
+	if result := v.Mount(d, make([]byte, fs.Memory)); result != fs.OK {
+		return nil, fmt.Errorf("files: %s", result)
+	}
+	if s, err := mount(d); err == nil {
+		n := fs.StoreChunks(d.sectors)
+		result := v.Extend(s, make([]uint64, n*fs.ExtendWords), make([]uint32, n))
+		if result != fs.OK && result != fs.ReadOnly {
+			return nil, fmt.Errorf("files: %s", result)
+		}
+	}
+	return v, nil
+}
+
+// walk calls a function for all files and directories, with their paths.
+func walk(v *fs.Volume, dir int, prefix string, visit func(path string, e fs.Info) error) error {
+	for e, ok := v.Next(dir, nil); ok; e, ok = v.Next(dir, e.Name) {
+		path := prefix + string(e.Name)
+		if err := visit(path, e); err != nil {
+			return err
+		}
+		if e.Directory {
+			if err := walk(v, e.Number, path+"/", visit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func list(v *fs.Volume) error {
+	return walk(v, 0, "", func(path string, e fs.Info) error {
+		if e.Directory {
+			fmt.Printf("%6s  %s/\n", "dir", path)
+		} else {
+			fmt.Printf("%6d  %s\n", e.Size, path)
+		}
+		return nil
+	})
+}
+
+func check(v *fs.Volume) error {
+	if v.Damaged() {
+		return errors.New("files are missing because the disk is damaged")
+	}
+	count := 0
+	err := walk(v, 0, "", func(path string, e fs.Info) error {
+		if e.Directory {
+			return nil
+		}
+		count++
+		if result := v.Verify([]byte(path)); result != fs.OK {
+			return fmt.Errorf("%s: %s", path, result)
+		}
+		return nil
+	})
+	if err == nil {
+		fmt.Printf("WFS2 OK, %d files verified\n", count)
+	}
+	return err
+}
+
+func show(v *fs.Volume, name string, w io.Writer) error {
+	f, result := v.Open([]byte(name))
+	if result != fs.OK {
+		return fmt.Errorf("%s: %s", name, result)
+	}
+	if result := v.Verify([]byte(name)); result != fs.OK {
+		return fmt.Errorf("%s: %s", name, result)
+	}
+	buf := make([]byte, 1<<20)
+	for at := uint64(0); at < f.Size; at += uint64(len(buf)) {
+		n, result := v.ReadAt(&f, at, buf)
+		if result != fs.OK {
+			return fmt.Errorf("%s: %s", name, result)
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// put copies a file of the host to one on the disk.
+func put(path, source, name string) error {
+	src, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d, err := open(f, false)
+	if err != nil {
+		return err
+	}
+	v, err := files(d)
+	if err != nil {
+		return err
+	}
+	result := v.Create([]byte(name), false)
+	buf := make([]byte, 1<<20)
+	for result == fs.OK {
+		n, err := src.Read(buf)
+		if n > 0 {
+			result = v.Append(buf[:n])
+			continue
+		}
+		if err != io.EOF {
+			v.Abort()
+			return err
+		}
+		result = v.Commit()
+		break
+	}
+	if result != fs.OK {
+		v.Abort()
+		return fmt.Errorf("%s: %s", name, result)
+	}
+	return nil
 }
 
 // importVolume copies a file to a new volume, or a program's image.
@@ -222,7 +349,11 @@ func listVolumes(d image) error {
 		return err
 	}
 	for i := range fs.MaxVolumes {
-		if name, kind, size, used := s.Volume(i); name != nil {
+		if name, kind, size, used := s.Volume(i); name != nil && kind == fs.FilesVolume {
+			if used != 0 {
+				fmt.Printf("files  %d used by large files\n", used)
+			}
+		} else if name != nil {
 			fmt.Printf("%-5s  %s  %d bytes, %d used\n", []string{"disk", "image"}[kind&1], name, size, used)
 		}
 	}
@@ -234,6 +365,7 @@ const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
        disk {ls|check|volumes} IMAGE
        disk cat IMAGE NAME
+       disk put IMAGE FILE NAME
        disk {import|import-image} IMAGE VOLUME FILE
        disk export IMAGE NAME FILE`
 
@@ -254,6 +386,8 @@ func run(args []string) error {
 			return grow(args[1], mib)
 		}
 		return create(args[1], mib)
+	case op == "put" && len(args) == 4:
+		return put(args[1], args[2], args[3])
 	case op == "import" && len(args) == 4:
 		return importVolume(args[1], args[2], args[3], fs.DiskVolume)
 	case op == "import-image" && len(args) == 4:
@@ -278,36 +412,19 @@ func run(args []string) error {
 	if op == "export" {
 		return exportVolume(d, args[2], args[3])
 	}
-	var vol fs.Volume
-	if result := vol.Mount(d); result != fs.OK {
-		return fmt.Errorf("mount %s: %s", path, result)
-	}
-	if args[0] == "cat" {
-		data, result := vol.Read([]byte(args[2]))
-		if result != fs.OK {
-			return fmt.Errorf("%s: %s", args[2], result)
-		}
-		_, err := os.Stdout.Write(data)
+	v, err := files(d)
+	if err != nil {
 		return err
 	}
-	count := 0
-	for i := 0; i < fs.MaxFiles; i++ {
-		name, size := vol.Entry(i)
-		if name == nil {
-			continue
-		}
-		count++
-		if args[0] == "ls" {
-			fmt.Printf("%6d  %s\n", size, name)
-		} else if _, result := vol.Read(name); result != fs.OK {
-			return fmt.Errorf("%s: %s", name, result)
-		}
+	switch op {
+	case "cat":
+		return show(v, args[2], os.Stdout)
+	case "ls":
+		return list(v)
 	}
-	if args[0] == "check" {
-		fmt.Printf("WFS1 OK, %d files verified\n", count)
-	}
-	return nil
+	return check(v)
 }
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)

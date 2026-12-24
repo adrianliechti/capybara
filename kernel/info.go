@@ -9,7 +9,7 @@ import (
 )
 
 // Two small read-only files for standard Go programs. These are kernel
-// snapshots, with no path lookup on the WFS1 volume or the host.
+// snapshots, with no path lookup on the disk or the host.
 const (
 	infoBase = 5
 )

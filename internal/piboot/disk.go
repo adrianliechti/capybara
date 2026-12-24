@@ -7,7 +7,7 @@ import (
 )
 
 // RAMDisk implements the same sector interface as VirtIO. The boot partition is
-// owned by the firmware and is never presented to WFS1.
+// owned by the firmware and is never presented to the filesystem.
 type RAMDisk [fs.Sectors * block.SectorSize]byte
 
 func (*RAMDisk) Sectors() uint64 { return fs.Sectors }

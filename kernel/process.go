@@ -58,6 +58,7 @@ type process struct {
 	admin        bool // the management service
 	silent       bool // ends without a message
 	output       int
+	saving       bool // the output goes to a file
 	exitCode     uint64
 	hz           uint64
 	started, ran uint64 // counter

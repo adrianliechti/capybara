@@ -67,8 +67,44 @@ func (e *ethernet) start(hardware mac, link netstack.Link, address netstack.MAC)
 	if id, ok := e.mdio(false, 2, 0); !ok || id == 0 || id == 0xffff {
 		return "the Ethernet PHY does not answer"
 	}
+	e.setPHY()
 	e.mdio(true, phyControl, 0x1200) // negotiate again
 	return ""
+}
+
+// setPHY does what the device tree of each board asks for, rather than rely
+// on what the PHY is wired to do. The clocks between it and the controller
+// need a delay against the data. The PHY adds that of received frames, and on
+// a Pi 5 (rgmii-id) that of sent ones too. A Pi 4's controller has its own
+// (rgmii-rxid).
+func (e *ethernet) setPHY() {
+	if id, _ := e.mdio(false, 2, 0); id != 0x600d {
+		return // not the Broadcom PHY of the boards
+	}
+	const auxiliary, shadow = 0x18, 0x1c
+	e.mdio(true, auxiliary, 7<<12|7)
+	value, ok := e.mdio(false, auxiliary, 0)
+	if !ok {
+		return
+	}
+	e.mdio(true, auxiliary, value|1<<15|1<<8|7)
+	e.mdio(true, shadow, 3<<10)
+	if value, ok = e.mdio(false, shadow, 0); !ok {
+		return
+	}
+	value &= 0x3ff &^ (1 << 9)
+	if board == pi5 {
+		value |= 1 << 9
+	}
+	e.mdio(true, shadow, 1<<15|3<<10|value)
+	if board == pi5 {
+		// Energy-Efficient Ethernet does not work there. Do not offer it:
+		// register 60 of device 7, behind the registers 13 and 14.
+		e.mdio(true, 13, 7)
+		e.mdio(true, 14, 60)
+		e.mdio(true, 13, 1<<14|7)
+		e.mdio(true, 14, 0)
+	}
 }
 
 func (e *ethernet) waitForAddress() {

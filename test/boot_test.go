@@ -25,7 +25,8 @@ type machine struct {
 	out *bufio.Reader
 	in  io.WriteCloser
 
-	marks int // see attach
+	marks  int // see attach
+	banner string
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -167,9 +168,10 @@ func withDisk(t *testing.T, path string) *machine {
 	m := boot(t, diskArgs(path)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
-	if !strings.Contains(banner, "WFS1 mounted") {
+	if !strings.Contains(banner, "WFS2 mounted") {
 		t.Fatal(banner)
 	}
+	m.banner = banner
 	return m
 }
 
@@ -191,7 +193,7 @@ func TestCRUD(t *testing.T) {
 	m.expect("append big "+line, "")
 	m.expect("cat big", line+line+"\n")
 	m.send("reboot")
-	if got := m.until(prompt); !strings.Contains(got, "WFS1 mounted") {
+	if got := m.until(prompt); !strings.Contains(got, "WFS2 mounted") {
 		t.Fatal(got)
 	}
 	m.expect("cat hello.txt", "updated\n")
@@ -202,7 +204,7 @@ func TestCRUD(t *testing.T) {
 	if got := image(t, "cat", path, "hello.txt"); got != "updated" {
 		t.Fatalf("host read %q", got)
 	}
-	if got := image(t, "check", path); got != "WFS1 OK, 1 files verified\n" {
+	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
 		t.Fatal(got)
 	}
 	if os.Getenv("TEST_BOARD") != "" {
@@ -218,6 +220,57 @@ func TestCRUD(t *testing.T) {
 	m.expect("rm hello.txt", refused)
 	m.expect("cat hello.txt", "updated\n")
 	m.stop()
+}
+
+func TestDirectories(t *testing.T) {
+	for name, size := range map[string][]string{"files only": nil, "with volumes": {"1024"}} {
+		if os.Getenv("TEST_BOARD") != "" && size == nil {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "data.img")
+			image(t, append([]string{"create", path}, size...)...)
+			long := strings.Repeat("0123456789abcdef", 4096)
+			source := filepath.Join(t.TempDir(), "long")
+			if err := os.WriteFile(source, []byte(long), 0600); err != nil {
+				t.Fatal(err)
+			}
+			image(t, "put", path, source, "long")
+			m := withDisk(t, path)
+			m.expect("touch empty", "")
+			m.expect("write note before", "")
+			m.expect("append note  and after", "")
+			m.expect("mkdir etc", "")
+			m.expect("mkdir etc/net", "")
+			m.expect("write etc/net/dns 9.9.9.9", "")
+			m.expect("mv note etc", "")
+			m.expect("ls", "0  empty\ndir  etc/\n65536  long\n")
+			m.expect("ls etc", "dir  net/\n16  note\n")
+			m.expect("rm etc", "error: directory not empty\n")
+			m.expect("write etc text", "error: is a directory\n")
+			m.expect("write none/x text", "error: file not found\n")
+			m.expect("mv etc etc/net", "error: too deep, or a directory inside itself\n")
+			m.send("reboot")
+			if got := m.until(prompt); !strings.Contains(got, "WFS2 mounted") {
+				t.Fatal(got)
+			}
+			m.expect("cat etc/note", "before and after\n")
+			m.expect("cat etc/net/dns", "9.9.9.9\n")
+			m.expect("append long !", "")
+			m.expect("mv etc/net net", "")
+			m.expect("ls /", "0  empty\ndir  etc/\n65537  long\ndir  net/\n")
+			m.stop()
+			if got := image(t, "cat", path, "long"); got != long+"!" {
+				t.Fatal(len(got))
+			}
+			if got := image(t, "ls", path); !strings.Contains(got, "   dir  net/\n     7  net/dns\n") {
+				t.Fatal(got)
+			}
+			if got := image(t, "check", path); got != "WFS2 OK, 4 files verified\n" {
+				t.Fatal(got)
+			}
+		})
+	}
 }
 
 func TestNoDisk(t *testing.T) {
@@ -242,7 +295,7 @@ func TestUnknownDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := boot(t, diskArgs(path)...)
-	if got := m.until(prompt); !strings.Contains(got, "no valid WFS1 directory") {
+	if got := m.until(prompt); !strings.Contains(got, "no valid filesystem") {
 		t.Fatal(got)
 	}
 	m.expect("write note text", "error: no filesystem mounted\n")
@@ -253,7 +306,7 @@ func TestUnknownDisk(t *testing.T) {
 	}
 }
 
-func TestFullSizeFileAfterPowerLoss(t *testing.T) {
+func TestLongFileAfterPowerLoss(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "max.img")
 	image(t, "create", path)
 	m := withDisk(t, path)
@@ -262,18 +315,18 @@ func TestFullSizeFileAfterPowerLoss(t *testing.T) {
 		m.expect("append max "+line, "")
 	}
 	m.expect("append max "+line[:536], "")
-	m.expect("append max !", "error: file exceeds 65536 bytes\n")
-	m.expect("ls", "65536  max\n")
+	m.expect("append max "+line, "")
+	m.expect("ls", "66536  max\n")
 	// Stop the emulator without a guest shutdown after the last prompt.
 	if err := m.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	m.cmd.Wait()
-	want := strings.Repeat(line, 65) + line[:536]
+	want := strings.Repeat(line, 65) + line[:536] + line
 	if got := image(t, "cat", path, "max"); got != want {
 		t.Fatal("lost committed data")
 	}
 	m = withDisk(t, path)
-	m.expect("cat max", want+"\n")
+	m.expect("cat max", want[:65536]+"\n(the first 65536 of 66536 bytes)\n")
 	m.stop()
 }

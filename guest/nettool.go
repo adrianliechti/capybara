@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -57,10 +58,11 @@ func ping(w io.Writer, ip netip.Addr) error {
 	return nil
 }
 
-func wget(ctx context.Context, w io.Writer, url string) error {
+// get returns the body of a successful response.
+func get(ctx context.Context, url string) (io.ReadCloser, error) {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(roots) {
-		return fmt.Errorf("missing root certificates")
+		return nil, fmt.Errorf("missing root certificates")
 	}
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -82,28 +84,69 @@ func wget(ctx context.Context, w io.Writer, url string) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// save writes a response of any size as it comes, for the kernel to put in a
+// file. It gives up when nothing arrives for a while.
+func save(w io.Writer, url string, patience time.Duration) error {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	timer := time.AfterFunc(patience, func() { cancel(fmt.Errorf("no data for %v", patience)) })
+	defer timer.Stop()
+	body, err := get(ctx, url)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), err)
+	}
+	defer body.Close()
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := body.Read(buf)
+		timer.Reset(patience)
+		if n > 0 {
+			if _, err := w.Write(buf[:n]); err != nil {
+				return err
+			}
+		}
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return cmp.Or(context.Cause(ctx), err)
+		}
+	}
+}
+
+func wget(ctx context.Context, w io.Writer, url string) error {
+	body, err := get(ctx, url)
+	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %s", resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, fs.MaxSize+1))
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, fs.MaxSize+1))
 	if err != nil {
 		return err
 	}
 	if len(data) > fs.MaxSize {
-		return fmt.Errorf("response exceeds %d bytes", fs.MaxSize)
+		return fmt.Errorf("response exceeds %d bytes, give it a file name", fs.MaxSize)
 	}
 	_, err = w.Write(data)
 	return err
 }
 
 func command(ctx context.Context, w io.Writer, cmd, arg string) error {
+	if cmd == "save" {
+		return save(w, arg, 20*time.Second)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if cmd == "wget" {

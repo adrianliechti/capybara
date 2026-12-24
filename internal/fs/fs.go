@@ -17,6 +17,12 @@ const (
 	Full
 	TooLarge
 	BadData
+	NoSpace
+	IsDirectory
+	NotDirectory
+	NotEmpty
+	TooDeep
+	Busy
 )
 
 func (e Result) String() string {
@@ -28,7 +34,7 @@ func (e Result) String() string {
 	case TooSmall:
 		return "disk too small"
 	case Corrupt:
-		return "no valid WFS1 directory"
+		return "no valid filesystem"
 	case IOError:
 		return "disk I/O failed"
 	case ReadOnly:
@@ -40,232 +46,450 @@ func (e Result) String() string {
 	case Exists:
 		return "destination already exists"
 	case Full:
-		return "directory full"
+		return "too many entries"
 	case TooLarge:
-		return "file exceeds 65536 bytes"
+		return "too large"
 	case BadData:
 		return "file checksum mismatch"
+	case NoSpace:
+		return "disk full"
+	case IsDirectory:
+		return "is a directory"
+	case NotDirectory:
+		return "not a directory"
+	case NotEmpty:
+		return "directory not empty"
+	case TooDeep:
+		return "too deep, or a directory inside itself"
+	case Busy:
+		return "another file is being written"
 	}
 	return "unknown filesystem error"
 }
 
-// A Volume owns all its scratch space. Operations are synchronous and
-// serialized by the caller. No heap is needed by the kernel.
+// A Volume has the shell's files. It owns all its scratch space except for
+// what Mount and Extend get. Operations are synchronous and serialized by the
+// caller. No heap is needed by the kernel.
 type Volume struct {
+	// Guard is called around changes, which the volume store may be part of.
+	Guard func(bool)
+
 	dev      block.Device
-	pages    [2]page
-	active   int
 	readOnly bool
-	data     [MaxSize]byte
-	staging  [MaxSize]byte
-}
+	damaged  bool
+	table    []byte
+	second   [tableSectors / 64]uint64 // sectors whose second copy is newer
 
-// Format initializes a new image on the host.
-func Format(d block.Device) Result {
-	return format(d, new(page))
-}
+	home [homeBlocks / 64]uint64 // used blocks
 
-// Format initializes an empty device using the volume's own scratch space.
-// The bare-metal RAM disk has no heap. Mount the device before using it.
-func (v *Volume) Format(d block.Device) Result {
-	v.dev = nil
-	return format(d, &v.pages[0])
-}
+	store     *Store
+	handle    Handle
+	blocks    []uint64 // used ones in the store
+	nextChunk int
 
-func format(d block.Device, p *page) Result {
-	if d.Sectors() < Sectors {
-		return TooSmall
-	}
-	if d.ReadOnly() {
-		return ReadOnly
-	}
-	clear(p[:])
-	for i := 0; i < 2; i++ {
-		p.seal(uint64(i))
-		if !d.Write(uint64(i*pageSectors), p[:]) || !d.Flush() {
-			return IOError
-		}
-	}
-	return OK
-}
-
-func (v *Volume) Mount(d block.Device) Result {
-	v.dev = nil
-	if d.Sectors() < Sectors {
-		return TooSmall
-	}
-	for i := range v.pages {
-		if !d.Read(uint64(i*pageSectors), v.pages[i][:]) {
-			return IOError
-		}
-	}
-	a, b := &v.pages[0], &v.pages[1]
-	goodA, goodB := a.valid(), b.valid()
-	if !goodA && !goodB {
-		return Corrupt
-	}
-	v.active = 0
-	if !goodA || (goodB && int64(b.generation()-a.generation()) > 0) {
-		v.active = 1
-	}
-	v.dev, v.readOnly = d, d.ReadOnly()
-	return OK
+	draft   draft
+	changes int
+	data    [MaxSize]byte
+	staging [MaxSize]byte
 }
 
 func (v *Volume) Mounted() bool  { return v.dev != nil }
 func (v *Volume) ReadOnly() bool { return v.readOnly }
 
-// Entry returns a borrowed filename, valid until the next mutation.
-// An unused slot has a nil name.
-func (v *Volume) Entry(i int) ([]byte, int) {
-	if !v.Mounted() || i < 0 || i >= MaxFiles {
-		return nil, 0
+// Damaged tells whether entries are missing because the disk lost them. The
+// volume is then read-only.
+func (v *Volume) Damaged() bool { return v.damaged }
+
+func (v *Volume) begin() {
+	if v.Guard != nil {
+		v.Guard(true)
 	}
-	r := v.pages[v.active].entry(i)
-	if r[0] == 0 {
-		return nil, 0
-	}
-	return r.name(), r.size()
 }
 
-func (v *Volume) lookup(name []byte) (int, Result) {
+func (v *Volume) end() {
+	v.changes++
+	if v.Guard != nil {
+		v.Guard(false)
+	}
+}
+
+// writable returns why nothing can change now.
+func (v *Volume) writable() Result {
+	switch {
+	case !v.Mounted():
+		return NoVolume
+	case v.readOnly:
+		return ReadOnly
+	case v.draft.active:
+		return Busy
+	}
+	return OK
+}
+
+func (v *Volume) child(dir int, name []byte) int {
+	for i := range v.slots() {
+		if n := v.node(i); n.named() && n.parent() == dir && same(n.name(), name) {
+			return i
+		}
+	}
+	return -1
+}
+
+// locate returns the directory of a path and the slot of what it names, or a
+// negative one if there is nothing. A directory is its slot plus one, and the
+// root is zero.
+func (v *Volume) locate(path []byte) (dir int, name []byte, slot int, err Result) {
 	if !v.Mounted() {
-		return -1, NoVolume
+		return 0, nil, -1, NoVolume
 	}
-	if !validName(name) {
-		return -1, BadName
+	if len(path) > 1 && path[0] == '/' {
+		path = path[1:]
 	}
-	i := v.pages[v.active].find(name)
-	if i < 0 {
-		return -1, NotFound
+	for {
+		cut := 0
+		for cut < len(path) && path[cut] != '/' {
+			cut++
+		}
+		if name = path[:cut]; !validName(name) {
+			return 0, nil, -1, BadName
+		}
+		slot = v.child(dir, name)
+		if cut == len(path) {
+			return dir, name, slot, OK
+		}
+		if slot < 0 {
+			return 0, nil, -1, NotFound
+		}
+		if v.node(slot)[0] != dirNode {
+			return 0, nil, -1, NotDirectory
+		}
+		dir, path = slot+1, path[cut+1:]
 	}
-	return i, OK
+}
+
+func (v *Volume) existing(path []byte) (int, Result) {
+	_, _, slot, err := v.locate(path)
+	if err == OK && slot < 0 {
+		err = NotFound
+	}
+	return slot, err
+}
+
+func (v *Volume) file(path []byte) (int, Result) {
+	slot, err := v.existing(path)
+	if err == OK && v.node(slot)[0] == dirNode {
+		err = IsDirectory
+	}
+	return slot, err
+}
+
+// Directory returns the number of a directory for Next. The root is zero.
+func (v *Volume) Directory(path []byte) (int, Result) {
+	if !v.Mounted() {
+		return 0, NoVolume
+	}
+	if n := len(path); n > 0 && path[n-1] == '/' {
+		path = path[:n-1]
+	}
+	if len(path) == 0 {
+		return 0, OK
+	}
+	slot, err := v.existing(path)
+	if err == OK && v.node(slot)[0] != dirNode {
+		err = NotDirectory
+	}
+	return slot + 1, err
+}
+
+// Info is one entry of a directory. Its name is borrowed until a change.
+type Info struct {
+	Name      []byte
+	Size      uint64
+	Directory bool
+	Number    int // for Next, if it is a directory
+}
+
+func (v *Volume) info(slot int) Info {
+	n := v.node(slot)
+	return Info{Name: n.name(), Size: n.size(), Directory: n[0] == dirNode, Number: slot + 1}
+}
+
+// Stat describes a file or directory other than the root.
+func (v *Volume) Stat(path []byte) (Info, Result) {
+	slot, err := v.existing(path)
+	if err != OK {
+		return Info{}, err
+	}
+	return v.info(slot), OK
+}
+
+func less(a, b []byte) bool {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return len(a) < len(b)
+}
+
+// Next returns the entry of a directory whose name follows another. The first
+// one follows nil.
+func (v *Volume) Next(dir int, after []byte) (Info, bool) {
+	best := -1
+	for i := range v.slots() {
+		n := v.node(i)
+		if n.named() && n.parent() == dir && less(after, n.name()) && (best < 0 || less(n.name(), v.node(best).name())) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return Info{}, false
+	}
+	return v.info(best), true
+}
+
+// Usage counts the files and directories, how many more could be there and
+// the bytes in files.
+func (v *Volume) Usage() (count, limit int, bytes uint64) {
+	for i := range v.slots() {
+		if n := v.node(i); n.named() {
+			count++
+			bytes += n.size()
+		}
+	}
+	return count, v.slots(), bytes
+}
+
+// File is an open file. It ends with the next change of any file.
+type File struct {
+	Size    uint64
+	slot    int
+	changes int
+	at      cursor
+}
+
+func (v *Volume) Open(path []byte) (File, Result) {
+	slot, err := v.file(path)
+	if err != OK {
+		return File{}, err
+	}
+	return File{Size: v.node(slot).size(), slot: slot, changes: v.changes}, OK
+}
+
+// ReadAt fills a buffer of whole sectors from an offset at one on, and
+// returns how many of the bytes are the file's.
+func (v *Volume) ReadAt(f *File, offset uint64, b []byte) (int, Result) {
+	if f.changes != v.changes || (offset|uint64(len(b)))%block.SectorSize != 0 {
+		return 0, IOError
+	}
+	if offset >= f.Size {
+		return 0, OK
+	}
+	size := int(min(uint64(len(b)), f.Size-offset))
+	return size, v.load(v.node(f.slot), &f.at, offset, b[:round(size)])
 }
 
 func round(n int) int { return (n + block.SectorSize - 1) &^ (block.SectorSize - 1) }
 
-// Read returns borrowed data, valid until the next Read. It can be
+func (v *Volume) load(n node, c *cursor, offset uint64, b []byte) Result {
+	for len(b) > 0 {
+		start, count := v.find(n, c, int(offset/BlockSize))
+		inside := offset % BlockSize
+		part := min(len(b), MaxSize)
+		if count <= MaxSize/BlockSize {
+			part = min(part, count*BlockSize-int(inside))
+		}
+		if err := v.transfer(start, inside, b[:part], false); err != OK {
+			return err
+		}
+		offset += uint64(part)
+		b = b[part:]
+	}
+	return OK
+}
+
+// Read returns the contents of a file up to MaxSize, and with TooLarge the
+// start of a larger one. The data is borrowed until the next Read. It can be
 // passed directly to Write, including an append to another file.
-func (v *Volume) Read(name []byte) ([]byte, Result) {
-	i, err := v.lookup(name)
+func (v *Volume) Read(path []byte) ([]byte, Result) {
+	f, err := v.Open(path)
 	if err != OK {
 		return nil, err
 	}
-	r := v.pages[v.active].entry(i)
-	if err := v.load(r, v.data[:]); err != OK {
+	n, err := v.ReadAt(&f, 0, v.data[:])
+	switch {
+	case err != OK:
 		return nil, err
+	case f.Size > MaxSize:
+		return v.data[:n], TooLarge
+	case checksum(v.data[:n]) != v.node(f.slot).sum():
+		return nil, BadData
 	}
-	return v.data[:r.size()], OK
+	return v.data[:n], OK
 }
 
-func (v *Volume) load(r record, buf []byte) Result {
-	n := r.size()
-	if n != 0 && !v.dev.Read(r.sector(), buf[:round(n)]) {
-		return IOError
+// Verify reads a whole file and compares its checksum.
+func (v *Volume) Verify(path []byte) Result {
+	f, err := v.Open(path)
+	if err != OK {
+		return err
 	}
-	if checksum(buf[:n]) != u32(r[8:]) {
+	sum := uint32(0)
+	for at := uint64(0); at < f.Size; at += MaxSize {
+		n, err := v.ReadAt(&f, at, v.data[:])
+		if err != OK {
+			return err
+		}
+		sum = update(sum, v.data[:n])
+	}
+	if sum != v.node(f.slot).sum() {
 		return BadData
 	}
 	return OK
 }
 
-// edit copies the current snapshot before changing just one record.
-func (v *Volume) edit(index int) record {
-	next := &v.pages[1-v.active]
-	*next = v.pages[v.active]
-	return next.entry(index)
-}
-
-func (v *Volume) commit() Result {
-	next := 1 - v.active
-	p := &v.pages[next]
-	p.seal(v.pages[v.active].generation() + 1)
-	if !v.dev.Write(uint64(next*pageSectors), p[:]) || !v.dev.Flush() {
-		// A failed flush may still have published the new directory.
-		// Never recycle an extent until a remount resolves the outcome.
-		v.readOnly = true
-		return IOError
-	}
-	v.active = next
-	return OK
-}
-
-// Write creates or replaces a file, or extends its contents when appendTo
-// is true. A fresh extent is durable before any directory points at it.
-func (v *Volume) Write(name, src []byte, appendTo bool) Result {
-	i, err := v.lookup(name)
-	if err != OK && err != NotFound {
-		return err
-	}
-	if v.readOnly {
-		return ReadOnly
-	}
-	p := &v.pages[v.active]
-	n := 0
-	if i < 0 {
-		i = p.find(nil)
-		if i < 0 {
-			return Full
-		}
-	} else if appendTo {
-		n = p.entry(i).size()
-	}
-	if len(src) > MaxSize-n {
-		return TooLarge
-	}
-	if n != 0 {
-		if err := v.load(p.entry(i), v.staging[:]); err != OK {
-			return err
+func (v *Volume) freeSlot() int {
+	for i := range v.slots() {
+		if v.node(i)[0] == freeNode && !(v.draft.active && i == v.draft.slot) {
+			return i
 		}
 	}
-	n += copy(v.staging[n:], src)
-	clear(v.staging[n:round(n)])
-	r := v.edit(i)
-	r.setName(name)
-	r[1] = p.freeExtent()
-	put32(r[4:], uint32(n))
-	put32(r[8:], checksum(v.staging[:n]))
-	if n > 0 && (!v.dev.Write(r.sector(), v.staging[:round(n)]) || !v.dev.Flush()) {
-		v.readOnly = true
-		return IOError
-	}
-	return v.commit()
+	return -1
 }
 
-func (v *Volume) Touch(name []byte) Result {
-	_, err := v.lookup(name)
-	if err == NotFound {
-		return v.Write(name, nil, false)
+// commit makes one changed node durable, or takes the change back.
+func (v *Volume) commit(slot int, old *[nodeSize]byte) Result {
+	err := v.writeNode(slot)
+	if err == OK {
+		err = v.flush()
+	}
+	if err != OK {
+		copy(v.node(slot), old[:])
 	}
 	return err
 }
 
-func (v *Volume) Remove(name []byte) Result {
-	i, err := v.lookup(name)
+func (v *Volume) MakeDirectory(path []byte) Result {
+	if err := v.writable(); err != OK {
+		return err
+	}
+	dir, name, slot, err := v.locate(path)
 	if err != OK {
 		return err
 	}
-	if v.readOnly {
-		return ReadOnly
-	}
-	clear(v.edit(i))
-	return v.commit()
-}
-
-func (v *Volume) Rename(old, name []byte) Result {
-	i, err := v.lookup(old)
-	if err != OK {
-		return err
-	}
-	if v.readOnly {
-		return ReadOnly
-	}
-	if !validName(name) {
-		return BadName
-	}
-	if v.pages[v.active].find(name) >= 0 {
+	if slot >= 0 {
 		return Exists
 	}
-	v.edit(i).setName(name)
-	return v.commit()
+	if v.depth(dir) == MaxDepth {
+		return TooDeep
+	}
+	if slot = v.freeSlot(); slot < 0 {
+		return Full
+	}
+	v.begin()
+	n := v.node(slot)
+	old := [nodeSize]byte(n)
+	clear(n)
+	n[0] = dirNode
+	n.setName(dir, name)
+	err = v.commit(slot, &old)
+	v.end()
+	return err
+}
+
+// depth counts the directories above, or returns more than MaxDepth if they
+// lead nowhere.
+func (v *Volume) depth(dir int) int {
+	for i := 0; i <= MaxDepth; i++ {
+		if dir == 0 {
+			return i
+		}
+		if dir > v.slots() || v.node(dir - 1)[0] != dirNode {
+			break
+		}
+		dir = v.node(dir - 1).parent()
+	}
+	return MaxDepth + 1
+}
+
+// Remove deletes a file or an empty directory.
+func (v *Volume) Remove(path []byte) Result {
+	slot, err := v.existing(path)
+	if err != OK {
+		return err
+	}
+	if err := v.writable(); err != OK {
+		return err
+	}
+	n := v.node(slot)
+	if n[0] == dirNode {
+		if _, some := v.Next(slot+1, nil); some {
+			return NotEmpty
+		}
+	}
+	v.begin()
+	old := [nodeSize]byte(n)
+	n[0] = freeNode
+	if err = v.commit(slot, &old); err == OK && old[0] == fileNode {
+		v.drop(old[:], 0, node(old[:]).blocks(), 0)
+	}
+	v.end()
+	return err
+}
+
+// Rename gives a file or directory another name, and possibly another
+// directory. It replaces nothing.
+func (v *Volume) Rename(from, to []byte) Result {
+	slot, err := v.existing(from)
+	if err != OK {
+		return err
+	}
+	if err := v.writable(); err != OK {
+		return err
+	}
+	dir, name, other, err := v.locate(to)
+	if err != OK {
+		return err
+	}
+	if other >= 0 {
+		return Exists
+	}
+	n := v.node(slot)
+	old := [nodeSize]byte(n)
+	n.setName(dir, name)
+	if n[0] == dirNode {
+		// It may have moved into itself, or its own ones too deep.
+		for i := range v.slots() {
+			if v.node(i)[0] == dirNode && v.depth(i+1) > MaxDepth {
+				copy(n, old[:])
+				return TooDeep
+			}
+		}
+	}
+	v.begin()
+	err = v.commit(slot, &old)
+	v.end()
+	return err
+}
+
+// Touch creates an empty file if there is nothing of this name.
+func (v *Volume) Touch(path []byte) Result {
+	_, _, slot, err := v.locate(path)
+	if err != OK || slot >= 0 {
+		return err
+	}
+	return v.Write(path, nil, false)
+}
+
+// Write creates or replaces a file, or extends its contents when appendTo is
+// true. Either all of it happens or nothing.
+func (v *Volume) Write(path, src []byte, appendTo bool) Result {
+	if err := v.Create(path, appendTo); err != OK {
+		return err
+	}
+	if err := v.Append(src); err != OK {
+		v.Abort()
+		return err
+	}
+	return v.Commit()
 }

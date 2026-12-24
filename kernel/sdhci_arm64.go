@@ -82,6 +82,7 @@ func (d *sdCard) init() string {
 		const config = devices + 0x1000fff400
 		store32(config, load32(config)&^(1<<30)|1<<31)
 		store32(config+0x1ac, load32(config+0x1ac)&^1|1<<31)
+		store32(config+0x44, load32(config+0x44)&^3|2) // pins for SD, not eMMC
 		if !d.find(devices+0x1000fff000, 200000000) {
 			return "no SD card"
 		}

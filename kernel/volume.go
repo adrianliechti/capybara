@@ -55,6 +55,10 @@ func mountStore() {
 		}
 		return
 	}
+	if err := volume.Extend(&store, largeFiles.used, largeFiles.chunks); err != fs.OK {
+		printText(", no space for large files: ")
+		printText(err.String())
+	}
 	printText(", volumes ")
 	printNumber(store.Total() >> 20)
 	printText(" MiB, free ")
@@ -141,7 +145,7 @@ func storeError(err fs.Result) uint64 {
 	switch err {
 	case fs.OK:
 		return 0
-	case fs.Full:
+	case fs.Full, fs.NoSpace:
 		return noSpace
 	case fs.ReadOnly:
 		return readOnlyFS
@@ -404,6 +408,14 @@ func listVolumes() {
 	for i := range fs.MaxVolumes {
 		name, kind, size, used := store.Volume(i)
 		if name == nil {
+			continue
+		}
+		if kind == fs.FilesVolume {
+			if used != 0 {
+				printText("files  ")
+				printNumber(used >> 20)
+				printText(" MiB used by large files\n")
+			}
 			continue
 		}
 		if kind == fs.ImageVolume {

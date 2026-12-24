@@ -23,7 +23,7 @@ flowchart TD
         shadow["Shadow page tables"]
         abi["System calls · virtual memory · threads"]
         shell["capybara> shell"]
-        fs["WFS1"]
+        fs["WFS2 files"]
         net["IPv4 · TCP · UDP · ICMP"]
         drivers["UART, timer, interrupts and VirtIO drivers"]
         shell --> fs --> drivers
@@ -41,7 +41,7 @@ flowchart TD
     machine --> nat["QEMU user networking · host and Internet"]
 ```
 
-For example, `write note hello` stays in the kernel and goes straight to WFS1. `wget https://example.com note` starts the user utility. It opens sockets through Capybara and sends the response back on stdout. The kernel writes the file only on success. A Debian `curl` takes a third path through Linux and Roomette before reaching those same Capybara sockets.
+For example, `write note hello` stays in the kernel and goes straight to the filesystem. `wget https://example.com note` starts the user utility. It opens sockets through Capybara and sends the response back on stdout. The kernel writes it to the disk as it arrives, and the file appears only on success. A Debian `curl` takes a third path through Linux and Roomette before reaching those same Capybara sockets.
 
 ## Boot
 
@@ -129,11 +129,23 @@ Run `make test-mmu` or `ARCH=amd64 make test-mmu` to execute the same two [Linux
 
 [`kernel/virtio.go`](../kernel/virtio.go) negotiates modern VirtIO and sets up split queues. The disk and entropy devices each own a DMA buffer and issue one synchronous request at a time. The block interface transfers 512-byte sectors in requests up to 64 KiB. A read-only disk or one without flush support mounts read-only.
 
-WFS1 occupies 8,208 sectors. [The encoder](../internal/fs/layout.go) uses explicit little-endian fields. Sectors 0–7 and 8–15 hold two directory snapshots. Each has a 64-byte header with an IEEE CRC-32, magic and generation, followed by 63 fixed-size records. The 64 data extents start at sector 16 and each hold 128 sectors. A full volume retains one spare extent for replacement writes.
+The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB, and all fields are little-endian. The first 8 MiB of the disk are its home:
 
-A mutation writes the new contents to a free extent and flushes the device before publishing a new directory snapshot to the inactive slot. A second flush completes the commit. Rename and removal only change the directory. Mount selects the newest structurally valid snapshot with a matching checksum. Reads verify file data separately. After an ambiguous write or flush error, Capybara disables further writes until remount. This design assumes the device honors flush requests. It has no partitions, directories, timestamps, permissions or secure erase.
+| Sectors | Content |
+| --- | --- |
+| 0, 8 | Two copies of the superblock, which marks the disk as WFS2 |
+| 16–12,287 | Data of files up to 64 KiB |
+| 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
 
-[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots like WFS1's directory. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A new chunk still has data of an earlier owner. The store remembers how far the volume has filled it, and reads the rest as zeros. A file that is written in order therefore goes to the disk once, and only what stays empty gets zeros. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
+A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
+
+**Every change ends with the write of one sector, to the older of its two copies.** [New data](../internal/fs/write.go) goes to free blocks first and is flushed. A second flush completes the commit. An append writes only what is new, and the last sector again if it was not full. After a power loss a file has its old or its new contents, and a new or renamed one is there or not. Nothing on the disk lists the free blocks. [Mount](../internal/fs/mount.go) finds them out from the nodes, which also cleans up after an unfinished change.
+
+`cat` checks the CRC-32 of a file up to 64 KiB, and `go run ./cmd/disk check` that of all files. If both copies of a sector are damaged, the disk mounts read-only and without the files in it. After an ambiguous write or flush error, Capybara disables further changes until the next mount. The design assumes that a disk writes a sector completely or not at all, and that it honors flush requests. There are no permissions, timestamps, links or secure erase.
+
+[The tests](../internal/fs/fs_test.go) cut the power after random requests of random changes, and at each step of a change to a file with many extents. They then compare all files with what they should be.
+
+[The volume store](../internal/fs/store.go) uses the disk from 8 MiB on. A table of volumes has two checksummed snapshots. A map gives the owner of each 1 MiB chunk of data, from 17 MiB on. A volume takes a chunk on the first write to it and returns it when the guest discards the range. A new chunk still has data of an earlier owner. The store remembers how far the volume has filled it, and reads the rest as zeros. A file that is written in order therefore goes to the disk once, and only what stays empty gets zeros. A flush first commits the data and then the map, so after a power loss a volume has everything that the guest flushed. Volumes have no checksums of their data and no snapshots. A process can open only the volumes that its configuration names, and only one process at a time can open a volume.
 
 ## Networking
 
@@ -143,7 +155,7 @@ The VirtIO targets use a static IPv4 configuration matched to QEMU user networki
 
 The Raspberry Pi and PC targets get their address by DHCP. A user program can listen on the ports that its configuration forwards. One listener takes at most half of the sockets.
 
-The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages at most one WFS1 file and filters control characters for direct terminal output.
+The [socket ABI](../kernel/socket.go) implements the nonblocking operations used by Go, including readiness through [epoll](../kernel/poll.go). The [network utility](../guest/nettool.go) runs in user mode with the normal Go runtime. It uses Go's resolver and TLS verifier with public roots embedded at build time. The kernel supplies [read-only process files](../kernel/info.go), including `/etc/resolv.conf` when the NIC is present. The shell stages the text of up to 64 KiB and filters control characters for direct terminal output.
 
 ## Roomette
 

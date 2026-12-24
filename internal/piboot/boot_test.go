@@ -27,7 +27,7 @@ func TestRAMDisk(t *testing.T) {
 	}
 	var v fs.Volume
 	for range 2 {
-		if v.Format(d) != fs.OK || v.Mounted() || v.Mount(d) != fs.OK {
+		if v.Format(d) != fs.OK || v.Mounted() || v.Mount(d, make([]byte, fs.Memory)) != fs.OK {
 			t.Fatal("failed to format and mount")
 		}
 		if _, err := v.Read([]byte("note")); err != fs.NotFound {

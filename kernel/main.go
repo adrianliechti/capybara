@@ -3,6 +3,8 @@
 package main
 
 import (
+	"unsafe"
+
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/shell"
@@ -29,9 +31,12 @@ func main() {
 		printText(err.String())
 	} else {
 		printText(diskName())
-		printText("  /  WFS1 mounted")
+		printText("  /  WFS2 mounted")
 		if volume.ReadOnly() {
 			printText(" read-only")
+		}
+		if volume.Damaged() {
+			printText(", files are missing because the disk is damaged")
 		}
 		if newCard() && store.Format(disk) == fs.OK {
 			printText(", first start")
@@ -70,7 +75,35 @@ func main() {
 
 func mountVolume(d block.Device) fs.Result {
 	disk = initDisk(d)
-	return volume.Mount(disk)
+	chunks := fs.StoreChunks(disk.Sectors())
+	const table = fs.Memory
+	n := (table + uint64(chunks)*(fs.ExtendWords*8+4) + blockSize - 1) / blockSize
+	at := frames.Run(int(n))
+	if at == 0 {
+		panicText("no memory")
+	}
+	memory := physicalMemory(at, n*blockSize)
+	volume.Guard = guardStore
+	if chunks != 0 {
+		words := unsafe.Pointer(&memory[table])
+		largeFiles.used = unsafe.Slice((*uint64)(words), chunks*fs.ExtendWords)
+		largeFiles.chunks = unsafe.Slice((*uint32)(unsafe.Add(words, chunks*fs.ExtendWords*8)), chunks)
+	}
+	return volume.Mount(disk, memory[:table])
+}
+
+// Files that are larger than 64 KiB are in the volume store.
+var largeFiles struct {
+	used   []uint64
+	chunks []uint32
+}
+
+func guardStore(on bool) {
+	if on {
+		lockStore()
+	} else {
+		unlockStore()
+	}
 }
 
 func powerAction(action shell.Action) {

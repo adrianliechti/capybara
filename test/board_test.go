@@ -56,7 +56,7 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 	m := boot(t, append(diskArgs(path), opts...)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
-	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS1 mounted, first start, volumes 3822 MiB, free 3822", "Ethernet  /  10.0.2.15"} {
+	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS2 mounted, first start, volumes 3822 MiB, free 3822", "Ethernet  /  10.0.2.15"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("no %q in %s", want, banner)
 		}

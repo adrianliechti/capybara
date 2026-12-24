@@ -19,7 +19,7 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 
-You need a board with at least 2 GiB of RAM. The first start turns the rest of the card into space for volumes.
+You need a board with at least 2 GB of RAM. The models with 1 GB show nothing, because the kernel is above the first GiB. The first start turns the rest of the card into space for volumes.
 
 **To update a card and keep its files and volumes**, copy the content of the folder with the image's name, such as `build/pi/capybara-debian/`, over the files on the card. A computer shows them as the drive `CAPYBARA`.
 
@@ -31,7 +31,7 @@ The screen and the serial line should show this, with other numbers:
 Raspberry Pi 5  /  8 GiB  /  2400 MHz
 
 Capybara OS  /  arm64
-SD card  /  WFS1 mounted, first start, volumes 29530 MiB, free 29530
+SD card  /  WFS2 mounted, first start, volumes 29530 MiB, free 29530
 2 USB devices, keyboard (US layout), presses 0
 Ethernet  /  192.168.1.20
 Type help for commands.

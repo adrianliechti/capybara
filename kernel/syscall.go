@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -209,7 +210,17 @@ func (p *process) call(t *thread) uint64 {
 			return badAddress
 		}
 		if p.tool {
-			if a == 1 {
+			if a == 1 && p.saving {
+				// Only this CPU works with files, so the others can go on.
+				c := thisCPU()
+				c.away = true
+				err := volume.Append(data)
+				c.away = false
+				if err != fs.OK {
+					return storeError(err)
+				}
+				p.output += len(data)
+			} else if a == 1 {
 				if len(data) > len(download)-p.output {
 					return ^uint64(26) // EFBIG
 				}
