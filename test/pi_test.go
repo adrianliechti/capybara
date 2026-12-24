@@ -88,7 +88,8 @@ func control(t *testing.T, path string) func(name string, args map[string]any) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	conn.SetDeadline(time.Now().Add(60 * time.Second))
+	limit := func() { conn.SetDeadline(time.Now().Add(60 * time.Second)) } // for each command
+	limit()
 	in, out := json.NewDecoder(conn), json.NewEncoder(conn)
 	var hello json.RawMessage
 	if err := in.Decode(&hello); err != nil {
@@ -96,6 +97,7 @@ func control(t *testing.T, path string) func(name string, args map[string]any) {
 	}
 	command := func(name string, args map[string]any) {
 		t.Helper()
+		limit()
 		if err := out.Encode(map[string]any{"execute": name, "arguments": args}); err != nil {
 			t.Fatal(err)
 		}

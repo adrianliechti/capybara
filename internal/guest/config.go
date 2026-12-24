@@ -28,6 +28,7 @@ type Config struct {
 	Memory       int // MiB
 	CPUs         int
 	Autostart    bool
+	Restart      bool // after an error
 	Disks        [MaxDisks][]byte
 	DiskCount    int
 	Forwards     [MaxForwards]Forward
@@ -87,6 +88,11 @@ func (c *Config) Parse(text []byte) string {
 				return "autostart must be on or off"
 			}
 			c.Autostart = len(value) == 2
+		case "restart":
+			if string(value) != "on" && string(value) != "off" {
+				return "restart must be on or off"
+			}
+			c.Restart = len(value) == 2
 		case "disk":
 			if c.DiskCount == MaxDisks {
 				return "too many disks"
@@ -115,7 +121,7 @@ func (c *Config) Parse(text []byte) string {
 			c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
 			c.ForwardCount++
 		default:
-			return "unknown key, expected image, guest, memory, cpus, disk, forward or autostart"
+			return "unknown key, expected image, guest, memory, cpus, disk, forward, autostart or restart"
 		}
 	}
 	return ""

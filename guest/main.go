@@ -201,6 +201,14 @@ func configureDebian(cfg *roomette.Config) error {
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		// See kernel/revive.go. Go's runtime ends with 2 after a panic.
+		status := 1
+		var end *roomette.ExitError
+		if errors.As(err, &end) {
+			if status = end.Code; status == roomette.ExitRestart {
+				status = 3
+			}
+		}
+		os.Exit(status)
 	}
 }

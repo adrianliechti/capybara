@@ -152,6 +152,7 @@ func findUSBDisk() bool {
 		if passed := counter() - start; passed > 15*second || passed > 2*second && !open {
 			break
 		}
+		working()
 		delayMicros(10000)
 	}
 	return false

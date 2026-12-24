@@ -130,7 +130,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task build:arm64`, `build:amd64` | Build the kernel, the network utility and the images with BusyBox and Debian |
 | `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5 |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
-| `task test` | Host tests and QEMU boots, including disk recovery, gateway ping and file downloads from a local server |
+| `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | All suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage and management tests |
 | `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and use their storage, network, keyboard, display and guests |
@@ -143,7 +143,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-roomette`, `make test-debian` | Verify that the stock hello example uses the software CPU, then exercise the BusyBox and Debian guests and restart them |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only |
-| `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, and correct the clock under running programs |
+| `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, correct the clock under running programs, and start guests again after errors |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |
 | `MMU=shadow task bench` | Count the instructions and device accesses behind system calls, page faults, context switches and process creation in QEMU |
 

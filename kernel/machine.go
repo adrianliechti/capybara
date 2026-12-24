@@ -5,6 +5,7 @@ package main
 import (
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/recovery"
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
@@ -23,9 +24,9 @@ func bundledGuest() string {
 	return "roomette"
 }
 
-// startGuest runs the guest that NAME.vm describes. Without such a file, the
-// bundled one can run by its name.
-func startGuest(name []byte, attach bool) bool {
+// loadGuest starts the guest that NAME.vm describes. Without such a file, the
+// bundled one can run by its name. It returns nil after a message.
+func loadGuest(name []byte) *process {
 	var file [fs.MaxName]byte
 	var config []byte
 	n := copy(file[:], name)
@@ -40,17 +41,22 @@ func startGuest(name []byte, attach bool) bool {
 		}
 	case string(name) == "roomette" || string(name) == "debian":
 		printText("This image has no guest of that name. See help.\n")
-		return false
+		return nil
 	default:
 		printText("no file ")
 		printBytes(name)
 		printText(guest.Suffix + ", for example: write web.vm image=debian disk=web memory=256\n")
-		return false
+		return nil
 	}
-	p := launch(name, config, nil, nil)
+	return launch(name, config, nil, nil)
+}
+
+func startGuest(name []byte, attach bool) bool {
+	p := loadGuest(name)
 	if p == nil {
 		return false
 	}
+	forget(name) // it would start twice
 	if attach {
 		printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
 		p.attach()
@@ -141,6 +147,11 @@ func findProcess(arg []byte) *process {
 	if n >= 1 && n <= maxProcesses && processes[n-1] != nil {
 		return processes[n-1]
 	}
+	for _, p := range processes {
+		if n == 0 && p != nil && string(nameOf(&p.name)) == string(arg) {
+			return p
+		}
+	}
 	printText("no such process, try ps\n")
 	return nil
 }
@@ -156,6 +167,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 	switch string(cmd) {
 	case "api":
 		apiCommand(args)
+	case "crash":
+		crashCommand(args)
 	case "date":
 		dateCommand(args)
 	case "log":
@@ -191,6 +204,9 @@ func machineCommand(cmd, args []byte) shell.Action {
 			return shell.Attached
 		}
 	case "kill":
+		if parseNumber(arg, 1<<32) == 0 && forget(arg) {
+			break // it was to start again
+		}
 		if p := findProcess(arg); p != nil {
 			if p == caller {
 				p.exited, p.exitCode = true, 137 // it still runs this command
@@ -234,6 +250,28 @@ func listProcesses() {
 				printNumber(uint64(i))
 			}
 		}
+		if p.times != 0 {
+			printText("  restarts ")
+			printNumber(p.times)
+			printText(", the last after ")
+			printEnd(p.last)
+		}
 		put('\n')
+	}
+	for i := range revivals {
+		if w := &revivals[i]; w.name[0] != 0 {
+			printText("-   ")
+			printBytes(nameOf(&w.name))
+			put(' ')
+			w.printPlan()
+			printText(" (kill ")
+			printBytes(nameOf(&w.name))
+			printText(" keeps it off)\n")
+		}
+	}
+	if crashRow >= recovery.MaxRow {
+		printText("Guests did not start by themselves after crash ")
+		printNumber(uint64(crashRow))
+		printText(" in a row, see " + crashLog + ". They will after a reboot.\n")
 	}
 }

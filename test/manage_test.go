@@ -104,7 +104,7 @@ func TestManagement(t *testing.T) {
 	do("image", "debian", elf)
 	t.Logf("image upload took %v", time.Since(begin))
 	do("run", "volume create web 6144")
-	do("run", "write web.vm image=debian disk=web forward=8080:80")
+	do("run", "write web.vm image=debian disk=web forward=8080:80 restart=on")
 	if out, err := try(env, "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
 		t.Fatalf("%v: %q", err, out)
 	}
@@ -205,7 +205,18 @@ perl /srv/www.pl &
 	if out, err := try(env, "", "export", "web", filepath.Join(dir, "busy")); err == nil || !strings.Contains(out, "in use") {
 		t.Fatalf("exported a volume in use: %v %q", err, out)
 	}
+	// Its Linux panics, and it stays off although it was to start again.
+	try(env, "echo c >/proc/sysrq-trigger\n", "console", "web") // ends with an error too
+	again := regexp.MustCompile(`web starts again in |web .* restarts 1, the last after a panic`)
+	for i := 0; !again.MatchString(do("run", "ps")); i++ {
+		if i == 50 {
+			t.Fatal(do("run", "ps"))
+		}
+	}
 	do("stop", "web")
+	if out := do("run", "ps"); strings.Contains(out, "web") {
+		t.Fatal(out)
+	}
 	if out := do("logs", "web"); !strings.Contains(out, "web-42") {
 		t.Fatalf("log of an ended guest: %q", out)
 	}

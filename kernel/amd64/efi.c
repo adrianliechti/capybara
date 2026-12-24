@@ -46,6 +46,7 @@ struct payload {
 enum {
 	RAM = 0x40000000, TOOL = 0x41000000, TABLES = 0x41ff0000,
 	INFO = 0x41fff000, END = 0x42000000, MAX_REGIONS = 240,
+	CRASH = 0x40300000, CRASH_END = 0x40400000, // see freeTables in kernel/mmu.go
 };
 struct info {
 	u32 guest_size, mode, tool_size, gic, shadow, ram, cpus, platform;
@@ -139,7 +140,8 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 		return fail(st, u"no memory below 640 KiB");
 	if (p->tool_size > TABLES - TOOL)
 		return fail(st, u"the network utility is too large");
-	zero((void *)RAM, END - RAM);
+	zero((void *)RAM, CRASH - RAM);
+	zero((void *)CRASH_END, END - CRASH_END);
 	for (u64 i = 0; i < p->segments; i++)
 		copy((void *)p->segment[i].address, (u8 *)p + p->segment[i].offset, p->segment[i].size);
 	copy((void *)TOOL, (u8 *)p + p->tool, p->tool_size);

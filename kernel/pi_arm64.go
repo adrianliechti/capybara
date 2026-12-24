@@ -20,6 +20,7 @@ const (
 	mailMemory    = 0x01800000
 	ringMemory    = 0x01c00000 // Ethernet
 	uncachedEnd   = 32 << 20
+	crashMemory   = 0x0b000000 // where Linux keeps its crash logs too (ramoops)
 	gpuMemory     = 0x38000000
 
 	pi4Devices = 0xfc000000
@@ -127,7 +128,8 @@ func mapPi() {
 }
 
 func addPiRAM() {
-	frames.addRAM(uncachedEnd, piLow)
+	frames.addRAM(uncachedEnd, crashMemory)
+	frames.addRAM(crashMemory+blockSize, piLow)
 	if board == pi5 {
 		frames.addRAM(ram, piRAM)
 		return
@@ -338,18 +340,20 @@ func startPiCPU(i int, state uintptr) bool {
 
 func piPower(function uint32) {
 	if board == pi5 {
+		if function == systemOff {
+			stopWatchdog() // or it would start the board again
+		}
 		callSecure(uintptr(function), 0, 0, 0)
 	} else {
 		// The watchdog resets the board. The firmware then stays off if it
 		// finds the number of a partition that no card has.
-		const pm, password = directMap + 0xfe100000, 0x5a000000
-		status := load32(pm+0x20) &^ 0x555
+		pm := powerBlock()
+		status := load32(pm+pmStatus) &^ 0x555
 		if function == systemOff {
 			status |= 0x555
 		}
-		store32(pm+0x20, password|status&0xffffff)
-		store32(pm+0x24, password|10)
-		store32(pm+0x1c, password|load32(pm+0x1c)&0xffffcf|0x20)
+		store32(pm+pmStatus, pmPassword|status&0xffffff)
+		setWatchdog(10)
 	}
 	for {
 		waitIRQ()

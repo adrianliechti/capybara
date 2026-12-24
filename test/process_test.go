@@ -395,7 +395,12 @@ func TestProcessOnSeveralCPUs(t *testing.T) {
 		m.until(prompt)
 		m.attach(1, probe)
 		// Few rounds can miss that a CPU sees a new page before it is clear.
-		m.ask(probe, "crowd 5000", "crowd agrees on "+map[string]string{"one": "1", "all": strconv.Itoa(cpus)}[name]+"\n")
+		// Another architecture is emulated, which is slow and hides that.
+		rounds := "500"
+		if os.Getenv("TEST_ARCH") == runtime.GOARCH {
+			rounds = "5000"
+		}
+		m.ask(probe, "crowd "+rounds, "crowd agrees on "+map[string]string{"one": "1", "all": strconv.Itoa(cpus)}[name]+"\n")
 		m.ask(probe, "hostile", "survived")
 		begin := time.Now()
 		m.ask(probe, "all", "worked")

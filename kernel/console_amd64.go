@@ -69,8 +69,13 @@ func power(function uint32) {
 
 func consoleRoom() int { return 1 << 20 }
 
-// crashed ends the machine after a message.
-func crashed() { power(systemOff) }
+// stay ends the machine after a message.
+func stay() { power(systemOff) }
+
+func resetNow() { power(systemReset) }
+
+// showConsole has nothing to do. Every byte went out already.
+func showConsole() {}
 
 func cmos(index byte) byte {
 	outb(0x70, index)

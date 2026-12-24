@@ -164,7 +164,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=on -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestCrash|TestHang
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -208,11 +208,14 @@ $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 $(LIB)/guest.a: internal/guest/config.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $<
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a
+$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/recovery.a
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/usb -o $@ $(USB)
+
+$(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
 
 ifeq ($(ARCH),arm64)
 $(BUILD)/kernel.elf: $(LIB)/piboot.a $(LIB)/terminal.a $(LIB)/sdhci.a
@@ -361,9 +364,9 @@ test-pc:
 test-processes: guest all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess|TestRestart)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=roomette QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,roomette,$(BOOT_BUSYBOX))" \
-		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest|TestCloneOnFullDisk)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest|TestCloneOnFullDisk|TestRestart)$$' -count=1 -v ./test
 
 # Same Linux programs and image contents in both modes. Keep these
 # binaries out of the interactive BusyBox and Debian images.

@@ -154,12 +154,32 @@ fatal:
 	MOVQ 16(SP), BX
 	MOVQ CR2, CX
 	MOVQ 8(SP), DX
+	// The runtime's checks end in UD2, which their caller's address precedes.
+	MOVQ BP, SI
+	CMPQ AX, $6
+	JNE frames
+	MOVQ 40(SP), DI
+	MOVQ 0(DI), DI
+	MOVQ BP, -16(SP)
+	MOVQ DI, -8(SP)
+	LEAQ -16(SP), SI
+frames:
+	// Go on below the frames of the callers, for printCalls. If the stack is
+	// used up, start at its top.
 	CPU(R14)
-	LEAQ 0x1fffe0(R14), SP
+	MOVQ SP, DI
+	SUBQ R14, DI
+	CMPQ DI, $0x10000
+	JHI room
+	LEAQ 0x200000(R14), SP
+room:
+	SUBQ $64, SP
+	ANDQ $~15, SP
 	MOVQ AX, 0(SP)
 	MOVQ BX, 8(SP)
 	MOVQ CX, 16(SP)
 	MOVQ DX, 24(SP)
+	MOVQ SI, 32(SP)
 	XORPS X15, X15
 	CALL ·fault(SB)
 	UD2

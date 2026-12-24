@@ -32,6 +32,9 @@ type processor struct {
 	yield     bool     // the thread that runs has to stop
 	asleep    bool     // in idle, without a kick on its way
 	away      bool     // others may have the kernel while the disk works
+	turns     uint32   // how often it had the kernel, see superviseMachine
+	waits     bool     // for the disk work of another CPU
+	provoked  byte     // see crashCommand
 
 	// For another CPU that takes memory away from a process (mmu_amd64.go).
 	inUser uint32
@@ -61,7 +64,12 @@ func releaseLock(lock *struct{ next, serving uint32 })
 
 func lock() {
 	acquire(&big)
-	if c := thisCPU(); c.flush {
+	for dying != 0 {
+		pause() // another CPU crashed
+	}
+	c := thisCPU()
+	c.turns++
+	if c.flush {
 		c.flush = false
 		invalidate()
 	}

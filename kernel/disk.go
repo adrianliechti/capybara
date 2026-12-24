@@ -61,10 +61,14 @@ func (d *sharedDisk) begin() {
 	if thisCPU().away {
 		unlock()
 	}
+	c := thisCPU()
+	c.waits = true
 	acquire(&d.turn)
+	c.waits = false
 }
 
 func (d *sharedDisk) end() {
+	working()
 	if d.slow {
 		takeBack()
 		d.busy = false
@@ -127,8 +131,9 @@ func takeBack() {
 // serve is what a CPU does while it waits. Nothing else would look after the
 // console and the network, which CPU 0 has.
 func serve() {
+	working() // each wait here ends by itself
 	c, now := thisCPU(), counter()
-	if c.index != 0 || !patient || now-served < frequency()/1000 {
+	if c.index != 0 || !patient || dying != 0 || now-served < frequency()/1000 {
 		pause()
 		return
 	}

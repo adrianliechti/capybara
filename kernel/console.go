@@ -77,7 +77,7 @@ func route(ch byte) {
 		queueInput(ch)
 	case ch == keyStop:
 		printText("\nGuest stopped.\n")
-		p.exited, p.exitCode = true, 130
+		p.exited, p.exitCode = true, endedStopped
 		p.kick()
 	case ch == keyDetach:
 		attached = nil
@@ -130,6 +130,7 @@ func serialPut(ch byte) {
 		serialPut('\r')
 	}
 	serialWrite(ch)
+	tail.Put(ch)
 	sentCR = ch == '\r'
 }
 
@@ -168,21 +169,4 @@ func printException(code, pc, addr, extra uint64) {
 	printHex(addr)
 	printText(extraLabel)
 	printHex(extra)
-}
-
-// panicText stops the machine rather than go on with broken memory state.
-func panicText(s string) {
-	redirect, capture.active = nil, false
-	printText("\nKernel panic: ")
-	printText(s)
-	put('\n')
-	crashed()
-}
-
-func fault(code, pc, addr, extra uint64) {
-	redirect, capture.active = nil, false
-	printText("\nKernel exception")
-	printException(code, pc, addr, extra)
-	put('\n')
-	crashed()
 }

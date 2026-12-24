@@ -23,9 +23,9 @@ func power(function uint32) {
 	callFirmware(uintptr(function), 0, 0, 0)
 }
 
-// crashed ends the machine after a message. A Raspberry Pi stays on, because
-// its display would go dark.
-func crashed() {
+// stay ends the machine after a message. A Raspberry Pi stays on, because its
+// display would go dark.
+func stay() {
 	if onPi() {
 		flushConsole()
 		for {
@@ -33,6 +33,21 @@ func crashed() {
 		}
 	}
 	power(systemOff)
+}
+
+// resetNow is power without anything that could wait or fail.
+func resetNow() {
+	if onPi() {
+		piPower(systemReset)
+	}
+	callFirmware(systemReset, 0, 0, 0)
+}
+
+// showConsole has the output so far arrive, before something takes long.
+func showConsole() {
+	if onPi() {
+		flushConsole()
+	}
 }
 
 func initConsole() {

@@ -82,6 +82,23 @@ TEXT ·pause(SB),NOSPLIT|NOFRAME,$0
 	PAUSE
 	RET
 
+TEXT ·framePointer(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ BP, ret+0(FP)
+	RET
+
+// writeBack brings a range from the caches to memory.
+TEXT ·writeBack(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ addr+0(FP), AX
+	MOVQ size+8(FP), CX
+	ADDQ AX, CX
+lines:
+	CLFLUSH (AX)
+	ADDQ $64, AX
+	CMPQ AX, CX
+	JCS lines
+	MFENCE
+	RET
+
 TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	LEAQ runtime·text(SB), AX
 	MOVQ AX, text+0(FP)

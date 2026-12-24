@@ -62,7 +62,8 @@ Go through these steps in order. If one fails, the output up to there says the m
 | `PCIe  /  nothing connected` with a drive | See [below](#use-an-nvme-drive-on-a-pi-5). |
 | `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
-| The board stops after an error | It stays off on purpose, with the message on the screen. Disconnect the power to start again. |
+| `Kernel panic` or `Kernel exception` | The board starts again after 5 seconds. Report the file `crash.log`, but [remove secrets from it](machines.md#after-an-error) first. To keep the message on the screen, type [`touch crash.stop`](machines.md#after-an-error). |
+| `The kernel stopped without a message` | It hung and the watchdog reset the board, or the power was away for a moment. `crash.log` has the last lines before that. |
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
@@ -211,6 +212,17 @@ For the SD card, QEMU's Pi 4 has no DMA, and neither machine has a card for 1.8 
 2. **`disk test 512` prints no error**, and `disk` still shows the same mode after it. Repeat it when the board is warm.
 3. **`reboot` works several times**, also after disconnecting the power without `poweroff`. The firmware has to find the card again.
 4. **On a Pi 4, note the last number of `disk`.** It ends in `10` on the first chips, whose DMA reaches only 1 GiB, and in `20` or more on later ones.
+
+### Recovery
+
+[The watchdog and the record of a crash](kernel.md#recovery) work on both emulated boards. QEMU has no firmware that could clear memory, and its Pi 4 does not report the watchdog as the reason for a reset. So check on a board:
+
+1. **`crash panic` starts the board again after about 5 seconds**, and the next start shows the message. If it does not, the memory at `0x0b000000` did not survive. Linux keeps its own crash logs there ([`ramoops`](https://github.com/raspberrypi/linux/blob/HEAD/arch/arm/boot/dts/overlays/ramoops-overlay.dts)), so it should. The first Pi 4 (revision 1.0 and 1.1) resets its power supply during a reboot, which can lose it.
+2. **`crash hang` starts the board again after about 15 seconds**, with `the watchdog reset the machine`.
+3. **The card is found after both**, although the kernel did not switch it back to 3.3 V after a hang.
+4. **`poweroff` keeps the board off**, for more than 15 seconds.
+
+A card with a guest of more than about 165 MiB overwrites the record, because the firmware loads the file with the kernel and this guest there. Such a guest belongs [on the disk](machines.md#prepare-the-disk).
 
 ### The earlier shell
 

@@ -59,7 +59,7 @@ start web
 A guest is a file `NAME.vm` with words of the form `key=value`.
 
 ```text
-write web.vm image=debian disk=web memory=512 forward=8080:80 autostart=on
+write web.vm image=debian disk=web memory=512 forward=8080:80 autostart=on restart=on
 start web
 ```
 
@@ -72,8 +72,19 @@ start web
 | `disk` | Volume for the guest, up to four times. Debian needs 4 GiB or more for the first, puts its data there and keeps changes across restarts. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
 | `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
 | `autostart` | `on` starts the guest with the machine |
+| `restart` | `on` starts the guest again after an error |
 
-`ps` lists processes, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
+`ps` lists processes, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. `attach` and `kill` also take the name. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
+
+## After an error
+
+With `restart=on`, a guest starts again if its Linux panics or halts, if Roomette fails, or if Capybara ends it because it used too much memory. The first time this takes a second, then two, four and so on, up to a minute. After ten minutes without an error it is a second again. `ps` shows how often this happened and why, and the guests that are about to start. Their `log` goes on.
+
+`poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. In the BusyBox guest that is `reboot -f`, and `poweroff -f` ends it.
+
+If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, also the address that `api` prints, with its token. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
+
+To read a message on the screen instead, type `touch crash.stop`. As long as this file exists, a crash stops the machine for good, a hang too, and there is no watchdog. `rm crash.stop` ends this. The file counts from the moment the disk is mounted.
 
 ## Set the clock
 

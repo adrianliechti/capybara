@@ -53,6 +53,10 @@ const (
 	kernelLow   = rootTable + 7*pageSize // for a Raspberry Pi
 	kernelHigh  = rootTable + 8*pageSize
 	kernelEnd   = rootTable + 9*pageSize
+
+	// The rest of these 2 MiB is free. No loader writes there, so the record
+	// of a crash can stay. A Raspberry Pi has its own place for that.
+	freeTables = rootTable + 1<<20
 )
 
 func sections() (text, rodata, data, end uintptr)

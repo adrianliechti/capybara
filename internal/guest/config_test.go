@@ -7,14 +7,14 @@ import (
 
 func TestParse(t *testing.T) {
 	var c Config
-	if err := c.Parse([]byte("image=debian memory=512\ncpus=2  disk=web disk=logs\nforward=8080:80 autostart=on\n")); err != "" {
+	if err := c.Parse([]byte("image=debian memory=512\ncpus=2  disk=web disk=logs\nforward=8080:80 autostart=on restart=on\n")); err != "" {
 		t.Fatal(err)
 	}
-	if string(c.Image) != "debian" || c.Memory != 512 || c.CPUs != 2 || !c.Autostart || c.DiskCount != 2 ||
+	if string(c.Image) != "debian" || c.Memory != 512 || c.CPUs != 2 || !c.Autostart || !c.Restart || c.DiskCount != 2 ||
 		!c.HasDisk([]byte("logs")) || c.HasDisk([]byte("log")) || c.ForwardCount != 1 || c.Forwards[0] != (Forward{8080, 80}) {
 		t.Fatalf("%+v", c)
 	}
-	if err := c.Parse(nil); err != "" || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse(nil); err != "" || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -32,6 +32,7 @@ func TestParse(t *testing.T) {
 		"guest=windows":                      "guest",
 		"color=red":                          "unknown",
 		"autostart=yes":                      "autostart",
+		"restart=1":                          "restart",
 		"image=\xff":                         "ASCII",
 		strings.Repeat(" ", MaxConfig+1):     "long",
 	} {
