@@ -10,12 +10,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +27,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/password"
 	"github.com/adrianliechti/capybara/internal/web"
 )
 
@@ -117,53 +117,47 @@ func find(name, id string) (guest, error) {
 	return guest{}, fmt.Errorf("%s does not run", name)
 }
 
-// identity returns the certificate for a key that stays on the disk, and the
-// hash of its public half.
-func identity() (tls.Certificate, string, error) {
+// identity returns the certificate for a key that stays on the disk.
+func identity() (tls.Certificate, error) {
 	var key *ecdsa.PrivateKey
 	text, err := shell("cat api.key")
 	if err != nil {
-		return tls.Certificate{}, "", err
+		return tls.Certificate{}, err
 	}
 	if der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text)); err == nil {
 		key, _ = x509.ParseECPrivateKey(der)
 	}
 	if key == nil {
 		if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return tls.Certificate{}, "", err
+			return tls.Certificate{}, err
 		}
 		der, err := x509.MarshalECPrivateKey(key)
 		if err != nil {
-			return tls.Certificate{}, "", err
+			return tls.Certificate{}, err
 		}
 		if err := quiet("write api.key " + base64.StdEncoding.EncodeToString(der)); err != nil {
-			return tls.Certificate{}, "", err
+			return tls.Certificate{}, err
 		}
 	}
 	old, err := shell("cat api.cert")
 	if err != nil {
-		return tls.Certificate{}, "", err
+		return tls.Certificate{}, err
 	}
 	der, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(old))
 	cert, err := web.Certificate(key, der, time.Now())
 	if err != nil {
-		return tls.Certificate{}, "", err
+		return tls.Certificate{}, err
 	}
 	if !bytes.Equal(cert, der) {
 		if err := quiet("write api.cert " + base64.StdEncoding.EncodeToString(cert)); err != nil {
-			return tls.Certificate{}, "", err
+			return tls.Certificate{}, err
 		}
 	}
 	// For somebody to compare with what the browser shows.
 	if err := quiet("write api.print " + web.Fingerprint(cert)); err != nil {
-		return tls.Certificate{}, "", err
+		return tls.Certificate{}, err
 	}
-	parsed, err := x509.ParseCertificate(cert)
-	if err != nil {
-		return tls.Certificate{}, "", err
-	}
-	pin := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
-	return tls.Certificate{Certificate: [][]byte{cert}, PrivateKey: key}, hex.EncodeToString(pin[:]), nil
+	return tls.Certificate{Certificate: [][]byte{cert}, PrivateKey: key}, nil
 }
 
 func fail(w http.ResponseWriter, code int, err error) { http.Error(w, err.Error(), code) }
@@ -319,19 +313,23 @@ func networkCommand(ctx context.Context, line string) ([]byte, bool) {
 	return b, true
 }
 
+// right checks a password. The record can change while the service runs.
+func right(text string) (bool, error) {
+	record, err := shell("cat " + password.File)
+	return err == nil && password.Check(record, text), err
+}
+
+func keyboard() (k password.Keyboard, err error) {
+	b, err := state(0)
+	if err == nil {
+		err = json.Unmarshal(b, &struct{ Keyboard *password.Keyboard }{&k})
+	}
+	return k, err
+}
+
 func serve(port string) error {
-	token, err := shell("cat api.token")
+	cert, err := identity()
 	if err != nil {
-		return err
-	}
-	if token = strings.TrimSpace(token); len(token) != 32 {
-		return errors.New("no token")
-	}
-	cert, pin, err := identity()
-	if err != nil {
-		return err
-	}
-	if err := quiet("write api.pin " + pin); err != nil {
 		return err
 	}
 	site := web.New(web.System{State: state, Run: shell, Store: store, Open: openVolume})
@@ -382,7 +380,7 @@ func serve(port string) error {
 		io.WriteString(w, out)
 	})
 	server := &http.Server{
-		Handler:           site.Handler(token, mux),
+		Handler:           site.Handler(right, mux),
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,

@@ -67,13 +67,13 @@ export function address(g) {
 const restarts = (g) => (g.restarts || g.state === "waiting") && g.last_end &&
   (g.state === "waiting" ? "after " + g.last_end : `Started again ${several(g.restarts, "time")}, the last after ${g.last_end}`);
 
-export const waitingRow = () => h("p", { class: "quiet", role: "status" }, "Asking Capybara…");
+export const waitingRow = () => h("p", { class: "quiet", role: "status" }, "One moment…");
 
 export function guestsPage(main) {
   const top = h("div"), body = h("div", { class: "stack" }, waitingRow());
   const rate = load();
   let turn = 0, disks = [];
-  main.append(head(null, "Guests", "Virtual machines with Linux, and what they use of this machine.", h("a", { class: "button primary", href: "#/new" }, sign("add"), "New guest")), top, body);
+  main.append(head(null, "Guests", "Your virtual machines, and what they are using right now.", h("a", { class: "button primary", href: "#/new" }, sign("add"), "New guest")), top, body);
   const look = watch(async () => {
     let guests, machine;
     try {
@@ -85,12 +85,12 @@ export function guestsPage(main) {
     const rates = rate(guests);
     guests = guests.filter((g) => !g.service && (g.settings || g.state !== "off" || g.bundled));
     show(top, machine.guests_held ? h("p", { class: "notice", role: "status" },
-      `Capybara crashed ${machine.crash_row} times in a row, so no guest started by itself. You can start them here. They start by themselves again after you reboot the machine. `,
+      `Capybara OS crashed ${machine.crash_row} times in a row, so no guest started by itself. You can start them here. They start by themselves again after you reboot the machine. `,
       h("a", { href: "#/machine" }, "Look at the crash log")) : "");
     if (!guests.length) {
-      return show(body, h("div", { class: "card empty" }, h("h2", {}, "No guests yet"),
-        h("p", {}, "A guest is a virtual machine with Linux. It has its own disk and starts in a few seconds."),
-        h("a", { class: "button primary", href: "#/new" }, "Create the first guest")));
+      return show(body, h("div", { class: "card empty" }, h("h2", {}, "Nobody here yet"),
+        h("p", {}, "Guests are virtual machines with Linux. A new one has a disk of its own and is ready in a few seconds."),
+        h("a", { class: "button primary", href: "#/new" }, "Create your first guest")));
     }
     show(body, tiles(guests, machine, disks, rates), h("div", { class: "card table" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Name", "State", "Network"].map((t) => h("th", {}, t)), h("th", { class: "number" }, "CPU"), h("th", { class: "number" }, "Memory"), h("th", {}, h("span", { class: "unseen" }, "Actions")))),
@@ -113,10 +113,10 @@ function tiles(guests, machine, disks, rates) {
   const used = machine.memory_bytes - machine.memory_free_bytes, main = disks.find((d) => !d.disk && d.volumes_ready);
   const full = (part, all) => (part > all * 0.9 ? "attention" : "");
   return h("div", { class: "tiles" },
-    tile("guests", "Running guests", String(runs.length), guests.length, waits ? `${several(waits, "guest")} will start again` : runs.length === guests.length ? "All of them run" : "The others are off", { class: waits ? "attention" : "" }),
-    tile("machine", "CPU", runs.length && !rates.size ? "…" : Math.round(load) + " %", null, `Used by guests, of ${several(machine.cpus, "CPU")}`),
-    tile("memory", "Memory", bytes(used), bytes(machine.memory_bytes), "In use by Capybara and its guests", { href: "#/machine", class: full(used, machine.memory_bytes) }),
-    main ? tile("volume", "Free space", bytes(main.free), bytes(main.total), "On the main disk, for volumes", { href: "#/volumes", class: full(main.total - main.free, main.total) })
+    tile("guests", "Running guests", String(runs.length), guests.length, waits ? `${several(waits, "guest")} will start again` : runs.length === guests.length ? "All of them are up" : "The others are off", { class: waits ? "attention" : "" }),
+    tile("machine", "CPU", runs.length && !rates.size ? "…" : Math.round(load) + " %", null, `Used by guests, out of ${several(machine.cpus, "CPU")}`),
+    tile("memory", "Memory", bytes(used), bytes(machine.memory_bytes), "Used by Capybara OS and guests", { href: "#/machine", class: full(used, machine.memory_bytes) }),
+    main ? tile("volume", "Free space", bytes(main.free), bytes(main.total), "For volumes on the main disk", { href: "#/volumes", class: full(main.total - main.free, main.total) })
       : tile("volume", "Free space", "None", null, "The main disk has no place for volumes", { href: "#/volumes" }));
 }
 
@@ -308,7 +308,7 @@ async function settingsForm(s, name, disk) {
 // The page for a new guest: one form, one request.
 export function newGuestPage(main) {
   const body = h("div", {}, waitingRow());
-  main.append(head(["Guests", "#/guests"], "New guest", "It starts in a few seconds. You can change all of this later."), body);
+  main.append(head(["Guests", "#/guests"], "New guest", "Ready in a few seconds. You can change all of this later."), body);
   build(body).catch((e) => body.replaceChildren(error(e.message)));
 }
 

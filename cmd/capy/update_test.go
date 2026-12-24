@@ -14,6 +14,8 @@ func TestFollow(t *testing.T) {
 		gone    = ""  // the connection ends
 		silent  = "-" // it stays, and nobody answers there any more
 		refuse  = "no"
+		forgot  = "who" // the session is over
+		session = `{"session":"after"}`
 		restart = `{"version":"one","slot":"A","state":"restarting","other":"two"}`
 		trial   = `{"version":"two","slot":"B","state":"trial","seconds_left":59,"other":"one"}`
 		kept    = `{"version":"two","slot":"B","state":"kept","other":"one"}`
@@ -30,7 +32,8 @@ func TestFollow(t *testing.T) {
 		"later":      {[]string{gone, trial, silent, back}, "version two was taken back: it crashed"},
 		"no reason":  {[]string{gone, nothing}, "nobody knows why"},
 		"no answer":  {[]string{gone}, "does not answer"},
-		"refused":    {[]string{refuse}, "wrong token"},
+		"forgotten":  {[]string{restart, gone, forgot, session, trial, trial, gone, kept}, ""},
+		"refused":    {[]string{refuse}, "wrong password"},
 	} {
 		at, dead := 0, map[string]bool{}
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,25 +42,30 @@ func TestFollow(t *testing.T) {
 				answer = tc.answers[min(at, len(tc.answers)-1)]
 				at++
 			}
+			if answer == session != (r.Method == "POST") && answer != refuse {
+				t.Errorf("%s: %s %s, not %q", name, r.Method, r.URL, answer)
+			}
 			switch answer {
 			case gone:
 				panic(http.ErrAbortHandler)
 			case silent:
 				dead[r.RemoteAddr] = true
 				<-r.Context().Done()
+			case forgot:
+				http.Error(w, "log in again", http.StatusUnauthorized)
 			case refuse:
-				http.Error(w, "wrong token", http.StatusUnauthorized)
+				http.Error(w, "wrong password", http.StatusUnauthorized)
 			default:
 				w.Write([]byte(answer))
 			}
 		}))
 		server.EnableHTTP2 = true
 		server.StartTLS()
-		dial := func() (*client, error) {
-			return &client{server.URL, "token", &http.Client{Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}}}, nil
+		dial := func() *client {
+			return &client{server.URL, "before", &http.Client{Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}}}
 		}
-		err := follow(dial, "A", time.Millisecond, 100*time.Millisecond, time.Second)
+		err := follow(dial, "password", "A", time.Millisecond, 100*time.Millisecond, time.Second)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: %v", name, err)
 		}

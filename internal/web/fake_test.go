@@ -45,7 +45,9 @@ type fakeVolume struct {
 	user  string
 }
 
-const token = "0123456789abcdef0123456789abcdef"
+const secret = "correct horse battery"
+
+func right(password string) (bool, error) { return password == secret, nil }
 
 func newFake() *fake {
 	return &fake{files: map[string]string{}, running: map[string]int{}, logs: map[string]string{}, free: 40 << 30}
@@ -221,17 +223,22 @@ func start(t *testing.T, f *fake) *site {
 	mux.HandleFunc("GET /v1/echo", func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) })
 	mux.HandleFunc("PUT /v1/echo", func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) })
 	mux.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {})
-	s.Server = httptest.NewUnstartedServer(s.service.Handler(token, mux))
+	s.Server = httptest.NewUnstartedServer(s.service.Handler(right, mux))
 	s.EnableHTTP2 = true
 	s.StartTLS()
 	t.Cleanup(s.Close)
-	code, body := s.as("Bearer "+token, "POST", "/v1/session", "")
+	s.session = s.logIn(false)
+	return s
+}
+
+func (s *site) logIn(program bool) string {
+	s.t.Helper()
+	code, body := s.as("", "POST", "/v1/session", fmt.Sprintf(`{"password":%q,"program":%v}`, secret, program), "Content-Type", "application/json")
 	var in struct{ Session string }
 	if err := json.Unmarshal([]byte(body), &in); code != 200 || err != nil || len(in.Session) != 43 {
-		t.Fatalf("no session: %d %q", code, body)
+		s.t.Fatalf("no session: %d %q", code, body)
 	}
-	s.session = "Session " + in.Session
-	return s
+	return "Session " + in.Session
 }
 
 func (s *site) request(authorization, method, path, body string, headers ...string) *http.Response {
@@ -331,8 +338,8 @@ func TestDemo(t *testing.T) {
 		defer f.mu.Unlock()
 		delete(f.running, r.PathValue("name"))
 	})
-	server := &http.Server{Addr: at, Handler: New(f.system()).Handler(token, mux), TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}}}
-	fmt.Println("https://"+at, "with the token", token)
+	server := &http.Server{Addr: at, Handler: New(f.system()).Handler(right, mux), TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}}}
+	fmt.Println("https://"+at, "with the password", secret)
 	if err := server.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
 		t.Fatal(err)
 	}

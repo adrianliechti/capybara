@@ -214,7 +214,7 @@ func notWorking() string {
 		return "no files and volumes"
 	case volume.ReadOnly():
 		return "the files are read-only"
-	case !hasFile(apiOn):
+	case !hasFile(apiOn) || !hasFile(passwordFile):
 		return "" // nobody wants the rest
 	case !network.Up():
 		return "no network address"

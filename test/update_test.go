@@ -10,9 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -36,8 +34,7 @@ type updated struct {
 	port    int
 	base    []byte // an update with the version that make has built
 	version string // of that
-	capy    string
-	env     string // for capy
+	remote  *remote
 
 	dir     string
 	run     int
@@ -53,10 +50,7 @@ func newUpdated(t *testing.T) *updated {
 	}
 	t.Setenv("TEST_TIMEOUT", "30m") // each version is on trial for a minute
 	u := &updated{t: t, board: os.Getenv("TEST_BOARD"), dir: t.TempDir(), port: freePort(t)}
-	u.path, u.capy = filepath.Join(u.dir, "disk.img"), filepath.Join(u.dir, "capy")
-	if out, err := exec.Command("go", "build", "-o", u.capy, "../cmd/capy").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
+	u.path, u.remote = filepath.Join(u.dir, "disk.img"), newRemote(t, u.port)
 	var err error
 	if u.base, err = os.ReadFile(name + ".update"); err != nil {
 		t.Fatal(err)
@@ -188,24 +182,12 @@ func (u *updated) off() {
 
 func (u *updated) connect() {
 	u.t.Helper()
-	u.send("api on")
-	u.until(prompt)
-	for range 120 {
-		u.send("api")
-		if match := regexp.MustCompile(`CAPYBARA=https://10\.0\.2\.15:8443(#\S+)`).FindStringSubmatch(u.until(prompt)); match != nil {
-			u.env = fmt.Sprintf("https://127.0.0.1:%d%s", u.port, match[1])
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	u.ready()
+	u.choose(secret)
+	u.remote.login(u.print())
 }
 
 func (u *updated) client(args ...string) (string, error) {
-	cmd := exec.CommandContext(u.t.Context(), u.capy, args...)
-	cmd.Env = append(os.Environ(), "CAPYBARA="+u.env)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return u.remote.try(secret, "", args...)
 }
 
 // ready waits for the service, which starts after the shell.
@@ -413,14 +395,18 @@ func (u *updated) decided(slot string) {
 
 // put sends a part of an update without capy, and returns the answer.
 func (u *updated) put(data io.Reader, size int64) (int, string, error) {
-	secret, _, _ := strings.Cut(u.env[strings.Index(u.env, "#")+1:], ".")
-	req, err := http.NewRequest("PUT", u.env[:strings.Index(u.env, "#")]+"/v1/update", data)
+	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}}
+	url := "https://" + u.remote.address
+	session, err := logIn(c, url, secret, true)
+	if err != nil {
+		return 0, "", err
+	}
+	req, err := http.NewRequest("PUT", url+"/v1/update", data)
 	if err != nil {
 		return 0, "", err
 	}
 	req.ContentLength = size
-	req.Header.Set("Authorization", "Bearer "+secret)
-	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}}
+	req.Header.Set("Authorization", session)
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, "", err

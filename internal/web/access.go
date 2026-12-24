@@ -3,7 +3,6 @@ package web
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"net"
 	"net/http"
@@ -14,11 +13,11 @@ import (
 	"time"
 )
 
-// A program shows the token with every request. A browser shows it once and
-// gets a session for it, which ends by itself. The page keeps the number of
-// the session, not the token, and sends it in a header. A cookie would also go
-// to the guests, because cookies do not tell the ports of an address apart, and
-// other sites could make the browser use it.
+// Whoever knows the password of the machine gets a session, which ends by
+// itself. A page and capy keep the number of the session, not the password, and
+// send it in a header. A cookie would also go to the guests, because cookies do
+// not tell the ports of an address apart, and other sites could make the browser
+// use it.
 
 const (
 	maxSessions = 16
@@ -31,13 +30,16 @@ type sessions struct {
 	open map[[32]byte]*session // by the hash of the number
 }
 
-type session struct{ since, used time.Time }
-
-func (s *session) over(now time.Time) bool {
-	return now.Sub(s.used) > idleSession || now.Sub(s.since) > longSession
+type session struct {
+	since, used time.Time
+	program     bool // not a page
 }
 
-func (s *sessions) start(now time.Time) string {
+func (s *session) over(now time.Time) bool {
+	return now.Sub(s.used) > idleSession && !s.program || now.Sub(s.since) > longSession
+}
+
+func (s *sessions) start(now time.Time, program bool) string {
 	var id [32]byte
 	rand.Read(id[:])
 	text := base64.RawURLEncoding.EncodeToString(id[:])
@@ -57,19 +59,19 @@ func (s *sessions) start(now time.Time) string {
 	if len(s.open) >= maxSessions {
 		delete(s.open, oldest)
 	}
-	s.open[sha256.Sum256([]byte(text))] = &session{now, now}
+	s.open[sha256.Sum256([]byte(text))] = &session{now, now, program}
 	return text
 }
 
-func (s *sessions) valid(id string, now time.Time) bool {
+func (s *sessions) valid(id string, now time.Time) (ok, program bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o := s.open[sha256.Sum256([]byte(id))]
 	if o == nil || o.over(now) {
-		return false
+		return false, false
 	}
 	o.used = now
-	return true
+	return true, o.program
 }
 
 func (s *sessions) end(id string) {
@@ -78,7 +80,7 @@ func (s *sessions) end(id string) {
 	delete(s.open, sha256.Sum256([]byte(id)))
 }
 
-// guesses slows down who tries tokens. An address has ten wrong ones, and then
+// guesses slows down who tries passwords. An address has ten wrong ones, and then
 // another one every five seconds. Meanwhile not even the right one works there,
 // or the answer would tell. Sessions go on.
 type guesses struct {
@@ -92,7 +94,7 @@ const (
 	maxAddresses = 1000
 )
 
-// try checks a token and returns how long the address has to wait if nobody
+// try checks a password and returns how long the address has to wait if nobody
 // looked at it.
 func (g *guesses) try(from netip.Addr, now time.Time, right func() bool) (ok bool, wait time.Duration) {
 	g.mu.Lock()
@@ -129,39 +131,20 @@ func (g *guesses) forget(now time.Time) {
 	}
 }
 
-func (s *Service) allow(w http.ResponseWriter, r *http.Request, token string) bool {
-	scheme, secret, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	switch scheme {
-	case "Session":
-		if !localName(r.Host) || !s.sessions.valid(secret, time.Now()) {
-			http.Error(w, "The session is over. Log in again.", http.StatusUnauthorized)
-			return false
-		}
-		// The pages do not need the shell, which could show the token, nor another
-		// kernel, which could do anything.
-		if r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET" {
-			http.Error(w, "This needs the token.", http.StatusForbidden)
-			return false
-		}
-		return true
-	case "Bearer":
-		from, _ := netip.ParseAddrPort(r.RemoteAddr)
-		ok, wait := s.guesses.try(from.Addr(), time.Now(), func() bool {
-			got, want := sha256.Sum256([]byte(secret)), sha256.Sum256([]byte(token))
-			return subtle.ConstantTimeCompare(got[:], want[:]) == 1
-		})
-		if wait > 0 {
-			seconds := strconv.Itoa(int(wait/time.Second) + 1)
-			w.Header().Set("Retry-After", seconds)
-			http.Error(w, "Too many wrong tokens. Try again in "+seconds+" seconds.", http.StatusTooManyRequests)
-			return false
-		}
-		if ok {
-			return true
-		}
+func (s *Service) allow(w http.ResponseWriter, r *http.Request) bool {
+	scheme, id, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	ok, program := s.sessions.valid(id, time.Now())
+	if scheme != "Session" || !ok || !program && !localName(r.Host) {
+		http.Error(w, "There is no session, or it is over. Log in again.", http.StatusUnauthorized)
+		return false
 	}
-	http.Error(w, "wrong token", http.StatusUnauthorized)
-	return false
+	// The pages do not need the shell, which could show the record of the
+	// password, nor another kernel, which could do anything.
+	if !program && (r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET") {
+		http.Error(w, "A browser cannot do this. Use capy.", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // localName tells whether nobody on the Internet can own the name that a
@@ -186,11 +169,35 @@ func localName(host string) bool {
 	return false
 }
 
-func (s *Service) logIn(w http.ResponseWriter, r *http.Request) error {
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		return refuse(http.StatusForbidden, "Only the token starts a session.")
+func (s *Service) logIn(w http.ResponseWriter, r *http.Request, right func(string) (bool, error)) error {
+	// No other site can make a browser send this kind of contents.
+	if r.Header.Get("Content-Type") != "application/json" {
+		return refuse(http.StatusUnsupportedMediaType, "The request is not valid: it is not JSON.")
 	}
-	return reply(w, map[string]string{"session": s.sessions.start(time.Now())})
+	var in struct {
+		Password string `json:"password"`
+		Program  bool   `json:"program"` // capy can do more than a page
+	}
+	if err := take(w, r, &in); err != nil {
+		return err
+	}
+	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+	var problem error
+	ok, wait := s.guesses.try(from.Addr(), time.Now(), func() (ok bool) {
+		ok, problem = right(in.Password)
+		return ok
+	})
+	switch {
+	case wait > 0:
+		seconds := strconv.Itoa(int(wait/time.Second) + 1)
+		w.Header().Set("Retry-After", seconds)
+		return refuse(http.StatusTooManyRequests, "Too many wrong passwords. Try again in %s seconds.", seconds)
+	case problem != nil:
+		return problem
+	case !ok:
+		return refuse(http.StatusUnauthorized, "This is not the password of this machine.")
+	}
+	return reply(w, map[string]string{"session": s.sessions.start(time.Now(), in.Program)})
 }
 
 func (s *Service) logOut(w http.ResponseWriter, r *http.Request) error {

@@ -259,3 +259,43 @@ func TestBoltBootFallback(t *testing.T) {
 		}
 	}
 }
+
+// Each layout with its letters, shift, the right Alt key and Caps Lock.
+func TestLayouts(t *testing.T) {
+	type key struct{ mods, code byte }
+	const shift, right, control = 0x02, 0x40, 0x01
+	for _, c := range []struct {
+		name string
+		keys []key
+		want string
+	}{
+		{"us", []key{{0, 28}, {0, 29}, {shift, 31}, {0, 47}, {shift, 56}, {right, 31}, {0, 100}}, "yz@[?\\"},
+		{"uk", []key{{0, 28}, {shift, 31}, {shift, 32}, {0, 50}, {shift, 52}, {0, 100}, {shift, 100}}, "y\"£#@\\|"},
+		{"de", []key{{0, 28}, {shift, 29}, {right, 20}, {right, 36}, {right, 39}, {right, 45}, {shift, 36}, {0, 47}, {shift, 51}, {0, 45}, {right, 100}, {0, 56}}, "zY@{}\\/üÖß|-"},
+		{"ch", []key{{0, 28}, {0, 29}, {right, 31}, {right, 32}, {right, 47}, {right, 48}, {right, 52}, {right, 49}, {0, 47}, {shift, 47}, {0, 51}, {shift, 48}, {0, 49}, {shift, 30}, {right, 100}, {0, 53}}, "zy@#[]{}üèö!$+\\§"},
+		{"ch", []key{{0, 57}, {0, 28}, {0, 47}, {0, 45}, {0, 57}, {0, 28}}, "ZÜ'z"},
+		{"ch", []key{{control, 6}, {control, 23}, {control, 28}, {control, 48}, {0, 43}, {0, 79}, {0, 80}, {0x04, 4}, {0x08, 4}, {right, 4}}, "\x03\x14\x1a\x1d\t\x1b[C\x1b[D"},
+	} {
+		var b Bus
+		if !b.SetLayout([]byte(c.name)) {
+			t.Fatal(c.name)
+		}
+		var out bytes.Buffer
+		for _, k := range c.keys {
+			b.keys.Report([]byte{k.mods, 0, k.code, 0, 0, 0, 0, 0}, 0, func(ch byte) { out.WriteByte(ch) })
+			b.keys.Report(make([]byte, 8), 0, nil)
+		}
+		if out.String() != c.want {
+			t.Errorf("%s: %q, want %q", c.name, out.String(), c.want)
+		}
+	}
+	for i := range layouts {
+		if l := &layouts[i]; len(l.plain) != 23 || len(l.shift) != 23 || len(l.right) != 0 && len(l.right) != 23 {
+			t.Error(l.name, len(l.plain), len(l.shift), len(l.right))
+		}
+	}
+	var b Bus
+	if b.SetLayout([]byte("fr")) || b.Layout() != "US" {
+		t.Error("a layout that does not exist")
+	}
+}

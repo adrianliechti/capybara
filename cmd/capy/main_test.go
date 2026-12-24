@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,49 +17,142 @@ import (
 	"testing"
 )
 
-func server(t *testing.T, h http.HandlerFunc) (*httptest.Server, string) {
+func server(t *testing.T, h http.HandlerFunc) *client {
 	s := httptest.NewUnstartedServer(h)
-	s.Config.ErrorLog = nil
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.EnableHTTP2 = true
 	s.StartTLS()
 	t.Cleanup(s.Close)
-	pin := sha256.Sum256(s.Certificate().RawSubjectPublicKeyInfo)
-	return s, s.URL + "#secret." + hex.EncodeToString(pin[:])
+	sum := sha256.Sum256(s.Certificate().Raw)
+	return newClient(strings.TrimPrefix(s.URL, "https://"), hex.EncodeToString(sum[:]), "session")
 }
 
 func TestPinnedServer(t *testing.T) {
 	requests := 0
-	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		if r.Header.Get("Authorization") != "Bearer secret" {
-			t.Error("no token")
+		if r.Header.Get("Authorization") != "Session session" {
+			t.Error("no session")
 		}
 		io.WriteString(w, "hello")
 	})
-	c, err := dial(address)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if got, err := c.text("GET", "/", ""); err != nil || got != "hello" {
 		t.Fatal(got, err)
 	}
-	// Another key must not even see the token.
-	c, err = dial(address[:len(address)-2] + "00")
+	// Another certificate must not even see the session or a password.
+	c = newClient(strings.TrimPrefix(c.base, "https://"), strings.Repeat("0", 64), "session")
+	if _, err := c.text("GET", "/", ""); err == nil || !strings.Contains(err.Error(), "another certificate") {
+		t.Fatal(err)
+	}
+	if err := c.logIn(t.Context(), "password"); err == nil || requests != 1 {
+		t.Fatal(requests, err)
+	}
+}
+
+// A login, commands with its session, and what happens when that is over.
+func TestLogin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("CAPYBARA", "")
+	const right = "correct horse"
+	sessions, count := map[string]bool{}, 0
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.Header.Get("Authorization"), "Session ")
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/v1/session":
+			var in struct {
+				Password string
+				Program  bool
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !in.Program || in.Password != right {
+				http.Error(w, "This is not the password of this machine.", http.StatusUnauthorized)
+				return
+			}
+			count++
+			sessions[strconv.Itoa(count)] = true
+			fmt.Fprintf(w, `{"session":"%d"}`, count)
+		case !sessions[id]:
+			http.Error(w, "Log in again.", http.StatusUnauthorized)
+		case r.Method == "DELETE":
+			delete(sessions, id)
+		case r.URL.Path == "/v1/guests":
+			io.WriteString(w, "[]")
+		}
+	})
+	print, err := printOf(strings.TrimPrefix(c.base, "https://"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.text("GET", "/", ""); err == nil || !strings.Contains(err.Error(), "another key") || requests != 1 {
-		t.Fatal(requests, err)
+	try := func(want string, args ...string) {
+		t.Helper()
+		if err := run(args); want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("capy %v: %v, want %q", args, err, want)
+		}
 	}
-	for _, bad := range []string{"", "https://host", "http" + address[5:], "https://host#token", "https://host#token.12", "https://host#." + strings.Repeat("0", 64)} {
-		if _, err := dial(bad); err == nil {
-			t.Errorf("accepted %q", bad)
+	try("log in first", "guests")
+	try("which machine", "login")
+	t.Setenv("CAPYBARA_PASSWORD", "wrong horse")
+	try("another certificate", "login", c.base, strings.Repeat("00", 32))
+	try("64 hexadecimal", "login", c.base, "1234")
+	try("not the password", "login", c.base, showPrint(print))
+	try("log in first", "guests")
+	t.Setenv("CAPYBARA_PASSWORD", right)
+	try("", "login", c.base, showPrint(print))
+	t.Setenv("CAPYBARA_PASSWORD", "")
+	try("", "guests")
+	try("", "guests")
+	if count != 1 {
+		t.Fatal(count, "logins")
+	}
+	file := filepath.Join(must(os.UserConfigDir())(t), "capybara", "machines.json")
+	info, err := os.Stat(file)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal(info, err)
+	}
+	if b, _ := os.ReadFile(file); bytes.Contains(b, []byte(right)) {
+		t.Fatal("keeps the password")
+	}
+	clear(sessions) // the machine started again
+	t.Setenv("CAPYBARA_PASSWORD", right)
+	try("", "guests")
+	t.Setenv("CAPYBARA_PASSWORD", "")
+	try("", "guests")
+	if count != 2 {
+		t.Fatal(count, "logins")
+	}
+	try("", "logout")
+	if len(sessions) != 0 {
+		t.Fatal("the session goes on")
+	}
+	t.Setenv("CAPYBARA", "10.0.0.9")
+	try("log in first: capy login 10.0.0.9:8443", "guests")
+}
+
+func must[T any](v T, err error) func(t *testing.T) T {
+	return func(t *testing.T) T {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func TestHostPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.168.1.20": "192.168.1.20:8443", "https://192.168.1.20:8443": "192.168.1.20:8443", "https://Box.local/": "box.local:8443",
+		"box:9443": "box:9443", "[fe80::1]": "[fe80::1]:8443",
+		"": "", "http://box": "", "https://box/x": "", "https://box:8443#token": "", "https://me@box": "",
+	} {
+		if got, err := hostPort(in); got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
 }
 
 func TestConsole(t *testing.T) {
 	typed := make(chan string, 1)
-	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "POST":
 			b, _ := io.ReadAll(r.Body)
@@ -68,10 +164,6 @@ func TestConsole(t *testing.T) {
 			<-r.Context().Done()
 		}
 	})
-	c, err := dial(address)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
 	if err := c.guestConsole("web", 0, newKeyboard(strings.NewReader("ls\n\x14ignored")), &out); err != nil {
 		t.Fatal(err)
@@ -86,7 +178,7 @@ func TestVolumes(t *testing.T) {
 	copy(want[600<<10:], "data")
 	var stored []byte
 	cut := 0
-	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "PUT" {
 			stored, _ = io.ReadAll(r.Body)
 			return
@@ -94,10 +186,6 @@ func TestVolumes(t *testing.T) {
 		w.Header().Set("Volume-Size", strconv.Itoa(len(want)))
 		w.Write(stored[:len(stored)-cut])
 	})
-	c, err := dial(address)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.WriteFile(in, want, 0o600); err != nil {
@@ -127,7 +215,7 @@ func TestVolumes(t *testing.T) {
 
 // The shell runs lines on the server, and lends the keyboard to a guest.
 func TestShell(t *testing.T) {
-	_, address := server(t, func(w http.ResponseWriter, r *http.Request) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		switch line := string(b); {
 		case r.URL.Path == "/v1/guests":
@@ -149,10 +237,6 @@ func TestShell(t *testing.T) {
 			io.WriteString(w, "ran "+line+"\n")
 		}
 	})
-	c, err := dial(address)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const input = "ls\nbad\nroomette\nuname\n\x14df\nattach 9\nexit\nrm all\n"
 	const want = "ran ls\nrefused\nStarted process 4.\nCtrl-T returns to this shell.\n\nDetached from process 4.\nran df\nno such process, try ps\n"
 	var out bytes.Buffer

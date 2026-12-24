@@ -151,7 +151,7 @@ func (c *client) shell(keys *keyboard, out io.Writer, echo bool) error {
 	var end error // of the session, io.EOF if the user wants it
 	run := func(line string) {
 		err := c.command(line, keys, out, say)
-		if no := refused(""); errors.As(err, &no) {
+		if no := (refused{}); errors.As(err, &no) {
 			say(no.Error() + "\n")
 			err = nil
 		}

@@ -468,7 +468,7 @@ func (b *Bus) drop(d *Device) bool {
 	}
 	if d == b.Keyboard {
 		b.Keyboard = nil
-		b.keys, b.jammed = Keyboard{}, false
+		b.keys, b.jammed = Keyboard{layout: b.keys.layout}, false
 		b.HID = KeyboardStats{}
 	}
 	if free {

@@ -6,7 +6,7 @@ const time = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { d
 
 export function machinePage(main, _, leave) {
   const top = h("div"), body = h("div", { class: "columns" }, waitingRow()), log = h("div");
-  main.append(head(null, "Machine", "The computer that Capybara runs on.", h("div", { class: "actions" },
+  main.append(head(null, "Machine", "The hardware underneath, and how it is doing.", h("div", { class: "actions" },
     button("Reboot", () => power("reboot", leave)), button("Power off", () => power("poweroff", leave), "ends"))), top, body, log);
   let logged = -1;
   const look = watch(async () => {
@@ -84,13 +84,13 @@ function disks(m) {
       : h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Use"), h("th", { class: "number" }, "Size"))), h("tbody", {}, m.drives.map((d) => h("tr", {},
         lead("disk", h("span", { class: "name" }, d.name), d.model?.trim() ? h("span", { class: "hint" }, d.model.trim()) : null),
         h("td", { class: "wide" }, d.problem ? "Not usable: " + d.problem
-          : d.main ? "The disk of Capybara" : d.next ? "The disk of Capybara from the next start on" : d.own ? "Has files and volumes of Capybara" : "Not used by Capybara", d.user && `, in use by ${d.user}`),
+          : d.main ? "The disk of Capybara OS" : d.next ? "The disk of Capybara OS from the next start on" : d.own ? "Has files and volumes of Capybara OS" : "Not used by Capybara OS", d.user && `, in use by ${d.user}`),
         d.bytes ? h("td", { class: "number" }, bytes(d.bytes)) : h("td"))))));
 }
 
 function network(m) {
   const n = m.network;
-  return card("Network", !n.name ? h("p", {}, "The machine has no network controller that Capybara knows.") : facts([
+  return card("Network", !n.name ? h("p", {}, "The machine has no network controller that Capybara OS knows.") : facts([
     ["Address", n.address ? `${n.address}/${n.bits}` : "None yet"],
     ["Router", n.gateway || "None"],
     ["Name server", n.dns || "None"],
@@ -100,7 +100,7 @@ function network(m) {
 }
 
 async function crashLog(node, m, look) {
-  if (!m.crash_log_bytes) return node.replaceChildren(card("Crash log", h("p", { class: "quiet" }, "Capybara has not crashed, or somebody deleted the log.")));
+  if (!m.crash_log_bytes) return node.replaceChildren(card("Crash log", h("p", { class: "quiet" }, "No crashes on record.")));
   let text;
   try {
     text = (await (await api("GET", "/v1/machine/crash-log")).text()).trim();

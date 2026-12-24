@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -177,23 +176,7 @@ func TestWeb(t *testing.T) {
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	free := m.free()
-	m.expect("api on", "The management service starts. Type api for its address.\n")
-	about := func() (token, print string) {
-		t.Helper()
-		for range 60 {
-			m.send("api")
-			out := m.until(prompt)
-			match := regexp.MustCompile(`CAPYBARA=https://10\.0\.2\.15:8443#([0-9a-f]{32})\.`).FindStringSubmatch(out)
-			lines := regexp.MustCompile(`(?m)^ *((?:[0-9A-F]{2}:?){16})$`).FindAllStringSubmatch(out, -1)
-			if match != nil && len(lines) == 2 && strings.Contains(out, "https://10.0.2.15:8443,") {
-				return match[1], lines[0][1] + lines[1][1]
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		t.Fatal("the service did not start")
-		return "", ""
-	}
-	token, print := about()
+	print := findPrint(m.choose(secret))
 
 	var seen []byte // the certificate
 	b := &browser{t: t, url: fmt.Sprintf("https://127.0.0.1:%d", port), client: &http.Client{Transport: &http.Transport{
@@ -230,18 +213,17 @@ func TestWeb(t *testing.T) {
 	if code, _ := b.try("GET", "/v1/guests", ""); code != http.StatusUnauthorized {
 		t.Fatal("guests without a session:", code)
 	}
-	if code, _ := b.try("POST", "/v1/session", "", "Authorization", "Bearer "+strings.Repeat("0", 32)); code != http.StatusUnauthorized {
-		t.Fatal("a wrong token:", code)
+	if _, err := logIn(b.client, b.url, "wrong horse", false); err == nil || err.Error() != "status 401" {
+		t.Fatal("a wrong password:", err)
 	}
-	logIn := func(token string) {
+	enter := func() {
 		t.Helper()
-		var in struct{ Session string }
-		if err := json.Unmarshal([]byte(b.do("POST", "/v1/session", "", "Authorization", "Bearer "+token)), &in); err != nil || in.Session == "" {
-			t.Fatal("no session:", err)
+		var err error
+		if b.session, err = logIn(b.client, b.url, secret, false); err != nil {
+			t.Fatal(err)
 		}
-		b.session = "Session " + in.Session
 	}
-	logIn(token)
+	enter()
 	var update struct{ Version, Problem string }
 	// Only the emulated boards start from a disk with two versions here.
 	b.get("/v1/update", &update)
@@ -251,7 +233,7 @@ func TestWeb(t *testing.T) {
 	if code, _ := b.try("PUT", "/v1/update", "no kernel"); code != http.StatusForbidden {
 		t.Fatal("a session can replace the kernel:", code)
 	}
-	if code, _ := b.try("POST", "/v1/command", "cat api.token"); code != http.StatusForbidden {
+	if code, _ := b.try("POST", "/v1/command", "cat password"); code != http.StatusForbidden {
 		t.Fatal("a session got the shell:", code)
 	}
 
@@ -408,10 +390,7 @@ func TestWeb(t *testing.T) {
 	back := func() {
 		t.Helper()
 		b.client.CloseIdleConnections()
-		again, print := about()
-		if again != token {
-			t.Fatal("the token changed")
-		}
+		print := m.print()
 		for i := 0; ; i++ {
 			if resp, err := b.client.Get(b.url); err == nil {
 				resp.Body.Close()
@@ -427,18 +406,17 @@ func TestWeb(t *testing.T) {
 	if code, _ := b.try("GET", "/v1/guests", ""); code != http.StatusUnauthorized {
 		t.Fatal("the session goes on after a reboot:", code)
 	}
-	logIn(token)
+	enter()
 
-	// The log of a crash has the console, but not the token that api printed.
-	m.send("api")
-	m.until(prompt)
+	// The log of a crash has the console, but never a password.
+	m.choose(secret)
 	m.crashes = true
 	m.send("crash panic")
 	m.again()
 	back()
-	logIn(token)
+	enter()
 	if log := b.do("GET", "/v1/machine/crash-log", ""); !strings.Contains(log, "the command crash wanted it") ||
-		!strings.Contains(log, ":8443#"+strings.Repeat("*", 32)+".") || strings.Contains(log, token) {
+		!strings.Contains(log, another+strings.Repeat("*", len(secret))) || strings.Contains(log, secret) {
 		t.Fatal(log)
 	}
 	b.do("DELETE", "/v1/machine/crash-log", "")

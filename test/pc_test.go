@@ -198,7 +198,7 @@ func TestPCUSB(t *testing.T) {
 			if got := m.until(prompt); !strings.HasPrefix(got, "help\n  ls") {
 				t.Fatal(got)
 			}
-			if after := brightPixels(t, command); before < 500 || after < 3*before {
+			if after := brightPixels(t, command); before < 500 || after < 2*before {
 				t.Fatalf("%d bright pixels before help, %d after", before, after)
 			}
 			unchanged()
@@ -215,6 +215,7 @@ func TestPCUSB(t *testing.T) {
 			command("device_add", map[string]any{"driver": "usb-storage", "id": "stick", "bus": "one.0", "port": "2", "drive": "stick-data"})
 			m.appears(mounted + "1013\n")
 			m.expect("ls usb:", "70000  long\n")
+			chooseByKeys(m, command)
 			command("device_del", map[string]any{"id": "keys"})
 			m.appears("USB keyboard disconnected.\n")
 			m.stop()

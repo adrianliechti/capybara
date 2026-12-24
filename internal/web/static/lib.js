@@ -69,7 +69,7 @@ function same(old, next) {
   return true;
 }
 
-// The session is a number that the service gives for the token. The token
+// The session is a number that the service gives for the password. The password
 // itself is not kept. Another window of the same browser may ask for the
 // session. Both this storage and the channel belong to the address with its
 // port, so a guest at another port sees neither.
@@ -116,8 +116,8 @@ export async function resume() {
   return true;
 }
 
-export async function logIn(token) {
-  const { session: id } = await request("POST", "/v1/session", null, { Authorization: "Bearer " + token });
+export async function logIn(password) {
+  const { session: id } = await request("POST", "/v1/session", JSON.stringify({ password }), { "Content-Type": "application/json" });
   keep(id);
 }
 
@@ -129,7 +129,7 @@ export async function logOut() {
 
 export const authorization = () => ({ Authorization: "Session " + session });
 
-export const unreachable = "Capybara does not answer. The machine may be off or starting, or this device has another network now.";
+export const unreachable = "The machine does not answer. It may be off or starting, or your device is on another network now.";
 
 async function request(method, path, body, headers, signal) {
   let answer;
@@ -141,7 +141,7 @@ async function request(method, path, body, headers, signal) {
   }
   if (!answer.ok) {
     const text = (await answer.text()).trim();
-    throw Object.assign(new Error(text || "Capybara answered with the error " + answer.status + "."), { status: answer.status });
+    throw Object.assign(new Error(text || "The machine answered with the error " + answer.status + "."), { status: answer.status });
   }
   if (answer.headers.get("Content-Type") === "application/json") return answer.json();
   return answer;

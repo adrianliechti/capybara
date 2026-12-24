@@ -84,7 +84,7 @@ With `restart=on`, a guest starts again if its Linux panics or halts, if Roomett
 
 `poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. In the BusyBox guest that is `reboot -f`, and `poweroff -f` ends it.
 
-If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, except for the token in the address that `api` prints. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
+If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, but never the password, which the console does not show. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
 
 To read a message on the screen instead, type `touch crash.stop`. As long as this file exists, a crash stops the machine for good, a hang too, and there is no watchdog. `rm crash.stop` ends this. The file counts from the moment the disk is mounted.
 
@@ -127,12 +127,52 @@ The answers are not signed, so whoever controls the network controls the time. A
 
 ## Manage from another computer
 
-`api on` starts the management service, also after each reboot. It has a [web interface](#use-the-web-interface) and serves `capy`, a program for the command line. `api` prints the address for both, which includes the access token and the hash of the server's key. **Treat this address like a password.** In QEMU, forward the port first and use `127.0.0.1` in the address.
+Capybara has a [web interface](#use-the-web-interface) and serves `capy`, a program for the command line. Both need the password of the machine.
+
+### Choose the password
+
+A machine asks for its password at the first start:
+
+```text
+Welcome to Capybara OS. This machine has no password yet. Choose one, and you
+can manage the machine from a browser or from another computer.
+
+Which keyboard is this?
+  1  US
+  2  UK
+  3  German
+  4  Swiss
+Its number, or Enter for US: 4
+The USB keyboard has the layout Swiss.
+
+New password, or Enter to do this later: *************
+The same once more: *************
+The password is set. The command password changes it.
+
+In a browser:    https://192.168.1.20:8443
+On a computer:   capy login 192.168.1.20
+Both ask for the password of this machine. Before you type it, compare the
+SHA-256 fingerprint of the certificate:
+16:DB:17:2B:B8:F5:6D:E0:4D:07:77:5D:AD:17:9B:76:
+57:5B:B7:9C:E2:CE:72:99:45:4C:4C:5D:93:F4:FB:5F
+```
+
+- The question about the keyboard comes only if there is a USB keyboard, also if you connect it later. Without the right layout, the keys would give another password here than in your browser. `keyboard ch` changes the layout, with `us`, `uk`, `de` or `ch`.
+- The password has 8 characters or more. It stays on the disk, but only as a salted hash (PBKDF2 with 600,000 rounds of HMAC-SHA-256), from which nobody can read it.
+- With Enter you get to the shell without a password. Nobody can manage the machine over the network then, and it asks again at the next start. Guests with `autostart=on` do not wait for the answer.
+- `password` in the shell changes it and ends all sessions. **This is also the way back if you forgot it.** The console of the machine itself asks for no password, so whoever is at its keyboard or serial line controls it.
+- A machine without a disk does not ask, because it could not keep the password.
+
+`api` shows the address and the fingerprint again. `api off` ends the management service and `api on` starts it, also after each reboot.
+
+### Use the command line
+
+`capy login` asks for the password once and keeps a session, not the password. In QEMU, forward the port first and use `127.0.0.1` as the address.
 
 ```sh
 API_PORT=8443 FORWARD=8080 make run
 task build:capy # in another terminal
-export CAPYBARA='https://127.0.0.1:8443#TOKEN.HASH'
+build/capy login 127.0.0.1
 build/capy image debian build/debian.elf
 build/capy run volume create web 8192
 build/capy run write web.vm image=debian disk=web forward=8080:80
@@ -155,13 +195,15 @@ build/capy run volume rm backup
 
 `update` replaces [Capybara itself](#update-capybara).
 
-The service is an ordinary process. It speaks TLS 1.3 and answers only requests with the token, except for the empty pages of the web interface. `capy` checks the server's key before it sends the token. Whoever has the token controls the whole machine. To replace the token, key and certificate, type `api off`, remove `api.token`, `api.key`, `api.pin`, `api.cert` and `api.print`, and type `api on`.
+The first login shows the fingerprint of the machine's certificate. Compare it with the one that `api` shows on the machine, and type `yes` if it is the same. From then on `capy` talks only to the machine with this certificate, and checks that before it sends anything. In a script, give the fingerprint as well: `capy login 192.168.1.20 16:DB:17:...`, with the password in the variable `CAPYBARA_PASSWORD`.
 
-After ten wrong tokens from one address, that address can try one more every five seconds.
+A session ends after 12 hours, when the machine starts again, with `capy logout` and with a new password. Then `capy` asks for the password again. Before `capy update` it always does, because it has to log in again after the restart. With several machines, commands go to the one of the last login, or to the one whose address is in `CAPYBARA`. The certificates and sessions are in `capybara/machines.json`, in the folder of your user account for settings, and only you can read the file.
+
+The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for the login and the empty pages of the web interface. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds. To replace the key and certificate, type `api off`, remove `api.key`, `api.cert` and `api.print`, and type `api on`.
 
 ### Use the web interface
 
-Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints. **Leave out the part from the `#` on**, because browsers remember addresses. The token for the login is the 32 characters after the `#`, up to the dot.
+Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints, and log in with the [password](#choose-the-password) of the machine.
 
 - **Guests** shows what runs, creates a guest with its disk in one step, and changes the settings, which are the file `NAME.vm`. It also has the console of each guest.
 - **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `debian.elf`.
@@ -169,14 +211,14 @@ Open `https://ADDRESS:8443` in a browser on a computer or phone, with the addres
 
 **The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
 
-1. Type `api` on the machine, or `capy web` on a computer that already has `CAPYBARA`. Both show the SHA-256 fingerprint of the certificate.
+1. Type `api` on the machine, or `capy web` on a computer that has logged in before. Both show the SHA-256 fingerprint of the certificate.
 2. Have the browser show the certificate. In Chrome, click "Not secure" beside the address and then the certificate's details. Firefox has "View Certificate" behind "Advanced". Safari shows it behind "Show Details". The exact words change with the versions.
 3. Compare the SHA-256 fingerprint of the certificate, not the one of the public key that Chrome shows below. Some browsers write it in small letters and without colons.
-4. If all of it is the same, go on past the warning and log in. **If it differs, do not enter the token**: something between you and the machine could read it.
+4. If all of it is the same, go on past the warning and log in. **If it differs, do not enter the password**: something between you and the machine could read it.
 
 The browser remembers your decision, some of them only for a few days. The certificate stays the same across reboots, so a new warning with another fingerprint means another machine, or that somebody removed `api.cert`.
 
-The page does not keep the token. It gets a session, which ends when you log out or close the window, after an hour without a request, after 12 hours, and when the service starts again. Up to 16 sessions can be open, and another one ends the one that was idle for the longest time. If you let the browser store the token as a password, its store protects the machine. A session cannot use Capybara's shell, so it cannot read the token there, but it can do all that the pages offer.
+The page does not keep the password. It gets a session, which ends when you log out or close the window, after an hour without a request, after 12 hours, and when the service starts again. Up to 16 sessions can be open, and another one ends the one that was idle for the longest time. If you let the browser store the password, its store protects the machine. The session of a page cannot use Capybara's shell or install another version, but it can do all that the pages offer.
 
 By name, the page only opens under one of your own network: one without a dot, or one that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`. Otherwise the owner of a public name could make it lead to your machine. An IP address always works.
 
@@ -186,7 +228,7 @@ By name, the page only opens under one of your own network: one without a dot, o
 
 ### Requests
 
-The pages use the same requests as `capy` and as your own programs. Send the header `Authorization: Bearer TOKEN`. Errors are a sentence of text with a status from 400 on.
+The pages use the same requests as `capy` and as your own programs. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
 
 | Request | Effect |
 | --- | --- |
@@ -202,15 +244,15 @@ The pages use the same requests as `capy` and as your own programs. Send the hea
 | `POST /v1/volumes` | Create a volume: `name`, and `size_mib` or `from` to clone |
 | `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
-| `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without the token, as a link needs it, or the state of these downloads |
+| `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without a session, as a link needs it, or the state of these downloads |
 | `GET /v1/machine` | Describe the machine |
 | `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
 | `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
 | `GET /v1/update` | The versions of Capybara, and whether one was taken back |
-| `PUT /v1/update` | Store another version and restart with it, with the token only |
+| `PUT /v1/update` | Store another version and restart with it, only for programs |
 | `POST /v1/update/switch` | Restart with the version that does not run |
-| `POST /v1/session`, `DELETE` | Start a session with the token, or end it. A page sends `Authorization: Session ID` from then on |
-| `POST /v1/command` | Run a line in the shell, with the token only |
+| `POST /v1/session`, `DELETE` | Start a session with `password`, or end it. Without `program`, it is one for a page, which cannot do everything and ends after an hour without a request |
+| `POST /v1/command` | Run a line in the shell, only for programs |
 
 ## Update Capybara
 
@@ -236,7 +278,7 @@ Version 2026-12-24-1a2b3c4d5 works and stays.
 - `capy update switch`, or `update switch` in the shell, goes back by hand. The other version has to work for a minute too.
 - Files, volumes and guests stay as they are. **A version that changes the format of the disk cannot be taken back**, because the old one does not read it. Its notes have to say so.
 - The guests end when the machine restarts, like after a loss of power. Those with `autostart=on` start again.
-- An update has no signature, since whoever has the token controls the machine anyway.
+- An update has no signature, since whoever has the password controls the machine anyway.
 - On QEMU's `virt` and `microvm`, and on a PC that starts from a USB stick, there is nothing to update. Start the new kernel instead.
 
 The version is the date and name of the commit, with `-changed` if files differ from it. `make VERSION=NAME` sets another one.
@@ -255,7 +297,7 @@ sudo build/disk update /dev/DEVICE build/pi/capybara-debian.update
 A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc.img` from `make PLATFORM=pc pc` on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
-- The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard with US layout.
+- The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard, whose layout `keyboard` changes.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 

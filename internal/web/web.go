@@ -132,7 +132,6 @@ func plain(out string) string {
 func (s *Service) register(api *http.ServeMux) {
 	for pattern, h := range map[string]func(w http.ResponseWriter, r *http.Request) error{
 		"GET /v1/session":              func(http.ResponseWriter, *http.Request) error { return nil },
-		"POST /v1/session":             s.logIn,
 		"DELETE /v1/session":           s.logOut,
 		"GET /v1/guests":               s.listGuests,
 		"POST /v1/guests":              s.createGuest,
@@ -174,7 +173,7 @@ func pages() map[string]page {
 		sum := sha256.Sum256(data)
 		kind := map[string]string{
 			".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-			".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+			".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp",
 		}[path.Ext(name)]
 		at := strings.TrimPrefix(name, "static")
 		if at == "/index.html" {
@@ -201,8 +200,8 @@ func protect(h http.Header) {
 }
 
 // Handler serves the pages to everybody, and api and the requests of the pages
-// to those who have the token or a session.
-func (s *Service) Handler(token string, api *http.ServeMux) http.Handler {
+// to those who have a session, for which they need the right password.
+func (s *Service) Handler(right func(password string) (bool, error), api *http.ServeMux) http.Handler {
 	s.register(api)
 	list := pages()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +212,9 @@ func (s *Service) Handler(token string, api *http.ServeMux) http.Handler {
 			defer s.changed()
 		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
-			if s.allow(w, r, token) {
+			if r.Method == "POST" && r.URL.Path == "/v1/session" {
+				serve(func(w http.ResponseWriter, r *http.Request) error { return s.logIn(w, r, right) })(w, r)
+			} else if s.allow(w, r) {
 				api.ServeHTTP(w, r)
 			}
 			return

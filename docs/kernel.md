@@ -129,7 +129,7 @@ If the memory does not survive, the machine still starts again, but without a me
 
 **Crashes in a row** each come within five minutes from a start. After three, guests do not start by themselves until the next `reboot`. The shell and the management service work. If the machine crashes even then, it waits 60 seconds instead of 5.
 
-`crash panic`, `crash exception` and `crash hang` provoke all this, each with the number of a CPU if it is not 0. `crash` alone shows the state. The command is not in `help`. The management service runs it for whoever has the token, who can switch the machine off or erase its volumes anyway.
+`crash panic`, `crash exception` and `crash hang` provoke all this, each with the number of a CPU if it is not 0. `crash` alone shows the state. The command is not in `help`. The management service runs it for whoever has the password, who can switch the machine off or erase its volumes anyway.
 
 Call `working()` in a long job on CPU 0 that does not use the disk. Change the magic number of `recovery.Record` along with its layout, since the version before may read it.
 
@@ -257,9 +257,12 @@ The machine's own clock is read once, at boot. After that the kernel [asks a tim
 The page controls the whole machine, and it shows text that comes from guests. These rules keep others out:
 
 - **The session is in a header, not in a cookie.** A cookie belongs to an address with all its ports, so a browser would also send it to a guest behind a forwarded port. No other site can make a browser send this header, so there are no forged requests. The browser keeps the session for the address with its port, and only until the window closes.
+- **The password goes over the network once for each login**, and nothing keeps it. [The record](../internal/password/password.go) on the disk makes every guess expensive, and the service slows down who guesses over the network. A login needs a kind of contents that other sites cannot send.
 - **Text never becomes HTML.** The pages make elements one by one, and the browser enforces this: the policy requires trusted types and allows none. It also allows no script, style or request from elsewhere, and no script in the HTML. The terminal answers a guest only with the position of its cursor or a constant, so no output can type a command.
 - **No other page can hold these in a frame**, and none under a public name works, which defeats DNS rebinding.
 - **There is no HSTS**, because it would also apply to all guests at the same address, and forbid to go past the warning about the certificate.
+
+[The program that asks for the password](../internal/password/ask.go) at the first start is the network utility too, since hashes and characters are no business of the kernel. It is a process that has the console like a guest, and the private system call like the service. The kernel [starts it](../kernel/setup.go) before the shell or the guest that would have the console, and tells it with Ctrl-L when a keyboard comes or goes. The [layouts](../internal/usb/hid.go) of keyboards are in the USB driver.
 
 One process serves everybody. All pages together ask the kernel at most twice a second for each description, unless somebody just changed something, and a page that nobody sees asks for nothing. At most 32 requests can wait for a console. A client that sends or takes nothing for a minute loses its request. A download holds one of the four volumes that a process can have open, so a fifth copy gets an error and not a place in a queue.
 

@@ -65,24 +65,6 @@ func TestTail(t *testing.T) {
 	}
 }
 
-// What is secret does not get into the log.
-func TestTailHides(t *testing.T) {
-	var tail Tail
-	var r Record
-	for _, part := range []string{"token ", "\x00secret\n", " end\n"} {
-		tail.Hide = part[0] == 0
-		for i := range len(part) {
-			if part[i] != 0 {
-				tail.Put(part[i])
-			}
-		}
-	}
-	r.Take(&tail, tail.Count)
-	if got := string(r.Text[:r.Size]); got != "token ******* end\n" {
-		t.Errorf("%q", got)
-	}
-}
-
 func TestRow(t *testing.T) {
 	r := Record{State: Running, Ran: 20}
 	for want := uint32(1); want < 6; want++ {

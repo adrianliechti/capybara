@@ -159,6 +159,7 @@ func TestBoardOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	image(t, "put", path, vm, "slow.vm")
+	image(t, "put", path, vm, "password") // any file, so nobody has to choose one
 	m := boot(t, "-drive", "if=sd,format=raw,throttling.bps-read=4000000,file="+path)
 	m.until("Type help for commands.\n")
 	start := time.Now()

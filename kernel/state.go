@@ -87,6 +87,14 @@ func describeMachine(w *facts.Writer) {
 	w.Number("log", log.Size)
 	w.Close('}')
 
+	w.Open("keyboard", '{')
+	w.Flag("ports", usbReady)
+	w.Flag("found", devices.Keyboard != nil)
+	if layout, err := volume.Read([]byte(keyboardFile)); err == fs.OK {
+		w.Bytes("layout", layout)
+	}
+	w.Close('}')
+
 	describeHealth(w)
 
 	w.Open("drives", '[')

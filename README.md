@@ -18,6 +18,8 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 
 For a quick Linux check, run `task run:arm64:roomette`, then type `uname -srm` and `tty`. **Type `exit` in Linux to return to Capybara, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. From `capybara>`, run `roomette` or `debian` to start a fresh guest. `help` shows which of them the image has. A reboot repeats the original boot mode.
 
+**With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
+
 **Capybara files persist in `data.img`. Changes in these Linux guests are temporary.** A guest with a [volume](docs/machines.md) keeps them. The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
 
 ## Choose a CPU and execution mode

@@ -46,7 +46,9 @@ func printUSB() {
 	if devices.Keyboard == nil {
 		printText("no ")
 	}
-	printText("keyboard (US layout)")
+	printText("keyboard (")
+	printText(devices.Layout())
+	printText(" layout)")
 	if devices.Errors != 0 {
 		printText(", errors ")
 		printNumber(uint64(devices.Errors))
@@ -97,6 +99,10 @@ func pollUSB(now uint64) {
 
 // redraw shows the prompt again after a message.
 func redraw() {
+	if attached != nil && attached.asks {
+		route(keyNews)
+		return
+	}
 	if greeted && attached == nil && foreground == nil {
 		console.Redraw()
 	}

@@ -180,7 +180,7 @@ func (p *process) settle(i int) {
 
 func (p *process) mayListen(port uint16) bool {
 	if p.admin {
-		return port == apiPort
+		return port == apiPort && !p.asks
 	}
 	if p.network != &network {
 		return true

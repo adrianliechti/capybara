@@ -75,11 +75,11 @@ func route(ch byte) {
 		foreground.exited, foreground.exitCode = true, 130
 	case p == nil || foreground != nil:
 		queueInput(ch)
-	case ch == keyStop:
+	case ch == keyStop && !p.asks:
 		printText("\nGuest stopped.\n")
 		p.exited, p.exitCode = true, endedStopped
 		p.kick()
-	case ch == keyDetach:
+	case ch == keyDetach && !p.asks:
 		attached = nil
 		printText("\nDetached from process ")
 		printNumber(uint64(p.slot + 1))

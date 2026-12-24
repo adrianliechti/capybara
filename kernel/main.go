@@ -56,6 +56,7 @@ func main() {
 	put('\n')
 	saveCrash()
 	readStop()
+	loadLayout()
 	working()
 	if msg := initLink(); msg != "" {
 		printText(msg)
@@ -68,7 +69,12 @@ func main() {
 			printText("waiting for DHCP")
 		}
 	}
-	printText("\nType help for commands.\n\n")
+	put('\n')
+	if toBegin = wantsPassword(); toBegin {
+		put('\n')
+	} else {
+		printHint() // before guests that take long to start
+	}
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
 	if len(units) != 0 {
 		console.Find = volumeOf
@@ -79,10 +85,8 @@ func main() {
 	if crashRow < recovery.MaxRow {
 		autostart()
 	}
-	var name [16]byte
-	n := copy(name[:], console.Guest)
-	if load32(bootMode) == 0 || crashRow >= recovery.MaxRow || !startGuest(name[:n], true) {
-		console.Prompt()
+	if !toBegin || !askPassword(true) {
+		begin()
 	}
 	greeted = true
 	for {

@@ -1,6 +1,5 @@
-// Command capy manages a Capybara machine from another computer. The shell
-// command "api" on Capybara prints the address, which goes into the
-// environment variable CAPYBARA.
+// Command capy manages a Capybara machine from another computer, after a login
+// with the password of the machine.
 package main
 
 import (
@@ -8,9 +7,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +19,9 @@ import (
 	"strings"
 )
 
-const usage = `usage: capy guests                 list what runs
+const usage = `usage: capy login ADDRESS         log in, with the password of the machine
+       capy logout                 end this session
+       capy guests                 list what runs
        capy start NAME             start the guest of NAME.vm
        capy stop NAME              end a guest at once, like a power loss
        capy console                use Capybara's shell, exit leaves
@@ -41,55 +39,22 @@ const usage = `usage: capy guests                 list what runs
        capy update FILE            send a new one, and wait whether it works
        capy update switch          go back to the other one
 
-Set CAPYBARA to the address that Capybara's command api prints.`
+The command api in Capybara's shell shows its address. Commands go to the machine
+of the last login, or to the one whose address is in CAPYBARA.`
 
 type client struct {
-	base  string
-	token string
-	http  *http.Client
-}
-
-// dial accepts exactly the server whose key has the hash in the address.
-func dial(address string) (*client, error) {
-	u, err := url.Parse(address)
-	if err != nil {
-		return nil, errors.New("invalid address in CAPYBARA")
-	}
-	token, pin, _ := strings.Cut(u.Fragment, ".")
-	want, err := hex.DecodeString(pin)
-	if u.Scheme != "https" || u.Host == "" || token == "" || err != nil || len(want) != sha256.Size {
-		return nil, errors.New("CAPYBARA must be https://ADDRESS:8443#TOKEN.PIN, see api in Capybara's shell")
-	}
-	config := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		// The pin replaces names and authorities. It is checked for every
-		// handshake, before the token leaves this computer.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("no certificate")
-			}
-			return verify(state.PeerCertificates[0], want)
-		},
-	}
-	return &client{"https://" + u.Host, token, &http.Client{Transport: &http.Transport{
-		TLSClientConfig:   config,
-		ForceAttemptHTTP2: true, // one connection for a console's two directions
-	}}}, nil
-}
-
-func verify(cert *x509.Certificate, want []byte) error {
-	got := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	if subtle.ConstantTimeCompare(got[:], want) != 1 {
-		return errors.New("the server has another key than the address says")
-	}
-	return nil
+	base    string
+	session string
+	http    *http.Client
 }
 
 // refused is what the service says when it does not do something.
-type refused string
+type refused struct {
+	code int
+	text string
+}
 
-func (r refused) Error() string { return string(r) }
+func (r refused) Error() string { return r.text }
 
 func (c *client) do(method, path string, body io.Reader, size int64) (*http.Response, error) {
 	req, err := http.NewRequest(method, c.base+path, body)
@@ -103,7 +68,9 @@ func (c *client) do(method, path string, body io.Reader, size int64) (*http.Resp
 }
 
 func (c *client) send(req *http.Request) (*http.Response, error) {
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.session != "" {
+		req.Header.Set("Authorization", "Session "+c.session)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -111,7 +78,7 @@ func (c *client) send(req *http.Request) (*http.Response, error) {
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, refused(strings.TrimSpace(string(text)))
+		return nil, refused{resp.StatusCode, strings.TrimSpace(string(text))}
 	}
 	return resp, nil
 }
@@ -174,8 +141,8 @@ func (c *client) guests() error {
 	return nil
 }
 
-// web prints what a browser needs, except for the token. The server has shown
-// that it has the right key, so its certificate is the one to compare with.
+// web prints what a browser needs. The server has shown that it has the right
+// certificate.
 func (c *client) web() error {
 	resp, err := c.do("GET", "/v1/session", nil, 0)
 	if err != nil {
@@ -183,7 +150,7 @@ func (c *client) web() error {
 	}
 	resp.Body.Close()
 	sum := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
-	fmt.Printf("%s\nSHA-256 fingerprint of the certificate: % X\n", c.base, sum)
+	fmt.Printf("%s\nSHA-256 fingerprint of the certificate:\n%s\n", c.base, showPrint(hex.EncodeToString(sum[:])))
 	return nil
 }
 
@@ -299,10 +266,16 @@ func run(args []string) error {
 	}
 	valid := (op == "guests" || op == "web") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
-	if !valid {
+	switch {
+	case op == "login" && len(args) <= 3:
+		return login(args[1:])
+	case op == "logout" && len(args) == 1:
+		return logout()
+	case !valid:
 		return errors.New(usage)
 	}
-	c, err := dial(os.Getenv("CAPYBARA"))
+	// The machine forgets all sessions when it starts again.
+	c, password, err := connect(op == "update" && len(args) == 2)
 	if err != nil {
 		return err
 	}
@@ -318,7 +291,7 @@ func run(args []string) error {
 	case "export":
 		return c.exportVolume(args[1], args[2])
 	case "update":
-		return c.update(args[1:])
+		return c.update(args[1:], password)
 	case "console":
 		return c.terminal(args[1:])
 	case "start", "stop":

@@ -35,8 +35,14 @@ PCIe  /  nothing connected
 SD card  /  WFS2 mounted, first start, volumes 29538 MiB, free 29537
 2 USB devices, keyboard (US layout), presses 0
 Ethernet  /  192.168.1.20
-Type help for commands.
+
+Welcome to Capybara OS. This machine has no password yet. Choose one, and you
+can manage the machine from a browser or from another computer.
+
+Which keyboard is this?
 ```
+
+Choose the layout of your keyboard and [a password](machines.md#choose-the-password). The Pi then shows its address for a browser and opens the shell.
 
 Go through these steps in order. If one fails, the output up to there says the most, so take a photo.
 
@@ -47,7 +53,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
 6. **A guest runs.** Type `roomette` or `debian`, depending on the card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=debian cpus=4` starts one with four.
-8. **`capy` works.** Type `api on` and `api` on the Pi, then use the address [on your computer](machines.md#manage-from-another-computer).
+8. **You can manage it from your computer.** Open the address that `api` shows [in a browser](machines.md#use-the-web-interface), or [log in with `capy`](machines.md#use-the-command-line).
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |
@@ -61,7 +67,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 | `SD card without a partition for Capybara` | Write the image to the card. Copied files alone are not enough. |
 | `PCIe  /` is the last line | The PCIe controller stops the board. Remove the adapter and report it. |
 | `PCIe  /  nothing connected` with a drive | See [below](#use-an-nvme-drive-on-a-pi-5). |
-| `no keyboard` | Plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
+| `no keyboard` | Plug in a keyboard at any time. If it does not appear, plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
 | `Warning: too little voltage` | Use the [official power supply](#power-heat-and-the-fan) and its cable. |
 | `Kernel panic` or `Kernel exception` | The board starts again after 5 seconds. Report the file `crash.log`, but [remove secrets from it](machines.md#after-an-error) first. To keep the message on the screen, type [`touch crash.stop`](machines.md#after-an-error). |
@@ -69,7 +75,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-There is no Wi-Fi, Bluetooth or audio. Keys follow the US layout.
+There is no Wi-Fi, Bluetooth or audio. Keyboards can have the US, UK, German or Swiss layout, see `keyboard`. A key that waits for the next one elsewhere, such as `^`, gives its character at once. Capybara's own shell takes only ASCII, so letters such as `ü` work in passwords and in guests.
 
 The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
 

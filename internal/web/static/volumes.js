@@ -9,7 +9,7 @@ const nameHint = "Up to 32 letters, digits, dots, dashes and underscores.";
 export function volumesPage(main) {
   const top = h("div"), body = h("div", { class: "stack" }, waitingRow());
   let disks = [];
-  main.append(head(null, "Volumes", "The disks of guests, and the images that start them.", h("div", { class: "actions" },
+  main.append(head(null, "Volumes", "Disks for your guests, and the images they start from.", h("div", { class: "actions" },
     button([sign("upload"), "Upload"], () => upload(disks, () => look.now())), button([sign("add"), "New volume"], () => create(disks, () => look.now()), "primary"))), top, body);
   const look = watch(async () => {
     try {
@@ -18,7 +18,7 @@ export function volumesPage(main) {
     } catch (e) {
       return show(top, error(e.message));
     }
-    if (!disks.length) return show(body, h("div", { class: "card empty" }, h("h2", {}, "No disk"), h("p", {}, "The machine has no disk that Capybara could use.")));
+    if (!disks.length) return show(body, h("div", { class: "card empty" }, h("h2", {}, "No disk"), h("p", {}, "The machine has no disk that Capybara OS could use.")));
     show(body, disks.map((d) => section(d, () => look.now())));
   }, 4000);
   return look;
@@ -32,7 +32,7 @@ function section(d, look) {
     d.volumes_ready && h("div", { class: "space" }, h("meter", { min: 0, max: d.total, value: used, high: d.total * 0.9, optimum: 0, "aria-label": `Space in use on ${title}` }),
       d.files > 0 && h("p", { class: "hint" }, `${bytes(d.files)} of it are files of the shell.`)),
     d.read_only && h("p", { class: "notice bad" }, "This disk is read-only.", d.damaged && " Files are missing because the disk is damaged."),
-    !d.volumes_ready ? h("div", { class: "empty" }, h("p", {}, "This disk has no place for volumes. ", h("code", {}, "volume format"), " in Capybara's shell makes one, if the disk is large enough."))
+    !d.volumes_ready ? h("div", { class: "empty" }, h("p", {}, "This disk has no place for volumes. ", h("code", {}, "volume format"), " in the shell of Capybara OS makes one, if the disk is large enough."))
       : !d.volumes.length ? h("div", { class: "empty" }, h("p", {}, "There are no volumes yet. A volume is the disk of a guest, or an image that starts one."))
       : h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "For"), ["Size", "Used", "Shared"].map((t) => h("th", { class: "number" }, t)), h("th", {}, h("span", { class: "unseen" }, "Actions")))),
         h("tbody", {}, d.volumes.map((v) => h("tr", {},
@@ -108,7 +108,7 @@ const line = (text, done, size, action) => h("div", { class: "transfer" }, h("sp
 function draw() {
   show(transfers, [...uploads].map((u) => u.failed
     ? line(`${u.name} was not uploaded. ${u.failed}`, 0, 0, button("Close", () => { uploads.delete(u); draw(); }))
-    : u.done === u.size ? line(u.over ? `${u.name} is uploaded.` : `Capybara stores the rest of ${u.name}…`, u.done, u.over ? 0 : u.size, u.over && button("Close", () => { uploads.delete(u); draw(); }))
+    : u.done === u.size ? line(u.over ? `${u.name} is uploaded.` : `Storing the rest of ${u.name}…`, u.done, u.over ? 0 : u.size, u.over && button("Close", () => { uploads.delete(u); draw(); }))
     : line(`Uploading ${u.name}, ${bytes(u.done)} of ${bytes(u.size)}`, u.done, u.size, button("Cancel", () => u.request.abort(), "", { "aria-label": "Cancel the upload of " + u.name }))),
   downloading.map((d) => d.state === "failed" ? line(`The download of ${d.name} did not complete.`, 0, 0)
     : d.state === "done" ? line(`${d.name} is downloaded.`, 0, 0)

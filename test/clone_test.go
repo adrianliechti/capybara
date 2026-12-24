@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -33,35 +32,11 @@ func (m *machine) space() int {
 // a function that runs capy.
 func service(t *testing.T, m *machine, port int) func(args ...string) string {
 	t.Helper()
-	capy := filepath.Join(t.TempDir(), "capy")
-	if out, err := exec.Command("go", "build", "-o", capy, "../cmd/capy").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	m.send("api on")
-	m.until(prompt)
-	env := ""
-	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), capy, args...)
-		cmd.Env = append(os.Environ(), "CAPYBARA="+env)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	for i := 0; ; i++ {
-		m.send("api")
-		if match := regexp.MustCompile(`CAPYBARA=https://[0-9.]+:8443(#\S+)`).FindStringSubmatch(m.until(prompt)); match != nil {
-			env = fmt.Sprintf("https://127.0.0.1:%d%s", port, match[1])
-			if _, err := run("guests"); err == nil {
-				break
-			}
-		}
-		if i == 100 {
-			t.Fatal("the service did not start")
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	r := newRemote(t, port)
+	r.login(findPrint(m.choose(secret)))
 	return func(args ...string) string {
 		t.Helper()
-		out, err := run(args...)
+		out, err := r.try(secret, "", args...)
 		if err != nil {
 			t.Fatalf("capy %v: %v, %s", args, err, out)
 		}

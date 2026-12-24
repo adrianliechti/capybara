@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func (v *versions) String() string {
 }
 
 // update shows the versions, sends a new one or goes to the other one.
-func (c *client) update(args []string) error {
+func (c *client) update(args []string, password string) error {
 	before, err := c.versions(context.Background())
 	if err != nil {
 		return err
@@ -98,22 +99,33 @@ func (c *client) update(args []string) error {
 		resp.Body.Close()
 	}
 	fmt.Printf("The machine starts again with version %s.\n", target)
-	again := func() (*client, error) { return dial(os.Getenv("CAPYBARA")) }
-	return follow(again, before.Slot, time.Second, 10*time.Second, 10*time.Minute)
+	return follow(c.again, password, before.Slot, time.Second, 10*time.Second, 10*time.Minute)
+}
+
+// again has the same session on another connection.
+func (c *client) again() *client {
+	t := c.http.Transport.(*http.Transport).Clone()
+	return &client{c.base, c.session, &http.Client{Transport: t}}
 }
 
 // follow waits until the machine has decided about the new version. Each
 // question has a connection of its own, since nobody may ever say that the one
-// from before the restart is dead.
-func follow(dial func() (*client, error), old string, pause, patience, limit time.Duration) error {
-	told := false
+// from before the restart is dead. The machine forgets the session when it starts.
+func follow(dial func() *client, password, old string, pause, patience, limit time.Duration) error {
+	told, session := false, ""
 	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(pause) {
-		c, err := dial()
-		if err != nil {
-			return err
+		c := dial()
+		if session != "" {
+			c.session = session
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), patience)
 		v, err := c.versions(ctx)
+		if no := (refused{}); errors.As(err, &no) && no.code == http.StatusUnauthorized {
+			if err = c.logIn(ctx, password); err == nil {
+				session = c.session
+				v, err = c.versions(ctx)
+			}
+		}
 		cancel()
 		c.http.CloseIdleConnections()
 		var no refused

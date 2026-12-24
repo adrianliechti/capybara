@@ -28,7 +28,7 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// After "api on", everything goes over the network: installing an image,
+// With a password, everything goes over the network: installing an image,
 // starting a guest, its console and a web server in it.
 func TestManagement(t *testing.T) {
 	elf := os.Getenv("TEST_IMAGE")
@@ -37,10 +37,6 @@ func TestManagement(t *testing.T) {
 	}
 	const debian = "debian# "
 	dir := t.TempDir()
-	capy := filepath.Join(dir, "capy")
-	if out, err := exec.Command("go", "build", "-o", capy, "../cmd/capy").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
 	path := filepath.Join(dir, "disk.img")
 	image(t, "create", path, "16384")
 	api, web := freePort(t), freePort(t)
@@ -50,61 +46,31 @@ func TestManagement(t *testing.T) {
 	m.until(prompt)
 	free := m.free()
 	m.expect("api", "The management service is off. Start it with api on.\n")
-	m.expect("api on", "The management service starts. Type api for its address.\n")
-	address := func() string {
-		t.Helper()
-		for range 60 {
-			m.send("api")
-			if match := regexp.MustCompile(`CAPYBARA=https://10\.0\.2\.15:8443(#\S+)`).FindStringSubmatch(m.until(prompt)); match != nil {
-				return fmt.Sprintf("https://127.0.0.1:%d%s", api, match[1])
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		t.Fatal("the service did not start")
-		return ""
-	}
-	env := address()
-	try := func(env, stdin string, args ...string) (string, error) {
+	print := findPrint(m.choose(secret))
+	r := newRemote(t, api)
+	r.login(print)
+	try := func(password, stdin string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute) // an export on a busy computer
 		defer cancel()
-		cmd := exec.CommandContext(ctx, capy, args...)
-		cmd.Env = append(os.Environ(), "CAPYBARA="+env)
+		cmd := r.command(exec.CommandContext(ctx, r.capy, args...), password)
 		cmd.Stdin = strings.NewReader(stdin)
 		out, err := cmd.CombinedOutput()
 		return strings.ReplaceAll(string(out), "\r", ""), err
 	}
 	do := func(args ...string) string {
 		t.Helper()
-		out, err := try(env, "", args...)
+		out, err := try("", "", args...) // it has a session
 		if err != nil {
 			t.Fatalf("capy %v: %v, %s", args, err, out)
 		}
 		return out
-	}
-	// The service can still be binding its port.
-	for i := 0; ; i++ {
-		if _, err := try(env, "", "guests"); err == nil {
-			break
-		} else if i == 50 {
-			t.Fatal("no answer from the service")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	hash := strings.Index(env, "#") + 1
-	for _, tc := range []struct{ env, want string }{
-		{env[:hash] + strings.Repeat("0", 32) + env[hash+32:], "wrong token"},
-		{env[:len(env)-4] + "0000", "another key"},
-	} {
-		if out, err := try(tc.env, "", "guests"); err == nil || !strings.Contains(out, tc.want) {
-			t.Fatalf("%v: %q, want %q", err, out, tc.want)
-		}
 	}
 	if os.Getenv("TEST_BOARD") == "" { // it did not start from its disk
 		const none = "there is nothing to update"
 		if out := do("update"); !strings.HasPrefix(out, "version  ") || !strings.Contains(out, none) {
 			t.Fatal(out)
 		}
-		if out, err := try(env, "", "update", elf); err == nil || !strings.Contains(out, none) {
+		if out, err := try(secret, "", "update", elf); err == nil || !strings.Contains(out, none) {
 			t.Fatalf("%v: %q", err, out)
 		}
 		m.send("update switch")
@@ -118,7 +84,7 @@ func TestManagement(t *testing.T) {
 	t.Logf("image upload took %v", time.Since(begin))
 	do("run", "volume create web 6144")
 	do("run", "write web.vm image=debian disk=web forward=8080:80 restart=on")
-	if out, err := try(env, "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
+	if out, err := try("", "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
 		t.Fatalf("%v: %q", err, out)
 	}
 	if out := do("run", "temp"); !strings.Contains(out, "no sensor") && !strings.Contains(out, " C\n") {
@@ -133,9 +99,9 @@ func TestManagement(t *testing.T) {
 		var out string
 		for begin := time.Now(); time.Since(begin) < 2*time.Minute; {
 			var err error
-			out, err = try(env, stdin, "console", "web")
+			out, err = try("", stdin, "console", "web")
 			if err != nil {
-				log, _ := try(env, "", "logs", "api")
+				log, _ := try("", "", "logs", "api")
 				m.send("net")
 				t.Fatalf("console: %v, %s\nservice: %s\n%s", err, out, log, m.until(prompt))
 			}
@@ -161,7 +127,7 @@ perl /srv/www.pl &
 `, "web-42")
 
 	// Capybara's own shell, and from there the guest's console.
-	out, err := try(env, "net\nping 10.0.2.2\nnslookup 10.0.2.2\nwget http://10.0.2.2:1/\nattach 99\nps\nexit\nrm api.token\n", "console")
+	out, err := try("", "net\nping 10.0.2.2\nnslookup 10.0.2.2\nwget http://10.0.2.2:1/\nattach 99\nps\nexit\nrm api.cert\n", "console")
 	if err != nil {
 		t.Fatalf("shell: %v, %q", err, out)
 	}
@@ -175,7 +141,7 @@ perl /srv/www.pl &
 		t.Fatalf("no guest in %q", out)
 	}
 	for i := 0; ; i++ {
-		out, err = try(env, "attach "+id[1]+"\necho shell-$((40+2))\n", "console")
+		out, err = try("", "attach "+id[1]+"\necho shell-$((40+2))\n", "console")
 		if err != nil || i == 10 {
 			t.Fatalf("a guest from the shell: %v, %q", err, out)
 		}
@@ -218,11 +184,11 @@ perl /srv/www.pl &
 	if out := do("guests"); !strings.Contains(out, "web ") || !strings.Contains(out, "api ") {
 		t.Fatal(out)
 	}
-	if out, err := try(env, "", "export", "web", filepath.Join(dir, "busy")); err == nil || !strings.Contains(out, "in use") {
+	if out, err := try("", "", "export", "web", filepath.Join(dir, "busy")); err == nil || !strings.Contains(out, "in use") {
 		t.Fatalf("exported a volume in use: %v %q", err, out)
 	}
 	// Its Linux panics, and it stays off although it was to start again.
-	try(env, "echo c >/proc/sysrq-trigger\n", "console", "web") // ends with an error too
+	try("", "echo c >/proc/sysrq-trigger\n", "console", "web") // ends with an error too
 	again := regexp.MustCompile(`web starts again in |web .* restarts 1, the last after a panic`)
 	for i := 0; !again.MatchString(do("run", "ps")); i++ {
 		if i == 50 {
@@ -236,7 +202,7 @@ perl /srv/www.pl &
 	if out := do("logs", "web"); !strings.Contains(out, "web-42") {
 		t.Fatalf("log of an ended guest: %q", out)
 	}
-	if _, err := try(env, "", "stop", "web"); err == nil {
+	if _, err := try("", "", "stop", "web"); err == nil {
 		t.Fatal("stopped a guest twice")
 	}
 
@@ -273,7 +239,7 @@ perl /srv/www.pl &
 	if got, err := os.ReadFile(back); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("the copy of a volume differs: %v, %d bytes", err, len(got))
 	}
-	if out, err := try(env, "", "import", "copy", raw); err == nil {
+	if out, err := try("", "", "import", "copy", raw); err == nil {
 		t.Fatalf("replaced a volume: %s", out)
 	}
 	begin = time.Now()
@@ -284,8 +250,8 @@ perl /srv/www.pl &
 	do("run", "reboot")
 	m.until("Rebooting.\n")
 	m.until(prompt)
-	if again := address(); again != env {
-		t.Fatalf("address changed from %s to %s", env, again)
+	if again := m.print(); again != print {
+		t.Fatalf("the certificate changed from %s to %s", print, again)
 	}
 	m.expect("api off", "The management service is off. Start it with api on.\n")
 	if got := m.free(); got != free {

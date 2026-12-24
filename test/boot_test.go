@@ -17,7 +17,13 @@ import (
 	"time"
 )
 
-const prompt = "capybara> "
+const (
+	prompt = "capybara> "
+
+	// The questions of a machine that has no password. See until.
+	question = "New password, or Enter to do this later: "
+	which    = "Its number, or Enter for US: "
+)
 
 type machine struct {
 	t   *testing.T
@@ -28,6 +34,7 @@ type machine struct {
 	marks   int // see attach
 	banner  string
 	crashes bool // on purpose
+	asks    bool // until does not answer the questions
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -65,9 +72,11 @@ func boot(t *testing.T, opts ...string) *machine {
 			cmd.Wait()
 		}
 	})
-	return &machine{t: t, cmd: cmd, out: bufio.NewReader(out), in: in}
+	return &machine{t: t, cmd: cmd, out: bufio.NewReader(out), in: in, asks: os.Getenv("TEST_ASKS") != ""}
 }
 
+// until reads up to a text. On the way it puts off the choice of a password, which
+// a machine with a new disk asks for before it gives the console to others.
 func (m *machine) until(end string) string {
 	m.t.Helper()
 	var out []byte
@@ -99,6 +108,9 @@ func (m *machine) until(end string) string {
 		}
 		if len(out) >= len(end) && string(out[len(out)-len(end):]) == end {
 			return string(out)
+		}
+		if c == ' ' && !m.asks && (bytes.HasSuffix(out, []byte(question)) || bytes.HasSuffix(out, []byte(which))) {
+			m.send("")
 		}
 		if c == '\n' && !m.crashes {
 			line := out[bytes.LastIndexByte(out[:len(out)-1], '\n')+1:]

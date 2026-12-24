@@ -57,7 +57,8 @@ type process struct {
 	current      int // thread that ran last
 	exited       bool
 	tool         bool // the shell waits for it
-	admin        bool // the management service
+	admin        bool // the management service, or asks
+	asks         bool // the password on the console
 	silent       bool // ends without a message
 	output       int
 	saving       *fs.Volume // where the output goes, to a file
@@ -199,7 +200,8 @@ func launch(name, config, cmd, arg []byte) *process {
 	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
 		zeroPage(direct(block) + at)
 	}
-	p.slot, p.admin = slot, string(cmd) == "serve"
+	p.asks = string(cmd) == "password"
+	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
@@ -273,7 +275,7 @@ func (p *process) prepare(cmd, arg []byte) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if !p.tool {
+	if !p.tool && !p.asks {
 		p.bury()
 	}
 	p.deactivate()
@@ -462,6 +464,10 @@ func (p *process) crash(t *thread) {
 
 // finish reports the end of a guest on the console.
 func (p *process) finish() {
+	if p.asks {
+		p.asked()
+		return
+	}
 	again := p.revive()
 	if attached == nil {
 		put('\n')

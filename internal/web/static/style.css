@@ -59,7 +59,7 @@
     --bad-soft: #2b1212;
     --bad-line: #612424;
     --bad-solid: #d9161c;
-    --water: #357d7c;
+    --water: #3f8b89;
     --low: 0 1px 2px rgb(0 0 0 / .3);
     --high: 0 24px 60px -12px rgb(0 0 0 / .7);
   }
@@ -398,21 +398,16 @@ dialog .actions.end { margin: .35rem -1.5rem -1.25rem; padding: .85rem 1.5rem; b
   padding: clamp(2rem, 7vh, 4.5rem) 0 clamp(2rem, 7vh, 4.5rem) var(--beside);
 }
 .front .brand { padding: 0; color: var(--text); }
-.login { width: min(24rem, 38vw); margin: auto 0; display: flex; flex-direction: column; gap: 1.25rem; }
-.login h1 { font-size: clamp(3rem, 5vw, 4.25rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.05; }
-.login h1 + .quiet { margin-top: .75rem; }
+.login { width: min(26rem, 38vw); margin: auto 0; display: flex; flex-direction: column; gap: 1.25rem; }
+.login h1 { font-size: clamp(3rem, 5vw, 4.25rem); font-weight: 650; letter-spacing: -.04em; line-height: 1.05; text-wrap: balance; margin-bottom: .75rem; }
 .login input { min-height: 2.75rem; }
 .login button.primary { align-self: flex-start; min-width: 10.5rem; min-height: 3rem; border-radius: 10px; border-color: var(--water); background: var(--water); color: #0a0a0a; font-size: .9375rem; }
 .login button.primary:hover { background: color-mix(in srgb, var(--water) 88%, #ffffff); }
 .login button.primary:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
-.login details { font-size: .8125rem; color: var(--quiet); }
 .art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 52%; pointer-events: none; }
 .art svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--water); }
 .art .below { display: none; }
-.art img { position: absolute; right: -6%; bottom: -2%; width: 100%; height: auto; }
-summary { cursor: pointer; }
-summary:hover { color: var(--text); }
-details > :not(summary) { margin-top: .5rem; }
+.art img { position: absolute; right: -4%; bottom: -4%; width: 100%; height: 86%; object-fit: contain; object-position: right bottom; }
 
 @media (max-width: 60rem) {
   .front { --beside: 1.5rem; padding: 2rem 1.5rem calc(min(70vw, 45dvh) + 1rem); }
@@ -421,7 +416,7 @@ details > :not(summary) { margin-top: .5rem; }
   .art { inset: auto 0 0; width: 100%; height: min(70vw, 45dvh); overflow: hidden; }
   .art .beside { display: none; }
   .art .below { display: block; }
-  .art img { right: -4%; bottom: auto; top: 0; width: min(92%, 34rem); }
+  .art img { right: -4%; width: auto; height: 100%; }
 }
 @media (max-height: 34rem) and (max-width: 60rem) { .front { padding-bottom: 2rem; } .art { display: none; } }
 

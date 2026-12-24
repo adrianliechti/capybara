@@ -8,6 +8,7 @@ type Keyboard struct {
 	mods, repeat byte
 	caps         bool
 	next         uint32
+	layout       int
 }
 
 func contains(keys []byte, code byte) bool {
@@ -87,56 +88,141 @@ func (k *Keyboard) Repeat(now uint32, feed func(byte)) {
 	}
 }
 
-// Use US key positions. Ignore Alt and GUI combinations and translate
-// control letters directly to their ASCII control codes.
-func (k *Keyboard) press(key byte, feed func(byte)) bool {
-	if k.mods&0xcc != 0 {
-		return false
-	}
-	shift := k.mods&0x22 != 0
-	if k.mods&0x11 != 0 {
-		if key == 6 || key == 24 { // Ctrl-C and Ctrl-U
-			feed(key - 3)
+// layout says what is on the keys that are not the same everywhere: 30 to 39,
+// 45 to 56 and 100, which a US keyboard does not have. The characters are those
+// of ISO 8859-1, and zero is none. A key that waits for the next one on other
+// systems, such as ^ in German, gives its character at once.
+type layout struct {
+	name, title  string
+	plain, shift string
+	right        string // with the right Alt key
+	extra        string // more of these, each after its key
+	swapped      bool   // Y and Z
+}
+
+var layouts = [...]layout{
+	{name: "us", title: "US",
+		plain: "1234567890-=[]\\#;'`,./\\",
+		shift: "!@#$%^&*()_+{}|~:\"~<>?|"},
+	{name: "uk", title: "UK",
+		plain: "1234567890-=[]##;'`,./\\",
+		shift: "!\"\xa3$%^&*()_+{}~~:@\xac<>?|"},
+	{name: "de", title: "German", swapped: true,
+		plain: "1234567890\xdf\xb4\xfc+##\xf6\xe4^,.-<",
+		shift: "!\"\xa7$%&/()=?`\xdc*''\xd6\xc4\xb0;:_>",
+		right: "\x00\xb2\xb3\x00\x00\x00{[]}\\\x00\x00~\x00\x00\x00\x00\x00\x00\x00\x00|",
+		extra: "\x14@\x10\xb5"},
+	{name: "ch", title: "Swiss", swapped: true,
+		plain: "1234567890'^\xfc\xa8$$\xf6\xe4\xa7,.-<",
+		shift: "+\"*\xe7%&/()=?`\xe8!\xa3\xa3\xe9\xe0\xb0;:_>",
+		right: "|@#\x00\x00\xac|\xa2\x00\x00\xb4~[]}}\x00{\x00\x00\x00\x00\\"},
+}
+
+// SetLayout chooses what the keys mean, by the name of a layout.
+func (b *Bus) SetLayout(name []byte) bool {
+	for i := range layouts {
+		if layouts[i].name == string(name) {
+			b.keys.layout = i
+			return true
 		}
-		return false
 	}
+	return false
+}
+
+// Layout returns the title of the layout.
+func (b *Bus) Layout() string { return layouts[b.keys.layout].title }
+
+// char returns what is on a key, or zero.
+func (k *Keyboard) char(key byte) byte {
+	l := &layouts[k.layout]
+	shift, right := k.mods&0x22 != 0, k.mods&0x40 != 0
+	if right {
+		for i := 0; i < len(l.extra); i += 2 {
+			if l.extra[i] == key {
+				return l.extra[i+1]
+			}
+		}
+	}
+	at := 0
 	switch {
-	case key >= 4 && key <= 29:
+	case key >= 4 && key <= 29 && !right:
 		c := byte('a') + key - 4
+		if l.swapped && c >= 'y' {
+			c ^= 'y' ^ 'z'
+		}
 		if shift != k.caps {
 			c -= 'a' - 'A'
 		}
+		return c
+	case key >= 30 && key <= 39:
+		at = int(key) - 30
+	case key >= 45 && key <= 56:
+		at = int(key) - 35
+	case key == 100:
+		at = 22
+	case key == 44:
+		return ' '
+	default:
+		return 0
+	}
+	switch {
+	case right && at < len(l.right):
+		return l.right[at]
+	case right:
+		return 0
+	case shift:
+		return l.shift[at]
+	}
+	c := l.plain[at]
+	if k.caps && c >= 0xe0 {
+		c -= 0x20 // a letter with dots
+	}
+	return c
+}
+
+// press ignores the left Alt key and GUI keys. Control and a letter are the
+// ASCII control code.
+func (k *Keyboard) press(key byte, feed func(byte)) bool {
+	if k.mods&0x8c != 0 {
+		return false
+	}
+	if k.mods&0x11 != 0 {
+		if c := k.char(key) | 0x20; key <= 29 && c >= 'a' && c <= 'z' {
+			feed(c & 0x1f)
+		} else if key == 48 {
+			feed(29) // Ctrl-], wherever the bracket is
+		}
+		return false
+	}
+	if c := k.char(key); c >= 0x80 { // UTF-8
+		feed(0xc0 | c>>6)
+		feed(0x80 | c&0x3f)
+		return true
+	} else if c != 0 {
 		feed(c)
-	case key >= 30 && key <= 56:
-		const plain = "1234567890\r\x03\b\x00 -=[]\\#;'\x60,./"
-		const upper = "!@#$%^&*()\r\x03\b\x00 _+{}|~:\"~<>?"
-		c := plain[key-30]
-		if shift {
-			c = upper[key-30]
-		}
-		if c != 0 {
-			feed(c)
-		}
-		return c >= ' ' || c == '\b'
-	case key == 81 || key == 82:
+		return true
+	}
+	switch {
+	case key == 40:
+		feed('\r')
+	case key == 41:
+		feed(3)
+	case key == 42:
+		feed('\b')
+		return true
+	case key == 43:
+		feed('\t')
+	case key >= 79 && key <= 82: // right, left, down and up
 		feed(27)
 		feed('[')
-		feed("BA"[key-81]) // up 'A', down 'B'
-		return false
+		feed("CDBA"[key-79])
 	case key == 76:
 		feed(127)
+		return true
 	case key >= 84 && key <= 99:
 		c := "/*-+\r1234567890."[key-84]
 		feed(c)
 		return c != '\r'
-	case key == 100:
-		if shift {
-			feed('|')
-		} else {
-			feed('\\')
-		}
-	default:
-		return false
 	}
-	return true
+	return false
 }

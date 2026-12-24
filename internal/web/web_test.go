@@ -25,6 +25,7 @@ import (
 
 func TestAccess(t *testing.T) {
 	s := start(t, newFake())
+	program := s.logIn(true)
 	for _, c := range []struct {
 		authorization, method, path string
 		code                        int
@@ -37,22 +38,37 @@ func TestAccess(t *testing.T) {
 		{"", "GET", "/v1/guests", 401},
 		{"", "OPTIONS", "/v1/guests", 401},
 		{"", "GET", "/v1/nothing", 401},
-		{"Bearer", "GET", "/v1/guests", 401},
-		{"Basic " + token, "GET", "/v1/guests", 401},
-		{"Session " + token, "GET", "/v1/guests", 401},
+		{"Session", "GET", "/v1/guests", 401},
+		{"Basic " + secret, "GET", "/v1/guests", 401},
+		{"Session " + secret, "GET", "/v1/guests", 401},
 		{"Bearer " + strings.TrimPrefix(s.session, "Session "), "GET", "/v1/guests", 401},
-		{"Bearer " + token, "GET", "/v1/guests", 200},
-		{"Bearer " + token, "POST", "/v1/command", 200},
+		{program, "GET", "/v1/guests", 200},
+		{program, "POST", "/v1/command", 200},
 		{s.session, "GET", "/v1/guests", 200},
 		{s.session, "GET", "/v1/nothing", 404},
-		{s.session, "POST", "/v1/session", 403}, // a session cannot make itself longer
+		{s.session, "POST", "/v1/session", 415}, // a session cannot make itself longer
 		{s.session, "POST", "/v1/command", 403},
 		{s.session, "PUT", "/v1/update", 403},
 	} {
 		if code, body := s.as(c.authorization, c.method, c.path, ""); code != c.code {
 			t.Errorf("%s %s as %.12q: %d %q instead of %d", c.method, c.path, c.authorization, code, body, c.code)
-		} else if strings.Contains(body, token) {
-			t.Errorf("%s %s shows the token", c.method, c.path)
+		} else if strings.Contains(body, secret) {
+			t.Errorf("%s %s shows the password", c.method, c.path)
+		}
+	}
+	const json = "application/json"
+	for _, c := range []struct {
+		kind, body string
+		code       int
+	}{
+		{json, `{"password":"correct horse"}`, 401},
+		{json, `{"password":""}`, 401},
+		{json, `{}`, 401},
+		{json, `{"password":`, 400},
+		{"text/plain", `{"password":"` + secret + `"}`, 415}, // any site can have a browser send this
+	} {
+		if code, body := s.as("", "POST", "/v1/session", c.body, "Content-Type", c.kind); code != c.code || strings.Contains(body, "session\"") {
+			t.Errorf("a login with %s %s: %d %q", c.kind, c.body, code, body)
 		}
 	}
 	if code, _ := s.do("DELETE", "/v1/session", ""); code != 200 {
@@ -65,32 +81,39 @@ func TestAccess(t *testing.T) {
 
 func TestSessions(t *testing.T) {
 	var s sessions
+	valid := func(id string, at time.Time) bool {
+		ok, _ := s.valid(id, at)
+		return ok
+	}
 	now := time.Now()
-	a := s.start(now)
-	if !s.valid(a, now) || s.valid(a+"x", now) || s.valid("", now) {
+	a, program := s.start(now, false), s.start(now, true)
+	if !valid(a, now) || valid(a+"x", now) || valid("", now) {
 		t.Fatal("valid is wrong")
 	}
-	if s.valid(a, now.Add(idleSession+time.Second)) {
+	if valid(a, now.Add(idleSession+time.Second)) {
 		t.Fatal("a session without requests goes on")
 	}
 	for at := now; at.Before(now.Add(longSession)); at = at.Add(idleSession / 2) {
-		if !s.valid(a, at) {
+		if !valid(a, at) {
 			t.Fatal("a session in use ended after", at.Sub(now))
 		}
 	}
-	if s.valid(a, now.Add(longSession+time.Second)) {
+	if _, ok := s.valid(program, now.Add(longSession-time.Second)); !ok {
+		t.Fatal("a program has to log in again after a pause")
+	}
+	if valid(program, now.Add(longSession+time.Second)) || valid(a, now.Add(longSession+time.Second)) {
 		t.Fatal("a session never ends")
 	}
 	later := now.Add(longSession + time.Minute)
 	var ids []string
 	for i := range maxSessions {
-		ids = append(ids, s.start(later.Add(time.Duration(i)*time.Second)))
+		ids = append(ids, s.start(later.Add(time.Duration(i)*time.Second), false))
 	}
 	later = later.Add(time.Minute)
-	s.valid(ids[0], later) // so the second one is the oldest
-	ids = append(ids, s.start(later))
+	valid(ids[0], later) // so the second one is the oldest
+	ids = append(ids, s.start(later, false))
 	for i, id := range ids {
-		if s.valid(id, later) != (i != 1) {
+		if valid(id, later) != (i != 1) {
 			t.Error("session", i, "is not as expected")
 		}
 	}
@@ -112,7 +135,7 @@ func TestGuesses(t *testing.T) {
 		}
 	}
 	if ok, wait := guess(a, true); ok || wait <= 0 {
-		t.Fatal("the right token worked during the pause")
+		t.Fatal("the right password worked during the pause")
 	}
 	if ok, _ := guess(b, true); !ok {
 		t.Fatal("another address has to wait too")
@@ -126,7 +149,7 @@ func TestGuesses(t *testing.T) {
 	}
 	now = now.Add(guessPause)
 	if ok, _ := guess(a, true); !ok {
-		t.Fatal("the right token does not work after the pause")
+		t.Fatal("the right password does not work after the pause")
 	}
 	for i := range 3 * maxAddresses {
 		guess(netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), false)
@@ -137,9 +160,11 @@ func TestGuesses(t *testing.T) {
 
 	s := start(t, newFake())
 	for range freeGuesses {
-		s.as("Bearer wrong", "GET", "/v1/guests", "")
+		if code, _ := s.as("", "POST", "/v1/session", `{"password":"wrong"}`, "Content-Type", "application/json"); code != 401 {
+			t.Fatal(code)
+		}
 	}
-	resp := s.request("Bearer "+token, "POST", "/v1/session", "")
+	resp := s.request("", "POST", "/v1/session", `{"password":"`+secret+`"}`, "Content-Type", "application/json")
 	resp.Body.Close()
 	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
 		t.Fatal(resp.Status, resp.Header)
@@ -159,13 +184,13 @@ func TestLocalName(t *testing.T) {
 			t.Errorf("%q: %v", host, !want)
 		}
 	}
-	// A page under somebody else's name gets nothing. A program that has the
-	// token knows the machine by its key and can use any name.
+	// A page under somebody else's name gets nothing. A program knows the
+	// machine by its certificate and can use any name.
 	s := start(t, newFake())
 	for _, c := range []struct {
 		authorization, path string
 		code                int
-	}{{"", "/", 421}, {"", "/download/x", 421}, {s.session, "/v1/guests", 401}, {"Bearer " + token, "/v1/guests", 200}} {
+	}{{"", "/", 421}, {"", "/download/x", 421}, {s.session, "/v1/guests", 401}, {s.logIn(true), "/v1/guests", 200}} {
 		if code, _ := s.as(c.authorization, "GET", c.path, "", "Host", "evil.example:8443"); code != c.code {
 			t.Errorf("%s: %d instead of %d", c.path, code, c.code)
 		}

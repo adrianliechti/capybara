@@ -165,13 +165,23 @@ func findProcess(arg []byte) *process {
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
 	arg, _ := shell.Word(args)
-	if capture.active && (string(cmd) == "roomette" || string(cmd) == "debian" || string(cmd) == "attach") {
+	if capture.active && (string(cmd) == "roomette" || string(cmd) == "debian" || string(cmd) == "attach" || string(cmd) == "password") {
 		printText("unavailable on this console\n")
 		return shell.Continue
 	}
 	switch string(cmd) {
 	case "api":
 		apiCommand(args)
+	case "password":
+		if len(arg) != 0 {
+			printText("usage: password, which asks for it\n")
+		} else if !volume.Mounted() {
+			printError(fs.NoVolume)
+		} else if askPassword(false) {
+			return shell.Attached
+		}
+	case "keyboard":
+		keyboardCommand(args)
 	case "crash":
 		crashCommand(args)
 	case "date":

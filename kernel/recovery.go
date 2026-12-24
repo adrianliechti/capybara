@@ -329,7 +329,7 @@ const (
 )
 
 // crashCommand is for tests of all this, and not in the help. Whoever has the
-// shell or the token of the management service can end the machine anyway.
+// shell or the password can end the machine anyway.
 func crashCommand(args []byte) {
 	kind, number, extra, ok := words3(args)
 	how := byte(0)

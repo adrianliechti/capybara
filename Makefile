@@ -289,8 +289,9 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
+PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 WEB := $(filter-out %_test.go,$(wildcard internal/web/*.go)) $(wildcard internal/web/static/*)
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(WEB) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(WEB) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@ $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
 	@test $$(wc -c < $@) -le 16773120
@@ -389,7 +390,7 @@ test-storage: guest-debian all $(BUILD)/disk
 
 test-management: guest-debian all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/debian.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestWeb)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestWeb|TestNewPassword)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest all $(BUILD)/disk

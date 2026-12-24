@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/password"
 )
 
 //go:embed roots.pem
@@ -175,6 +176,8 @@ func main() {
 	var err error
 	if os.Args[1] == "serve" {
 		err = serve(os.Args[2])
+	} else if os.Args[1] == "password" {
+		err = password.Ask(os.Stdin, os.Stdout, password.Machine{Run: shell, Keyboard: keyboard}, os.Args[2] == "first")
 	} else {
 		err = command(context.Background(), os.Stdout, os.Args[1], os.Args[2])
 	}

@@ -31,7 +31,7 @@ export function consolePage(main, name) {
       problem.replaceChildren();
     } catch (e) {
       waiting = "";
-      if (!over && e.status !== 404) problem.replaceChildren(error("Capybara did not get what you typed. " + e.message));
+      if (!over && e.status !== 404) problem.replaceChildren(error("The machine did not get what you typed. " + e.message));
     }
     typing = false;
   }

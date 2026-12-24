@@ -24,9 +24,7 @@ const (
 	controlState = 4 // what, output, size -> bytes of JSON, see state.go
 
 	apiOn    = "api.on"    // the service runs, also after a reboot
-	apiToken = "api.token" // what its clients present
-	apiPin   = "api.pin"   // the hash of its key, for clients to compare
-	apiPrint = "api.print" // the hash of its certificate, as browsers show it
+	apiPrint = "api.print" // the hash of its certificate, for clients to compare
 )
 
 type guestRecord struct {
@@ -250,7 +248,7 @@ func hasFile(name string) bool {
 
 func apiProcess() *process {
 	for _, p := range processes {
-		if p != nil && p.admin {
+		if p != nil && p.admin && !p.asks {
 			return p
 		}
 	}
@@ -268,7 +266,7 @@ func superviseAPI() {
 		return
 	}
 	apiCheck = now + 2*frequency()
-	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && apiProcess() == nil && hasFile(apiOn) {
+	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && apiProcess() == nil && hasFile(apiOn) && hasFile(passwordFile) {
 		capture.active, capture.size = true, 0 // no messages on the console
 		launch([]byte("api"), nil, []byte("serve"), []byte("8443"))
 		capture.active = false
@@ -284,21 +282,11 @@ func apiCommand(args []byte) {
 	switch string(op) {
 	case "":
 	case "on":
-		if !hasFile(apiToken) {
-			var random [16]byte
-			var token [32]byte
-			if !randomBytes(random[:]) {
-				printText("error: no random numbers\n")
-				return
-			}
-			for i, b := range random {
-				token[2*i], token[2*i+1] = "0123456789abcdef"[b>>4], "0123456789abcdef"[b&15]
-			}
-			err = volume.Write([]byte(apiToken), token[:], false)
+		if !hasFile(passwordFile) {
+			printText("The machine has no password yet. Choose one with the command password.\n")
+			return
 		}
-		if err == fs.OK {
-			err = volume.Touch([]byte(apiOn))
-		}
+		err = volume.Touch([]byte(apiOn))
 		apiCheck = 0
 	case "off":
 		if err = volume.Remove([]byte(apiOn)); err == fs.NotFound {
@@ -325,24 +313,15 @@ func apiCommand(args []byte) {
 		printText("The management service is off. Start it with api on.\n")
 		return
 	}
-	if !hasFile(apiPin) {
+	if !hasFile(apiPrint) || !network.Up() {
 		printText("The management service starts. Type api for its address.\n")
 		return
 	}
-	// The secret is behind the fragment sign, which no program sends.
-	printText("CAPYBARA=https://")
+	printText("In a browser:    https://")
 	printIP(network.Address)
-	printText(":8443#")
-	token, _ := volume.Read([]byte(apiToken))
-	tail.Hide = true // people pass the log of a crash on
-	printBytes(token)
-	tail.Hide = false
-	put('.')
-	pin, _ := volume.Read([]byte(apiPin))
-	printBytes(pin)
-	printText("\nIn a browser: https://")
+	printText(":8443\nOn a computer:   capy login ")
 	printIP(network.Address)
-	printText(":8443, with the 32 characters after the # as the token.\nIts certificate has the SHA-256 fingerprint\n")
+	printText("\nBoth ask for the password of this machine. Before you type it, compare the\nSHA-256 fingerprint of the certificate:\n")
 	hash, _ := volume.Read([]byte(apiPrint))
 	for i, ch := range hash {
 		if i == len(hash)/2+1 {

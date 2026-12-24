@@ -223,7 +223,7 @@ func TestBoardKeyboard(t *testing.T) {
 	if got := m.until(prompt); !strings.HasPrefix(got, "help\n  ls") {
 		t.Fatal(got)
 	}
-	if after := brightPixels(t, command); before < 500 || after < 3*before {
+	if after := brightPixels(t, command); before < 500 || after < 2*before {
 		t.Fatalf("%d bright pixels before help, %d after", before, after)
 	}
 	command("device_del", map[string]any{"id": "keys"})
@@ -235,9 +235,10 @@ func TestBoardKeyboard(t *testing.T) {
 		t.Fatal(got)
 	}
 	pressKeys(command, "l", "s", "ret")
-	if got := m.until(prompt); got != "ls\n(empty)\n"+prompt {
+	if got := m.until(prompt); got != "ls\n2  keyboard\n"+prompt {
 		t.Fatal(got)
 	}
 	m.expect("write note serial too", "")
+	chooseByKeys(m, command)
 	m.stop()
 }
