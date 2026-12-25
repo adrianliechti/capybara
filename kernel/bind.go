@@ -43,7 +43,7 @@ func (p *process) binding(name []byte, op uint64) *binding {
 	if err != 0 {
 		return nil
 	}
-	write := op != fs.HostStat && op != fs.HostRead && op != fs.HostList
+	write := op != fs.HostStat && op != fs.HostRead && op != fs.HostList && op != fs.HostSpace
 	for i := 0; i < p.config.DiskCount; i++ {
 		b := &p.binds[i]
 		if b.n == 0 || b.id != d.UUID || len(name) < b.n || string(name[:b.n]) != string(b.root[:b.n]) {

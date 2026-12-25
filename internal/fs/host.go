@@ -15,6 +15,8 @@ const (
 	HostRmdir
 	HostRename
 	HostAttrs
+	HostSpace
+	HostAppend
 )
 
 // HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
@@ -57,6 +59,28 @@ func ManagementFile(path []byte) bool {
 // never leave a draft open while waiting for a client.
 func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now uint64) (int, Result) {
 	switch op {
+	case HostSpace:
+		if len(data) != 32 {
+			return 0, BadData
+		}
+		if len(path) != 0 {
+			if _, err := v.Stat(path); err != OK {
+				return 0, err
+			}
+		}
+		free := v.FreeBytes() / BlockSize
+		var used, files uint64
+		for i := range v.slots() {
+			if n := v.node(i); n.named() {
+				used += uint64(n.blocks())
+				files++
+			}
+		}
+		put64(data, free+used)
+		put64(data[8:], free)
+		put64(data[16:], uint64(v.slots()))
+		put64(data[24:], uint64(v.slots())-files)
+		return len(data), OK
 	case HostPut, HostCreate:
 		if err := v.CreateFile(path, 0644, now, op == HostCreate); err != OK {
 			return 0, err
@@ -85,7 +109,10 @@ func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now 
 	switch op {
 	case HostRead:
 		return v.ReadBytes(f.Number, offset, data)
-	case HostWrite:
+	case HostWrite, HostAppend:
+		if op == HostAppend {
+			offset = f.Size
+		}
 		if offset > ^uint64(0)-uint64(len(data)) || offset > f.Size+HostPutLimit {
 			return 0, TooLarge
 		}

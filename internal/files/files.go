@@ -162,3 +162,22 @@ func (f FS) Attributes(name string, mode uint64, modified time.Time) error {
 	_, err := f(disk.HostAttrs, name, mode&0777, binary.LittleEndian.AppendUint64(nil, uint64(modified.UnixNano())))
 	return err
 }
+
+// Space describes disk.BlockSize blocks. WFS2 ordinary files and thin
+// block volumes draw from the same pool, so capacity can change.
+type Space struct {
+	Blocks, Free, Files, FilesFree uint64
+}
+
+func (f FS) Space(name string) (Space, error) {
+	var b [32]byte
+	n, err := f(disk.HostSpace, name, 0, b[:])
+	if err != nil {
+		return Space{}, err
+	}
+	if n != len(b) {
+		return Space{}, syscall.EIO
+	}
+	read := binary.LittleEndian.Uint64
+	return Space{read(b[:]), read(b[8:]), read(b[16:]), read(b[24:])}, nil
+}

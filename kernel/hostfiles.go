@@ -163,7 +163,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 	if err != 0 {
 		return err
 	}
-	if len(path) == 0 {
+	if len(path) == 0 && op != fs.HostSpace {
 		return accessDenied
 	}
 	if op == fs.HostRename {
@@ -191,7 +191,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 		return ^uint64(26)
 	}
 	mode := uint64(vm.Read)
-	if op == fs.HostRead {
+	if op == fs.HostRead || op == fs.HostSpace {
 		mode = vm.Write
 	}
 	data := p.user(x[4], x[5], mode)

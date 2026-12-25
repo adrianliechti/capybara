@@ -33,6 +33,15 @@ func TestHostFiles(t *testing.T) {
 	if got, err := v.Read(name); err != OK || !bytes.Equal(got, wantData[:55]) {
 		t.Fatal("truncate", err)
 	}
+	op(HostAppend, 0, []byte("end"), OK)
+	if got, err := v.Read(name); err != OK || len(got) != 58 || string(got[55:]) != "end" {
+		t.Fatal("append", err)
+	}
+	space := make([]byte, 32)
+	op(HostSpace, 0, space, OK)
+	if u64(space[8:])*BlockSize != v.FreeBytes() || u64(space) != u64(space[8:])+1 || u64(space[16:]) != u64(space[24:])+2 {
+		t.Fatal("space", space)
+	}
 	op(HostRmdir, 0, nil, NotDirectory)
 	op(HostUnlink, 0, nil, OK)
 	op(HostRead, 0, data, NotFound)

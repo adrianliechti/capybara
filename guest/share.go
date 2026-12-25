@@ -208,5 +208,6 @@ func (s *hostShare) Symlink(string, string, virtiofs.Owner) error       { return
 func (s *hostShare) Link(string, string) error                          { return syscall.ENOSYS }
 func (s *hostShare) Mknod(string, uint32, uint32, virtiofs.Owner) error { return syscall.ENOSYS }
 func (s *hostShare) StatFS() (virtiofs.StatFS, error) {
-	return virtiofs.StatFS{BlockSize: disk.BlockSize, NameLength: disk.MaxName}, nil
+	space, err := s.store.Space(s.root)
+	return virtiofs.StatFS{BlockSize: disk.BlockSize, NameLength: disk.MaxName, Blocks: space.Blocks, BlocksFree: space.Free, BlocksAvailable: space.Free, Files: space.Files, FilesFree: space.FilesFree}, err
 }
