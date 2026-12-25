@@ -41,6 +41,7 @@ const (
 type keyboard struct {
 	typed chan []byte // closed at the end
 	rest  []byte
+	err   error // read only once typed is closed
 }
 
 func newKeyboard(ctx context.Context, in io.Reader) *keyboard {
@@ -58,6 +59,7 @@ func newKeyboard(ctx context.Context, in io.Reader) *keyboard {
 				}
 			}
 			if err != nil {
+				k.err = err
 				return
 			}
 		}
@@ -67,6 +69,9 @@ func newKeyboard(ctx context.Context, in io.Reader) *keyboard {
 
 // next returns io.EOF at the end, or the reason why ctx ended.
 func (k *keyboard) next(ctx context.Context) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
 	if b := k.rest; len(b) > 0 {
 		k.rest = nil
 		return b, nil
@@ -74,7 +79,10 @@ func (k *keyboard) next(ctx context.Context) ([]byte, error) {
 	select {
 	case b, ok := <-k.typed:
 		if !ok {
-			return nil, io.EOF
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
+			}
+			return nil, k.err
 		}
 		return b, nil
 	case <-ctx.Done():
@@ -236,6 +244,9 @@ func (c Remote) Shell(ctx context.Context, in io.Reader, out io.Writer, echo boo
 				end = nil
 			}
 			return end
+		}
+		if err != nil {
+			return err
 		}
 		ch := b[0]
 		keys.rest = b[1:] // a guest that this byte opens may use it

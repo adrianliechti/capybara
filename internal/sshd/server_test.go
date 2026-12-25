@@ -109,13 +109,25 @@ func TestSessions(t *testing.T) {
 	if ok, wait, _ := service.Authenticate(netip.MustParseAddr("127.0.0.1"), "right", check); ok || wait == 0 {
 		t.Fatal("separate password budgets")
 	}
-	// An idle client and an unfinished handshake cannot prevent ssh off.
+	// An idle channel, open shells and an unfinished handshake cannot
+	// prevent ssh off. Keep stdin open so the shells wait for input.
 	idle, err := net.Dial("tcp4", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer idle.Close()
 	session()
+	for range 3 {
+		ch := session()
+		in, err := ch.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer in.Close()
+		if err := ch.Shell(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cancel()
 	select {
 	case err := <-end:
