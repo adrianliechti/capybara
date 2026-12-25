@@ -79,6 +79,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 		return err
 	}
 	name := file[:n]
+	if !p.admin && !p.config.Project.AllowsInput(name) {
+		return accessDenied
+	}
 	if op == fs.HostStat || op == fs.HostList {
 		const stride = uint64(unsafe.Sizeof(fs.HostEntry{}))
 		b := p.user(x[4], x[5], vm.Write)

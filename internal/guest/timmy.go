@@ -76,7 +76,7 @@ func (c *Config) volume(value []byte) string {
 			return "volume options are ro, rw and nocopy"
 		}
 	}
-	return c.mount(value[:i], m)
+	return c.AddMount(value[:i], m)
 }
 
 // longMount is the explicit --mount type=volume,src=NAME,dst=/path form.
@@ -115,10 +115,10 @@ func (c *Config) longMount(value []byte) string {
 			return "expected --mount type=volume,src=NAME,dst=/path"
 		}
 	}
-	return c.mount(name, m)
+	return c.AddMount(name, m)
 }
 
-func (c *Config) mount(name []byte, m Mount) string {
+func (c *Config) AddMount(name []byte, m Mount) string {
 	if !VolumeName(name) || len(m.Target) == 0 || m.Target[0] != '/' {
 		return mountUsage
 	}
@@ -179,6 +179,17 @@ func next(line []byte) (word, rest []byte, problem string) {
 func (c *Config) ParseLaunch(text []byte) string {
 	if len(text) >= 4 && string(text[:4]) == "run " {
 		return c.ParseRun(text[4:])
+	}
+	if len(text) >= 8 && string(text[:8]) == "compose " {
+		*c = Config{Memory: 256, CPUs: 4}
+		if len(text) > MaxConfig {
+			return "command too long"
+		}
+		if reason := c.Project.Parse(text[8:]); reason != "" {
+			return reason
+		}
+		c.Detach = c.Project.Detached
+		return ""
 	}
 	return c.Parse(text)
 }

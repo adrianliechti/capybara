@@ -76,7 +76,9 @@ type process struct {
 	text         [guest.MaxConfig]byte // what config refers to
 	textSize     int
 	truncated    bool
-	temporary    bool // an unsaved timmy run
+	temporary    bool                  // an unsaved Timmy run or project
+	plan         [guest.MaxConfig]byte // a Compose project's resource requests
+	stage        [guest.MaxServices]byte
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
 	threadEnd    int // bound scheduler scans by the highest occupied slot
@@ -249,20 +251,8 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
 		return "This image has no guest of that name. See help."
 	}
-	if problem := p.checkPorts(&p.config); problem != "" {
+	if problem := p.resources(&p.config, 0); problem != "" {
 		return problem
-	}
-	for i, name := range p.config.Disks[:p.config.DiskCount] {
-		if p.config.Mounts[i].Target != nil {
-			if problem := containerVolume(name, p.temporary); problem != "" {
-				return problem
-			}
-		}
-		if problem := diskProblem(name); problem == busy {
-			return "A disk of the configuration is in use."
-		} else if problem != 0 {
-			return "A disk of the configuration does not exist. See volume and disk."
-		}
 	}
 	p.memory.account = p.app
 	if size > limit || p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) != 0 {
@@ -297,6 +287,25 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	p.activate()
 	if !p.mapVDSO() || !p.initialStack(cmd, arg, raw) {
 		return "Unable to initialize user stack or VirtIO RNG."
+	}
+	return ""
+}
+
+func (p *process) resources(config *guest.Config, external uint64) string {
+	if problem := p.checkPorts(config); problem != "" {
+		return problem
+	}
+	for i, name := range config.Disks[:config.DiskCount] {
+		if config.Mounts[i].Target != nil {
+			if problem := containerVolume(name, p.temporary && external&(1<<i) == 0); problem != "" {
+				return problem
+			}
+		}
+		if problem := diskProblem(name); problem == busy {
+			return "A disk of the configuration is in use."
+		} else if problem != 0 {
+			return "A disk of the configuration does not exist. See volume and disk."
+		}
 	}
 	return ""
 }

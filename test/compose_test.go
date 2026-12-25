@@ -1,0 +1,123 @@
+//go:build integration
+
+package test
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func putFile(t *testing.T, disk, name, text string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "put", disk, file, name)
+}
+
+func waitCommand(t *testing.T, m *machine, cmd, want string) string {
+	t.Helper()
+	timeout := time.Now().Add(time.Minute)
+	if os.Getenv("TEST_ARCH") == "amd64" {
+		timeout = timeout.Add(3 * time.Minute)
+	}
+	var out string
+	for time.Now().Before(timeout) {
+		m.send(cmd)
+		out = m.until(prompt)
+		if strings.Contains(out, want) {
+			return out
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("waiting for %q after %q\n%s", want, cmd, out)
+	return ""
+}
+
+func TestCompose(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "16384")
+	putFile(t, path, ".env", "REGISTRY="+hub.at+"\n")
+	putFile(t, path, "client.env", "COLOR=blue\n")
+	putFile(t, path, "compose.yaml", `services:
+  server:
+    image: "${REGISTRY}echo"
+    mem_limit: 256m
+    ports:
+      - "8080:8888"
+      - "8080:9090/udp"
+    healthcheck:
+      test: ["CMD-SHELL","test -s /etc/motd"]
+      interval: 1s
+      retries: 3
+    networks:
+      default:
+        aliases: [echo]
+  client:
+    image: "${REGISTRY}box"
+    mem_limit: 256m
+    env_file: ./client.env
+    depends_on:
+      server:
+        condition: service_healthy
+    volumes:
+      - state:/srv
+    command: ["sh","-ec","cat note; nc echo 8888; echo $$COLOR >note; echo done"]
+volumes:
+  state: {}
+`)
+	tcp := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080", tcp), 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	const cmd = "timmy compose -p shop "
+	m.ask(prompt, cmd+"config", hub.at+"echo")
+	if hub.served.Load() != 0 {
+		t.Fatal("config pulled an image")
+	}
+	m.expect(cmd+"ps", "Project is not running.\n")
+	m.send(cmd + "up")
+	log := m.until("client | done")
+	for _, want := range []string{"server | echo service ready", "server | healthy", "client | mine", "client | tcp reply"} {
+		if !strings.Contains(log, want) {
+			t.Fatal(log)
+		}
+	}
+	m.detach()
+	out := waitCommand(t, m, cmd+"ps", "client  exited")
+	if !strings.Contains(out, "server  healthy") || !strings.Contains(out, "8888/tcp -> 0.0.0.0:8080") {
+		t.Fatal(out)
+	}
+	c, err := net.DialTimeout("tcp4", fmt.Sprint("127.0.0.1:", tcp), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b, err := io.ReadAll(c)
+	c.Close()
+	if err != nil || string(b) != "tcp reply\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+	m.expect(cmd+"down", "Stopping compose-shop.\n")
+	m.until("Roomette exited with status 0")
+	m.until(prompt)
+	m.expect(cmd+"ps", "Project is not running.\n")
+	m.ask(prompt, cmd+"logs", "echo service stopped")
+	m.ask(prompt, "timmy volume ls", "shop_state")
+	m.ask(prompt, cmd+"up -d", "Detached process")
+	waitCommand(t, m, cmd+"ps", "client  exited")
+	m.ask(prompt, cmd+"logs", "client | blue")
+	m.expect(cmd+"down", "Stopping compose-shop.\n")
+	m.until("Roomette exited with status 0")
+	m.until(prompt)
+	m.expect(cmd+"ps", "Project is not running.\n")
+	m.stop()
+}

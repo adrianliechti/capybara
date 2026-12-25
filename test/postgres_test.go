@@ -45,3 +45,52 @@ func TestPostgres(t *testing.T) {
 		m.stop()
 	}
 }
+
+// TestComposePostgres uses a separate client guest. pg_isready must pass
+// against the final TCP listener, not the temporary initialization server.
+func TestComposePostgres(t *testing.T) {
+	ref := os.Getenv("TEST_POSTGRES")
+	if ref == "" {
+		t.Skip("run make test-postgres")
+	}
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "16384")
+	key := rand.Text()
+	putFile(t, path, ".env", "IMAGE="+ref+"\nPASSWORD="+key+"\n")
+	putFile(t, path, "compose.yaml", `services:
+  db:
+    image: "${IMAGE}"
+    environment:
+      POSTGRES_PASSWORD: "${PASSWORD}"
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, "127.0.0.1", -U, postgres]
+      interval: 1s
+      start_period: 60s
+      start_interval: 1s
+  client:
+    image: "${IMAGE}"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: "${PASSWORD}"
+    command: [psql, -XqAtw, -P, pager=off, -h, db, -U, postgres, -v, ON_ERROR_STOP=1, -c, "CREATE TABLE IF NOT EXISTS capybara AS SELECT 6*7 AS answer; SELECT answer FROM capybara"]
+volumes:
+  pgdata: {}
+`)
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.send("timmy compose up")
+	log := m.until("client | 42")
+	if !strings.Contains(log, "db | healthy") {
+		t.Fatal(strings.ReplaceAll(log, key, "..."))
+	}
+	m.detach()
+	waitCommand(t, m, "timmy compose ps", "client  exited")
+	m.expect("timmy compose down", "Stopping compose-default.\n")
+	m.until("Roomette exited with status 0")
+	m.until(prompt)
+	m.ask(prompt, "timmy compose logs", "database system is shut down")
+	m.stop()
+}

@@ -19,6 +19,7 @@ const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
   -m SIZE, --cpus N   memory in MiB or with m/g suffix, and CPUs (default 1g, 1)
   --rm                remove on exit (always, keeping named volumes)
 timmy port NAME        list published ports
+timmy compose [-f FILE] [-p PROJECT] up [-d] | run | config | ps | logs | down
 timmy volume ls | create NAME [MIB] | rm NAME
 `
 
@@ -29,39 +30,52 @@ func timmyCommand(args []byte) shell.Action {
 	}
 	cmd, rest := shell.Word(args)
 	first, more := shell.Word(rest)
-	switch {
-	case string(cmd) == "port" && len(first) != 0 && len(more) == 0:
-		if p := findProcess(first); p != nil {
+	switch string(cmd) {
+	case "compose":
+		if !composeCommand(rest) {
+			return shell.Continue
+		}
+	case "port":
+		if len(first) == 0 || len(more) != 0 {
+			printText("usage: timmy port NAME\n")
+		} else if p := findProcess(first); p != nil {
 			p.printPorts()
 		}
-	case string(cmd) == "volume":
+		return shell.Continue
+	case "volume":
 		timmyVolume(rest)
-	case string(cmd) != "run" || len(first) == 0 || string(first) == "--help" || string(first) == "-h":
-		printText(timmyHelp)
+		return shell.Continue
+	case "run":
+		if len(first) == 0 || string(first) == "--help" || string(first) == "-h" {
+			printText(timmyHelp)
+			return shell.Continue
+		}
 	default:
-		// Pass the complete run line to the launcher, including the quotes.
-		for len(args) > 0 && args[0] == ' ' {
-			args = args[1:]
-		}
-		p := launch(nil, args, nil, nil)
-		if p != nil {
-			if !p.config.Detach && !capture.active {
-				printText("Starting ")
-				printBytes(nameOf(&p.name))
-				printText(". Ctrl-T to detach, Ctrl-] to stop.\n")
-				p.attach()
-				return shell.Attached
-			}
-			if p.config.Detach {
-				printText("Detached process ")
-			} else {
-				printText("Started process ")
-			}
-			printNumber(uint64(p.slot + 1))
-			printText(" (")
+		printText(timmyHelp)
+		return shell.Continue
+	}
+	// Pass the complete line to the launcher, including the quotes.
+	for len(args) > 0 && args[0] == ' ' {
+		args = args[1:]
+	}
+	p := launch(nil, args, nil, nil)
+	if p != nil {
+		if !p.config.Detach && !capture.active {
+			printText("Starting ")
 			printBytes(nameOf(&p.name))
-			printText(").\n")
+			printText(". Ctrl-T to detach, Ctrl-] to stop.\n")
+			p.attach()
+			return shell.Attached
 		}
+		if p.config.Detach {
+			printText("Detached process ")
+		} else {
+			printText("Started process ")
+		}
+		printNumber(uint64(p.slot + 1))
+		printText(" (")
+		printBytes(nameOf(&p.name))
+		printText(").\n")
 	}
 	return shell.Continue
 }
@@ -71,6 +85,9 @@ func timmyCommand(args []byte) shell.Action {
 func (p *process) nameContainer() bool {
 	var buf [fs.MaxName]byte
 	n := copy(buf[:], p.config.Name)
+	if project := &p.config.Project; project.Action != nil && string(project.Action) != "config" {
+		n = project.ID(buf[:])
+	}
 	if n == 0 {
 		n = copy(buf[:], "timmy-")
 		n += decimal(buf[n:], p.pid)

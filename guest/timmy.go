@@ -131,10 +131,17 @@ while read -r request n <&3; do
         mv image.new image.json
         sync
         ;;
+    manage)
+        head -c $n <&3 >/run/timmy-manage
+        ;;
     run)
         head -c $n <&3 >config.json
         volumes
         status=0
+        if [ -f /run/timmy-manage ]; then
+            /bin/sh /run/timmy-manage </dev/null &
+            manager=$!
+        fi
         if [ "$tty" = true ]; then
             container || status=$?
         else
@@ -149,6 +156,10 @@ while read -r request n <&3; do
             else
                 container </dev/null 2>&1 | cat || status=$?
             fi
+        fi
+        if [ -f /run/timmy-manage ]; then
+            kill "$manager" 2>/dev/null || true
+            wait "$manager" 2>/dev/null || true
         fi
         sync
         echo $status >&3
@@ -170,6 +181,10 @@ type container struct {
 }
 
 func startTimmy(o options, cfg roomette.Config) error {
+	return runContainer(o, cfg, nil)
+}
+
+func runContainer(o options, cfg roomette.Config, service *instance) error {
 	if err := boot(&cfg, alpine, ""); err != nil {
 		return err
 	}
@@ -205,11 +220,19 @@ func startTimmy(o options, cfg roomette.Config) error {
 		return err
 	}
 	host := path.Base(os.Args[0])
+	if service != nil {
+		host = service.hostname()
+	}
 	cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = fmt.Appendf(nil, timmyInit, ln.Port(), bundle, o.interactive, o.tty)
 	cfg.InitFiles["timmy-guest"] = []byte(timmyGuest)
 	cfg.InitFiles["timmy-hosts"] = fmt.Appendf(nil, "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 %s\n", host)
 
 	ctx, stop := context.WithCancelCause(context.Background())
+	if service != nil {
+		cfg.InitFiles["timmy-hosts"] = service.hosts
+		defer service.watch(ctx, stop)()
+	}
+	defer stop(nil)
 	status := make(chan int, 1)
 	go func() {
 		defer close(status)
@@ -217,7 +240,7 @@ func startTimmy(o options, cfg roomette.Config) error {
 		if err != nil {
 			return
 		}
-		g := guest{ctx: ctx, sockets: cfg.Sockets, control: c, answers: bufio.NewReader(c)}
+		g := guest{ctx: ctx, service: service, out: cfg.Console, sockets: cfg.Sockets, control: c, answers: bufio.NewReader(c)}
 		n, err := g.serve(o, host)
 		if err != nil && !errors.Is(err, errGuest) {
 			stop(err)
@@ -243,6 +266,8 @@ var (
 )
 
 type guest struct {
+	service *instance
+	out     io.Writer
 	ctx     context.Context
 	sockets *vsock.Device
 	control net.Conn
@@ -285,9 +310,22 @@ func (g *guest) serve(o options, host string) (int, error) {
 			return 0, fmt.Errorf("the volume has a container of %s, use another one for %s", familiar(c.Image), reference.FamiliarString(ref))
 		}
 	}
+	if s := g.service; s != nil {
+		s.apply(&c)
+		script := s.manager(c.Config.StopSignal)
+		if err := g.ask("manage", len(script), script); err != nil {
+			return 0, err
+		}
+		if err := g.done(); err != nil {
+			return 0, err
+		}
+	}
 	spec, err := c.spec(o, host)
 	if err != nil {
 		return 0, err
+	}
+	if g.service != nil {
+		spec.Root.Readonly = g.service.config.ReadOnly
 	}
 	data, err := json.Marshal(spec)
 	if err != nil {
@@ -295,6 +333,9 @@ func (g *guest) serve(o options, host string) (int, error) {
 	}
 	if err := g.ask("run", len(data), data); err != nil {
 		return 0, err
+	}
+	if g.service != nil {
+		g.service.control <- g.control
 	}
 	status, err := g.number()
 	fmt.Fprintln(g.control, "ok")
@@ -310,11 +351,16 @@ func (g *guest) ask(request string, n int, data []byte) error {
 }
 
 func (g *guest) number() (int, error) {
-	line, err := g.answers.ReadString('\n')
-	if err != nil {
-		return 0, errGuest
+	for {
+		line, err := g.answers.ReadString('\n')
+		if err != nil {
+			return 0, errGuest
+		}
+		if g.service != nil && g.service.notice(line) {
+			continue
+		}
+		return strconv.Atoi(strings.TrimSpace(line))
 	}
-	return strconv.Atoi(strings.TrimSpace(line))
 }
 
 func (g *guest) done() error {
@@ -334,7 +380,7 @@ func (g *guest) unpack(ref reference.Named, room string) (container, error) {
 	if os.Getenv("CAPYBARA_NETWORK") != "on" {
 		return c, fmt.Errorf("%s has to be downloaded, and there is no network", short)
 	}
-	fmt.Fprintf(os.Stdout, "Downloading %s\n", short)
+	fmt.Fprintf(g.out, "Downloading %s\n", short)
 	img, err := pull(g.ctx, c.Image)
 	if err != nil {
 		return c, fmt.Errorf("%s: %w", short, err)

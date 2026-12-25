@@ -25,6 +25,8 @@ import (
 // products has the guests that this launcher was built with.
 var products = map[string]func(options, roomette.Config) error{}
 
+var compose func(settings.Project) error
+
 type options struct {
 	guest            string
 	run              string
@@ -69,6 +71,12 @@ func run() error {
 	var c settings.Config
 	if problem := c.ParseLaunch([]byte(os.Getenv(settings.ConfigVariable))); problem != "" {
 		return errors.New(problem)
+	}
+	if c.Project.Action != nil {
+		if compose == nil {
+			return errors.New("this image has no Timmy")
+		}
+		return compose(c.Project)
 	}
 	o := parse(&c)
 	start := products[o.guest]

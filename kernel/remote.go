@@ -17,12 +17,13 @@ const (
 	sysControl = 0x4350
 	apiPort    = 8443
 
-	controlFiles = 7 // operation, name, offset, data, length
-	controlList  = 0 // records, size -> bytes
-	controlRun   = 1 // line, length, output, size -> bytes
-	controlRead  = 2 // process, position, data, size, optional name -> bytes, position
-	controlWrite = 3 // process, data, size -> bytes
-	controlState = 4 // what, output, size -> bytes of JSON, see state.go
+	controlProject = 8 // launcher registers resources, then reports service state
+	controlFiles   = 7 // operation, name, offset, data, length
+	controlList    = 0 // records, size -> bytes
+	controlRun     = 1 // line, length, output, size -> bytes
+	controlRead    = 2 // process, position, data, size, optional name -> bytes, position
+	controlWrite   = 3 // process, data, size -> bytes
+	controlState   = 4 // what, output, size -> bytes of JSON, see state.go
 
 	apiOn    = "api.on"    // the service runs, also after a reboot
 	apiPrint = "api.print" // the hash of its certificate, for clients to compare
@@ -89,10 +90,18 @@ func remoteNetwork(cmd, _, _ []byte) {
 }
 
 func (p *process) control(t *thread) uint64 {
+	x := &t.x
 	if !p.admin {
+		if p.temporary && p.config.Project.Action != nil {
+			if x[0] == controlProject {
+				return p.projectControl(t)
+			}
+			if x[0] == controlFiles && x[1] == fs.HostRead && p.config.Run == nil {
+				return p.hostFiles(t)
+			}
+		}
 		return unsupported
 	}
-	x := &t.x
 	switch x[0] {
 	case controlFiles:
 		return p.hostFiles(t)
