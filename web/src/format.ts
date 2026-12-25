@@ -33,7 +33,7 @@ export const list = (names: string[]) =>
 
 export const sentence = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1);
 
-export const diskTitle = (disk: string) => disk ? `/mnt/${disk}` : "Main disk";
+export const diskTitle = (disk: string) => disk ? `/mnt/${disk}` : "/";
 
 export const volumeRoot = (disk: string) => disk ? `/mnt/${disk}/.volumes/` : "";
 

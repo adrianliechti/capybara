@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bytes, list, loss, several, span, volumeName, volumePrefix, volumeRoot } from "../src/format.ts";
+import { bytes, diskTitle, list, loss, several, span, volumeName, volumePrefix, volumeRoot } from "../src/format.ts";
 
 test("sizes", () => {
   assert.deepEqual([0, 1023, 1024, 2 ** 20 * 9.94, 2 ** 20 * 48, 2 ** 30, 2 ** 30 * 99.9, 2 ** 40 * 1.5].map(bytes),
@@ -26,10 +26,12 @@ test("what a volume takes with it", () => {
 });
 
 test("names of thin volumes on mounted disks", () => {
+  assert.equal(diskTitle(""), "/");
   assert.equal(volumeRoot(""), "");
   assert.equal(volumeName("db"), "db");
   assert.equal(volumePrefix("db"), "");
   for (const disk of ["archive", "by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305"]) {
+    assert.equal(diskTitle(disk), "/mnt/" + disk);
     const prefix = `/mnt/${disk}/.volumes/`;
     assert.equal(volumeRoot(disk), prefix);
     assert.equal(volumePrefix(prefix + "data"), prefix);
