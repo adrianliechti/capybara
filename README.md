@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management using `capy` or the HTTPS API. See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management using `capy`, the HTTPS API or [SSH and SFTP](docs/machines.md#use-ssh-and-sftp). See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
@@ -10,18 +10,21 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 
 | Command | Shell | Required checkout |
 | --- | --- | --- |
-| `task run:arm64` | `capybara>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
-| `task run:arm64:base` | `capybara>` alone | Capybara only |
+| `task run:arm64` | `capybara:/mnt/main>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
+| `task run:arm64:base` | `capybara:/mnt/main>` alone | Capybara only |
 
 `run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
 
-At `capybara>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
+At `capybara:/mnt/main>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
 
 ```text
 timmy run -it alpine
 uname -srm
 exit
 timmy run -d --name web -p 8080:80 nginx
+timmy port web
+timmy exec -it web sh
+exit
 ps
 ```
 
@@ -29,7 +32,9 @@ Mola and Timmy are launchers. A fresh machine has no configured guests. A comman
 
 **With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
 
-**Capybara files persist in `data.img`. Changes in a guest without a volume are temporary.** A guest with a [volume](docs/machines.md) keeps them. The Linux guest has its own filesystem. It can access the network, including services on the host. It has no host directory mount or direct access to Capybara's disk.
+**The shell starts in `/mnt/main`.** It shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
+
+For a [Compose project](docs/machines.md#run-a-compose-project), upload `compose.yaml`, change to its directory and run `timmy compose up -d`. Use `timmy compose ps` and `timmy compose logs` to check on it. `timmy login` and `timmy compose login` share registry credentials until logout or reboot.
 
 ## Run a native application
 
@@ -48,7 +53,7 @@ go run ./cmd/disk import-image apps.img program /tmp/app.elf
 make run-base ARCH=arm64 DISK=apps.img
 ```
 
-At `capybara>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
+At `capybara:/mnt/main>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
 
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers executable formats, cgo, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
 
@@ -88,7 +93,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 p
 ## How it fits together
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
-2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara>` shell.
+2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/mnt/main>` shell.
 3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
 4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
@@ -100,11 +105,11 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 - AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. The tests of Timmy and `make test-busybox` download a static BusyBox and check its pinned hash.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run` and `make run-base`.
 
-The kernel and disk utility have no external Go dependencies. The guests build with `-mod=readonly` in the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
+The bare kernel and disk utility use only local packages and the Go toolchain. The management service uses `x/crypto/ssh` and `pkg/sftp`. The launcher builds in a generated Go workspace with the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
 
 ## Try the network
 
-At `capybara>`, run the following commands.
+At `capybara:/mnt/main>`, run the following commands.
 
 ```text
 net
@@ -116,7 +121,7 @@ cat index.html
 
 `wget URL` prints a text response of up to 64 KiB. Adding a filename saves the original bytes, up to the size of the disk. A failed request, invalid certificate or interruption leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
 
-QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`, and the next addresses to [guests with their own](docs/machines.md#give-a-guest-its-own-address). Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. QEMU forwards no inbound ports unless you set `API_PORT` or `FORWARD`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
+QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`, and the next addresses to [guests with their own](docs/machines.md#give-a-guest-its-own-address). Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. To forward ports to your computer, use `API_PORT=8443 SSH_PORT=2222 FORWARD="8080 8444" UDP_FORWARD=1053 make run`. These optional listeners bind to `127.0.0.1`. Enable SSH inside Capybara with `ssh on`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
 Capybara [sets its clock](docs/machines.md#set-the-clock) from a time server. `date` shows the time and where it is from.
 
@@ -124,9 +129,9 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
-Use `ls /mnt` to find prepared disks. [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
+Use `disk` for the devices and `ls /mnt` for [mount names and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
 
-Run `task run` and enter these commands at `capybara>`.
+Run `task run` and enter these commands at `capybara:/mnt/main>`.
 
 ```text
 touch todo
@@ -135,7 +140,9 @@ append todo  a kernel
 cat todo
 mkdir lists
 mv todo lists/done.txt
-ls lists
+cd lists
+pwd
+ls
 reboot
 ```
 
@@ -143,7 +150,7 @@ After the prompt returns, `cat lists/done.txt` prints `build a kernel`. Try `wri
 
 - `write` and `append` take the literal text after one space following the filename. The two spaces after `todo` above preserve one leading space in the appended text. Neither command adds a newline.
 - A line holds 1,024 printable ASCII bytes. Use Backspace to edit, Up to recall the last command, Ctrl-U to clear, or Ctrl-C to cancel.
-- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. The names `.` and `..` are reserved. A path starts at the root, with or without a slash in front, and has up to 16 directories.
+- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. Use `.` for the current directory, `..` for its parent, and `cd` alone to return to `/mnt/main`. A leading slash starts at the root. Each disk supports paths up to 16 directories deep.
 - A disk has at least 8 MiB and holds up to 4,096 files and directories. A file can be as large as the free space, which volumes share. `cat` shows the first 64 KiB.
 
 ### Inspect a disk on the host
@@ -190,8 +197,10 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
 | `make test-go-dynamic-stdlib`, `make test-rust-dynamic-stdlib`, `make test-python-dynamic-stdlib` (optional) | Run the corresponding upstream tests with a Linux dynamic linker |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
-| `make test-timmy` | Run containers from a local registry, check the console, ports, named volumes, offline restarts and damaged downloads |
-| `make test-postgres` (optional) | Run the official PostgreSQL image and its SQL client, reboot and read the same table from a fresh container |
+| `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
+| `make test-compose` | Check Compose files and launch multiple guests with DNS aliases, health checks, dependencies, exec, shared files and persistent data |
+| `make test-ssh` | Use real SSH and SFTP clients, interact with guests, forward a local port, transfer files, and verify shutdown and host key persistence |
+| `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and the management API |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |

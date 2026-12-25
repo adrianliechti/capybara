@@ -22,7 +22,7 @@ flowchart TD
     subgraph kernel["Capybara kernel · EL1 or ring 0"]
         shadow["Shadow page tables"]
         abi["System calls · virtual memory · threads"]
-        shell["capybara> shell"]
+        shell["capybara:/mnt/main> shell"]
         fs["WFS2 files"]
         net["IPv4 · TCP · UDP · ICMP"]
         drivers["UART, timer, interrupts and VirtIO drivers"]
@@ -206,9 +206,11 @@ The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB,
 
 | Sectors | Content |
 | --- | --- |
-| 0, 8 | Two copies of the superblock, which marks the disk as WFS2, and one that was prepared next to a main disk |
+| 0, 8 | Two copies of the WFS2 superblock with the secondary disk flag, UUID and label |
 | 16–12,287 | Data of files up to 64 KiB |
 | 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
+
+[Filesystem identity](../internal/fs/identity.go) lives in the two superblocks. A writable older filesystem gets a UUID on mount. The [mount lookup](../kernel/hostfiles.go) resolves the main disk, a label or a UUID on each operation and rejects ambiguous names. The controller and chain of USB ports identify a physical socket separately for raw disk passthrough. Each terminal supplies its [own working directory](../internal/shell/path.go). The shell resolves `.` and `..` before looking up a mount.
 
 A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
 
@@ -258,9 +260,11 @@ The machine's own clock is read once, at boot. After that the kernel [asks a tim
 
 ## Management service
 
-[The service](../guest/manager.go) is a Go program that runs as a process on CPU 0. HTTP and TLS are its business alone. It reaches the kernel through one private system call, which other processes cannot use: list the processes, run a line of the shell, read and write a console, describe the machine or the volumes, and access ordinary files on prepared disks. [The kernel writes these descriptions](../kernel/state.go) as JSON into a static buffer of 64 KiB, without a heap. So nobody has to take apart text that is meant for people.
+[The service](../guest/manager.go) is a Go process on CPU 0. It terminates HTTPS and optionally [SSH](../guest/ssh.go). The kernel gives the service access to management operations over a private system call. It can run a shell command, exchange console data, inspect the machine and access host files. [Machine and volume descriptions](../kernel/state.go) are JSON in a static 64 KiB buffer. Other callers can only use the operations allowed for their role.
 
 [The management API](../internal/api) serves JSON over HTTPS. Authenticated clients send the session in a header. It stays separate from cookies that a client might send to a guest on another port. The service does not serve a browser interface.
+
+[SSH and SFTP](../internal/sshd) share the management password check and login rate limit. SSH uses a separate Ed25519 identity. Session channels and the `capy` client use [the same terminal code](../internal/console). File transfers go through [host file operations](../internal/files) with a shared list of protected management files. Direct TCP channels connect to loopback. The kernel checks that a guest published the requested port and address before opening a connection.
 
 [The program that asks for the password](../internal/password/ask.go) at the first start is the network utility too, since hashes and characters are no business of the kernel. It is a process that has the console like a guest, and the private system call like the service. The kernel [starts it](../kernel/setup.go) before the shell or the guest that would have the console, and tells it with Ctrl-L when a keyboard comes or goes. The [layouts](../internal/usb/hid.go) of keyboards are in the USB driver.
 
@@ -271,6 +275,10 @@ One process serves everybody. All clients together ask the kernel at most twice 
 The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots the compressed Debian root from Mola, or the Alpine root with `crun` from Timmy.
 
 One launcher holds [Mola](../guest/mola.go) and [Timmy](../guest/timmy.go), which share Roomette and its Linux kernel. The boot parameters say which of them it has, and the kernel passes the choice of a guest on with its settings. Timmy's launcher downloads the layers of an image itself, checks their digests and streams them over vsock into `tar` in its Linux. A file that it writes last marks the container on the volume as complete, so an interrupted download starts over.
+
+[Compose](../guest/compose.go) loads and validates the project in the bundled user process. The kernel checks its complete port and disk request before named volumes are created. One [supervisor](../guest/services.go) starts a Roomette instance per service and waits for dependencies using health and exit notifications on a private control channel. A separate [exec session](../kernel/container_exec.go) names a live process by identity, so a replacement that reuses its slot cannot receive those commands.
+
+The launcher reads a registry credential for the requested host only when the kernel permits it. [Registry sessions](../kernel/registry.go) live in RAM. Each [host bind](../kernel/bind.go) is restricted to its source subtree and access mode. The launcher exposes it to Linux with [virtiofs](../guest/share.go). Named block volumes retain their own Linux filesystem.
 
 Capybara implements a small subset of the Linux syscall ABI for its processes. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 128 threads for each process, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, eventfds and independent epoll sets, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
 

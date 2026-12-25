@@ -287,7 +287,7 @@ go run ./cmd/disk import-image apps.img program /tmp/app.elf
 make run-base ARCH=arm64 DISK=apps.img
 ```
 
-At `capybara>`, create a configuration. `program` names the imported executable and `app` names this instance. Its initial `argv[0]` and `/proc/self/exe` target are `/bin/app`.
+At `capybara:/mnt/main>`, create a configuration. `program` names the imported executable and `app` names this instance. Its initial `argv[0]` and `/proc/self/exe` target are `/bin/app`.
 
 ```text
 write app.vm guest=native image=program

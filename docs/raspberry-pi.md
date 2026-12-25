@@ -57,7 +57,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
 6. **A guest runs.** Type `mola` with the default card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=mola cpus=4` starts one with four.
-8. **You can manage it from your computer.** Use the address that `api` shows to [log in with `capy`](machines.md#use-the-command-line).
+8. **You can manage it from your computer.** For [SSH and SFTP](machines.md#use-ssh-and-sftp), set a password and type `ssh on`. Use the address that `api` shows to [log in with `capy`](machines.md#use-the-command-line).
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |
@@ -101,7 +101,7 @@ The files and volumes on the card are there as usual. `capy update` then [instal
 `temp` shows the temperature, the fan and all warnings since the start. `capy run temp` does the same from another computer.
 
 ```text
-capybara> temp
+capybara:/mnt/main> temp
 52.3 C
 fan 29 %, 2130 rpm
 too little voltage, last 4 min ago: use the official power supply with 27 W
@@ -144,21 +144,27 @@ Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 an
 USB disk usb: 119276 MiB, SanDisk Ultra, not Capybara's, see disk
 ```
 
-The first disk is called `usb`, the next ones `usb2` to `usb4`. With several disks, the names depend on the ports and the order in which you connect them, so look at `disk` first. **Capybara never changes a disk by itself.** You have two choices.
+`usb` is the first discovery slot. The other slots are `usb2` through `usb4`. Their order can change between boots. Type `disk` to match each slot to a model, capacity and USB port. A path such as `/dev/disk/by-path/usb-1-2.1` identifies a controller and a chain of ports. Use the path shown on your own board. A different stick plugged into the same socket gets the same path.
 
-**Add it to Capybara's own space.** `disk format usb` prepares an empty disk. If there is anything on it, the command only shows what, and `disk format usb erase` goes ahead. **That erases the whole disk.** From then on, its files and volumes have `usb:` before their names:
+**Prepare a disk for host files and volumes.** `disk format usb` prepares an empty disk. If it contains data the command shows what it found. **`disk format usb erase` destroys the contents of the whole disk.** Verify the hardware first. You can substitute the USB port path for `usb` in the format and label commands.
 
 ```text
-volume create usb:backup 4096
-write usb:notes/today hello       after mkdir usb:notes
-ls usb:
-df usb:
-write web.vm guest=mola disk=web disk=usb:backup
+disk
+disk label usb archive
+ls /mnt
+cd /mnt/archive
+mkdir notes
+write notes/today hello
+ls notes
+df .
+cd
+volume create /mnt/archive/.volumes/backup 4096
+write web.vm guest=mola disk=web disk=/mnt/archive/.volumes/backup
 ```
 
-Use `ls /mnt` to see the prepared disks. `/mnt/usb/dir/name` and `usb:dir/name` address the same file. `mv` works within one disk. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
+The name `archive` travels with the disk. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/mnt/main`. A secondary disk can supply `image=` as well as `disk=`. From another computer, `capy import /mnt/archive/.volumes/web web.raw` restores a backup into a new volume.
 
-**Give all of it to one guest.** With `disk=usb` in its file, a guest sees the disk with its partitions, and Linux can read what another computer wrote. This works for every disk that Capybara has not prepared. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
+**Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
 
 - **Before you pull a disk**, end the guests that use it. Capybara writes its own files at once, but Linux in a guest does so later.
 - A disk that is pulled gives I/O errors to the guests that use it. Everything else goes on. After it is connected again, new guests can use it. A guest from before has to be started again.
@@ -168,7 +174,7 @@ Use `ls /mnt` to see the prepared disks. `/mnt/usb/dir/name` and `usb:dir/name` 
 - **A disk without a command to empty its cache is taken to have none**, as Linux does. This is true for most sticks. One that has a cache and does not say so could lose what it confirmed last, if you pull it or the power fails.
 - Of a card reader with several slots, only the first works.
 
-If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files and volumes then have no prefix. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
+If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files then appear under `/mnt/main` and its volumes accept short names. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
 
 ### Read an exFAT or FAT stick
 

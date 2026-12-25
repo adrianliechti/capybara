@@ -17,11 +17,41 @@ volume rm web               refused while a guest uses it
 
 Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its space.
 
-`disk` lists the drives of the machine, and `disk format NAME` makes one of them Capybara's. If it is not empty, the command shows what is on it and asks for another word, `erase`. A Raspberry Pi can also have [USB disks](raspberry-pi.md#use-usb-disks), whose volumes are called `usb:NAME`. `disk test` measures the speed of the main disk with a temporary volume.
+### Choose a stable disk path
+
+The shell starts at `capybara:/mnt/main>`. Each console remembers its own working directory. Use `pwd` to see it, `cd ..` to move up, `cd` to return home and `ls /mnt` to see mounted filesystems. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
+
+| What you want to identify | Example | When it changes |
+| --- | --- | --- |
+| The host's main filesystem | `/mnt/main` | When you choose a different main disk |
+| A prepared disk by name | `/mnt/archive` | When you change its label |
+| The same filesystem across renames and cable moves | `/mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305` | When reformatted or given a new UUID |
+| Whatever is in a particular USB socket | `/dev/disk/by-path/usb-1-2.1` | When the controller, port or hub path changes |
+| A temporary discovery slot | `usb`, `usb2`, `sata` | Can change at boot or when drives are reconnected |
+
+As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/managing_file_systems/overview-of-persistent-naming-attributes), a filesystem UUID identifies the data, and a path through the hardware identifies a location. Capybara mounts prepared WFS2 filesystems directly. The UUID and label paths access the same files. Use a USB device path in a whole-disk configuration or a disk command.
+
+**Check the model, size and port before formatting.** `disk format usb` prepares an empty USB disk. If it already holds data, the command reports that and stops. **Adding `erase` destroys the contents.** Leave a drive with existing partitions unformatted to [pass it through to Linux](raspberry-pi.md#use-usb-disks).
+
+On a prepared secondary disk, `disk label usb archive` sets its name. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved. Duplicate selectors are unavailable until the conflict is resolved. A disk image copied byte for byte carries its UUID with it. With the image offline, use `go run ./cmd/disk uuid copy.img new` on the copy and give it a distinct label before attaching both.
+
+```text
+disk
+ls /mnt/by-uuid
+cd /mnt/archive
+mkdir projects
+write projects/hello hi
+cd
+cat /mnt/archive/projects/hello
+volume create /mnt/archive/.volumes/data 8192
+```
+
+Ordinary files live under the mount. `.volumes/NAME` selects a thin block volume for commands that take a volume. For example, `pgdata` always means `/mnt/main/.volumes/pgdata`, even after `cd`. Substitute the UUID path for `/mnt/archive` in a saved configuration to keep using a disk after a rename. `disk test` measures the main disk with a temporary volume.
 
 With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 
 ```sh
+go run ./cmd/disk uuid data.img
 go run ./cmd/disk volumes data.img
 go run ./cmd/disk import-image data.img mola build/mola.elf
 go run ./cmd/disk export data.img web web.raw
@@ -56,7 +86,7 @@ start web
 
 ## Describe a guest
 
-To keep a guest configuration, write a file `NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
+To keep a guest configuration, write a file `/mnt/main/NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
 
 ```text
 write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart=on
@@ -68,15 +98,15 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | Key | Meaning |
 | --- | --- |
 | `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
-| `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a static application directly](native.md) |
+| `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a Linux executable directly](native.md) |
 | `run` | The container image for Timmy, such as `nginx` or `ghcr.io/owner/name:tag`. `guest=timmy` goes without saying |
 | `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
 | `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
 | `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
-| `disk` | Volume for the guest, up to four times, or once for a container. The first needs 4 GiB or more. An empty one gets a file system, and then keeps changes across restarts. Without a volume they are gone when the guest ends. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
-| `mount` | A named volume for Timmy, such as `pgdata:/var/lib/postgresql` or `usb:assets:/srv:ro`. Create it first. A guest can use up to four disks and mounts in total |
+| `disk` | Volume for the guest, up to four times, or once for a container. The first needs 4 GiB or more. An empty one gets a file system, and then keeps changes across restarts. Without a volume they are gone when the guest ends. Use `/mnt/archive/.volumes/data` for another disk or a [whole USB device path](raspberry-pi.md#use-usb-disks) for passthrough |
+| `mount` | A named volume or bind for Timmy, such as `pgdata:/var/lib/postgresql` or `/mnt/archive/assets:/srv:ro`. Create it first. A guest can use up to four disks and mounts in total |
 | `forward` | `[IP:]HOST:GUEST` with optional `/tcp` or `/udp`. Repeat up to eight times |
 | `network` | `own` gives the guest [its own address](#give-a-guest-its-own-address), `shared` is the default |
 | `address` | `IP/BITS,GATEWAY`, a fixed address of its own |
@@ -87,7 +117,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 
 ## Run a container
 
-At the local prompt or in `capy console`, type `timmy` for help. Each `timmy run` pulls a public image from Docker Hub or another registry and starts it in a fresh guest. The boot image supplies the launcher and its Linux runtime. No container image is selected ahead of time.
+At the local prompt or in `capy console`, type `timmy` for help. Each `timmy run` pulls an image from Docker Hub or another registry and starts it in a fresh guest. The boot image supplies the launcher and its Linux runtime. No container image is selected ahead of time.
 
 ```text
 timmy run -it alpine
@@ -95,7 +125,7 @@ timmy run --rm python:alpine python3 -V
 timmy run -d --name web -p 8080:80 nginx
 ```
 
-The first command opens a shell. Type `exit` to return. The second runs one command. The third stays in the background and publishes TCP port 80 on port 8080 of the host. Try `log web` and `attach web`. Ctrl-T detaches. Each instance goes away when its program ends, including when you omit `--rm`. The command writes no `.vm` file.
+The first command opens a shell. Type `exit` to return. The second runs one command. The third stays in the background and publishes TCP port 80 on port 8080 of the host. Try `log web`, `timmy exec -it web sh` or `attach web`. Ctrl-T detaches. Each instance goes away when its program ends, including when you omit `--rm`. The command writes no `.vm` file.
 
 | Option | Meaning |
 | --- | --- |
@@ -105,7 +135,8 @@ The first command opens a shell. Type `exit` to return. The second runs one comm
 | `-e NAME=VALUE`, `--env` | Set an environment variable. Repeat for more |
 | `-p [IP:]HOST:PORT`, `--publish` | Publish a TCP port, or append `/udp` for UDP |
 | `-v NAME:/path`, `--volume` | Keep a directory in a named volume. Append `:ro` for read-only access or `:nocopy` to skip the initial copy |
-| `--mount SPEC` | Use `type=volume,src=NAME,dst=/path`. The optional flags are `readonly` and `volume-nocopy` |
+| `-v ./dir:/path` | Share a directory or single file from the host. Append `:ro` to prevent writes |
+| `--mount SPEC` | Use `type=volume,src=NAME,dst=/path` or `type=bind,src=./dir,dst=/path`. Add `readonly` to either or `volume-nocopy` for a named volume |
 | `-m SIZE`, `--memory` | Memory for Linux, including the unpacked image. Default 1 GiB. Use MiB or a suffix like `768m` or `2g` |
 | `--cpus N` | Virtual CPUs, 1 by default |
 
@@ -114,6 +145,38 @@ Options go before the image. Arguments after it replace the image's command and 
 ### Publish ports
 
 `-p 8080:80` publishes TCP port 80 on port 8080 of every host interface. Use `-p 127.0.0.1:8080:80` for loopback only. Specify `-p 1053:53/udp -p 1053:53/tcp` for both protocols on the same number. The host reserves TCP ports 22 and 8443 for management. Use `timmy port web` to inspect the mappings for a running guest named `web`. Under QEMU the virtual host has a separate network. A connection from the computer running QEMU also needs a corresponding QEMU host forward.
+
+For example, `FORWARD="8080 8081" UDP_FORWARD=1053 make run` connects the same ports on your computer's loopback interface to Capybara. On a physical machine publish only the ports you want other computers to reach. Use [SSH forwarding](#use-ssh-and-sftp) for a private TCP service.
+
+### Share files with a container
+
+Use a bind mount for a project directory, configuration file or output you want to edit from Capybara, SFTP or `capy`. Source files and directories must already exist. Paths starting with `./` use the current directory. Absolute paths start at `/mnt`.
+
+```text
+mkdir site
+write site/index.html Hello
+timmy run -d --name site -p 8080:80 -v ./site:/usr/share/nginx/html:ro nginx
+write site/index.html Updated
+timmy exec site cat /usr/share/nginx/html/index.html
+```
+
+Timmy shares just that subtree over virtiofs. Changes are visible on both sides. Disk roots, management credentials and the block-volume namespace are excluded. A read-only bind still sees updates made on the host. Use a [named volume](#keep-a-database-on-a-named-volume) when Linux ownership, links or other filesystem features matter.
+
+### Sign in to a registry
+
+`timmy login` uses Docker Hub by default. For another registry give its host and optional port. Enter the password or access token at the hidden prompt. `timmy compose login` and `timmy compose logout` are aliases for the same host-wide registry session.
+
+```text
+timmy compose login -u alice ghcr.io
+timmy run ghcr.io/alice/app:latest
+timmy logout ghcr.io
+```
+
+Authenticated pulls require HTTPS. The host keeps credentials for up to 16 registries in memory, available to bundled Timmy launches until logout or reboot. A registry login is separate from the password for the machine. After `capy login` you can also send a token from your computer without putting it in the command line.
+
+```sh
+printf '%s' "$REGISTRY_TOKEN" | capy timmy compose login -u alice --password-stdin ghcr.io
+```
 
 ### Keep a database on a named volume
 
@@ -131,14 +194,73 @@ timmy run -it --name db -v pgdata:/var/lib/postgresql -p 5432:5432 postgres:19
 
 Pin the major version when reusing database files. PostgreSQL 18 and later use `/var/lib/postgresql`. For 17 and earlier use `/var/lib/postgresql/data`. On a 1 GiB host, `-m 768m` and the smaller `postgres:19-alpine` image worked in a fresh ARM64 VM.
 
-A new `-v` name creates a thinly provisioned 4096 MiB Capybara volume. To choose a size, make it first. Use `usb:pgdata` in place of `pgdata` for a volume on the first prepared USB disk.
+A new `-v` name creates a thinly provisioned 4096 MiB Capybara volume. To choose a size, make it first. Use `/mnt/archive/.volumes/pgdata` in place of `pgdata` to put the data on a disk labeled `archive`.
 
 ```text
 timmy volume create pgdata 8192
 timmy volume ls
 ```
 
-A named volume starts with the image's files at the mount point, unless you specify `:nocopy`. It keeps subsequent changes independently of the image. Up to four volumes can be mounted at once. One guest at a time can use each volume. Capybara's `volume` command can list, clone and remove them. `timmy volume rm pgdata` deletes the data. Back it up first. Host directories and whole devices cannot be used with `-v`.
+A named volume starts with the image's files at the mount point, unless you specify `:nocopy`. It keeps subsequent changes independently of the image. Up to four volumes can be mounted at once. One guest at a time can use each volume. Capybara's `volume` command can list, clone and remove them. `timmy volume rm pgdata` deletes the data. Back it up first. Whole devices can be attached to a guest using `disk=`.
+
+### Run a Compose project
+
+Save this as `compose.yaml` on your computer. It uses the [Compose service syntax](https://docs.docker.com/reference/compose-file/services/). PostgreSQL keeps its data on a named volume. The client waits for a successful health check, connects to the hostname `db` on the project network and prints `42`.
+
+```yaml
+services:
+  db:
+    image: postgres:19
+    environment:
+      POSTGRES_PASSWORD: "${PASSWORD}"
+    volumes: [pgdata:/var/lib/postgresql]
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, "127.0.0.1", -U, postgres]
+      interval: 1s
+      start_period: 60s
+      start_interval: 1s
+  client:
+    image: postgres:19
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: "${PASSWORD}"
+    command: [psql, -XqAtw, -P, pager=off, -h, db, -U, postgres, -c, "SELECT 6 * 7"]
+volumes:
+  pgdata: {}
+```
+
+Create `.env` next to it with a line `PASSWORD=your-own-random-password`. The file and the output of `config` contain the password in plain text. Use `config -q` to validate without printing values. Upload both files after [logging in with capy](#use-the-command-line).
+
+```sh
+capy run mkdir shop
+capy put compose.yaml shop/compose.yaml
+capy put .env shop/.env
+capy console
+```
+
+At the Capybara prompt, run the following. Wait for `db  healthy` before using `exec`.
+
+```text
+cd shop
+timmy compose config -q
+timmy compose up -d
+timmy compose ps
+timmy compose logs
+timmy compose exec -T db psql -U postgres -c 'SELECT version()'
+timmy compose down
+```
+
+`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `capy timmy compose -f shop/compose.yaml ps` addresses the same project.
+
+- Timmy searches the current directory for `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`. `-f FILE` selects one file. It reads `.env` beside that file and resolves `env_file` and relative binds under the project directory. Each input file can be up to 256 KiB.
+- The supervisor uses the directory name, or `default` at `/mnt/main`. Choose `-p shop` to set an explicit name for all commands. A top-level `name` or `COMPOSE_PROJECT_NAME` in `.env` also affects the names of generated volumes. Explicit `-p` takes priority. Use it for projects in different folders with the same basename.
+- `up -d db` starts selected services and their dependencies. `run` is an alias for `up`. A failed required health check stops startup. Supported dependencies are `service_started`, `service_healthy` and `service_completed_successfully`. Services can restart with `always`, `unless-stopped` or `on-failure[:N]` while the supervisor runs.
+- Use a volume's `name: /mnt/archive/.volumes/pgdata` to place it on a particular disk. Add `external: true` to require an existing volume. A named volume belongs to one service at a time. Multiple services can bind the same host directory.
+- Each service runs in a separate Linux guest with its own memory and CPUs. The project supports up to eight services, four distinct mounts and eight published ports. Each service can join one local network with DNS aliases. Mark it `internal: true` for an isolated network.
+- Use published images and explicit host ports. Image builds, privileged containers, multiple replicas, external networks and the Docker daemon API are outside this implementation. `config` reports unsupported settings before launching services.
 
 ### Save a container configuration
 
@@ -158,7 +280,7 @@ start web
 log web
 ```
 
-The settings in a `.vm` file use plain `key=value` words. Without `disk=` the container root is temporary, so the image must fit in the guest's memory and is downloaded again at every start. Timmy on Capybara supports public registries. It has no registry login, Docker API or Compose service.
+The settings in a `.vm` file use plain `key=value` words. Without `disk=` the container root is temporary, so the image must fit in the guest's memory and is downloaded again at every start. Registry logins are held in memory, so an automatic pull of a private image needs a fresh login after reboot.
 
 ## After an error
 
@@ -262,7 +384,7 @@ build/capy console web
 build/capy console
 ```
 
-`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy run -it IMAGE` and `attach ID` open a guest console. Ctrl-T returns to the shell. `capy run timmy run -d --name web -p 8080:80 nginx` starts a container directly from the managing computer. `wget` shows a page but saves no file there.
+`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy run -it IMAGE` and `attach ID` open a guest console. Ctrl-T returns to the shell. `capy timmy run -d --name web -p 8080:80 nginx` starts a container directly from the managing computer. `capy timmy exec -it web sh` opens a shell in it. `capy timmy` preserves command arguments and forwards the guest exit status. `wget` shows a page but saves no file there.
 
 `import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. For a backup of a guest that runs, export a clone:
 
@@ -280,13 +402,36 @@ The first login shows the fingerprint of the machine's certificate. Compare it w
 
 A session ends after 12 hours, when the machine starts again, with `capy logout` and with a new password. Then `capy` asks for the password again. Before `capy update` it always does, because it has to log in again after the restart. With several machines, commands go to the one of the last login, or to the one whose address is in `CAPYBARA`. The certificates and sessions are in `capybara/machines.json`, in the folder of your user account for settings, and only you can read the file.
 
-The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for login and one-use download links. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds. To replace the key and certificate, type `api off`, remove `api.key`, `api.cert` and `api.print`, and type `api on`.
+The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for login and one-use download links. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds.
+
+### Use SSH and SFTP
+
+SSH and SFTP start disabled. Choose a [management password](#choose-the-password), make sure the management API is running, then enter `ssh on` at the Capybara prompt. Type `ssh` again to see the address and the Ed25519 host key fingerprint. Compare it with the one your client shows before entering the password. The SSH fingerprint differs from the HTTPS certificate fingerprint.
+
+```sh
+ssh capy@192.168.1.20
+ssh capy@192.168.1.20 'timmy compose -f shop/compose.yaml ps'
+sftp capy@192.168.1.20
+```
+
+The only username is `capy`. Use the same password as `capy login`. Both services share the failed-login limit. The interactive shell starts at `/mnt/main`. `ssh -t capy@192.168.1.20 'timmy exec -it web sh'` connects to a running container. SFTP uses the same mount names and UUIDs as the shell. Use `put compose.yaml shop/compose.yaml` to upload a project file.
+
+Use a local SSH tunnel to reach a TCP port published on loopback. With the PostgreSQL example running, this makes the database available on port 15432 on your computer.
+
+```sh
+ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 capy@192.168.1.20
+```
+
+The server accepts local forwards to published TCP ports on the host's loopback interface. Other destinations, remote forwarding and UDP tunnels are unavailable. `ssh off` disconnects SSH and SFTP while leaving HTTPS running. The setting and host key persist across reboots. `api off` stops all three services.
+
+For QEMU, use `API_PORT=8443 SSH_PORT=2222 make run`. Connect with `ssh -p 2222 capy@127.0.0.1` or `sftp -P 2222 capy@127.0.0.1`.
 
 ### Work with files
 
-Use the host filesystem for project files, scripts and configuration. The boot disk's files are under `/mnt/main`. A prepared USB or SATA disk appears alongside it as `/mnt/usb`, `/mnt/sata` and so on. The local shell also accepts `usb:dir/name`. Paths in `capy` are relative to `/mnt/main` unless you give an absolute path.
+Use the host filesystem for project files, scripts and configuration. The boot disk's files are under `/mnt/main`. Prepared USB and SATA disks appear alongside it by [name and UUID](#choose-a-stable-disk-path). Paths in `capy` are relative to `/mnt/main` unless you give an absolute path.
 
 ```sh
+capy disks
 capy files /mnt
 capy run mkdir /mnt/main/shop
 capy put compose.yaml /mnt/main/shop/compose.yaml
@@ -318,14 +463,16 @@ Your own programs can use the same API as `capy`. Start a session with `POST /v1
 | `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
 | `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without a session, as a link needs it, or the state of these downloads |
-| `GET /v1/machine` | Describe the machine |
+| `GET /v1/machine` | Describe the machine, including drive UUIDs, mount names and USB device paths |
 | `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
 | `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
 | `GET /v1/update` | The versions of Capybara, and whether one was taken back |
 | `PUT /v1/update` | Store another version and restart with it, only for programs |
 | `POST /v1/update/switch` | Restart with the version that does not run |
 | `POST /v1/session`, `DELETE` | Start a session with `password`, or end it. Without `program`, the session cannot run shell commands or install updates and expires after an hour of inactivity |
-| `POST /v1/command` | Run a line in the shell, only for programs |
+| `POST /v1/command?cwd=PATH` | Run a shell line in a program session. Supply an absolute working directory. The response returns `X-Capybara-Cwd` for the next call and `X-Capybara-Status: 1` on command failure |
+
+Encode paths in query parameters and encode slashes within a volume name when it is part of a URL. To follow a running console until it exits, use `follow=1` and its `id`. The final reply returns `Next: end` and `X-Capybara-Status` with the exit status.
 
 ## Update Capybara
 
@@ -394,7 +541,7 @@ sata    476940 MiB, Samsung SSD 860, not Capybara's
 
 `disk format sata` prepares an empty disk, and `disk format sata erase` one that has data, **which is lost**. The first disk that you prepare is the main one from the next start on. An image that `cmd/disk create` made also works.
 
-A SATA disk that you prepare while there is a main disk is next to it, like [a USB disk](raspberry-pi.md#use-usb-disks): its files and volumes have `sata:` before their names, and it never takes the place of the main disk. A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. A CD drive counts too, and the names change if you use other connectors.
+A SATA disk prepared while there is a main disk stays a secondary disk. Use `disk label sata archive` and refer to it by [name or UUID](#choose-a-stable-disk-path). A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. A CD drive counts too, and the names change if you use other connectors.
 
 - Disks need sectors of 512 bytes. Those with 4096 inside that show 512 are fine, which are most of the large ones.
 - If a request fails, the shell shows it in the list of `disk`, with the sector. A disk that does not answer for 40 seconds is given up until the next start. The rest of the machine goes on.
