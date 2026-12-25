@@ -312,19 +312,57 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 			}
 		}
 	}
+	// The same volume can be named by label, UUID, or a short name.
+	// Resolve and check the entire plan before creating its first volume.
+	var disks [guest.MaxDisks]diskRequest
 	for i, name := range config.Disks[:config.DiskCount] {
-		if config.Mounts[i].Bind {
+		m := config.Mounts[i]
+		if m.Bind {
 			continue
 		}
-		if config.Mounts[i].Target != nil {
-			if problem := containerVolume(name, p.temporary && external&(1<<i) == 0); problem != "" {
+		d := &disks[i]
+		whole := false
+		d.unit, whole = wholeUnit(name)
+		if !whole {
+			d.store, d.name = storeOf(name)
+		}
+		count := 1
+		for j := range i {
+			prev := &disks[j]
+			if d.unit != nil && d.unit == prev.unit ||
+				d.store != nil && d.store == prev.store && string(d.name) == string(prev.name) {
+				return "A disk of the configuration is there twice."
+			}
+			if prev.create && prev.store == d.store {
+				count++
+			}
+		}
+		if m.Target != nil {
+			auto := p.temporary && external&(1<<i) == 0
+			if problem := d.checkVolume(auto, count); problem != "" {
 				return problem
+			}
+			if d.create {
+				continue
 			}
 		}
 		if problem := diskProblem(name); problem == busy {
 			return "A disk of the configuration is in use."
 		} else if problem != 0 {
 			return "A disk of the configuration does not exist. See volume and disk."
+		}
+	}
+	for i := range disks {
+		if d := &disks[i]; d.create {
+			d.store.Lock()
+			c := thisCPU()
+			c.away = true
+			err := d.store.Create(d.name, fs.DiskVolume, defaultVolumeMiB<<20)
+			c.away = false
+			d.store.Unlock()
+			if err != fs.OK {
+				return err.String()
+			}
 		}
 	}
 	return ""

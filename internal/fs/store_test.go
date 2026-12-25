@@ -123,6 +123,35 @@ func openStore(t *testing.T, s *Store, name string) *Handle {
 	return h
 }
 
+func TestStoreCanCreate(t *testing.T) {
+	d := newFlaky(4)
+	s := new(Store)
+	if err := s.Format(d); err != OK {
+		t.Fatal(err)
+	}
+	s = mountStore(t, d)
+	before := d.written
+	for _, tc := range []struct {
+		count int
+		gib   uint64
+		want  Result
+	}{
+		{4, 4, OK}, {5, 4, NoSpace}, {2, 256, OK}, {2, 257, OK},
+		{3, 257, NoSpace}, {MaxVolumes + 1, 4, Full}, {1, 1025, TooLarge},
+	} {
+		if got := s.CanCreate(tc.count, tc.gib<<30); got != tc.want {
+			t.Errorf("%d x %d GiB: got %v, want %v", tc.count, tc.gib, got, tc.want)
+		}
+	}
+	if d.written != before || s.Free() != 4*ChunkSize {
+		t.Fatal("checking capacity changed the store")
+	}
+	s.readOnly = true
+	if got := s.CanCreate(1, 4<<30); got != ReadOnly {
+		t.Fatal(got)
+	}
+}
+
 func TestStore(t *testing.T) {
 	d := newFlaky(6) // two for maps
 	s := new(Store)

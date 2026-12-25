@@ -71,6 +71,10 @@ func registryOptions(reg name.Registry) ([]remote.Option, error) {
 	var data [settings.MaxCredential]byte
 	defer clear(data[:])
 	n, err := registryControl(settings.AuthRead, key.RegistryStr(), data[:])
+	// Standalone imported launchers have no access to the host keyring.
+	if errors.Is(err, syscall.ENOSYS) {
+		return nil, nil
+	}
 	if err != nil || n == 0 {
 		return nil, err
 	}

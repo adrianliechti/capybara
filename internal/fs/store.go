@@ -413,6 +413,35 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 	return s.Open(h, index, chunks)
 }
 
+// CanCreate checks the table and map space needed for a batch of empty
+// volumes. Like Create, it does not reserve chunks for future data writes.
+func (s *Store) CanCreate(count int, size uint64) Result {
+	if !s.Mounted() {
+		return NoVolume
+	}
+	if s.readOnly {
+		return ReadOnly
+	}
+	if size == 0 || size > MaxChunks*ChunkSize {
+		return TooLarge
+	}
+	if count < 1 || count > MaxVolumes || uint32(count) > ^uint32(0)-u32(s.table()[16:]) {
+		return Full
+	}
+	if s.free < count*((TableSize(size)+mapPlaces-1)/mapPlaces) {
+		return NoSpace
+	}
+	for i := range MaxVolumes {
+		if s.table().entry(i)[0] == 0 {
+			count--
+			if count == 0 {
+				return OK
+			}
+		}
+	}
+	return Full
+}
+
 // Create adds a volume that reads as zeros.
 func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
 	if !s.Mounted() {

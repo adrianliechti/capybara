@@ -161,21 +161,26 @@ func timmyVolume(args []byte) {
 	printText("usage: timmy volume ls | create NAME [MIB] | rm NAME\n")
 }
 
-// containerVolume creates only explicitly requested named volumes. A typo
-// in a saved guest must never silently replace missing data with an empty disk.
-func containerVolume(name []byte, create bool) string {
-	s, local := storeOf(name)
+type diskRequest struct {
+	unit   *unit
+	store  *volumeStore
+	name   []byte
+	create bool
+}
+
+// Only an explicitly requested, non-external named volume may be created.
+// A saved guest must never silently replace missing data with an empty disk.
+func (d *diskRequest) checkVolume(auto bool, count int) string {
+	s := d.store
 	if s == nil {
 		return "No such disk for the volume."
 	}
 	s.Lock()
-	i, err := s.Find(local)
+	i, err := s.Find(d.name)
 	problem := ""
-	if err == fs.NotFound && create {
-		c := thisCPU()
-		c.away = true
-		err = s.Create(local, fs.DiskVolume, defaultVolumeMiB<<20)
-		c.away = false
+	if err == fs.NotFound && auto {
+		err = s.CanCreate(count, defaultVolumeMiB<<20)
+		d.create = err == fs.OK
 	} else if err == fs.OK {
 		_, kind, size, _ := s.Volume(i)
 		if kind != fs.DiskVolume || size < defaultVolumeMiB<<20 {

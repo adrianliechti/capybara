@@ -139,6 +139,68 @@ volumes:
 	m.stop()
 }
 
+func TestComposeStorage(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	putFile(t, path, "compose.yaml", `services:
+  app:
+    image: `+hub.at+`echo
+    mem_limit: 256m
+    volumes:
+      - new:/first
+      - missing:/second
+volumes:
+  new:
+    name: fresh
+  missing:
+    external: true
+`)
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.ask(prompt, "timmy compose up", "file not found")
+	m.expect("timmy run -v fresh:/one -v /mnt/main/.volumes/fresh:/two "+hub.at+"box", "A disk of the configuration is there twice.\n")
+	m.expect("volume create small 128", "")
+	m.expect("timmy run -v fresh:/one -v small:/two "+hub.at+"box", "A named volume needs a disk volume of at least 4096 MiB.\n")
+	m.send("timmy volume ls")
+	if got := m.until(prompt); strings.Contains(got, "fresh") || !strings.Contains(got, "small") || hub.served.Load() != 0 {
+		t.Fatalf("invalid mounts created a volume or pulled an image: %s", got)
+	}
+	m.stop()
+}
+
+func TestComposeUnhealthy(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	putFile(t, path, "compose.yaml", `services:
+  server:
+    image: `+hub.at+`echo
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/bin/false"]
+      interval: 100ms
+      retries: 2
+  client:
+    image: `+hub.at+`box
+    mem_limit: 256m
+    depends_on:
+      server:
+        condition: service_healthy
+`)
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.send("timmy compose up")
+	got := m.until(prompt)
+	for _, want := range []string{"server | unhealthy", "client: dependency server is unhealthy", "server | echo service stopped", "Roomette exited with status 1"} {
+		if !strings.Contains(got, want) || strings.Contains(got, "client | Downloading") {
+			t.Fatal(got)
+		}
+	}
+	m.expect("timmy compose ps", "Project is not running.\n")
+	m.stop()
+}
+
 func TestComposeExec(t *testing.T) {
 	hub := newRegistry(t, "echo")
 	path := filepath.Join(t.TempDir(), "disk.img")

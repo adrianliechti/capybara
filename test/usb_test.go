@@ -308,6 +308,8 @@ func TestBoardUSBWhole(t *testing.T) {
 	if port == other {
 		t.Fatal(list)
 	}
+	m.expect("write twice.vm guest=mola disk="+first+" disk="+port, "")
+	m.expect("start twice", "A disk of the configuration is there twice.\n")
 	m.expect("write whole.vm guest=mola disk="+port+" disk="+other, "")
 	m.expect("write thief.vm guest=mola disk="+first, "")
 	m.expect("write volume.vm guest=mola disk=/mnt/"+first+"/.volumes/data", "")

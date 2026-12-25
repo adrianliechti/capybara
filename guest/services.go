@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -53,7 +54,8 @@ type instance struct {
 	ctx                              context.Context
 	cancel                           context.CancelFunc
 	control                          chan net.Conn
-	started, healthy, complete, done chan struct{}
+	started, checked, complete, done chan struct{}
+	healthy                          atomic.Bool
 	output                           serviceOutput
 }
 
@@ -70,15 +72,19 @@ func (s *instance) notice(line string) bool {
 		default:
 			close(s.started)
 		}
-	case "healthy\n":
-		s.stage(settings.ServiceHealthy)
-		select {
-		case <-s.healthy:
-		default:
-			close(s.healthy)
+	case "healthy\n", "unhealthy\n":
+		ok := line == "healthy\n"
+		s.healthy.Store(ok)
+		if ok {
+			s.stage(settings.ServiceHealthy)
+		} else {
+			s.stage(settings.ServiceUnhealthy)
 		}
-	case "unhealthy\n":
-		s.stage(settings.ServiceUnhealthy)
+		select {
+		case <-s.checked:
+		default:
+			close(s.checked)
+		}
 	default:
 		return false
 	}
@@ -140,7 +146,7 @@ func runCompose(cmd settings.Project) error {
 		parent, cancel := context.WithCancel(ctx)
 		defer cancel()
 		s := &instance{servicePlan: plan, id: i + 1, network: network, ctx: parent, cancel: cancel,
-			started: make(chan struct{}), healthy: make(chan struct{}), complete: make(chan struct{}), done: make(chan struct{})}
+			started: make(chan struct{}), checked: make(chan struct{}), complete: make(chan struct{}), done: make(chan struct{})}
 		s.output.prefix = []byte(plan.config.Name + " | ")
 		services = append(services, s)
 		byName[s.config.Name] = s
@@ -202,31 +208,47 @@ func runCompose(cmd settings.Project) error {
 	return nil
 }
 
-func (s *instance) run(all map[string]*instance) error {
-	for name, dep := range s.config.DependsOn {
-		peer := all[name]
-		if peer == nil {
-			continue
-		}
-		ready := peer.started
-		switch dep.Condition {
-		case types.ServiceConditionHealthy:
-			ready = peer.healthy
-		case types.ServiceConditionCompletedSuccessfully:
-			ready = peer.complete
-		}
+// Wait for all prerequisites concurrently. A failed health check must
+// surface even if another dependency is still starting or running a job.
+func (s *instance) waitFor(ctx context.Context, dep types.ServiceDependency) error {
+	ready := s.started
+	switch dep.Condition {
+	case types.ServiceConditionHealthy:
+		ready = s.checked
+	case types.ServiceConditionCompletedSuccessfully:
+		ready = s.complete
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-ready:
+	case <-s.done:
 		select {
-		case <-s.ctx.Done():
-			return nil
 		case <-ready:
-		case <-peer.done:
-			select {
-			case <-ready:
-			default:
-				if dep.Required {
-					return fmt.Errorf("dependency %s exited before %s", name, dep.Condition)
-				}
+		default:
+			if dep.Required {
+				return fmt.Errorf("dependency %s exited before %s", s.config.Name, dep.Condition)
 			}
+		}
+	}
+	if dep.Required && ready == s.checked && !s.healthy.Load() {
+		return fmt.Errorf("dependency %s is unhealthy", s.config.Name)
+	}
+	return nil
+}
+
+func (s *instance) run(all map[string]*instance) error {
+	wait := make(chan error, len(s.config.DependsOn))
+	count := 0
+	for name, dep := range s.config.DependsOn {
+		if peer := all[name]; peer != nil {
+			count++
+			go func() { wait <- peer.waitFor(s.ctx, dep) }()
+		}
+	}
+	for range count {
+		if err := <-wait; err != nil {
+			return err
 		}
 	}
 	c := s.config
