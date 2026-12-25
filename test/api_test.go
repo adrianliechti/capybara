@@ -208,7 +208,7 @@ func TestAPI(t *testing.T) {
 	resp := b.request("GET", "/", nil)
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound || bytes.Contains(page, []byte(`src="/assets/`)) || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(page, []byte(`src="/assets/`)) || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("%s %v %s", resp.Status, resp.Header, page)
 	}
 	if code, _ := b.try("GET", "/v1/guests", ""); code != http.StatusUnauthorized {

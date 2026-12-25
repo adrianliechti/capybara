@@ -101,6 +101,9 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 
 ### Requirements
 
+This branch includes the [web console](docs/machines.md#use-the-web-interface). Run `task dev:web` to preview it with sample data.
+
+- Building the console uses Node.js 22.18 or later and npm.
 - Go 1.26 or later for Capybara, GNU Make, and QEMU for your target, including user networking. The tested Roomette checkout requires Go 1.27.4 or later.
 - AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. The tests of Timmy and `make test-busybox` download a static BusyBox and check its pinned hash.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run` and `make run-base`.

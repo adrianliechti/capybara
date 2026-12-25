@@ -266,7 +266,7 @@ The machine's own clock is read once, at boot. After that the kernel [asks a tim
 
 [The service](../guest/manager.go) is a Go process on CPU 0. It terminates HTTPS and optionally [SSH](../guest/ssh.go). The kernel gives the service access to management operations over a private system call. It can run a shell command, exchange console data, inspect the machine and access host files. [Machine and volume descriptions](../kernel/state.go) are JSON in a static 64 KiB buffer. Other callers can only use the operations allowed for their role.
 
-[The management API](../internal/api) serves JSON over HTTPS. Authenticated clients send the session in a header. It stays separate from cookies that a client might send to a guest on another port. The service does not serve a browser interface.
+[The management API](../internal/api) serves JSON over HTTPS. Authenticated clients send the session in a header. It stays separate from cookies that a client might send to a guest on another port. This branch also packages the [browser console](../web/src/main.tsx). Run `task dev:web` for local development or set `CAPYBARA=https://ADDRESS:8443` to proxy a real machine.
 
 [SSH and SFTP](../internal/sshd) share the management password check and login rate limit. SSH uses a separate Ed25519 identity. Session channels and the `capy` client use [the same terminal code](../internal/console). File transfers go through [host file operations](../internal/files) with a shared list of protected management files. Direct TCP channels connect to loopback. The kernel checks that a guest published the requested port and address before opening a connection.
 

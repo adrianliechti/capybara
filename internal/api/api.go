@@ -154,8 +154,12 @@ func (s *Service) register(api *http.ServeMux) {
 	}
 }
 
+// protect keeps a browser from doing more with an answer than the pages need.
+// They load nothing from elsewhere and have no scripts or styles in the HTML,
+// no other page can have them in a frame, and no text becomes HTML by mistake.
 func protect(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
+		"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -168,6 +172,7 @@ func protect(h http.Header) {
 // download link identifies its recipient by the ticket in its path.
 func (s *Service) Handler(right func(password string) (bool, error), api *http.ServeMux) http.Handler {
 	s.register(api)
+	list := pages()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		protect(w.Header())
 		// Preserve net/http's request body for its post-handler drain. In
@@ -195,6 +200,18 @@ func (s *Service) Handler(right func(password string) (bool, error), api *http.S
 				return
 			}
 			serve(func(w http.ResponseWriter, r *http.Request) error { return s.download(w, r, id) })(w, r)
+			return
+		}
+		if !localName(r.Host) {
+			http.Error(w, "Use a local address for the web console.", http.StatusMisdirectedRequest)
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			http.Error(w, "Only GET or HEAD.", http.StatusMethodNotAllowed)
+			return
+		}
+		if p, ok := list[r.URL.Path]; ok {
+			p.serve(w, r)
 			return
 		}
 		http.NotFound(w, r)

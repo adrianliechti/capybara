@@ -319,7 +319,20 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
+# The pages of the web interface. Go embeds what npm builds.
+PAGES := internal/api/dist/index.html.gz
+API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go)) $(PAGES)
+.PHONY: web dev-web
+web: $(PAGES)
+web/node_modules/.package-lock.json: web/package.json web/package-lock.json
+	npm --prefix web ci --no-fund --no-audit --loglevel=error
+	@touch $@
+$(PAGES): web/node_modules/.package-lock.json web/index.html web/tsconfig.json web/vite.config.ts $(wildcard web/src/* web/public/*)
+	npm --prefix web run --silent build -- --logLevel warn
+
+# Shows changes of the pages at once, with invented guests or, with CAPYBARA, on a machine.
+dev-web: web
+	@$(if $(CAPYBARA),,WEB_DEMO=127.0.0.1:9443 go test -run TestDemo -timeout 0 -v ./internal/api & trap "kill $$!" EXIT;) npm --prefix web run --silent dev
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/

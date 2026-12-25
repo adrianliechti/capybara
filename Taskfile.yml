@@ -45,12 +45,24 @@ tasks:
 
   # Run
 
+  dev:web:
+    desc: Work on the web interface with invented guests, or on a machine with CAPYBARA=https://ADDRESS:8443
+    interactive: true
+    cmds:
+      - make -s dev-web
+
   run:arm64:
     desc: Boot Capybara with Mola and Timmy on ARM64, with a persistent disk
     aliases: [run]
     interactive: true
     cmds:
       - make -s ARCH=arm64 run
+
+  dev:web:
+    desc: Work on the web interface with invented guests, or on a machine with CAPYBARA=https://ADDRESS:8443
+    interactive: true
+    cmds:
+      - make -s dev-web
 
   run:arm64:base:
     desc: Boot the shell alone on ARM64

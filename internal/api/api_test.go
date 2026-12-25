@@ -27,11 +27,11 @@ func TestAccess(t *testing.T) {
 		authorization, method, path string
 		code                        int
 	}{
-		{"", "GET", "/", 404},
-		{"", "GET", "/icon.svg", 404},
+		{"", "GET", "/", 200},
+		{"", "GET", "/icon.svg", 200},
 		{"", "GET", "/index.html", 404},
 		{"", "GET", "/../web.go", 404},
-		{"", "POST", "/", 404},
+		{"", "POST", "/", 405},
 		{"", "GET", "/v1/guests", 401},
 		{"", "OPTIONS", "/v1/guests", 401},
 		{"", "GET", "/v1/nothing", 401},
@@ -189,23 +189,9 @@ func TestLocalName(t *testing.T) {
 	for _, c := range []struct {
 		authorization, path string
 		code                int
-	}{{"", "/", 404}, {"", "/download/x", 421}, {s.session, "/v1/guests", 401}, {s.logIn(true), "/v1/guests", 200}} {
+	}{{"", "/", 421}, {"", "/download/x", 421}, {s.session, "/v1/guests", 401}, {s.logIn(true), "/v1/guests", 200}} {
 		if code, _ := s.as(c.authorization, "GET", c.path, "", "Host", "evil.example:8443"); code != c.code {
 			t.Errorf("%s: %d instead of %d", c.path, code, c.code)
-		}
-	}
-}
-
-func TestNoPages(t *testing.T) {
-	s := start(t, newFake())
-	for _, path := range []string{"/", "/index.html", "/assets/app.js", "/v1/guests"} {
-		resp := s.request(s.session, "GET", path, "")
-		resp.Body.Close()
-		if path != "/v1/guests" && resp.StatusCode != http.StatusNotFound {
-			t.Errorf("%s: %s", path, resp.Status)
-		}
-		if resp.Header.Get("Cache-Control") != "no-store" {
-			t.Error(path, resp.Header)
 		}
 	}
 }

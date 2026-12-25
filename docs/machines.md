@@ -461,6 +461,33 @@ capy get shop/compose.yaml downloaded.yaml
 
 `capy put` replaces a file in one commit. It takes at most 16 MiB per upload. `capy get` writes to standard output or creates a new local file. The file service excludes management credentials and settings. It never mounts a guest filesystem. A Timmy named volume is a separate disk with its own filesystem, which keeps ownership and database files across container replacements. Mount that disk inside a guest with `-v`. Cloning a volume is independent of copying a host folder.
 
+### Use the web interface
+
+Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints, and log in with the [password](#choose-the-password) of the machine.
+
+- **Guests** shows what runs and creates a guest with its disk in one step. Each guest is also in the side bar, with its state, and has a page with its console and its settings, which are the file `NAME.vm`.
+- **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `mola.elf`.
+- **Machine** shows the hardware, disks, network, time, the crash log and the versions of Capybara. It can reboot, power off and go to the other version. Only `capy update` installs a new one.
+
+The menu at the bottom of the side bar has the light and dark appearance and the way out. This device remembers the appearance and the width of the side bar, and nothing else.
+
+**The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
+
+1. Type `api` on the machine, or `capy api` on a computer that has logged in before. Both show the SHA-256 fingerprint of the certificate.
+2. Have the browser show the certificate. In Chrome, click "Not secure" beside the address and then the certificate's details. Firefox has "View Certificate" behind "Advanced". Safari shows it behind "Show Details". The exact words change with the versions.
+3. Compare the SHA-256 fingerprint of the certificate, not the one of the public key that Chrome shows below. Some browsers write it in small letters and without colons.
+4. If all of it is the same, go on past the warning and log in. **If it differs, do not enter the password**: something between you and the machine could read it.
+
+The browser remembers your decision, some of them only for a few days. The certificate stays the same across reboots, so a new warning with another fingerprint means another machine, or that somebody removed `api.cert`.
+
+The page does not keep the password. It gets a session, which ends when you log out or close the window, after an hour without a request, after 12 hours, and when the service starts again. Up to 16 sessions can be open, and another one ends the one that was idle for the longest time. If you let the browser store the password, its store protects the machine. The session of a page cannot use Capybara's shell or install another version, but it can do all that the pages offer.
+
+By name, the page only opens under one of your own network: one without a dot, or one that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`. Otherwise the owner of a public name could make it lead to your machine. An IP address always works.
+
+**The console** is a terminal with 80 columns and 24 rows, which is what Linux in a guest expects. "Fit to window" makes it as large as the window and types `stty` with the new size, so use it at the prompt of a shell. "Keys" shows the keys that a phone lacks, or that a browser keeps for itself, such as Ctrl-W. Shift-Tab leaves the terminal. `export TERM=xterm-256color` gives programs their colors. If a guest writes faster than the network carries it, output between is missing.
+
+"Stop" is like pulling the plug. To shut a guest down in order, type `poweroff` in its console. A container ends with its program.
+
 ### Requests
 
 Your own programs can use the same API as `capy`. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
