@@ -36,13 +36,13 @@ GUEST_BITS := $(if $(WITH_TIMMY),3,1)
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
-TEXT_ADDR := 0x40080000
+TEXT_ADDR := 0x40020000
 KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
 # The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
 KERNEL += kernel/pi/rp1.go kernel/pi/pcie.go
 ASM += kernel/pi_arm64.s
-TEXT_ADDR := 0x40081000
+TEXT_ADDR := 0x40021000
 endif
 # The build date is where a machine without a clock starts, and no time server
 # may set an earlier one.
@@ -181,8 +181,8 @@ PI_IMAGE ?= default
 PI_CARD = $(PI)/capybara-$(PI_IMAGE)
 PI_NIC := -nic user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC) -kernel $(PI_CARD)/kernel8.img
-run-pi4 test-pi4: PI_QEMU := qemu-system-aarch64
-run-pi4 test-pi4: PI_MACHINE := -M raspi4b
+run-pi4 test-pi4 bench-media-pi4: PI_QEMU := qemu-system-aarch64
+run-pi4 test-pi4 bench-media-pi4: PI_MACHINE := -M raspi4b
 run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 # The firmware of a real board leaves the link to RP1 down.
 run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
@@ -202,7 +202,7 @@ test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
 
-$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
+$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
 	go build -trimpath -o $@ ./cmd/piimage
 
@@ -302,7 +302,7 @@ $(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/amd64/cho
 	$(EFI_CC) -o $(BUILD)/choose.o kernel/amd64/choose.c
 	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(filter %.EFI,$^) $@
 
-$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) internal/block/block.go $(FS) $(VM) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) internal/block/block.go $(FS) $(CHECKSUM) $(VM) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
 
 # Only public CA certificates enter the image. Use the build machine's
@@ -319,7 +319,7 @@ PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
 MANAGEMENT := $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
@@ -403,6 +403,39 @@ guest_flags = $(call guests_flags,$(1),$(if $(filter guests,$(1)),$(GUEST_BITS),
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
+
+# The same verified workload over a memory device and an xHCI USB disk.
+MEDIA_RUNS ?= 1
+.PHONY: bench-media bench-media-ram bench-media-pc bench-media-pi4
+bench-media: bench-media-ram
+	$(MAKE) PLATFORM=pc bench-media-pc
+
+bench-media-ram:
+	$(SIMD_ENV) MEDIA_RAM_RUNS=$(MEDIA_RUNS) go test -run '^TestMediaThroughput$$' -count=1 -v ./internal/media
+
+bench-media-pc: all $(BUILD)/disk
+	$(TEST_ENV) TEST_MEDIA_BENCH=1 QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -count=$(MEDIA_RUNS) -v -run '^TestBoardExternalFiles$$' ./test
+
+bench-media-pi4: PI_IMAGE := base
+bench-media-pi4: pi-base $(BUILD)/disk
+	TEST_ARCH=arm64 TEST_CPUS=4 TEST_BOARD=pi4 TEST_CARDS="$(CURDIR)/$(PI)" NETWORK=on TEST_MEDIA_BENCH=1 \
+		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
+		go test -tags=integration -count=$(MEDIA_RUNS) -v -run '^TestBoardExternalFiles$$' ./test
+
+# Independent formatters and checkers run on temporary files in the
+# container. The normal Go tests use compact copies of formatter images.
+.PHONY: test-media test-media-apfs
+test-media-apfs:
+	sh test/media/check-apfs.sh
+
+MEDIA_ARCH := $(shell go env GOHOSTARCH)
+test-media:
+	mkdir -p build
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(MEDIA_ARCH) go test -c -o build/media.test ./internal/media
+	docker build --platform linux/$(MEDIA_ARCH) -t capybara-media-test:local test/media
+	docker run --rm --platform linux/$(MEDIA_ARCH) --network none --read-only --tmpfs /tmp:size=768m \
+		--mount type=bind,src="$(CURDIR)/build/media.test",dst=/media.test,readonly capybara-media-test:local
 
 # A static Go application, without Roomette or an embedded Linux kernel.
 NATIVE_GO ?= go

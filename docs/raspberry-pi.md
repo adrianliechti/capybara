@@ -141,12 +141,14 @@ The command without `erase` shows what would be lost. The drive starts without f
 Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 and 5, also behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four, at any time. On physical boards, only one stick on a Pi 5 has been tried so far, so start with a disk that has nothing important. The shell says what it found:
 
 ```text
-USB disk usb: 119276 MiB, SanDisk Ultra, not Capybara's, see disk
+USB disk usb: 119276 MiB, SanDisk Ultra, exFAT mounted at /mnt/SHARE
 ```
 
 `usb` is the first discovery slot. The other slots are `usb2` through `usb4`. Their order can change between boots. Type `disk` to match each slot to a model, capacity and USB port. A path such as `/dev/disk/by-path/usb-1-2.1` identifies a controller and a chain of ports. Use the path shown on your own board. A different stick plugged into the same socket gets the same path.
 
-**Prepare a disk for host files and volumes.** `disk format usb` prepares an empty disk. If it contains data the command shows what it found. **`disk format usb erase` destroys the contents of the whole disk.** Verify the hardware first. You can substitute the USB port path for `usb` in the format and label commands.
+**Use the files already on a USB disk.** See [External disks](external-disks.md) for exFAT, NTFS, ext4 and APFS. Run `disk`, then `ls /mnt`. You can use the same paths over SFTP. Before disconnecting a disk with external filesystems, finish transfers and run `disk unmount usb`. These drivers have been tested in QEMU on the Pi 4, with physical USB hardware still to check.
+
+**Prepare a WFS2 disk for host files and volumes.** `disk format usb` prepares an empty disk. If it contains data the command shows what it found. **`disk format usb erase` destroys the contents of the whole disk.** Verify the hardware first. You can substitute the USB port path for `usb` in the format and label commands.
 
 ```text
 disk
@@ -164,21 +166,21 @@ write web.vm guest=mola disk=web disk=/mnt/archive/.volumes/backup
 
 The name `archive` travels with the disk. To rename it, use `disk label /mnt/archive photos`. The label command also accepts the full path under `/mnt/by-uuid`. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/`. A secondary disk can supply `image=` as well as `disk=`. From another computer, [restore a backup](machines.md#back-up-and-restore-volumes) into a new volume such as `/mnt/archive/.volumes/web`.
 
-**Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
+**Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. If the host mounted any of its partitions, run `disk unmount usb` before starting the guest. For FAT, see [below](#read-an-exfat-or-fat-stick).
 
 - **Before you pull a disk**, end the guests that use it. Capybara writes its own files at once, but Linux in a guest does so later.
 - A disk that is pulled gives I/O errors to the guests that use it. Everything else goes on. After it is connected again, new guests can use it. A guest from before has to be started again.
 - At startup, a guest with `autostart=on` waits a few seconds for its USB disks, and up to 15 for one that is still starting.
-- A disk needs sectors of 512 bytes. A few large drives have 4096, and get a message.
+- USB disks may use logical sectors of 512, 1024, 2048 or 4096 bytes. The driver presents 512-byte sectors internally. A guest also sees 512-byte sectors, so keep partitioned 4Kn drives on the host.
 - Capybara speaks the USB protocol that all disks know, Bulk-Only Transport. The faster UAS is not supported. Drives with both work, and the few that only know UAS get a message.
-- **A disk without a command to empty its cache is taken to have none**, as Linux does. This is true for most sticks. One that has a cache and does not say so could lose what it confirmed last, if you pull it or the power fails.
+- A drive that reports write caching but cannot flush it stays read-only. A bridge that hides a volatile cache or ignores flushes can still lose acknowledged writes if you pull the plug.
 - Of a card reader with several slots, only the first works.
 
 If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files then appear under `/` and its volumes accept short names. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
 
 ### Read an exFAT or FAT stick
 
-Sticks from a Mac, Windows or a camera have exFAT or FAT. The kernel of the Debian guest knows neither, but Debian has programs for both. Give the stick to the guest, and also a volume, so that the programs stay installed:
+For exFAT, try [the host shell](external-disks.md) first. To work with FAT, or to use Debian tools for exFAT, give the whole stick to the guest. Run `disk unmount usb` first if any partition appears under `/mnt`. Add a volume so that the tools stay installed.
 
 ```text
 volume create data 4096
@@ -199,9 +201,11 @@ fusefat -o rw+ /dev/vdc1 /mnt/stick              # or for FAT
 umount /mnt/stick                                # before you pull the stick
 ```
 
-This was tried by hand on the emulated Pi 4, with the images of two sticks of 512 MB that a Mac had formatted. Debian read their files and wrote new ones. Afterwards the Mac found no errors, and the same data. The installation took some minutes there. `ntfs-3g` is the program for NTFS, but nobody has tried it here.
+This was tried by hand on the emulated Pi 4, with the images of two sticks of 512 MB that a Mac had formatted. Debian read their files and wrote new ones. Afterwards the Mac found no errors, and the same data. The installation took some minutes there.
 
 ## Speed
+
+For a mounted external USB filesystem, `disk test /mnt/SHARE 4` runs [sequential and random file transfers](external-disks.md#measure-throughput) and checks the data.
 
 - The kernel asks the firmware for the fastest clock at startup. The firmware still slows down a board that gets too hot, so use a cooler.
 - While the card is busy with one guest, the others and the shell go on. Only the program that reads or writes waits.

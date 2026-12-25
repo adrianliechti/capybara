@@ -39,7 +39,7 @@ type volumeStore struct {
 	blocks [2]int
 }
 
-var store volumeStore // of the main disk
+var store *volumeStore // of the main disk
 
 func (s *volumeStore) Lock() {
 	for s.busy {
@@ -229,7 +229,7 @@ func (s *volumeStore) reserved(name []byte, except *process) *process {
 func (p *process) findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
 	if drive, whole := wholeUnit(name); whole {
 		u = drive
-		if u == nil || u.volume.Mounted() {
+		if u == nil || u.volume.Mounted() || u.media[0] != nil {
 			return nil, nil, 0, noEntry
 		}
 		if u.reserved || u.user() != nil {

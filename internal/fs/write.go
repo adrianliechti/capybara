@@ -11,7 +11,7 @@ type draft struct {
 	node     [nodeSize]byte
 	old      [nodeSize]byte // what is in the slot
 
-	blocks int    // that have a place
+	blocks int    // blocks described so far, excluding a shared tail
 	end    cursor // behind the last extent
 	last   cursor // the last extent, if there are blocks
 	at     cursor // where the data goes
@@ -19,6 +19,11 @@ type draft struct {
 	kept      int // blocks and extents of the contents that stay
 	keptIndex int
 	keptCount uint32 // length of the last of these extents
+
+	// A positioned overwrite has a fresh extent list. It retains
+	// the old blocks on both sides of [kept, replaceEnd).
+	replaceEnd int
+	nextFree   int // next slot to try for a continuation
 
 	base uint64 // place of the staging buffer in the file
 	n    int    // bytes in it
@@ -32,6 +37,10 @@ func (v *Volume) Create(path []byte, appendTo bool) Result {
 	if err != OK {
 		return err
 	}
+	return v.createSlot(dir, name, slot, appendTo)
+}
+
+func (v *Volume) createSlot(dir int, name []byte, slot int, appendTo bool) Result {
 	if err := v.writable(slot); err != OK {
 		return err
 	}
@@ -67,6 +76,7 @@ func (v *Volume) Create(path []byte, appendTo bool) Result {
 			}
 		}
 	} else {
+		w.nextFree = v.nextSlot
 		n[0] = fileNode
 		if v.UnixNames {
 			n[1] = unixRecord
@@ -83,7 +93,7 @@ func (v *Volume) Append(src []byte) Result {
 	if !w.active {
 		return NotFound
 	}
-	w.sum = update(w.sum, src)
+	w.sum = v.crc.Update(w.sum, src)
 	for len(src) > 0 {
 		size := MaxSize - int(w.base%MaxSize) // so that requests get aligned
 		n := copy(v.staging[w.n:size], src)
@@ -135,38 +145,51 @@ func (v *Volume) grow(want int) Result {
 	w := &v.draft
 	n := node(w.node[:])
 	after := 0
-	var last []byte
 	if w.blocks != 0 {
-		last = v.extent(n, &w.last)
+		last := v.extent(n, &w.last)
 		after = int(u32(last) + u32(last[4:]))
 	}
-	start, count := v.allocate(after, want, w.blocks+want > MaxSize/BlockSize)
+	// A small replacement inside a large file should fill gaps instead
+	// of claiming a new 1 MiB store chunk per write.
+	start, count := v.allocate(after, want, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
 	if count == 0 {
 		return NoSpace
 	}
-	if start == after {
-		v.mark(start, count, true)
-		put32(last[4:], u32(last[4:])+uint32(count))
-		w.blocks += count
-		w.end.first += count
-		return OK
+	if err := v.addExtent(start, count); err != OK {
+		return err
+	}
+	v.mark(start, count, true)
+	return OK
+}
+
+// addExtent links either newly reserved or retained blocks into a draft.
+// Only grow takes ownership of new data blocks.
+func (v *Volume) addExtent(start, count int) Result {
+	w := &v.draft
+	n := node(w.node[:])
+	if w.blocks != 0 {
+		last := v.extent(n, &w.last)
+		if start == int(u32(last))+int(u32(last[4:])) {
+			put32(last[4:], u32(last[4:])+uint32(count))
+			w.blocks += count
+			w.end.first += count
+			return OK
+		}
 	}
 	if w.end.opens(n) {
-		slot := v.freeSlot()
+		slot := v.freeSlotFrom(w.nextFree)
+		if slot < 0 && w.nextFree != 0 {
+			slot = v.freeSlot()
+		}
 		if slot < 0 {
 			return Full
 		}
+		w.nextFree = slot + 1
 		m := v.node(slot)
 		clear(m)
 		m[0] = moreNode
-		if w.end.index == n.inlineCount() {
-			put16(n[20:], slot+1)
-		} else {
-			put16(v.node(w.last.more)[20:], slot+1)
-		}
-		w.end.more = slot
+		v.linkMore(n, slot)
 	}
-	v.mark(start, count, true)
 	e := v.extent(n, &w.end)
 	put32(e, uint32(start))
 	put32(e[4:], uint32(count))
@@ -176,6 +199,17 @@ func (v *Volume) grow(want int) Result {
 	return OK
 }
 
+// Link a continuation to the draft's current last record.
+func (v *Volume) linkMore(n node, slot int) {
+	w := &v.draft
+	if w.end.index == n.inlineCount() {
+		put16(n[20:], slot+1)
+	} else {
+		put16(v.node(w.last.more)[20:], slot+1)
+	}
+	w.end.more = slot
+}
+
 // Commit makes the file durable, and then visible.
 func (v *Volume) Commit() Result {
 	w := &v.draft
@@ -183,7 +217,15 @@ func (v *Volume) Commit() Result {
 		return NotFound
 	}
 	v.begin()
-	err := v.publish()
+	return v.finishDraft(OK)
+}
+
+// Called under the volume guard, also after a failed range edit.
+func (v *Volume) finishDraft(err Result) Result {
+	w := &v.draft
+	if err == OK {
+		err = v.publish()
+	}
 	if err != OK {
 		v.discard()
 	}
@@ -205,6 +247,13 @@ func (v *Volume) publish() Result {
 			return err
 		}
 	}
+	// All fresh extents and continuation slots stay unreachable until
+	// the final sector is published. Flush them alongside the new data.
+	if !w.appendTo && w.end.index > n.inlineCount() {
+		if err := v.writeFreshNodes(n, w.end.index); err != OK {
+			return err
+		}
+	}
 	if w.outside {
 		if err := v.store.Flush(); err != OK {
 			return v.broken()
@@ -214,27 +263,41 @@ func (v *Volume) publish() Result {
 			return err
 		}
 	}
-	// The old size hides what is new in the slots with more extents. Each
-	// write needs its flush, because two of them may be in one sector, and
-	// one of its copies has to be good at any time.
-	c := cursor{index: n.inlineCount(), more: n.next()}
-	for ; c.index < w.end.index; c.index += chained {
-		if c.index+chained >= w.keptIndex {
-			if err := v.writeNode(c.more); err != OK {
-				return err
+	if w.appendTo {
+		// An append can extend existing nodes. The old size hides the
+		// addition, but a repeated sector still needs a flush between
+		// copies so one valid version survives an interrupted transfer.
+		c := cursor{index: n.inlineCount(), more: n.next()}
+		for ; c.index < w.end.index; c.index += chained {
+			if c.index+chained >= w.keptIndex {
+				if err := v.writeNode(c.more); err != OK {
+					return err
+				}
+				if err := v.flush(); err != OK {
+					return err
+				}
 			}
-			if err := v.flush(); err != OK {
-				return err
-			}
+			c.more = v.node(c.more).next()
 		}
-		c.more = v.node(c.more).next()
 	}
 	copy(v.node(w.slot), n)
 	if err := v.commit(w.slot, &w.old); err != OK {
 		return err
 	}
+	if !w.appendTo && w.end.index > n.inlineCount() {
+		// Start the next chain on a sector boundary beyond this one,
+		// keeping fresh sectors together on the same table copy. Never
+		// skip a full transfer, which marks the end for readTable.
+		const firstSlots = 2 * MaxSize / block.SectorSize
+		v.nextSlot = ((w.nextFree + 1) &^ 1) % firstSlots
+	}
 	if old := node(w.old[:]); !w.appendTo && old[0] == fileNode {
-		v.drop(old, 0, old.blocks(), 0)
+		if w.replaceEnd != 0 {
+			// Any continuation after w.blocks belongs to both versions.
+			v.dropRange(old, w.kept, w.replaceEnd, min(w.blocks, old.blocks()), 0)
+		} else {
+			v.drop(old, 0, old.blocks(), 0)
+		}
 	}
 	return OK
 }
@@ -252,6 +315,10 @@ func (v *Volume) Abort() {
 func (v *Volume) discard() {
 	w := &v.draft
 	n := node(w.node[:])
+	if w.replaceEnd != 0 {
+		v.dropRange(n, w.kept, w.replaceEnd, w.blocks, 0)
+		return
+	}
 	v.drop(n, w.kept, w.blocks, w.keptIndex)
 	if w.keptIndex > n.inlineCount() {
 		// The last extent of the old contents may have become longer.
@@ -261,4 +328,28 @@ func (v *Volume) discard() {
 		}
 		put32(v.extent(n, &c)[4:], w.keptCount)
 	}
+}
+
+// Fresh continuation slots are allocated in increasing order, possibly
+// wrapping once at a sector boundary. Batch neighbouring table sectors
+// only when their older copies are adjacent.
+func (v *Volume) writeFreshNodes(n node, end int) Result {
+	slot := n.next()
+	first := slot / 2
+	stop := first + 1
+	for i := n.inlineCount() + chained; i < end; i += chained {
+		slot = v.node(slot).next()
+		index := slot / 2
+		if index == stop-1 {
+			continue
+		}
+		if index != stop || stop-first >= MaxSize/block.SectorSize || v.tablePlace(index) != v.tablePlace(first) {
+			if err := v.writeTables(first, stop); err != OK {
+				return err
+			}
+			first = index
+		}
+		stop = index + 1
+	}
+	return v.writeTables(first, stop)
 }

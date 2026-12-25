@@ -73,7 +73,7 @@ func (p *process) mountFiles() bool {
 
 func (d *appDisk) open(name []byte) bool {
 	id, err := store.Find(name)
-	if err != fs.OK || openFile(&store, id) != nil {
+	if err != fs.OK || openFile(store, id) != nil {
 		return false
 	}
 	_, kind, size, _ := store.Volume(id)
@@ -82,7 +82,7 @@ func (d *appDisk) open(name []byte) bool {
 		size > maxFileDisk*fs.ChunkSize || store.Open(&f.Handle, id, d.outer[:]) != fs.OK {
 		return false
 	}
-	f.index, f.store = id+1, &store
+	f.index, f.store = id+1, store
 	return true
 }
 

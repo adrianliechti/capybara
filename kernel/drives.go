@@ -13,13 +13,15 @@ import (
 
 // driveCommand shows the drives, or prepares one of them for Capybara.
 func driveCommand(args []byte) {
-	const usage = "usage: disk, disk test [MIB], disk label DEVICE NAME or disk format DEVICE\n"
+	const usage = "usage: disk, disk test [/mnt/NAME] [MIB], disk mount DEVICE [ro], disk unmount DEVICE, disk label DEVICE NAME or disk format DEVICE\n"
 	if op, more := shell.Word(args); string(op) == "test" {
 		testDisk(more)
 		return
 	}
 	op, name, confirm, ok := words3(args)
 	switch {
+	case ok && len(name) > 0 && (string(op) == "mount" && (len(confirm) == 0 || string(confirm) == "ro") || string(op) == "unmount" && len(confirm) == 0):
+		mediaCommand(name, string(op) == "mount", len(confirm) != 0)
 	case ok && string(op) == "label":
 		labelDrive(name, confirm)
 	case !ok || len(op) != 0 && (string(op) != "format" || len(name) == 0):
@@ -50,6 +52,8 @@ func labelDrive(name, label []byte) {
 		commandError("error: select a prepared secondary disk with disk\n")
 	case u.reserved || u.user() != nil:
 		commandError("error: disk is in use\n")
+	case lookupExternal(label, false) != nil:
+		commandError("error: mount name already in use\n")
 	case !fs.ValidLabel(label):
 		commandError("usage: disk label DEVICE NAME (1-32 letters, digits, dots, dashes or underscores)\n")
 	default:
@@ -104,6 +108,8 @@ func formatDrive(name, confirm []byte) {
 		switch {
 		case u == nil:
 			commandError("error: no such disk\n")
+		case u.media[0] != nil:
+			commandError("error: unmount external filesystems before formatting\n")
 		case u.user() != nil || u.reserved:
 			commandError("error: a guest uses the disk\n")
 		default:
@@ -292,7 +298,7 @@ func listDrives() bool {
 			printText(" MiB, not in use\n")
 		}
 		if d == drives.Device && volume.Mounted() {
-			reportMount(&store)
+			reportMount(store)
 		}
 		describeDrive(d)
 	}
@@ -316,6 +322,8 @@ func listDrives() bool {
 			switch {
 			case u.main:
 				printText(", Capybara's disk, in use")
+			case u.media[0] != nil:
+				printText(", external filesystems mounted")
 			case u.volume.Mounted():
 				printText(", Capybara's")
 			default:
@@ -342,9 +350,11 @@ func listDrives() bool {
 			put('\n')
 		}
 		if u.main {
-			reportMount(&store)
+			reportMount(store)
 		} else if u.usable() && !u.reserved && u.volume.Mounted() {
 			reportMount(&u.store)
+		} else if u.usable() && !u.reserved {
+			u.reportMedia()
 		}
 	}
 	return some

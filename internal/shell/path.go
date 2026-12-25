@@ -33,10 +33,14 @@ func Resolve(cwd, name, dst []byte) []byte {
 				n--
 			}
 		default:
-			if len(part) > fs.MaxName {
+			external := n > 5 && string(dst[:5]) == "/mnt/"
+			if len(part) > fs.HostName || !external && len(part) > fs.MaxName {
 				return nil
 			}
 			for _, ch := range part {
+				if external && ch >= 32 && ch != 127 {
+					continue
+				}
 				if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_') {
 					return nil
 				}
@@ -119,14 +123,18 @@ func (s *Shell) cd(name []byte) fs.Result {
 	}
 	if string(name) != "/" && !s.mountDirectory(name) {
 		d, path := s.at(name)
-		if d == nil {
+		if d.missing() {
 			return fs.NoVolume
 		}
-		if child, blocks := d.BlockPath(path); blocks {
+		if d.external != nil {
+			if err := d.directory(path); err != fs.OK {
+				return err
+			}
+		} else if child, blocks := d.native.BlockPath(path); blocks {
 			if len(child) != 0 {
 				return fs.NotDirectory
 			}
-		} else if _, err := d.Directory(path); err != fs.OK {
+		} else if err := d.directory(path); err != fs.OK {
 			return err
 		}
 	}

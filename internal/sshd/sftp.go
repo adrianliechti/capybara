@@ -77,9 +77,18 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 			return f, err
 		}
 	}
+	store := h.FS.OnMount(e.Instance)
 	switch {
 	case errors.Is(err, os.ErrNotExist) && flags.Creat:
-		err = h.Update(name, nil, true)
+		if strings.HasPrefix(name, guest.MountRoot) {
+			parent, err := h.Stat(path.Dir(name))
+			if err != nil {
+				return nil, err
+			}
+			store = h.FS.OnMount(parent.Instance)
+			e.GroupWrites = parent.GroupWrites
+		}
+		err = store.Update(name, nil, true)
 	case err != nil:
 		return nil, err
 	case e.IsDir():
@@ -89,14 +98,17 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	case flags.Creat && flags.Excl:
 		return nil, os.ErrExist
 	case flags.Trunc:
-		_, err = h.FS(disk.HostResize, name, 0, nil)
+		_, err = store(disk.HostResize, name, 0, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
-	f := files.File{FS: h.FS, Path: name}
+	f := files.File{FS: store, Path: name}
 	if flags.Append {
 		return appendFile{f}, nil
+	}
+	if flags.Write && e.GroupWrites {
+		return &checkpointFile{File: f}, nil
 	}
 	return f, nil
 }
@@ -211,7 +223,7 @@ func (h transfer) StatVFS(r *sftp.Request) (*sftp.StatVFS, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sftp.StatVFS{Bsize: disk.BlockSize, Frsize: disk.BlockSize, Blocks: s.Blocks, Bfree: s.Free, Bavail: s.Free, Files: s.Files, Ffree: s.FilesFree, Favail: s.FilesFree, Namemax: disk.MaxName}, nil
+	return &sftp.StatVFS{Bsize: disk.BlockSize, Frsize: disk.BlockSize, Blocks: s.Blocks, Bfree: s.Free, Bavail: s.Free, Files: s.Files, Ffree: s.FilesFree, Favail: s.FilesFree, Namemax: s.MaxName}, nil
 }
 
 func (h transfer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {

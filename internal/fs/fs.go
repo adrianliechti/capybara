@@ -1,6 +1,9 @@
 package fs
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	checksums "github.com/adrianliechti/capybara/internal/checksum"
+)
 
 type Result uint8
 
@@ -24,6 +27,7 @@ const (
 	TooDeep
 	Busy
 	OtherDisk
+	Unsupported
 )
 
 func (e Result) String() string {
@@ -66,6 +70,8 @@ func (e Result) String() string {
 		return "file in use"
 	case OtherDisk:
 		return "it is on another disk"
+	case Unsupported:
+		return "unsupported filesystem feature"
 	}
 	return "unknown filesystem error"
 }
@@ -74,6 +80,9 @@ func (e Result) String() string {
 // what Mount and Extend get. Operations are synchronous and serialized by the
 // caller. No heap is needed by the kernel.
 type Volume struct {
+	data    [MaxSize]byte
+	staging [MaxSize]byte
+
 	// UnixNames is for private application mounts only. Keep shell and
 	// volume names printable and unambiguous in the command language.
 	UnixNames bool
@@ -104,11 +113,12 @@ type Volume struct {
 	blocks    []uint64 // used ones in the store
 	nextChunk int
 
-	draft   draft
-	pinned  *File // at most one long read on this mount
-	changes int
-	data    [MaxSize]byte
-	staging [MaxSize]byte
+	nextSlot int // preferred first slot for fresh continuation records
+	seek     extentIndex
+	crc      checksums.CRC32
+	draft    draft
+	pinned   *File // at most one long read on this mount
+	changes  int
 }
 
 func (v *Volume) Mounted() bool  { return v.dev != nil }
@@ -379,7 +389,7 @@ func (v *Volume) Read(path []byte) ([]byte, Result) {
 		return nil, err
 	case f.Size > MaxSize:
 		return v.data[:n], TooLarge
-	case checksum(v.data[:n]) != v.node(f.slot).sum():
+	case v.crc.Update(0, v.data[:n]) != v.node(f.slot).sum():
 		return nil, BadData
 	}
 	return v.data[:n], OK
@@ -397,7 +407,7 @@ func (v *Volume) Verify(path []byte) Result {
 		if err != OK {
 			return err
 		}
-		sum = update(sum, v.data[:n])
+		sum = v.crc.Update(sum, v.data[:n])
 	}
 	if sum != v.node(f.slot).sum() {
 		return BadData
@@ -405,8 +415,10 @@ func (v *Volume) Verify(path []byte) Result {
 	return OK
 }
 
-func (v *Volume) freeSlot() int {
-	for i := range v.slots() {
+func (v *Volume) freeSlot() int { return v.freeSlotFrom(0) }
+
+func (v *Volume) freeSlotFrom(first int) int {
+	for i := first; i < v.slots(); i++ {
 		if v.node(i)[0] == freeNode && !(v.draft.active && i == v.draft.slot) {
 			return i
 		}

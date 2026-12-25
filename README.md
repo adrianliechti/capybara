@@ -129,6 +129,8 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
+Plug in an [external USB disk](docs/external-disks.md) to use exFAT, NTFS, ext4 or APFS files directly in the shell and SFTP. APFS mounts read-only automatically. The other formats allow writes on supported, clean volumes. Use `disk test /mnt/NAME` for verified sequential and random file I/O. For a RAM-only test, use `disk test ram /mnt/NAME` for an external filesystem or `disk test ram /` for WFS2.
+
 Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) using SFTP. Use [SSH volume transfers](docs/machines.md#back-up-and-restore-volumes) for a guest disk.
 
 Run `task run` and enter these commands at `capybara:/>`.
@@ -150,8 +152,8 @@ After the prompt returns, `cat lists/done.txt` prints `build a kernel`. Try `wri
 
 - `write` and `append` take the literal text after one space following the filename. The two spaces after `todo` above preserve one leading space in the appended text. Neither command adds a newline.
 - A line holds 1,024 printable ASCII bytes. Use Backspace to edit, Up to recall the last command, Ctrl-U to clear, or Ctrl-C to cancel.
-- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. Use `.` for the current directory, `..` for its parent, and `cd` alone to return to `/`. A leading slash starts at the root. Each disk supports paths up to 16 directories deep.
-- A disk has at least 8 MiB and holds up to 4,096 files and directories. A file can be as large as the free space, which volumes share. `cat` shows the first 64 KiB.
+- On the native WFS2 filesystem, names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. Use `.` for the current directory, `..` for its parent, and `cd` alone to return to `/`. A leading slash starts at the root. Each disk supports paths up to 16 directories deep.
+- A WFS2 disk has at least 8 MiB and holds up to 4,096 files and directories. A file can be as large as the free space, which volumes share. `cat` shows the first 64 KiB.
 
 ### Inspect a disk on the host
 
@@ -175,6 +177,10 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task build:arm64`, `build:amd64` | Build the kernel, the network utility, Mola and Timmy |
 | `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5 |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
+| `make test-media` | Check freshly formatted exFAT, NTFS and ext4 images with independent tools in Docker |
+| `make test-media-apfs` | Check APFS edits and space reclamation with macOS `fsck_apfs` |
+| `make bench-media-ram MEDIA_RUNS=5` | Compare sequential and random file reads and writes on all five filesystems in RAM |
+| `make bench-media` | Measure verified file throughput in host RAM, in the kernel and over QEMU USB |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | The standard suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |

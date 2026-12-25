@@ -91,7 +91,7 @@ func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40080000 || f.Entry >= 0x40200000 {
+	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40020000 || f.Entry >= 0x40200000 {
 		return nil, fmt.Errorf("invalid Capybara AMD64 kernel")
 	}
 	const fields = 7

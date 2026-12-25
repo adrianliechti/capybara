@@ -55,7 +55,7 @@ The [Makefile](../Makefile) sets `GOOS=linux` and `GOARCH=arm64` or `amd64` for 
 
 Under a hypervisor every access to a device register leaves the virtual machine, which costs thousands of instructions. The kernel therefore reads a device only after its [interrupt](../kernel/irq.go), sets the timer once per slice, and writes the console in FIFO-sized batches. An interrupt that arrives before the current deadline resumes the same thread. Run `task bench` or `ARCH=amd64 task bench` to count instructions and device accesses in QEMU. The counts repeat from run to run. The wall times depend on the machine.
 
-The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC and the calls below it. Use `build/amd64/kernel.elf` for x86-64. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
+The kernel has a fixed stack, static buffers and bounds checks. It has no Go heap, garbage collector, package initialization runner or goroutine scheduler. Keep kernel code allocation-free and initialize state explicitly. Compiler calls that require unsupported runtime services usually fail to link. A failed stack guard or bounds check reaches the diagnostic exception vector. Use `go tool nm build/kernel.elf` and `go tool objdump build/kernel.elf` to locate a reported PC and the calls below it. Use `build/amd64/kernel.elf` for x86-64. The [runtime memory operations](../kernel/runtime/memory.go) use aligned word transfers for copies, comparisons and clearing, with byte transfers for unaligned buffers and tails. They also run before the ARM MMU is enabled. The runtime relies on Go's internal ABI, so repeat the boot tests after a toolchain upgrade.
 
 ## Address space and devices
 
@@ -63,7 +63,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 
 | Shared address | Purpose |
 | --- | --- |
-| `0x40000000` | Start of kernel RAM, text at `0x40080000` |
+| `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
 | `0x40200000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
@@ -206,7 +206,11 @@ Run `make test-mmu` or `ARCH=amd64 make test-mmu` to execute the same two [Linux
 
 [`kernel/virtio.go`](../kernel/virtio.go) negotiates modern VirtIO and sets up split queues. The disk and entropy devices each own a DMA buffer and issue one synchronous request at a time. The block interface transfers 512-byte sectors in requests up to 64 KiB. A read-only disk or one without flush support mounts read-only.
 
-The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB, and all fields are little-endian. The first 8 MiB of the disk are its home:
+[Removable filesystems](external-disks.md) use the same block interface. The [USB driver](../internal/usb/disk.go) translates larger logical sectors and serializes read-modify-write on partial transfers. [Partition discovery](../internal/media/parts.go) checks disk bounds and overlaps in device units, then converts offsets to 512-byte sectors. A [mounted volume](../kernel/media.go) owns one 2 MiB frame with a bounded cache, work areas and transfer buffers. The main WFS2 volume, its volume store and the VirtIO network packet buffers occupy separate ranges in one I/O frame. The device queues receive the physical addresses of these buffers.
+
+[External edits](../internal/media/io.go) pin changed pages and record an ordering phase for each 512-byte sector. A failed plan discards the staged pages. A successful plan groups adjacent writes within each phase and flushes the drive between phases. exFAT, NTFS and ext4 set a persistent dirty marker first. [APFS](../internal/media/apfs_publish.go) publishes a copy-on-write checkpoint last. No driver replays journals. SFTP passes a mount instance with each open external file, so an unplugged disk's handle cannot follow its name onto a replacement.
+
+The main disk uses [WFS2](../internal/fs/node.go). It has blocks of 4 KiB, and all fields are little-endian. The first 8 MiB of the disk are its home:
 
 | Sectors | Content |
 | --- | --- |
@@ -219,6 +223,10 @@ The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB,
 A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
 
 **Every change ends with the write of one sector, to the older of its two copies.** [New data](../internal/fs/write.go) goes to free blocks first and is flushed. A second flush completes the commit. An append writes only what is new, and the last sector again if it was not full. After a power loss a file has its old or its new contents, and a new or renamed one is there or not. Nothing on the disk lists the free blocks. [Mount](../internal/fs/mount.go) finds them out from the nodes, which also cleans up after an unfinished change.
+
+[Positioned writes](../internal/fs/replace.go) retain the unaffected blocks and assemble the changed range in fresh blocks. A partial edge keeps the bytes outside the write. The difference between the old and new checksums, advanced past the unchanged suffix, updates the original IEEE CRC-32. New continuation records are private until commit. The writer batches adjacent table sectors in the same copy and can reuse an unchanged tail of the old chain at matching node boundaries. If the table lacks room for extra records, a complete copy can compact the file. Truncation checksums the retained prefix and commits the shorter length before releasing the tail. [Tests](../internal/fs/replace_test.go) interrupt individual sectors and flushes and measure how many bytes the driver transfers.
+
+The [checksum routines](../internal/checksum) share code for WFS2’s IEEE CRC and ext4’s Castagnoli CRC. With Go 1.27 the kernel builds with [Go SIMD intrinsics](https://pkg.go.dev/simd/archsimd) by default. Use `SIMD=off` to disable them. ARM64 uses Neon and checks PMULL before folding CRCs. AMD64 requires enabled AVX state and checks the PCLMULQDQ bit separately. The vector path also handles APFS Fletcher sums, scans for zero or fully allocated bytes, allocation counts and TCP and UDP payload checksums. Short tails use scalar code. See the [throughput measurements](disk-performance.md) for the effect on each filesystem.
 
 [File replacement](../internal/fs/host.go) over SFTP and virtio-fs uses a draft when the destination already exists. The source and destination can occupy different sectors of the file table. WFS2 verifies the copy against the source checksum, publishes the destination, then removes the temporary file in a second commit. A crash between commits can leave both names. An interrupted replacement always leaves a complete destination. This operation is limited to regular files on the same filesystem.
 

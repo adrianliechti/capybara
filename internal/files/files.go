@@ -34,6 +34,8 @@ func Path(name string) (string, error) {
 }
 
 type Entry struct {
+	Instance    uint32      `json:"-"`
+	GroupWrites bool        `json:"-"`
 	Base        string      `json:"name"`
 	Bytes       int64       `json:"size"`
 	Directory   bool        `json:"directory"`
@@ -70,7 +72,9 @@ func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
 	entries := make([]Entry, n)
 	for i, o := range raw[:n] {
 		entries[i] = Entry{
-			Base: string(bytes.TrimRight(o.Name[:], "\x00")), Bytes: int64(o.Size),
+			Instance:    o.Instance,
+			GroupWrites: o.GroupWrites,
+			Base:        string(bytes.TrimRight(o.Name[:], "\x00")), Bytes: int64(o.Size),
 			Directory: o.Mode&disk.HostDir != 0, Permissions: fs.FileMode(o.Mode & 0777),
 			Modified: int64(o.Modified),
 		}
@@ -82,6 +86,16 @@ func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Base, b.Base) })
 	return entries, nil
+}
+
+// OnMount binds further I/O on an open file to this mount's lifetime.
+func (f FS) OnMount(instance uint32) FS {
+	if instance == 0 {
+		return f
+	}
+	return func(op uintptr, name string, offset uint64, data []byte) (int, error) {
+		return f(op|uintptr(instance)<<disk.HostInstanceShift, name, offset, data)
+	}
 }
 
 func (f FS) Stat(name string) (Entry, error) {
@@ -176,11 +190,11 @@ func (f FS) Attributes(name string, mode uint64, modified time.Time) error {
 // Space describes disk.BlockSize blocks. WFS2 ordinary files and thin
 // block volumes draw from the same pool, so capacity can change.
 type Space struct {
-	Blocks, Free, Files, FilesFree uint64
+	Blocks, Free, Files, FilesFree, MaxName uint64
 }
 
 func (f FS) Space(name string) (Space, error) {
-	var b [32]byte
+	var b [40]byte
 	n, err := f(disk.HostSpace, name, 0, b[:])
 	if err != nil {
 		return Space{}, err
@@ -189,5 +203,5 @@ func (f FS) Space(name string) (Space, error) {
 		return Space{}, syscall.EIO
 	}
 	read := binary.LittleEndian.Uint64
-	return Space{read(b[:]), read(b[8:]), read(b[16:]), read(b[24:])}, nil
+	return Space{read(b[:]), read(b[8:]), read(b[16:]), read(b[24:]), read(b[32:])}, nil
 }

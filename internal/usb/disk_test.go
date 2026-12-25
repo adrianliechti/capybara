@@ -14,14 +14,15 @@ var _ block.Device = (*Disk)(nil)
 // fakeDisk is a stick on a controller, as strict as the specification. It can
 // misbehave once in any phase of a command.
 type fakeDisk struct {
-	present, changed bool
-	disk             map[uint64][512]byte
-	last             uint64
-	sector           uint32
-	kind             byte // of device, from INQUIRY
-	protected        bool
-	noFlush          bool
-	config           []byte
+	present, changed                  bool
+	disk                              map[uint64][512]byte
+	last                              uint64
+	sector                            uint32
+	kind                              byte // of device, from INQUIRY
+	protected                         bool
+	noFlush                           bool
+	flushError, writeBack, descriptor bool
+	config                            []byte
 
 	state    int // what comes next
 	tag      uint32
@@ -238,11 +239,17 @@ func (h *fakeDisk) command(b []byte) int {
 		}
 	case 0x03:
 		h.reply = []byte{0x70, 0, h.sense[0], 0, 0, 0, 0, 10, 0, 0, 0, 0, h.sense[1], h.sense[2], 0, 0, 0, 0}
+		if h.descriptor {
+			h.reply = []byte{0x72, h.sense[0], h.sense[1], h.sense[2], 0, 0, 0, 0}
+		}
 		h.sense = [3]byte{}
 	case 0x12:
 		h.reply = append([]byte{h.kind, 0x80, 4, 2, 31, 0, 0, 0}, "Vendor  Fake Disk \x00     1.00"...)[:36]
 	case 0x1a:
 		h.reply = []byte{3, 0, 0, 0}
+		if h.writeBack {
+			h.reply = []byte{12, 0, 0, 0, 0x41, 1, 0, 1, 0, 8, 2, 4, 0}
+		}
 		if h.protected {
 			h.reply[2] = 0x80
 		}
@@ -257,7 +264,9 @@ func (h *fakeDisk) command(b []byte) int {
 		binary.BigEndian.PutUint64(h.reply, h.last)
 		binary.BigEndian.PutUint32(h.reply[8:], h.sector)
 	case 0x35:
-		if h.noFlush {
+		if h.flushError {
+			refuse(4, 0x44, 0)
+		} else if h.noFlush {
 			refuse(5, 0x20, 0)
 		}
 	case 0x28, 0x2a:
@@ -268,11 +277,12 @@ func (h *fakeDisk) command(b []byte) int {
 		refuse(5, 0x20, 0)
 	}
 	if count != 0 {
-		if count*512 != h.want || h.at+uint64(count)-1 > h.last || h.in != (h.op&15 == 8) {
+		if count*int(h.sector) != h.want || h.at+uint64(count)-1 > h.last || h.in != (h.op&15 == 8) {
 			panic("a bad request for sectors")
 		}
+		h.at *= uint64(h.sector) / 512
 		if h.in {
-			for i := range count {
+			for i := range h.want / 512 {
 				sector := h.disk[h.at+uint64(i)]
 				h.reply = append(h.reply, sector[:]...)
 			}
@@ -350,6 +360,50 @@ func TestDisk(t *testing.T) {
 	}
 }
 
+func TestDiskLargeLogicalSectors(t *testing.T) {
+	for _, size := range []uint32{1024, 2048, 4096} {
+		const blocks = 1<<32 + 256
+		h := newFakeDisk(blocks)
+		h.sector = size
+		_, k := started(t, h)
+		per := uint64(size / 512)
+		if k.Sectors() != blocks*per || k.LogicalSectorSize() != uint64(size) {
+			t.Fatal("wrong capacity", k.Sectors(), k.LogicalSectorSize())
+		}
+		for _, at := range []uint64{0, (1<<32 - 1) * per, k.Sectors() - 144} {
+			// Check every byte of the native sectors around each edit,
+			// including single-sector, two-edge, and maximum-size writes.
+			want := pattern(144*512, 55)
+			if !k.Write(at, want[:65536]) || !k.Write(at+128, want[65536:]) {
+				t.Fatal("seed")
+			}
+			for i := uint64(0); i < per; i++ {
+				for _, n := range []int{1, 2, int(per) - 1, int(per) + 1, 128} {
+					src := pattern(n*512, byte(i)^byte(n))
+					saved := bytes.Clone(src)
+					if !k.Write(at+i, src) || !bytes.Equal(src, saved) {
+						t.Fatal("write", size, at, i, n)
+					}
+					copy(want[i*512:], saved)
+					got := make([]byte, len(want))
+					if !k.Read(at, got[:65536]) || !k.Read(at+128, got[65536:]) || !bytes.Equal(got, want) {
+						t.Fatal("adjacent data changed", size, at, i, n)
+					}
+					clear(got)
+					if !k.Read(at+i, got[:len(saved)]) || !bytes.Equal(got[:len(saved)], saved) {
+						t.Fatal("misaligned read", size, at, i, n)
+					}
+				}
+			}
+		}
+		h.commands = nil
+		h.faults = []fault{{0x28, inData, "stall"}}
+		if k.Write(1, make([]byte, 512)) || bytes.Contains(h.commands, []byte{0x2a}) {
+			t.Fatal("partial write issued after failed read", h.commands)
+		}
+	}
+}
+
 func TestDiskProperties(t *testing.T) {
 	h := newFakeDisk(1000)
 	h.protected = true
@@ -363,7 +417,8 @@ func TestDiskProperties(t *testing.T) {
 		t.Fatalf("commands %x", h.commands)
 	}
 	for name, h := range map[string]*fakeDisk{
-		"it does not have sectors of 512 bytes":                  {present: true, last: 1000, sector: 4096, config: diskConfig(0x50, 512)},
+		"it has an unsupported sector size":                      {present: true, last: 1000, sector: 1536, config: diskConfig(0x50, 512)},
+		"it does not tell its size":                              {present: true, last: ^uint64(0), sector: 4096, config: diskConfig(0x50, 512)},
 		"it is something else than a disk":                       {present: true, last: 1000, sector: 512, kind: 5, config: diskConfig(0x50, 512)},
 		"it only knows the protocol UAS, which is not supported": {present: true, config: diskConfig(0x62, 512)},
 		"it does not answer":                                     {present: true, dead: true, config: diskConfig(0x50, 512)},
@@ -659,5 +714,28 @@ func TestSuperSpeedHub(t *testing.T) {
 	b.CheckPorts(5000)
 	if b.Count != 2 || b.NextDisk() == nil {
 		t.Fatalf("%d devices", b.Count)
+	}
+}
+
+func TestFlushFailureIsNotAnUncachedDisk(t *testing.T) {
+	for _, descriptor := range []bool{false, true} {
+		for _, cached := range []bool{false, true} {
+			h := newFakeDisk(1000)
+			h.descriptor, h.writeBack, h.noFlush, h.flushError = descriptor, cached, true, !cached
+			_, k := started(t, h)
+			if !k.ReadOnly() || k.Flush() || k.Write(3, make([]byte, 512)) || !k.Read(3, make([]byte, 512)) {
+				t.Fatalf("unsafe mount with cached=%v descriptor=%v", cached, descriptor)
+			}
+		}
+		h := newFakeDisk(1000)
+		h.descriptor, h.writeBack = descriptor, true
+		_, k := started(t, h)
+		if k.ReadOnly() || !k.Flush() {
+			t.Fatal("rejected a working disk")
+		}
+		h.flushError = true
+		if k.Flush() || k.Flush() {
+			t.Fatal("ignored a late flush error")
+		}
 	}
 }

@@ -108,20 +108,34 @@ type fileState struct {
 }
 
 type Drive struct {
-	DevicePath    string `json:"device_path,omitempty"`
-	USBPort       string `json:"usb_port,omitempty"`
+	Filesystems   []Filesystem `json:"filesystems,omitempty"`
+	DevicePath    string       `json:"device_path,omitempty"`
+	USBPort       string       `json:"usb_port,omitempty"`
+	Mount         string       `json:"mount,omitempty"`
+	MountConflict string       `json:"mount_conflict,omitempty"`
+	UUID          string       `json:"uuid,omitempty"`
+	DuplicateUUID bool         `json:"duplicate_uuid,omitempty"`
+	Name          string       `json:"name"`
+	Model         string       `json:"model,omitempty"`
+	Bytes         uint64       `json:"bytes,omitempty"`
+	Main          bool         `json:"main"`           // Capybara's disk
+	Own           bool         `json:"own"`            // it has files and volumes of Capybara
+	Next          bool         `json:"next,omitempty"` // Capybara's disk from the next start on
+	User          string       `json:"user,omitempty"` // the guest that has it or a volume of it
+	Problem       string       `json:"problem,omitempty"`
+}
+
+// A single device can have multiple partitions and several APFS volumes.
+type Filesystem struct {
+	System        string `json:"system"`
+	FirstSector   uint64 `json:"first_sector"`
+	Bytes         uint64 `json:"bytes"`
+	ReadOnly      bool   `json:"read_only"`
+	Damaged       bool   `json:"damaged"`
 	Mount         string `json:"mount,omitempty"`
 	MountConflict string `json:"mount_conflict,omitempty"`
 	UUID          string `json:"uuid,omitempty"`
 	DuplicateUUID bool   `json:"duplicate_uuid,omitempty"`
-	Name          string `json:"name"`
-	Model         string `json:"model,omitempty"`
-	Bytes         uint64 `json:"bytes,omitempty"`
-	Main          bool   `json:"main"`           // Capybara's disk
-	Own           bool   `json:"own"`            // it has files and volumes of Capybara
-	Next          bool   `json:"next,omitempty"` // Capybara's disk from the next start on
-	User          string `json:"user,omitempty"` // the guest that has it or a volume of it
-	Problem       string `json:"problem,omitempty"`
 }
 
 type volumesState struct {

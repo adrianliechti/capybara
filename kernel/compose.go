@@ -23,7 +23,7 @@ func composeRoot(project *guest.Project) bool {
 	if d == nil {
 		return true // logs and down can still work without the disk
 	}
-	if d == &store {
+	if d == store {
 		// The suffix is either / for discovery or /FILE for an explicit file.
 		project.File = project.File[len(dir):]
 		return true

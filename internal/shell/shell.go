@@ -2,7 +2,10 @@
 // handles machine-level actions after the shell has consumed a line.
 package shell
 
-import "github.com/adrianliechti/capybara/internal/fs"
+import (
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/media"
+)
 
 type Action uint8
 
@@ -16,6 +19,8 @@ const (
 const MaxLine = 1024
 
 type Shell struct {
+	Media        func(path []byte) (*media.Volume, []byte)
+	Now          func() uint64
 	Expanded     [MaxLine + 1]byte // working space for the command callback
 	FS           *fs.Volume
 	Mounts       func(uuid bool)                        // show the prepared disks under /mnt
@@ -81,6 +86,9 @@ func (s *Shell) Redraw() {
 func (s *Shell) erase() {
 	if s.n > 0 {
 		s.n--
+		for s.n > 0 && s.line[s.n]&0xc0 == 0x80 {
+			s.n--
+		}
 		s.text("\b \b")
 	}
 }
@@ -151,7 +159,7 @@ func (s *Shell) Feed(c byte) Action {
 		}
 	case c == 8 || c == 127:
 		s.erase()
-	case c >= 32 && c < 127:
+	case c >= 32 && c != 127:
 		if s.n == len(s.line) {
 			s.overflow = true
 			s.Put(7)
@@ -227,15 +235,20 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 
 const diskHelp = `
 The main disk is mounted at /. Use ls /.volumes for its block volumes.
-ls /mnt lists other disks. Use disk label DEVICE NAME to name one.
+ls /mnt lists other disks. Use disk label DEVICE NAME for a WFS2 disk.
+Enclose external paths with spaces in quotes, e.g. cat "my file.txt".
+Use disk unmount DEVICE for passthrough and disk mount DEVICE [ro] to return.
+disk test /mnt/NAME [MIB] checks sequential and random reads and writes.
+disk test ram / [MIB] tests a fresh WFS2 filesystem in RAM (1-4 MiB).
+disk test ram /mnt/NAME [MIB] runs on a private RAM copy (1-4 MiB).
 cd /mnt/archive or cd /mnt/by-uuid/UUID selects the same disk.
 ls /mnt/archive/.volumes lists block volumes. For a new one try
 volume create /mnt/archive/.volumes/data 4096.
 `
 
 const editingHelp = `
-Names use letters, digits, dot, dash and underscore (1-48 bytes). A path is
-like dir/name.
+WFS2 names use letters, digits, dot, dash and underscore (1-48 bytes).
+A path is like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
@@ -252,24 +265,13 @@ func (s *Shell) protected(path []byte) bool {
 	return s.Remote && fs.ManagementFile(path)
 }
 
-// at returns the disk of a path, or nil, and the path there.
-func (s *Shell) at(path []byte) (*fs.Volume, []byte) {
-	if s.Find != nil {
-		d, rest := s.Find(path)
-		if s.protected(rest) {
-			return nil, nil
-		}
-		return d, rest
-	}
-	if len(path) > 0 && path[0] == '/' {
-		return s.FS, path[1:]
-	}
-	return nil, nil
-}
-
 func (s *Shell) list(dir []byte) fs.Result {
 	root := s.Mounts != nil && string(dir) == "/"
-	volume, dir := s.at(dir)
+	d, dir := s.at(dir)
+	if d.external != nil {
+		return s.mediaList(d.external, dir)
+	}
+	volume := d.native
 	if volume == nil {
 		return fs.NoVolume
 	}
@@ -336,7 +338,25 @@ func (s *Shell) entry(e fs.Info) {
 }
 
 func (s *Shell) usage(disk []byte) fs.Result {
-	volume, _ := s.at(disk)
+	d, _ := s.at(disk)
+	if m := d.external; m != nil {
+		total, free, r := m.Space()
+		if r != fs.OK {
+			return r
+		}
+		s.text(m.System())
+		s.text("  ")
+		s.number(int(total - free))
+		s.text(" bytes used, ")
+		s.number(int(free >> 10))
+		s.text(" KiB free")
+		if m.ReadOnly() {
+			s.text(" (read-only)")
+		}
+		s.Put('\n')
+		return fs.OK
+	}
+	volume := d.native
 	if volume == nil || !volume.Mounted() {
 		return fs.NoVolume
 	}
@@ -366,17 +386,20 @@ func (s *Shell) usage(disk []byte) fs.Result {
 func (s *Shell) rename(from, to []byte) fs.Result {
 	volume, old := s.at(from)
 	other, name := s.at(to)
-	if volume == nil || other == nil {
+	if volume.missing() || other.missing() {
 		return fs.NoVolume
 	}
 	if volume != other {
 		return fs.OtherDisk
 	}
 	var path [MaxLine]byte
-	if _, err := volume.Directory(name); err == fs.OK {
+	if volume.directory(name) == fs.OK {
 		base := len(old)
 		for base > 0 && old[base-1] != '/' {
 			base--
+		}
+		if len(name)+len(old)-base+1 > len(path) {
+			return fs.TooDeep
 		}
 		n := copy(path[:], name)
 		if n > 0 && path[n-1] != '/' {
@@ -387,14 +410,20 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		if s.Mounts != nil && string(to) == "/" && string(name) == "mnt" {
 			return fs.BadName
 		}
-		if s.protected(name) {
+		if volume.native != nil && s.protected(name) {
 			return fs.BadName
 		}
 	}
-	if s.Busy != nil && volume == s.FS && s.Busy(old) {
+	if s.Busy != nil && volume.native != nil && volume.native == s.FS && s.Busy(old) {
 		return fs.Busy
 	}
-	if err := volume.Rename(old, name); err != fs.OK {
+	var err fs.Result
+	if volume.external != nil {
+		err = volume.external.Rename(old, name, false, s.now())
+	} else {
+		err = volume.native.Rename(old, name)
+	}
+	if err != fs.OK {
 		return err
 	}
 	if disk, dir := s.at(s.Directory()); disk == volume {
@@ -438,6 +467,13 @@ func (s *Shell) execute(line []byte) Action {
 	var result fs.Result
 	switch string(cmd) {
 	case "cd", "ls", "df", "mkdir", "touch", "write", "append", "cat", "rm", "mv":
+		var ok bool
+		name, rest, ok = pathWord(args)
+		if !ok {
+			s.fail("error: invalid filename\n")
+			return Continue
+		}
+		extra = len(trim(rest)) != 0
 		if len(name) != 0 || string(cmd) == "ls" || string(cmd) == "df" {
 			name = Resolve(s.Directory(), name, s.paths[0][:])
 			if name == nil {
@@ -574,15 +610,20 @@ func (s *Shell) execute(line []byte) Action {
 			s.fail("usage: write NAME [TEXT] or append NAME TEXT\n")
 			return Continue
 		}
-		volume, name := s.at(name)
+		d, name := s.at(name)
+		if d.external != nil {
+			result = s.mediaFile(d.external, cmd[0], name, rest)
+			break
+		}
+		volume := d.native
 		if volume == nil {
 			result = fs.NoVolume
 			break
 		}
 		result = volume.Write(name, rest, cmd[0] == 'a')
 	case "mv":
-		dst, more := word(rest)
-		if len(dst) == 0 || len(trim(more)) != 0 {
+		dst, more, ok := pathWord(rest)
+		if !ok || len(dst) == 0 || len(trim(more)) != 0 {
 			s.fail("usage: mv OLD NEW\n")
 			return Continue
 		}
@@ -599,33 +640,34 @@ func (s *Shell) execute(line []byte) Action {
 			s.text(" NAME\n")
 			return Continue
 		}
-		volume, name := s.at(name)
-		if volume == nil {
+		d, name := s.at(name)
+		if d.missing() {
 			result = fs.NoVolume
 			break
 		}
+		if cmd[0] == 'r' {
+			if cwd, dir := s.at(s.Directory()); cwd == d && len(dir) > 0 && string(dir) == string(name) {
+				s.fail("error: current directory, use cd first\n")
+				return Continue
+			}
+		}
+		if d.external != nil {
+			result = s.mediaFile(d.external, cmd[0], name, nil)
+			break
+		}
+		volume := d.native
 		switch cmd[0] {
 		case 'c':
 			var buf []byte
 			buf, result = volume.Read(name)
-			if result == fs.OK || result == fs.TooLarge {
-				s.bytes(buf)
-				if len(buf) == 0 || buf[len(buf)-1] != '\n' {
-					s.Put('\n')
-				}
-			}
-			if result == fs.TooLarge {
+			if result == fs.OK {
+				s.contents(buf, uint64(len(buf)))
+			} else if result == fs.TooLarge {
 				file, _ := volume.Stat(name)
-				s.text("(the first 65536 of ")
-				s.number(int(file.Size))
-				s.text(" bytes)\n")
+				s.contents(buf, file.Size)
 				result = fs.OK
 			}
 		case 'r':
-			if d, dir := s.at(s.Directory()); d == volume && len(dir) > 0 && string(dir) == string(name) {
-				s.fail("error: current directory, use cd first\n")
-				return Continue
-			}
 			if s.Busy != nil && volume == s.FS && s.Busy(name) {
 				result = fs.Busy
 				break

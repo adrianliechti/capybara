@@ -33,7 +33,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer kernel.Close()
-	if kernel.Machine != elf.EM_X86_64 || kernel.Entry < 0x40080000 || kernel.Entry >= 0x40200000 {
+	if kernel.Machine != elf.EM_X86_64 || kernel.Entry < 0x40020000 || kernel.Entry >= 0x40200000 {
 		log.Fatal("invalid Capybara AMD64 kernel entry")
 	}
 	binary.LittleEndian.PutUint64(rom[len(rom)-8:], kernel.Entry)

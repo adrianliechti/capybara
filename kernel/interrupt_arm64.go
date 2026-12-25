@@ -2,6 +2,8 @@
 
 package main
 
+import "github.com/adrianliechti/capybara/internal/checksum"
+
 // QEMU virt uses a GICv2 CPU interface with the portable machine and a
 // GICv3 redistributor and system registers with Apple's Hypervisor.framework.
 const (
@@ -23,6 +25,8 @@ func endGICv3(id uint32)
 var gicv3 bool // set before other CPUs start
 
 func initInterrupts() {
+	caps, _ := hwcap()
+	checksum.Configure(true, caps&(1<<4) != 0) // PMULL
 	gicv3 = load32(bootGICVersion) == 3
 	if gicv3 {
 		wakeRedistributor(0)

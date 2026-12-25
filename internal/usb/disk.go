@@ -12,7 +12,8 @@ type Disk struct {
 	problem  problem
 	tag      uint32
 	first    uint64 // sector of the part that is in use
-	total    uint64 // sectors
+	total    uint64 // in units of block.SectorSize
+	logical  uint64 // bytes per SCSI sector
 	readOnly bool
 	patience int  // seconds until a transfer has failed
 	greeted  bool // it has told its name
@@ -20,9 +21,10 @@ type Disk struct {
 	uncached bool // see Flush
 	noRest   bool // it miscounts the bytes that are missing
 
-	sense   uint32 // key, code and qualifier of the last refusal
-	wrapper [31]byte
+	sense   uint32     // key, code and qualifier of the last refusal
+	partial [4096]byte // one logical sector for unaligned requests
 	buffer  [192]byte
+	wrapper [31]byte
 	port    [4]byte
 }
 
@@ -50,7 +52,7 @@ func (k *Disk) Problem() string {
 	case noSize:
 		return "it does not tell its size"
 	case otherSectors:
-		return "it does not have sectors of 512 bytes"
+		return "it has an unsupported sector size"
 	}
 	return ""
 }
@@ -163,17 +165,50 @@ func (k *Disk) Start() bool {
 		}
 		last, size = bigEndian(b[:8]), bigEndian(b[8:12])
 	}
-	if size != block.SectorSize {
+	if size < block.SectorSize || size > uint64(len(k.partial)) || size&(size-1) != 0 {
 		k.problem = otherSectors
 		return false
 	}
-	k.total = last + 1
+	if last >= ^uint64(0)/size {
+		k.problem = noSize
+		return false
+	}
+	k.logical = size
+	k.total = (last + 1) * (size / block.SectorSize)
 	// MODE SENSE(6) of all pages, like Linux. Many a stick refuses this.
-	k.readOnly = k.command([16]byte{0x1a, 2: 0x3f, 4: byte(len(b))}, b, true, 3) && b[2]>>7 != 0
-	k.uncached = !k.readOnly && !k.flush()
+	clear(b)
+	mode := k.command([16]byte{0x1a, 2: 0x3f, 4: byte(len(b))}, b, true, 3)
+	k.readOnly = mode && b[2]>>7 != 0
+	cached := mode && writeCache(b)
+	if !k.readOnly && !k.flush() {
+		// Only an unsupported opcode is evidence that a stick has no
+		// synchronization command. A real I/O failure, or an advertised
+		// write-back cache that cannot be flushed, must not bypass barriers.
+		k.uncached = !cached && k.sense == 5<<16|0x20<<8
+		k.readOnly = !k.uncached
+	}
 	k.patience = 30
 	k.ready = !k.Gone()
 	return k.ready
+}
+
+// MODE SENSE(6), caching page 8. Skip the block descriptors and
+// variable-length mode pages, including subpages.
+func writeCache(b []byte) bool {
+	end := min(len(b), int(b[0])+1)
+	for i := 4 + int(b[3]); i+2 <= end; {
+		n := int(b[i+1]) + 2
+		if b[i]&0x40 != 0 {
+			if end-i < 4 {
+				break
+			}
+			n = 4 + int(bigEndian(b[i+2:i+4]))
+		} else if b[i]&0x3f == 8 && n >= 3 && i+3 <= end {
+			return b[i+2]&4 != 0
+		}
+		i += n
+	}
+	return false
 }
 
 // turn has a drive start that waits for a command to do so.
@@ -186,8 +221,9 @@ func (k *Disk) turn() {
 // Narrow leaves out what is before a sector.
 func (k *Disk) Narrow(first uint64) { k.first = first }
 
-func (k *Disk) Sectors() uint64 { return k.total - k.first }
-func (k *Disk) ReadOnly() bool  { return k.readOnly }
+func (k *Disk) Sectors() uint64           { return k.total - k.first }
+func (k *Disk) ReadOnly() bool            { return k.readOnly }
+func (k *Disk) LogicalSectorSize() uint64 { return k.logical }
 
 func (k *Disk) Read(sector uint64, dst []byte) bool {
 	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(0x28, k.first+sector, dst)
@@ -221,10 +257,43 @@ func (k *Disk) Whole(sector uint64, data []byte, write bool) bool {
 	return !(write && k.readOnly) && block.Valid(k.total, sector, len(data)) && k.move(op, sector, data)
 }
 
-// move reads or writes sectors with the command for 32-bit addresses, or with
-// that for longer ones.
+// The block interface counts in 512 bytes. SCSI counts in logical sectors.
+// Only the two partial edges need a scratch sector. The caller serializes
+// the entire transfer, including the read before a partial write.
 func (k *Disk) move(op byte, sector uint64, data []byte) bool {
-	count := len(data) / block.SectorSize
+	per := k.logical / block.SectorSize
+	at := sector / per
+	skip := int(sector%per) * block.SectorSize
+	width := int(k.logical)
+	for len(data) != 0 {
+		if skip == 0 && len(data) >= width {
+			n := len(data) / width
+			if !k.blocks(op, at, n, data[:n*width]) {
+				return false
+			}
+			data, at = data[n*width:], at+uint64(n)
+			continue
+		}
+		buf := k.partial[:width]
+		if !k.blocks(0x28, at, 1, buf) {
+			return false
+		}
+		n := min(len(data), width-skip)
+		if op == 0x28 {
+			copy(data[:n], buf[skip:])
+		} else {
+			copy(buf[skip:], data[:n])
+			if !k.blocks(op, at, 1, buf) {
+				return false
+			}
+		}
+		data, at, skip = data[n:], at+1, 0
+	}
+	return true
+}
+
+// Select READ/WRITE(16) for a range beyond the 32-bit LBA limit.
+func (k *Disk) blocks(op byte, sector uint64, count int, data []byte) bool {
 	cdb := [16]byte{0: op, 7: byte(count >> 8), 8: byte(count)}
 	address := cdb[2:6]
 	if (sector+uint64(count)-1)>>32 != 0 {
@@ -242,6 +311,7 @@ func (k *Disk) move(op byte, sector uint64, data []byte) bool {
 // with any of the commands here. Less data than the least is a failure too.
 func (k *Disk) command(cdb [16]byte, data []byte, in bool, least int) bool {
 	sleeps := 40
+	k.sense = 0xf << 16
 	for tries := 3; tries > 0 && !k.device.Gone; tries-- {
 		n, status := k.transport(&cdb, data, in)
 		if status == refused {
@@ -280,8 +350,15 @@ func (k *Disk) reason() int {
 	if status == broken {
 		return broken
 	}
-	if status == passed && n >= 14 {
-		k.sense = uint32(b[2]&15)<<16 | uint32(b[12])<<8 | uint32(b[13])
+	if status == passed && n >= 4 {
+		switch b[0] & 0x7f {
+		case 0x70, 0x71: // fixed sense data
+			if n >= 14 && b[7] >= 6 {
+				k.sense = uint32(b[2]&15)<<16 | uint32(b[12])<<8 | uint32(b[13])
+			}
+		case 0x72, 0x73: // descriptor format
+			k.sense = uint32(b[1]&15)<<16 | uint32(b[2])<<8 | uint32(b[3])
+		}
 	}
 	switch key, code := k.sense>>16, k.sense>>8&0xff; {
 	case k.sense == 0 || key == recovered:

@@ -18,10 +18,17 @@ const (
 )
 
 type virtioNet struct {
-	rx, tx  queue
+	rx, tx  queue // the rings stay identity mapped
+	packets *netPackets
+	seen    uint16
+}
+
+// The payloads occupy a dedicated part of the boot I/O frame. Unlike
+// the rings, these pointers use the direct map, so descriptors must
+// contain their physical addresses.
+type netPackets struct {
 	buffers [queueSize][netBuffer]byte
 	out     [queueSize][netBuffer]byte
-	seen    uint16
 }
 
 var nic virtioNet
@@ -52,8 +59,8 @@ func (d *virtioNet) init() string {
 	}
 	lo, hi := r.read(0x100), r.read(0x104)
 	mac := netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
-	for i := range d.buffers {
-		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&d.buffers[i]))), netBuffer, descWrite, 0}
+	for i := range d.packets.buffers {
+		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&d.packets.buffers[i])) - directMap), netBuffer, descWrite, 0}
 		r.publish(uint16(i))
 	}
 	r.ready()
@@ -84,9 +91,9 @@ func (d *virtioNet) Send(frame []byte) bool {
 	}
 	slot := t.avail.index % queueSize
 	// No checksum or segmentation offload. The zero header is permanent.
-	out := &d.out[slot]
+	out := &d.packets.out[slot]
 	copy(out[netHeader:], frame)
-	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out))), uint32(netHeader + len(frame)), 0, 0}
+	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out)) - directMap), uint32(netHeader + len(frame)), 0, 0}
 	t.publish(slot)
 	t.notify()
 	return true
@@ -135,25 +142,25 @@ func (d *virtioNet) receive() bool {
 		return false
 	}
 	end := r.completed()
-	if end == nic.seen {
+	if end == d.seen {
 		return false
 	}
 	barrier()
-	if end-nic.seen > queueSize {
+	if end-d.seen > queueSize {
 		r.fail()
 		return false
 	}
-	for nic.seen != end {
-		used := r.used.ring[nic.seen%queueSize]
+	for d.seen != end {
+		used := r.used.ring[d.seen%queueSize]
 		if used.id >= queueSize {
 			r.fail()
 			return false
 		}
 		if used.length >= netHeader && used.length <= netBuffer {
-			lan.Input(nic.buffers[used.id][netHeader:used.length])
+			lan.Input(d.packets.buffers[used.id][netHeader:used.length])
 		}
 		r.publish(uint16(used.id))
-		nic.seen++
+		d.seen++
 	}
 	r.notify()
 	return true

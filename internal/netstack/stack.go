@@ -4,6 +4,8 @@
 // frame before returning.
 package netstack
 
+import checksums "github.com/adrianliechti/capybara/internal/checksum"
+
 type Link interface {
 	Send(frame []byte) bool
 }
@@ -92,6 +94,11 @@ func put32(b []byte, v uint32) { put16(b, uint16(v>>16)); put16(b[2:], uint16(v)
 // Checksum over the IP or transport header and payload, optionally
 // seeded with the IPv4 pseudo-header. A valid incoming packet sums to 0.
 func checksum(b []byte, sum uint32) uint16 {
+	if len(b) >= 128 {
+		partial, n := checksums.NetworkSum(b)
+		sum += partial
+		b = b[n:]
+	}
 	for len(b) >= 2 {
 		sum += uint32(u16(b))
 		b = b[2:]

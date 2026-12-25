@@ -38,7 +38,7 @@ dog:
 	MOVD 160(R20), R4
 	ADD $0x42000040, R4 // the end, rounded up
 	CALL invalidate<>(SB)
-	MOVD $0x40080000, R1
+	MOVD $0x40020000, R1
 	MOVD R20, R0
 	MOVD 128(R20), R2
 	CALL copy<>(SB)
@@ -88,7 +88,7 @@ info:
 	ISB $15
 	MOVD $_start(SB), R0
 	SUB R20, R0
-	MOVD $0x40080000, R1
+	MOVD $0x40020000, R1
 	ADD R1, R0
 	JMP (R0)
 park:

@@ -231,6 +231,9 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 	}
 	n := v.node(number - 1)
 	var at cursor
+	if len(dst) > 0 && offset < e.Size && offset >= BlockSize*uint64(n.inlineCount()) && n.next() >= 0 {
+		at = v.seekBlock(n, number-1, int(offset/BlockSize))
+	}
 	done := 0
 	for len(dst) != 0 && offset < e.Size {
 		skip := int(offset % block.SectorSize)
@@ -246,8 +249,8 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 }
 
 // Rewrite changes a byte range and sets the final size. Bytes outside the
-// range keep their contents, or are zero beyond the old end. Use the same
-// draft and one-sector commit as Write, including its fast append path.
+// range keep their contents, or are zero beyond the old end. Keep the file
+// number through renames, even for an unlinked private file.
 func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified uint64) Result {
 	if size > maxLength || offset > size || uint64(len(src)) > size-offset {
 		return TooLarge
@@ -259,52 +262,109 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 	if e.Directory {
 		return IsDirectory
 	}
-	var buf [MaxPath]byte
-	path, err := v.Path(number, buf[:])
-	if err != OK {
+	slot := number - 1
+	if err := v.writable(slot); err != OK {
 		return err
 	}
-	mode, _ := v.Attributes(number)
-	accessed, _, _ := v.Times(number)
-	appendTo := offset == e.Size && size == offset+uint64(len(src))
-	if err = v.Create(path, appendTo); err != OK {
+	if len(src) == 0 && size <= e.Size {
+		return v.shorten(slot, size, modified)
+	}
+	if len(src) == 0 {
+		offset = size
+	}
+	end := offset + uint64(len(src))
+	if offset >= e.Size {
+		if err := v.startRewrite(slot, true, modified); err != OK {
+			return err
+		}
+		err := v.appendZeros(offset - e.Size)
+		if err == OK {
+			err = v.Append(src)
+		}
+		if err == OK {
+			err = v.appendZeros(size - end)
+		}
+		if err != OK {
+			v.Abort()
+			return err
+		}
+		return v.Commit()
+	}
+
+	// Copy on write only the intersecting blocks for a partial overwrite
+	// or a write extending through EOF. A fragmented file can exhaust the
+	// free continuation slots. A fresh contiguous copy may still fit.
+	if (size == e.Size || end == size && size > e.Size) && (offset != 0 || end < e.Size) {
+		if err := v.startRewrite(slot, false, modified); err != OK {
+			return err
+		}
+		v.begin()
+		if err := v.finishDraft(v.replaceBlocks(offset, src, size)); err != Full {
+			return err
+		}
+	}
+	return v.rebuild(slot, offset, src, size, modified)
+}
+
+func (v *Volume) startRewrite(slot int, appendTo bool, modified uint64) Result {
+	old := v.node(slot)
+	mode, _ := v.Attributes(slot + 1)
+	accessed, _, _ := v.Times(slot + 1)
+	if err := v.createSlot(old.parent(), old.name(), slot, appendTo); err != OK {
 		return err
 	}
 	draft := node(v.draft.node[:])
-	put32(draft[4:], u32(v.node(number - 1)[4:])&(removedBit|symlinkBit))
+	put32(draft[4:], u32(old[4:])&(removedBit|symlinkBit|socketBit))
 	draft.attributes(mode, modified)
 	if draft.extended() {
 		put64(draft[unixTimes:], accessed)
 	}
-	if appendTo {
-		err = v.Append(src)
-	} else {
-		old := v.node(number - 1)
-		var c cursor
-		for pos := uint64(0); pos < size; pos += MaxSize {
-			end := min(pos+MaxSize, size)
-			b := v.data[:end-pos]
-			from, to := max(offset, pos), min(offset+uint64(len(src)), end)
-			if pos < e.Size && (from > pos || to < min(end, e.Size)) {
-				n := min(end, e.Size) - pos
-				if err = v.load(old, &c, pos, v.data[:round(int(n))]); err != OK {
-					break
-				}
-				clear(b[n:])
-			} else {
-				clear(b)
-			}
-			if from < to {
-				copy(b[from-pos:to-pos], src[from-offset:to-offset])
-			}
-			if err = v.Append(b); err != OK {
-				break
-			}
+	return OK
+}
+
+func (v *Volume) appendZeros(count uint64) Result {
+	for count != 0 {
+		w := &v.draft
+		n := min(int(count), MaxSize-int(w.base%MaxSize)-w.n)
+		b := v.staging[w.n : w.n+n]
+		clear(b)
+		if err := v.Append(b); err != OK {
+			return err
 		}
+		count -= uint64(n)
 	}
-	if err != OK {
-		v.Abort()
+	return OK
+}
+
+// rebuild handles complete replacements, simultaneous edits and truncation,
+// and compaction when an extra extent list will not fit.
+func (v *Volume) rebuild(slot int, offset uint64, src []byte, size, modified uint64) Result {
+	if err := v.startRewrite(slot, false, modified); err != OK {
 		return err
+	}
+	old := v.node(slot)
+	var c cursor
+	for pos := uint64(0); pos < size; pos += MaxSize {
+		end := min(pos+MaxSize, size)
+		b := v.staging[:end-pos]
+		from, to := max(offset, pos), min(offset+uint64(len(src)), end)
+		if pos < old.size() && (from > pos || to < min(end, old.size())) {
+			n := min(end, old.size()) - pos
+			if err := v.load(old, &c, pos, v.staging[:round(int(n))]); err != OK {
+				v.Abort()
+				return err
+			}
+			clear(b[n:])
+		} else {
+			clear(b)
+		}
+		if from < to {
+			copy(b[from-pos:to-pos], src[from-offset:to-offset])
+		}
+		if err := v.Append(b); err != OK {
+			v.Abort()
+			return err
+		}
 	}
 	return v.Commit()
 }

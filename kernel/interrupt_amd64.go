@@ -2,7 +2,11 @@
 
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/checksum"
+)
 
 // Vectors after the CPU's exceptions, in the order of the irq* bits. The
 // trap stubs in user_amd64.s set a bit in irqs for each.
@@ -80,7 +84,10 @@ func initCPUTables() {
 	loadTables(&gdtr, &idtr)
 	setKernelGS(uintptr(unsafe.Pointer(c)))
 	setSyscall()
-	initXState()
+	features := initXState()
+	if c.index == 0 {
+		checksum.Configure(useAVX, features&(1<<1) != 0) // AVX and PCLMULQDQ
+	}
 	// Enable the local APIC, which the reset ROM leaves off.
 	store32(lapic+0xf0, 0x100|spuriousVector)
 	store32(lapic+0x350, 1<<16)

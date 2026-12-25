@@ -1,6 +1,9 @@
 package fs
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	checksums "github.com/adrianliechti/capybara/internal/checksum"
+)
 
 // WFS2 keeps files in blocks of 4 KiB. The first 8 MiB of a disk are its
 // home. They have two copies of a superblock, two copies of the table and the
@@ -154,12 +157,14 @@ func (c *cursor) opens(n node) bool {
 	return i >= 0 && i%chained == 0
 }
 
+// extent returns the 8-byte record at c and the rest of its node.
+// The file length limits how many of those records are in use.
 func (v *Volume) extent(n node, c *cursor) []byte {
 	i := c.index - n.inlineCount()
 	if i < 0 {
-		return n[nodeSize+i*8:][:8]
+		return n[nodeSize+i*8:]
 	}
-	return v.node(c.more)[moreExtents+i%chained*8:][:8]
+	return v.node(c.more)[moreExtents+i%chained*8:]
 }
 
 func (v *Volume) advance(n node, c *cursor, count int) {
@@ -191,21 +196,31 @@ func (v *Volume) find(n node, c *cursor, b int) (start, count int) {
 // writeNode commits the sector of a slot. The caller has to flush it before
 // the next write to the same sector.
 func (v *Volume) writeNode(slot int) Result {
-	i := slot / 2
-	b := v.table[i*block.SectorSize:][:block.SectorSize]
-	put32(b[4:], tableMagic)
-	put64(b[8:], u64(b[8:])+1)
-	put32(b[16:], uint32(i))
-	put32(b, checksum(b[4:]))
-	word, bit := &v.second[i/64], uint64(1)<<uint(i%64)
-	place := 1
-	if *word&bit != 0 {
-		place = 0
+	return v.writeTables(slot/2, slot/2+1)
+}
+
+// tablePlace is the older copy of this table sector.
+func (v *Volume) tablePlace(index int) int {
+	return 1 - int(v.second[index/64]>>uint(index%64)&1)
+}
+
+// writeTables writes a run with the same destination copy, once per
+// sector even if the draft used both of its slots.
+func (v *Volume) writeTables(first, stop int) Result {
+	place := v.tablePlace(first)
+	for i := first; i < stop; i++ {
+		b := v.table[i*block.SectorSize:][:block.SectorSize]
+		put32(b[4:], tableMagic)
+		put64(b[8:], u64(b[8:])+1)
+		put32(b[16:], uint32(i))
+		put32(b, v.crc.Update(0, b[4:]))
 	}
-	if !v.dev.Write(nodeSector(place, i), b) {
+	if !v.dev.Write(nodeSector(place, first), v.table[first*block.SectorSize:stop*block.SectorSize]) {
 		return v.broken()
 	}
-	*word ^= bit
+	for i := first; i < stop; i++ {
+		v.second[i/64] ^= 1 << uint(i%64)
+	}
 	return OK
 }
 
@@ -225,18 +240,58 @@ func (v *Volume) flush() Result {
 
 // tableState returns the generation of a sector, and false if it is damaged.
 // An empty one that was never written is zero.
-func tableState(b []byte, index int) (uint64, bool) {
+func (v *Volume) tableState(b []byte, index int) (uint64, bool) {
 	if u32(b[4:]) == tableMagic {
-		return u64(b[8:]), u32(b[16:]) == uint32(index) && u32(b) == checksum(b[4:])
+		return u64(b[8:]), u32(b[16:]) == uint32(index) && u32(b) == v.crc.Update(0, b[4:])
 	}
 	return 0, zero(b)
 }
 
-func zero(b []byte) bool {
-	for _, c := range b {
-		if c != 0 {
-			return false
+func zero(b []byte) bool { return checksums.Zero(b) }
+
+// Keep one seek point per continuation node of the last file read.
+// A file revision change makes every point stale at once. Long chains
+// beyond this bounded index are still handled by the normal cursor.
+type extentIndex struct {
+	slot, revision, n int
+	next              cursor
+	points            [256]struct {
+		first uint32
+		more  uint16
+	}
+}
+
+func (v *Volume) seekBlock(n node, slot, block int) cursor {
+	x := &v.seek
+	if x.slot != slot || x.revision != v.changes {
+		x.slot, x.revision, x.n, x.next = slot, v.changes, 0, cursor{}
+	}
+	// Only index as far as the requested block. This also bounds work
+	// for a small read at the front of a very fragmented file.
+	for x.next.first <= block && x.n < len(x.points) {
+		if x.next.opens(n) {
+			p := &x.points[x.n]
+			p.first, p.more = uint32(x.next.first), uint16(x.next.more)
+			x.n++
+		}
+		count := int(u32(v.extent(n, &x.next)[4:]))
+		v.advance(n, &x.next, count)
+	}
+	if x.next.first <= block {
+		return x.next
+	}
+	lo, hi := 0, x.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if int(x.points[mid].first) <= block {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-	return true
+	if lo == 0 {
+		return cursor{}
+	}
+	p := x.points[lo-1]
+	return cursor{n.inlineCount() + (lo-1)*chained, int(p.first), int(p.more)}
 }

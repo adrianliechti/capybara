@@ -92,7 +92,7 @@ func initRemote() {
 	b := physicalMemory(block, blockSize)
 	clear(b)
 	remote = (*serviceMemory)(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: volume, Remote: true, Busy: activeSettings, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
+	remoteShell = shell.Shell{FS: volume, Remote: true, Busy: activeSettings, Find: volumeOf, Media: externalPath, Now: fileTime, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
 // remoteNetwork leaves the commands that wait for an answer to the service.

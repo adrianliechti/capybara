@@ -21,7 +21,7 @@ func SplitMount(path []byte) (disk, rest []byte) {
 	disk, rest = cut(path, '/')
 	if string(disk) == "by-uuid" {
 		id, left := cut(rest, '/')
-		if len(id) != 36 || !nameOK(id, 36) {
+		if !mountID(id) {
 			return nil, nil
 		}
 		return path[:len(ByUUID)+len(id)], left
@@ -114,4 +114,22 @@ func USBRoute(name []byte) []byte {
 		return nil
 	}
 	return route
+}
+
+// exFAT and NTFS use printable volume serial numbers. WFS2, ext4 and
+// APFS use UUIDs. Keep the selector canonical across all path users.
+func mountID(id []byte) bool {
+	if len(id) != 36 && len(id) != 16 && len(id) != 9 {
+		return false
+	}
+	for i, b := range id {
+		if len(id) == 9 && i == 4 || len(id) == 36 && (i == 8 || i == 13 || i == 18 || i == 23) {
+			if b != '-' {
+				return false
+			}
+		} else if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') {
+			return false
+		}
+	}
+	return true
 }

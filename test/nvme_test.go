@@ -64,7 +64,7 @@ func TestBoardNVMe(t *testing.T) {
 	}
 	m.expect("write note card", "")
 	m.drives("card    3839 MiB, Capybara's disk, in use", "nvme    1024 MiB, not in use")
-	m.expect("disk erase nvme", "usage: disk, disk test [MIB], disk label DEVICE NAME or disk format DEVICE\n")
+	m.expect("disk erase nvme", "usage: disk, disk test [/mnt/NAME] [MIB], disk mount DEVICE [ro], disk unmount DEVICE, disk label DEVICE NAME or disk format DEVICE\n")
 	m.expect("disk format card", "error: the disk is in use\n")
 	m.expect("disk format usb", "error: no such disk\n")
 	m.expect("disk format nvme", "nvme has 1024 MiB and is not empty\n"+
@@ -191,7 +191,7 @@ func TestFormatDisk(t *testing.T) {
 		t.Fatal(got)
 	}
 	m.drives(name + "64 MiB, not in use")
-	m.expect("disk format", "usage: disk, disk test [MIB], disk label DEVICE NAME or disk format DEVICE\n")
+	m.expect("disk format", "usage: disk, disk test [/mnt/NAME] [MIB], disk mount DEVICE [ro], disk unmount DEVICE, disk label DEVICE NAME or disk format DEVICE\n")
 	m.expect("disk format "+strings.TrimSpace(name), strings.TrimSpace(name)+" has 64 MiB and is not empty\n"+
 		"Everything on it would be lost. If that is right: disk format "+strings.TrimSpace(name)+" erase\n")
 	unchanged()

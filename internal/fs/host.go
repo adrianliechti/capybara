@@ -1,7 +1,7 @@
 package fs
 
-// File operations of the management service, on the ordinary WFS2 files
-// of a prepared disk. Block volumes have a separate interface.
+// File operations of the management service. Block volumes have a
+// separate interface.
 const (
 	HostStat = iota
 	HostList
@@ -18,7 +18,8 @@ const (
 	HostSpace
 	HostAppend
 	HostReplace
-	HostConfig // does this path name a saved guest on the main disk?
+	HostConfig     // does this path name a saved guest on the main disk?
+	HostWritePages // atomic, ordered list of aligned overwrites on an existing file
 )
 
 // The SSH service can open a private transfer descriptor. An import
@@ -32,17 +33,30 @@ const (
 
 // HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
 const HostPath = (MaxName+1)*(MaxDepth+1) + 64
+const HostName = 255          // external filesystems can have longer names than WFS2
 const HostPutLimit = 16 << 20 // one atomic upload
+// A page request consists of a little-endian byte offset and one page.
+// Offsets must be strictly increasing. The result counts encoded bytes.
+const HostPageSize = 4096
+const HostPageLimit = 32
+
 const HostDir = 040000
 const HostBlock = 1 << 16
 const HostImage = 1 << 17
+
+// A handle opened on removable media sends the mount instance in the
+// upper half of its operation word. A path by itself could name a new
+// disk after a hot swap, even when the replacement is an exact clone.
+const HostInstanceShift = 32
 
 const VolumeDir = ".volumes"
 
 // HostEntry has the same layout in the kernel and the management service.
 type HostEntry struct {
 	Size, Modified, Mode uint64
-	Name                 [MaxName]byte
+	Instance             uint32
+	Name                 [HostName]byte
+	GroupWrites          bool // concurrent positioned writes can share a commit
 }
 
 func (e *HostEntry) Directory(name []byte) {
@@ -135,7 +149,7 @@ func ManagementFile(path []byte) bool {
 func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now uint64) (int, Result) {
 	switch op {
 	case HostSpace:
-		if len(data) != 32 {
+		if len(data) != 32 && len(data) != 40 {
 			return 0, BadData
 		}
 		if len(path) != 0 {
@@ -155,6 +169,9 @@ func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now 
 		put64(data[8:], free)
 		put64(data[16:], uint64(v.slots()))
 		put64(data[24:], uint64(v.slots())-files)
+		if len(data) == 40 {
+			put64(data[32:], MaxName)
+		}
 		return len(data), OK
 	case HostPut, HostCreate:
 		if err := v.CreateFile(path, 0644, now, op == HostCreate); err != OK {

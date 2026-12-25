@@ -78,7 +78,7 @@ func (r *registers) initFP() {
 // 512 bytes are the legacy FXSAVE format on CPUs without AVX.
 var useAVX bool
 
-func initXState()
+func initXState() uint32
 
 // fx is the aligned image inside of fp. Threads are a multiple of 64 bytes
 // apart, so that a copy of the registers has its image in the same place.

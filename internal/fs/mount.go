@@ -1,6 +1,9 @@
 package fs
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	checksums "github.com/adrianliechti/capybara/internal/checksum"
+)
 
 // ExtendWords is the number of uint64 that Extend needs for each chunk.
 const ExtendWords = chunkBlocks / 64
@@ -89,7 +92,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.dev = nil
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
-	v.draft.active, v.pinned = false, nil
+	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
 	v.changes++
 	if d.Sectors() < Sectors {
 		return TooSmall
@@ -97,6 +100,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	if len(memory) < Memory {
 		return TooLarge
 	}
+	v.crc.Init(checksums.IEEE)
 	v.table = memory[:Memory]
 	clear(v.table)
 	clear(v.second[:])
@@ -129,9 +133,9 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	return OK
 }
 
-// readTable takes the newer copy of each sector. New nodes get the first free
-// slot, and a sector that was written never becomes zero again. So behind a
-// part that is all zero nothing was written yet.
+// readTable takes the newer copy of each sector. Allocation never skips
+// a full transfer of free slots, and a sector that was written never
+// becomes zero again. Stop after an unused transfer.
 func (v *Volume) readTable(d block.Device) bool {
 	const step = MaxSize / block.SectorSize
 	for at := 0; at < tableSectors; at += step {
@@ -145,8 +149,8 @@ func (v *Volume) readTable(d block.Device) bool {
 		for i := 0; i < MaxSize; i += block.SectorSize {
 			a, b := first[i:][:block.SectorSize], second[i:][:block.SectorSize]
 			index := at + i/block.SectorSize
-			newA, goodA := tableState(a, index)
-			newB, goodB := tableState(b, index)
+			newA, goodA := v.tableState(a, index)
+			newB, goodB := v.tableState(b, index)
 			if goodB && (!goodA || newB > newA) {
 				copy(a, b)
 				v.second[index/64] |= 1 << uint(index%64)
@@ -163,7 +167,7 @@ func (v *Volume) readTable(d block.Device) bool {
 // written is lost.
 func (v *Volume) Unmount() {
 	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
-	v.draft.active, v.pinned = false, nil
+	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
 	v.changes++
 }
 

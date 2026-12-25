@@ -33,6 +33,8 @@ Each console remembers its own working directory. If you rename that directory, 
 
 As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/managing_file_systems/overview-of-persistent-naming-attributes), a filesystem UUID identifies the data, and a path through the hardware identifies a location. Capybara mounts prepared WFS2 filesystems directly. The UUID and label paths access the same files. Use a USB device path in a whole-disk configuration or a disk command.
 
+[External filesystems](external-disks.md) use these paths too. USB disks with exFAT, NTFS, ext4 and APFS need no formatting. Use `disk unmount usb` to release all their filesystems before giving the whole disk to a guest. The WFS2 label, UUID, bind and named volume commands below apply only to native disks.
+
 **Upgrading from the `/mnt/main` layout** requires no disk changes. Update saved paths such as `/mnt/main/shop` to `/shop`. Capybara reserves `/mnt` for the mount table even when a disk is missing. If the main disk already contains a file or directory named `mnt`, access it through `/mnt/by-uuid/<uuid>/mnt` and use `mv` to give it another name.
 
 **Check the model, size and port before formatting.** `disk format usb` prepares an empty USB disk. If it already holds data, the command reports that and stops. **Adding `erase` destroys the contents.** Leave a drive with existing partitions unformatted to [pass it through to Linux](raspberry-pi.md#use-usb-disks).
@@ -161,7 +163,7 @@ For example, `FORWARD="8080 8081" UDP_FORWARD=1053 make run` connects the same p
 
 ### Share files with a container
 
-Use a bind mount for a project directory, configuration file or output you want to edit from Capybara or over SFTP. Source files and directories must already exist. Paths starting with `./` use the current directory. Use an absolute path such as `/shop/assets` on the main disk or `/mnt/archive/assets` on a secondary disk. A bind must select an existing file or directory below a disk root.
+On a WFS2 disk, use a bind mount for a project directory, configuration file or output you want to edit from Capybara or over SFTP. Source files and directories must already exist. Paths starting with `./` use the current directory. Use an absolute path such as `/shop/assets` on the main disk or `/mnt/archive/assets` on a secondary disk. A bind must select an existing file or directory below a disk root.
 
 ```text
 mkdir site
@@ -402,6 +404,8 @@ Use SSH exec for scripts. For example, `ssh capy@192.168.1.20 'guests --json'` p
 | Inspect CPU, memory, network and hardware | `machine` or `machine --json` |
 | List guests, restart state, ports and Compose services | `guests` or `guests --json` |
 | List devices, mounts, UUIDs and USB paths | `disk` or `disk --json` |
+| Mount or release external filesystems | `disk mount usb [ro]` or `disk unmount usb` |
+| Measure sequential and random file I/O | `disk test /mnt/SHARE 4` |
 | List block volumes, their sizes, owners and dependants | `volume` or `volume --json` |
 | Start, inspect, attach or stop a saved guest | `start web`, `log web`, `attach web`, `kill web` |
 | Read or clear the last crash log | `cat /crash.log`, `rm /crash.log` |
@@ -543,7 +547,7 @@ The drivers for the network controllers in the last column follow what other sys
 
 ### Disks of a PC
 
-**The main disk is the first that belongs to Capybara:** NVMe, then SATA in the order of the connectors, then USB. Capybara leaves all others alone until you decide. `disk` shows them:
+**The main disk is the first that belongs to Capybara:** NVMe, then SATA in the order of the connectors, then USB. Capybara also scans secondary USB disks for [external filesystems](external-disks.md). Use `disk mount sata` to scan a secondary SATA disk manually. `disk` shows them:
 
 ```text
 nvme    244198 MiB, not in use
@@ -554,6 +558,6 @@ sata    476940 MiB, Samsung SSD 860, not Capybara's
 
 A SATA disk prepared while there is a main disk stays a secondary disk. Use `disk label sata archive` and refer to it by [name or UUID](#choose-a-stable-disk-path). A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. A CD drive counts too, and the names change if you use other connectors.
 
-- Disks need sectors of 512 bytes. Those with 4096 inside that show 512 are fine, which are most of the large ones.
+- SATA and NVMe drives need 512-byte logical sectors. USB mass storage also accepts 1024, 2048 and 4096-byte sectors.
 - If a request fails, the shell shows it in the list of `disk`, with the sector. A disk that does not answer for 40 seconds is given up until the next start. The rest of the machine goes on.
 - If the firmware's setup has the SATA controller in RAID or IDE mode, choose AHCI. Another system on the PC may not start any more after that.

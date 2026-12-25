@@ -1,6 +1,9 @@
 package fs
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	checksums "github.com/adrianliechti/capybara/internal/checksum"
+)
 
 // span returns the part of the map of used blocks that has one of them.
 func (v *Volume) span(b int) ([]uint64, int) {
@@ -145,7 +148,9 @@ func (v *Volume) free(start, count int) {
 		return // in the store, which is not there
 	}
 	v.mark(start, count, false)
-	if start < homeBlocks {
+	// A failed publish may still have reached the disk. Do not send
+	// another discard if either version could own the mapping.
+	if start < homeBlocks || v.readOnly {
 		return
 	}
 	first, last := (start-homeBlocks)/chunkBlocks, (start+count-1-homeBlocks)/chunkBlocks
@@ -165,42 +170,51 @@ func (v *Volume) free(start, count int) {
 // drop frees the blocks of a file from one on, and the slots of the extents
 // from the one with the number kept on.
 func (v *Volume) drop(n node, from, to, kept int) {
-	var c cursor
-	for c.first < to {
-		e := v.extent(n, &c)
-		if c.opens(n) && c.index >= kept {
-			v.node(c.more)[0] = freeNode
+	v.dropRange(n, from, to, to, kept)
+}
+
+// Release only the data in [from, to), even if a retained prefix or
+// suffix shares an extent with changed blocks. Walk the entire list to
+// release its private continuation slots too.
+func (v *Volume) dropRange(n node, from, to, blocks, kept int) {
+	entries := n[nodeSize-n.inlineCount()*8:]
+	next, index := n.next(), n.inlineCount()
+	for first := 0; first < blocks; {
+		if len(entries) == 0 {
+			m := v.node(next)
+			if index >= kept {
+				m[0] = freeNode
+			}
+			entries, next, index = m[moreExtents:], m.next(), index+chained
 		}
-		start, count := int(u32(e)), min(int(u32(e[4:])), to-c.first)
-		if skip := max(from-c.first, 0); skip < count {
-			v.free(start+skip, count-skip)
+		count := min(int(u32(entries[4:])), blocks-first)
+		if first < to && first+count > from {
+			skip, end := max(from-first, 0), min(to-first, count)
+			v.free(int(u32(entries))+skip, end-skip)
 		}
-		v.advance(n, &c, count)
+		first += count
+		entries = entries[8:]
 	}
 }
 
 // FreeBytes is the space for more files, which volumes may also take.
 func (v *Volume) FreeBytes() uint64 {
-	free := 0
-	for b := range homeBlocks {
-		if v.home[b/64]>>uint(b%64)&1 == 0 {
-			free++
-		}
+	var free uint64
+	for _, word := range v.home {
+		free += checksums.Ones64(^word)
 	}
 	if len(v.blocks) == 0 {
-		return uint64(free) * BlockSize
+		return free * BlockSize
 	}
 	for c := range len(v.blocks) / 4 {
 		if !v.mapped(c) {
 			continue
 		}
 		for _, word := range v.blocks[c*4 : c*4+4] {
-			for ; word != ^uint64(0); word |= word + 1 {
-				free++
-			}
+			free += checksums.Ones64(^word)
 		}
 	}
-	return uint64(free)*BlockSize + v.store.Free()
+	return free*BlockSize + v.store.Free()
 }
 
 func (v *Volume) transfer(start int, offset uint64, b []byte, write bool) Result {

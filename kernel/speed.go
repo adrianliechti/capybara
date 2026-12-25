@@ -7,6 +7,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/media"
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
@@ -15,6 +16,14 @@ const testVolume = "disk.test"
 // testDisk fills a temporary volume and reads it back.
 func testDisk(args []byte) {
 	size, args := shell.Word(args)
+	ram := string(size) == "ram"
+	if ram {
+		size, args = shell.Word(args)
+	}
+	if ram || len(size) != 0 && size[0] == '/' {
+		testFiles(size, args, ram)
+		return
+	}
 	mib := uint64(64)
 	if len(size) != 0 {
 		mib = parseNumber(size, uint64(len(imageChunks)))
@@ -118,4 +127,130 @@ func scramble(n uint64) uint64 {
 	n ^= n >> 32
 	n *= 0xd6e8feb86659fd93
 	return n ^ n>>32
+}
+
+// Only a private RAM test accepts /. Physical tests require the root
+// of a mounted external filesystem and create a new ordinary file.
+func testFiles(path, args []byte, ram bool) {
+	m, rest := externalMount(path)
+	size, tail := shell.Word(args)
+	mib := uint64(4)
+	if len(size) != 0 {
+		mib = parseNumber(size, 64)
+	}
+	native := ram && string(path) == "/"
+	if ram && (!native && (m == nil || len(rest) != 0) || len(tail) != 0 || mib == 0 || mib > 4) {
+		commandError("usage: disk test ram / or /mnt/NAME [MIB], up to 4\n")
+		return
+	}
+	if native {
+		printText("WFS2")
+	} else {
+		if m == nil || len(rest) != 0 || len(tail) != 0 || mib == 0 || mib > 64 || m.System() == "APFS" && mib > 4 {
+			commandError("usage: disk test /mnt/NAME [MIB], up to 64 or 4 for APFS\n")
+			return
+		}
+		printText(m.System())
+	}
+	printText("  ")
+	printNumber(mib)
+	printText(" MiB, one request at a time\n")
+	if ram {
+		if native {
+			printText("Fresh filesystem in RAM, source unchanged\n")
+		} else {
+			printText("RAM copy, source unchanged\n")
+		}
+		if r := measureRAM(m, mib); r == fs.Exists {
+			commandError("error: the test needs the name " + media.TestFile + "\n")
+		} else if r != fs.OK {
+			printError(r)
+		} else {
+			printText("verified in RAM\n")
+		}
+		return
+	}
+	r, left := m.Profile(mib, fileTime(), counter, reportSpeed)
+	if r == fs.Exists {
+		commandError("error: the test needs the name " + media.TestFile + "\n")
+	} else if r == fs.BadData {
+		commandError("error: data verification failed\n")
+	} else if r != fs.OK {
+		printError(r)
+	} else {
+		printText("verified, test file removed\n")
+	}
+	if left {
+		printText("check for " + media.TestFile + " on this disk\n")
+	}
+}
+
+func reportSpeed(s media.Sample) {
+	ticks := max(s.Ticks, 1)
+	rate := s.Requests * s.Unit * frequency() / ticks
+	printText(s.Operation)
+	printText("  ")
+	printNumber(s.Requests)
+	printText(" x ")
+	printNumber(s.Unit >> 10)
+	printText(" KiB  ")
+	printNumber(rate >> 20)
+	put('.')
+	fraction := ((rate & ((1 << 20) - 1)) * 1000) >> 20
+	put('0' + byte(fraction/100))
+	put('0' + byte(fraction/10%10))
+	put('0' + byte(fraction%10))
+	printText(" MiB/s  ")
+	printNumber(s.Requests * frequency() / ticks)
+	printText(" IOPS\n")
+	d := s.Device
+	if d.Reads+d.Writes+d.Flushes > 0 {
+		printText("  device requests  ")
+		printNumber(d.Reads)
+		printText(" reads, ")
+		printNumber(d.Writes)
+		printText(" writes, ")
+		printNumber(d.Flushes)
+		printText(" flushes  ")
+		printNumber(100 * (d.ReadTicks + d.WriteTicks + d.FlushTicks) / ticks)
+		printText("% of time, including ")
+		printNumber(100 * d.FlushTicks / ticks)
+		printText("% flushing\n")
+	}
+}
+
+var _ [blockSize - unsafe.Sizeof(media.RAMTest{})]byte
+var _ [blockSize - unsafe.Sizeof(media.NativeRAMTest{})]byte
+var _ [blockSize - media.TestSlabSize]byte
+
+func measureRAM(m *external, mib uint64) fs.Result {
+	var memory [media.TestSlabs + 1]uint64
+	var slabs [media.TestSlabs][]byte
+	r := fs.NoSpace
+	for i := range memory {
+		at := frames.Block()
+		if at == 0 {
+			break
+		}
+		memory[i] = at
+		if i < len(slabs) {
+			slabs[i] = physicalMemory(at, media.TestSlabSize)
+		} else {
+			b := physicalMemory(at, blockSize)
+			clear(b)
+			if m == nil {
+				ram := (*media.NativeRAMTest)(unsafe.Pointer(&b[0]))
+				r = ram.Measure(slabs, mib, fileTime(), counter, reportSpeed)
+			} else {
+				ram := (*media.RAMTest)(unsafe.Pointer(&b[0]))
+				r = ram.Measure(&m.Volume, slabs, mib, fileTime(), counter, reportSpeed)
+			}
+		}
+	}
+	for _, at := range memory {
+		if at != 0 {
+			frames.ReleaseBlock(at)
+		}
+	}
+	return r
 }

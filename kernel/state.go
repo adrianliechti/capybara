@@ -127,16 +127,40 @@ func describeMount(w *facts.Writer, s *volumeStore) {
 	if s.unit != nil && s.unit.reserved {
 		return
 	}
+	key, id := s.key(false), s.key(true)
+	describeSelectors(w, key, id, lookupMount(key, false) == s, lookupMount(id, true) == s)
+}
+
+func describeSelectors(w *facts.Writer, key, id []byte, named, unique bool) {
 	var path [len(guest.MountRoot) + fs.MaxLabel]byte
-	if key := s.key(false); lookupMount(key, false) == s {
+	if named {
 		w.Bytes("mount", mountPoint(key, path[:]))
 	} else if len(key) != 0 {
 		w.Bytes("mount_conflict", mountPoint(key, path[:]))
 	}
-	if id := s.key(true); id != nil {
+	if len(id) != 0 {
 		w.Bytes("uuid", id)
-		w.Flag("duplicate_uuid", lookupMount(id, true) != s)
+		w.Flag("duplicate_uuid", !unique)
 	}
+}
+
+func (u *unit) describeMedia(w *facts.Writer) {
+	w.Open("filesystems", '[')
+	for _, m := range u.media {
+		if m == nil {
+			break
+		}
+		w.Open("", '{')
+		w.Text("system", m.System())
+		w.Number("first_sector", m.Part().First)
+		w.Number("bytes", m.Part().Sectors*512)
+		w.Flag("read_only", m.ReadOnly())
+		w.Flag("damaged", m.Damaged())
+		key, id := m.key(false), m.ID()
+		describeSelectors(w, key, id, lookupExternal(key, false) == m, lookupExternal(id, true) == m)
+		w.Close('}')
+	}
+	w.Close(']')
 }
 
 func describeDrives(w *facts.Writer) {
@@ -154,7 +178,7 @@ func describeDrives(w *facts.Writer) {
 		w.Flag("main", d == drives.Device && volume.Mounted())
 		w.Flag("next", d == prepared)
 		if d == drives.Device && volume.Mounted() {
-			describeMount(w, &store)
+			describeMount(w, store)
 		}
 		w.Close('}')
 	}
@@ -182,9 +206,11 @@ func describeDrives(w *facts.Writer) {
 			w.Flag("main", u.main)
 			w.Flag("own", u.volume.Mounted())
 			if u.main {
-				describeMount(w, &store)
+				describeMount(w, store)
 			} else if u.volume.Mounted() {
 				describeMount(w, &u.store)
+			} else if !u.reserved && u.media[0] != nil {
+				u.describeMedia(w)
 			}
 		}
 		if p := u.user(); p != nil {

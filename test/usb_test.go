@@ -477,7 +477,7 @@ func TestBoardUSBProblems(t *testing.T) {
 		want string
 		opts []string
 	}{
-		{"it does not have sectors of 512 bytes", []string{"-device", "usb-storage,drive=stick-data,logical_block_size=4096,physical_block_size=4096," + ports[0]}},
+		{"it has an unsupported sector size", []string{"-device", "usb-storage,drive=stick-data,logical_block_size=8192,physical_block_size=8192," + ports[0]}},
 		{"it only knows the protocol UAS, which is not supported", []string{"-device", "usb-uas,id=uas," + ports[0], "-device", "scsi-hd,bus=uas.0,drive=stick-data"}},
 	} {
 		opts := append(append([]string{}, controller...), usbNode("stick", path, "")...)

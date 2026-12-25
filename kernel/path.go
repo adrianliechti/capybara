@@ -25,6 +25,8 @@ const (
 
 func fileError(err fs.Result) uint64 {
 	switch err {
+	case fs.Unsupported:
+		return noOperation
 	case fs.NotFound:
 		return noEntry
 	case fs.BadName:

@@ -12,7 +12,7 @@ import (
 )
 
 // USB and SATA slots are temporary handles for discovery and formatting.
-// Only prepared filesystems appear under /mnt, by name and by UUID.
+// Prepared disks and external filesystems appear under /mnt.
 type unit struct {
 	route      [len(guest.USBPath) + 35]byte
 	routeSize  int
@@ -22,6 +22,7 @@ type unit struct {
 	stick      usb.Disk // what it is for USB
 	volume     fs.Volume
 	store      volumeStore
+	media      [mediaPerUnit]*external
 	first      uint64 // sector of Capybara's part, behind boot files
 	ready      bool   // somebody can use it
 	main       bool   // it is the main disk, with the names of that
@@ -182,17 +183,17 @@ func (u *unit) mountName() []byte {
 
 func storeOf(name []byte) (*volumeStore, []byte) {
 	if len(name) == 0 {
-		return &store, nil
+		return store, nil
 	} // volume format
 	disk, vol := guest.SplitVolume(name)
 	if vol == nil {
 		return nil, nil
 	}
 	if len(disk) == 0 {
-		return &store, vol
+		return store, vol
 	}
 	s := mountedStore(disk)
-	if s == &store && guest.WholeDisk(vol) != 0 {
+	if s == store && guest.WholeDisk(vol) != 0 {
 		return nil, nil
 	}
 	return s, vol
@@ -273,7 +274,18 @@ func (u *unit) arrive() {
 		printText(", ")
 		u.mount()
 	} else {
-		printText(", not Capybara's, see disk")
+		if !u.isSATA() {
+			u.reserved = true
+			u.mountMedia(false, true)
+			u.reserved = false
+		}
+		if u.media[0] != nil {
+			u.ready = true // include this device in mount name conflict checks
+			printText(", ")
+			u.mediaSummary()
+		} else {
+			printText(", not Capybara's, see disk")
+		}
 	}
 	put('\n')
 	u.ready = true
@@ -315,7 +327,7 @@ func (u *unit) mount() {
 // leave forgets a disk that is gone, once nobody works with it any more. What
 // guests had open is closed. It returns false until then.
 func (u *unit) leave() bool {
-	if u.busy || u.store.busy || u.main {
+	if u.busy || u.store.busy || u.main || u.reserved {
 		return false
 	}
 	for closing := false; ; closing = true {
@@ -345,6 +357,7 @@ func (u *unit) leave() bool {
 	if u.volume.Mounted() {
 		u.store.unmount()
 	}
+	u.releaseMedia()
 	forgetUpdates(&u.sharedDisk)
 	u.disk.Close()
 	clear(bytesOf(uintptr(unsafe.Pointer(u)), unsafe.Sizeof(*u)))

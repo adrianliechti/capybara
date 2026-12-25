@@ -11,10 +11,17 @@ func TestSplitMount(t *testing.T) {
 		{"/mnt/logs", "logs", ""},
 		{"/mnt/logs/old", "logs", "old"},
 		{"/mnt/" + id + "/note", id, "note"},
+		{"/mnt/by-uuid/6789-ABCD/note", "by-uuid/6789-ABCD", "note"},
+		{"/mnt/by-uuid/0123456789ABCDEF/docs/file", "by-uuid/0123456789ABCDEF", "docs/file"},
 	} {
 		disk, rest := SplitMount([]byte(tt.path))
 		if string(disk) != tt.disk || string(rest) != tt.rest {
 			t.Errorf("SplitMount(%q) = %q, %q", tt.path, disk, rest)
+		}
+	}
+	for _, id := range []string{"12345678", "12345-789", "1234-XYZW", "1234-00A", "1234567890ABCDEG", "a7e126ab6-fb0-4742-abe7-e6d4a351a31b"} {
+		if disk, _ := SplitMount([]byte("/mnt/by-uuid/" + id + "/file")); disk != nil {
+			t.Errorf("accepted invalid serial %q", id)
 		}
 	}
 	for _, path := range []string{"", "relative", "//mnt/data", "/mnt", "/mnt/", "/mnt//file", "/mnt/../note", "/mnt/main/file", "/mnt/by-uuid", "/mnt/by-uuid/bad/note"} {

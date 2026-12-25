@@ -18,15 +18,6 @@ func memequal64(p, q *uint64) bool { return *p == *q }
 // An interface with a method that returns a string references this one.
 func strequal(p, q *string) bool { return *p == *q }
 
-func memequal(a, b unsafe.Pointer, n uintptr) bool {
-	for i := uintptr(0); i < n; i++ {
-		if *(*byte)(unsafe.Add(a, i)) != *(*byte)(unsafe.Add(b, i)) {
-			return false
-		}
-	}
-	return true
-}
-
 func memequal128(a, b *[2]uint64) bool {
 	return a[0] == b[0] && a[1] == b[1]
 }

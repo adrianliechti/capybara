@@ -15,10 +15,12 @@ import (
 func mountStore(i int) *volumeStore {
 	if i == 0 {
 		if volume.Mounted() {
-			return &store
+			return store
 		}
-	} else if u := &units[i-1]; u.usable() && !u.reserved && u.volume.Mounted() {
-		return &u.store
+	} else if i <= len(units) {
+		if u := &units[i-1]; u.usable() && !u.reserved && u.volume.Mounted() {
+			return &u.store
+		}
 	}
 	return nil
 }
@@ -38,23 +40,30 @@ func (d *volumeStore) key(uuid bool) []byte {
 
 // If two disks have the same label or a cloned UUID, that selector is
 // ambiguous. Never fall back to the first disk in enumeration order.
-func lookupMount(key []byte, uuid bool) *volumeStore {
+func lookupAny(key []byte, uuid bool) (*volumeStore, *external) {
 	if len(key) == 0 {
-		return nil
+		return nil, nil
 	}
 	if !uuid && string(key) == "/" {
-		return mountStore(0)
+		return mountStore(0), nil
 	}
 	var found *volumeStore
-	for i := 0; i <= len(units); i++ {
-		if d := mountStore(i); d != nil && string(d.key(uuid)) == string(key) {
-			if found != nil {
-				return nil
+	var other *external
+	for i := 0; i < mountCount(); i++ {
+		d, m := mountStore(i), externalAt(i)
+		if d != nil && string(d.key(uuid)) == string(key) || m != nil && string(m.key(uuid)) == string(key) {
+			if found != nil || other != nil {
+				return nil, nil
 			}
-			found = d
+			found, other = d, m
 		}
 	}
-	return found
+	return found, other
+}
+
+func lookupMount(key []byte, uuid bool) *volumeStore {
+	s, _ := lookupAny(key, uuid)
+	return s
 }
 
 func mountedStore(selector []byte) *volumeStore {
@@ -75,6 +84,11 @@ func mountedPath(path []byte) (*fs.Volume, []byte) {
 func mountName(i int, uuid bool) []byte {
 	if i == 0 && !uuid {
 		return nil // /mnt contains secondary mounts and the UUID index
+	}
+	if m := externalAt(i); m != nil {
+		if key := m.key(uuid); lookupExternal(key, uuid) == m {
+			return key
+		}
 	}
 	if d := mountStore(i); d != nil {
 		if name := d.key(uuid); lookupMount(name, uuid) == d {
@@ -118,7 +132,7 @@ func listMounts(uuid bool) {
 	if !uuid {
 		printText("by-uuid/\n")
 	}
-	for i := 0; i <= len(units); i++ {
+	for i := 0; i < mountCount(); i++ {
 		if name := mountName(i, uuid); name != nil {
 			printBytes(name)
 			printText("/\n")
@@ -178,13 +192,17 @@ func validSettings(name, data []byte) bool {
 
 func (p *process) hostFiles(t *thread) uint64 {
 	x := &t.x
-	op := x[1]
+	op, instance := uint64(uint32(x[1])), uint32(x[1]>>fs.HostInstanceShift)
 	var file [fs.HostPath]byte
 	n, err := p.userString(x[2], file[:])
 	if err != 0 {
 		return err
 	}
 	name := file[:n]
+	m, path := externalMount(name)
+	if instance != 0 && (m == nil || m.instance != instance || !p.admin) {
+		return noEntry
+	}
 	if !p.admin && !p.inspect {
 		if p.config.Run == nil {
 			if !p.config.Project.AllowsInput(name) {
@@ -202,6 +220,38 @@ func (p *process) hostFiles(t *thread) uint64 {
 		}
 		list := unsafe.Slice((*fs.HostEntry)(unsafe.Pointer(&b[0])), x[5]/stride)
 		return hostList(name, list, op == fs.HostStat, p.admin)
+	}
+	if m != nil {
+		if !p.admin {
+			return accessDenied
+		}
+		if op == fs.HostConfig {
+			return 0
+		}
+		if op == fs.HostRename || op == fs.HostReplace {
+			var target [fs.HostPath]byte
+			n, err := p.userString(x[4], target[:])
+			if err != 0 {
+				return err
+			}
+			dest, to := externalMount(target[:n])
+			if m != dest {
+				return ^uint64(17)
+			}
+			if len(path) == 0 || len(to) == 0 {
+				return accessDenied
+			}
+			return fileError(m.Rename(path, to, op == fs.HostReplace, fileTime()))
+		}
+		data, err := p.hostBuffer(op, x[4], x[5])
+		if err != 0 {
+			return err
+		}
+		n, r := m.HostIO(op, path, x[3], data, fileTime())
+		if r != fs.OK {
+			return fileError(r)
+		}
+		return uint64(n)
 	}
 	// The kernel limits the local status tool to reads. It needs the
 	// same saved guest files that the SSH inventory can see.
@@ -247,6 +297,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 		if !p.admin && p.binding(name, op) != p.binding(target[:n], op) {
 			return accessDenied
 		}
+		if other, _ := externalPath(target[:n]); other != nil {
+			return ^uint64(17)
+		}
 		dest, to, err := hostPath(target[:n], p.admin)
 		if err != 0 {
 			return err
@@ -273,16 +326,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 		}
 		return fileError(d.Rename(path, to))
 	}
-	if x[5] > fs.HostPutLimit {
-		return ^uint64(26)
-	}
-	mode := uint64(vm.Read)
-	if op == fs.HostRead || op == fs.HostSpace {
-		mode = vm.Write
-	}
-	data := p.user(x[4], x[5], mode)
-	if data == nil && x[5] != 0 {
-		return badAddress
+	data, err := p.hostBuffer(op, x[4], x[5])
+	if err != 0 {
+		return err
 	}
 	if saved != nil && (op == fs.HostPut || op == fs.HostCreate) && !validSettings(saved, data) {
 		return invalid
@@ -292,6 +338,21 @@ func (p *process) hostFiles(t *thread) uint64 {
 		return fileError(why)
 	}
 	return uint64(n)
+}
+
+func (p *process) hostBuffer(op, address, length uint64) ([]byte, uint64) {
+	if length > fs.HostPutLimit {
+		return nil, ^uint64(26)
+	}
+	mode := uint64(vm.Read)
+	if op == fs.HostRead || op == fs.HostSpace {
+		mode = vm.Write
+	}
+	data := p.user(address, length, mode)
+	if data == nil && length != 0 {
+		return nil, badAddress
+	}
+	return data, 0
 }
 
 func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
@@ -309,11 +370,35 @@ func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 			list[0].Mode = fs.HostDir | 0555
 			n++
 		}
-		for i := 0; i <= len(units); i++ {
+		for i := 0; i < mountCount(); i++ {
 			if disk := mountName(i, uuid); disk != nil && n < len(list) {
 				list[n].Directory(disk)
 				n++
 			}
+		}
+		return uint64(n)
+	}
+	if m, path := externalMount(name); m != nil {
+		if !admin {
+			return accessDenied
+		}
+		if stat {
+			if r := m.Stat(path, &list[0]); r != fs.OK {
+				return fileError(r)
+			}
+			if len(path) == 0 {
+				list[0].Directory(name)
+				if m.ReadOnly() {
+					list[0].Mode &^= 0222
+				}
+			}
+			list[0].Instance = m.instance
+			list[0].GroupWrites = !m.ReadOnly() && m.System() == "APFS"
+			return 1
+		}
+		n, r := m.List(path, list, nil)
+		if r != fs.OK {
+			return fileError(r)
 		}
 		return uint64(n)
 	}
