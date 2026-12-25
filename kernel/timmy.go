@@ -23,8 +23,9 @@ timmy port NAME        list published ports
 timmy [compose] exec [-it|-T] NAME COMMAND [ARG...]
 timmy login [-u USER] [--password-stdin] [REGISTRY] | timmy logout [REGISTRY]
   timmy compose login and timmy registry login share this session until logout or reboot.
-timmy compose [-f FILE] [-p PROJECT] up [-d | --exit-code-from SERVICE] [SERVICE...]
-  run | config [-q | --services | --images]
+timmy compose [-f FILE] [--env-file FILE] [--profile NAME] [-p PROJECT]
+  up [-d | --exit-code-from SERVICE] [SERVICE...]
+  run | config [-q | --services | --images | --profiles | --volumes]
   ps [SERVICE...] | logs [SERVICE...] | port [--protocol udp] SERVICE PORT | down
 timmy volume ls | create NAME [MIB] | rm NAME
 `

@@ -16,6 +16,10 @@ func TestComposeCommand(t *testing.T) {
 		t.Fatal("project directory must be an exact prefix")
 	}
 	for input, want := range map[string]string{
+		"ps -f /mnt/main/._Foo.Test-2/compose.yaml":                          "compose-footest-2",
+		"ps -f /mnt/main/___/compose.yaml":                                   "",
+		"ps -f /mnt/main/abcdefghijklmnopqrstuvwxyz0123456789x/compose.yaml": "",
+		"ps -p shop -f /mnt/main/___/compose.yaml":                           "compose-shop",
 		"config -q": "compose-default", "ps -f dev/compose.yml": "compose-dev",
 		"down -f /mnt/main/compose.yaml": "compose-default", "logs -p test": "compose-test",
 		"ps -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/":                  "compose-disk-842422f2",
@@ -26,10 +30,25 @@ func TestComposeCommand(t *testing.T) {
 			t.Fatal(input, err)
 		}
 	}
-	for _, input := range []string{"", "up -p", "-p ../a up", "up --bad", "logs -d", "config -d", "-f a -f b up", "-p a --project-name b up", "up -q", "ps --protocol tcp", "port name", "port --protocol dns app 123", "port db 0", "port db 65536", "down extra", "up -d --exit-code-from db", "--exit-code-from a exec web sh", "config --services --images", "up --services", "ps --exit-code-from a"} {
+	for _, input := range []string{"", "up -p", "-p ../a up", "up --bad", "logs -d", "config -d", "--env-file", "--profile _bad up", "--profile= up", "-p a --project-name b up", "up -q", "ps --protocol tcp", "port name", "port --protocol dns app 123", "port db 0", "port db 65536", "down extra", "up -d --exit-code-from db", "--exit-code-from a exec web sh", "config --services --images", "up --services", "ps --exit-code-from a"} {
 		if p.Parse([]byte(input)) == "" {
 			t.Errorf("accepted %q", input)
 		}
+	}
+}
+
+func TestComposeOptions(t *testing.T) {
+	var p Project
+	if err := p.Parse([]byte("up -f compose.yml --file other.yaml --env-file=base.env --env-file test.env --profile '*' --profile=foo.bar")); err != "" {
+		t.Fatal(err)
+	}
+	if p.OptionCount != 5 || string(p.File) != "compose.yml" || p.Options[0].Flag != "-f" ||
+		string(p.Options[0].Value) != "other.yaml" || p.Options[1].Flag != "--env-file" ||
+		string(p.Options[2].Value) != "test.env" || string(p.Options[3].Value) != "*" || string(p.Options[4].Value) != "foo.bar" {
+		t.Fatalf("options %+v", p.Options)
+	}
+	if err := p.Parse([]byte("up -f a -f b -f c -f d -f e -f f -f g -f h -f i -f j")); err == "" {
+		t.Fatal("ignored excess overrides")
 	}
 }
 

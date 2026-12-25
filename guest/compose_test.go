@@ -155,3 +155,108 @@ volumes:
 		t.Fatalf("automatic volume name %q", got)
 	}
 }
+
+func TestComposeSources(t *testing.T) {
+	const root = "/mnt/main/shop/"
+	inputs := map[string]string{
+		root + "compose.yaml": `services:
+  app:
+    image: example/app:${TAG}
+    environment:
+      COLOR: "${COLOR}"
+  tests:
+    image: example/test:1
+    profiles: [test]
+  debugger:
+    image: example/debugger:1
+    profiles: [debug]
+`,
+		root + "compose.override.yaml": "services:\n  app:\n    image: example/local:2\n",
+		root + "first.yaml":            "services:\n  app:\n    image: example/build:1\n    ports: ['9090:90']\n",
+		root + "ci.yaml":               "services:\n  app:\n    image: example/ci:${TAG}\n",
+		root + ".env":                  "TAG=1\nCOLOR=red\nCOMPOSE_PROFILES=test\n",
+		root + "base.env":              "RELEASE=3\nCOLOR=green\n",
+		root + "test.env":              "TAG=${RELEASE}\nCOLOR=blue\n",
+	}
+	for _, test := range []struct {
+		args, image, color string
+		test, debug, port  bool
+	}{
+		{"-f " + root + " config", "example/local:2", "red", true, false, false},
+		{"-f " + root + "compose.yaml config", "example/app:1", "red", true, false, false},
+		{"-f " + root + "compose.yaml --profile debug up", "example/app:1", "red", false, true, false},
+		{"-f " + root + "compose.yaml --profile debug --profile=test up", "example/app:1", "red", true, true, false},
+		{"-f " + root + "compose.yaml --profile '*' up", "example/app:1", "red", true, true, false},
+		{"-f " + root + "compose.yaml --profile=* up", "example/app:1", "red", true, true, false},
+		{"-f " + root + "compose.yaml -f first.yaml --file=./ci.yaml --env-file base.env --env-file=test.env up", "example/ci:3", "blue", false, false, true},
+		{"-f " + root + "compose.yaml -f ci.yaml -f first.yaml up", "example/build:1", "red", true, false, true},
+	} {
+		var cmd settings.Project
+		if problem := cmd.Parse([]byte(test.args)); problem != "" {
+			t.Fatal(problem)
+		}
+		p, err := loadProject(t.Context(), projectInputs(t, inputs), cmd)
+		if err != nil {
+			t.Fatalf("%s: %v", test.args, err)
+		}
+		app := p.project.Services["app"]
+		_, tests := p.project.Services["tests"]
+		_, debug := p.project.Services["debugger"]
+		if app.Image != test.image || app.Environment["COLOR"] == nil || *app.Environment["COLOR"] != test.color ||
+			tests != test.test || debug != test.debug || (len(app.Ports) > 0) != test.port {
+			t.Fatalf("%s: image %s, environment %v, services %v, ports %v", test.args, app.Image, app.Environment.ToMapping(), p.project.ServiceNames(), app.Ports)
+		}
+	}
+	for _, bad := range []string{"--env-file ../bad", "-f /mnt/main/other.yaml", "-f missing.yaml", "--env-file missing.env"} {
+		var cmd settings.Project
+		if problem := cmd.Parse([]byte("-f " + root + "compose.yaml " + bad + " up")); problem != "" {
+			t.Fatal(problem)
+		}
+		if _, err := loadProject(t.Context(), projectInputs(t, inputs), cmd); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestComposeProfileSelection(t *testing.T) {
+	inputs := map[string]string{
+		"/mnt/main/compose.yaml": `services:
+  migrate:
+    image: busybox
+    volumes: [state:/state]
+    profiles: [db, test]
+  db.debug:
+    image: busybox
+    profiles: [db, debug]
+    sysctls:
+      net.core.somaxconn: 512
+volumes:
+  state: {}
+`,
+	}
+	for _, test := range []struct{ args, want string }{
+		{"config --profiles", "db,debug,test"},
+		{"--profile test config --services", "migrate"},
+		{"--profile test config --images", "busybox"},
+		{"--profile test config --volumes", "state"},
+		{"config --services migrate", "migrate"},
+		{"--profile db up", "unsupported Compose setting services.db.debug.sysctls"},
+	} {
+		var cmd settings.Project
+		if problem := cmd.Parse([]byte(test.args)); problem != "" {
+			t.Fatal(problem)
+		}
+		p, err := loadProject(t.Context(), projectInputs(t, inputs), cmd)
+		if cmd.List == nil {
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("%s: %v", test.args, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %s", test.args, err)
+		} else if got := strings.Join(p.list(string(cmd.List)), ","); got != test.want {
+			t.Errorf("%s: %q, want %q", test.args, got, test.want)
+		}
+	}
+}

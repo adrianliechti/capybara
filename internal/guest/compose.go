@@ -1,11 +1,14 @@
 package guest
 
+const MaxServices = 8
+const maxProjectName = 36 // leave room for compose- and .vm in a host filename
+
 // Project describes how to find a Compose file and the process supervising
 // its services. YAML and interpolation are handled by the bundled launcher.
-const MaxServices = 8
-
 type Project struct {
 	File, Name, Action []byte
+	Options            [8]ProjectOption // additional files and profiles, in order
+	OptionCount        int
 	Exec               []byte // original arguments, including quotes
 	ExitFrom, List     []byte
 	Detached, Quiet    bool
@@ -15,7 +18,12 @@ type Project struct {
 	UDP                bool
 }
 
-const ComposeUsage = "timmy compose [-f FILE] [-p PROJECT] up [-d | --exit-code-from SERVICE] [SERVICE...] | run | config [-q | --services | --images] | ps [SERVICE...] | logs [SERVICE...] | port [--protocol tcp|udp] SERVICE PORT | exec [-it|-T] SERVICE COMMAND | down"
+type ProjectOption struct {
+	Flag  string
+	Value []byte
+}
+
+const ComposeUsage = "timmy compose [-f FILE...] [--env-file FILE] [--profile NAME] [-p PROJECT] up [-d | --exit-code-from SERVICE] [SERVICE...] | run | config [-q | --services | --images | --profiles | --volumes] | ps [SERVICE...] | logs [SERVICE...] | port [--protocol tcp|udp] SERVICE PORT | exec [-it|-T] SERVICE COMMAND | down"
 
 func (p *Project) Parse(args []byte) string {
 	*p = Project{}
@@ -28,12 +36,15 @@ func (p *Project) Parse(args []byte) string {
 		}
 		flag, value := cut(word, '=')
 		switch string(flag) {
-		case "-f", "--file", "-p", "--project-name", "--protocol", "--exit-code-from":
+		case "-f", "--file", "--env-file", "--profile", "-p", "--project-name", "--protocol", "--exit-code-from":
 			if value == nil {
 				for len(args) > 0 && args[0] == ' ' {
 					args = args[1:]
 				}
 				value, args = cut(args, ' ')
+			}
+			if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+				value = value[1 : len(value)-1]
 			}
 			if len(value) == 0 {
 				return ComposeUsage
@@ -48,16 +59,29 @@ func (p *Project) Parse(args []byte) string {
 					return ComposeUsage
 				}
 				protocol, p.UDP = true, string(value) == "udp"
-			} else if string(flag) == "-f" || string(flag) == "--file" {
-				if p.File != nil {
-					return "only one Compose file is supported"
-				}
+			} else if (string(flag) == "-f" || string(flag) == "--file") && p.File == nil {
 				p.File = value
-			} else {
+			} else if string(flag) == "-p" || string(flag) == "--project-name" {
 				if p.Name != nil || !projectName(value) {
 					return "invalid Compose project name"
 				}
 				p.Name = value
+			} else {
+				if p.OptionCount == len(p.Options) {
+					return "too many Compose files and profiles"
+				}
+				key := "-f"
+				switch string(flag) {
+				case "--env-file":
+					key = "--env-file"
+				case "--profile":
+					if string(value) != "*" && (!nameOK(value, 48) || value[0] == '.' || value[0] == '-' || value[0] == '_') {
+						return "invalid Compose profile"
+					}
+					key = "--profile"
+				}
+				p.Options[p.OptionCount] = ProjectOption{key, value}
+				p.OptionCount++
 			}
 			continue
 		}
@@ -66,7 +90,7 @@ func (p *Project) Parse(args []byte) string {
 			p.Detached = true
 		case "-q", "--quiet":
 			p.Quiet = true
-		case "--services", "--images":
+		case "--services", "--images", "--profiles", "--volumes":
 			if p.List != nil {
 				return ComposeUsage
 			}
@@ -141,7 +165,7 @@ func (p *Project) Selects(name []byte) bool {
 }
 
 func projectName(s []byte) bool {
-	if len(s) == 0 || len(s) > 36 || s[0] == '-' || s[0] == '_' {
+	if len(s) == 0 || len(s) > maxProjectName || s[0] == '-' || s[0] == '_' {
 		return false
 	}
 	for _, b := range s {
@@ -164,12 +188,17 @@ func (p *Project) Directory() []byte {
 }
 
 // ID is stable even if the file changes or disappears before down.
+// Zero means the directory needs an explicit name. Falling back to
+// "default" here could select a different project's storage.
 func (p *Project) ID(buf []byte) int {
 	n := copy(buf, "compose-")
 	if len(p.Name) != 0 {
 		return n + copy(buf[n:], p.Name)
 	}
 	dir := p.Directory()
+	if len(dir) == 0 || string(dir) == "/mnt/main" {
+		return n + copy(buf[n:], "default")
+	}
 	// A full UUID plus "_data" would exceed the block-volume name limit.
 	// The kernel uses this spelling for both aliases of a disk root.
 	if key, rest := SplitMount(dir); len(key) == len(ByUUID)+36 && len(rest) == 0 {
@@ -182,10 +211,27 @@ func (p *Project) ID(buf []byte) int {
 			break
 		}
 	}
-	if projectName(dir) && string(p.Directory()) != "/mnt/main" {
-		return n + copy(buf[n:], dir)
+	// Apply Compose's directory-name normalization for WFS2 names.
+	// Explicit names are validated as written by Parse.
+	var name [maxProjectName]byte
+	count := 0
+	for _, ch := range dir {
+		if ch == '.' || count == 0 && (ch == '_' || ch == '-') {
+			continue
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			ch += 'a' - 'A'
+		}
+		if count == len(name) {
+			return 0
+		}
+		name[count] = ch
+		count++
 	}
-	return n + copy(buf[n:], "default")
+	if !projectName(name[:count]) {
+		return 0
+	}
+	return n + copy(buf[n:], name[:count])
 }
 
 const (

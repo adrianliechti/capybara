@@ -50,27 +50,102 @@ type serviceVolume struct {
 	settings.Mount
 }
 
-func projectFile(store files.FS, file string) (string, []byte, error) {
-	candidates := []string{file}
-	search := file == "" || strings.HasSuffix(file, "/")
-	if search {
-		candidates = []string{file + "compose.yaml", file + "compose.yml", file + "docker-compose.yaml", file + "docker-compose.yml"}
+// Read project files only through the kernel's restricted file service.
+// The kernel rewrites explicit input paths relative to the project root.
+func projectSources(store files.FS, cmd settings.Project) (types.ConfigDetails, []string, error) {
+	var details types.ConfigDetails
+	file, err := files.Path(string(cmd.File))
+	if err != nil {
+		return details, nil, err
 	}
-	for _, name := range candidates {
-		name, err := files.Path(name)
-		if err != nil {
-			return "", nil, err
+	search := len(cmd.File) == 0 || cmd.File[len(cmd.File)-1] == '/'
+	dir := path.Dir(file)
+	if search {
+		dir = file
+	}
+	details.WorkingDir = dir
+	env := types.Mapping{}
+	details.Environment = env
+	var overrides, envFiles, profiles []string
+	for _, option := range cmd.Options[:cmd.OptionCount] {
+		value := string(option.Value)
+		if option.Flag == "--profile" {
+			profiles = append(profiles, value)
+			continue
 		}
-		data, err := store.ReadFile(name, composeLimit)
-		if search && errors.Is(err, fs.ErrNotExist) {
+		value = strings.TrimPrefix(value, "./")
+		if value == "." || !fs.ValidPath(value) {
+			return details, nil, fmt.Errorf("%s must be inside the project directory", option.Flag)
+		}
+		if option.Flag == "-f" {
+			overrides = append(overrides, path.Join(dir, value))
+		} else {
+			envFiles = append(envFiles, path.Join(dir, value))
+		}
+	}
+	readFirst := func(candidates ...string) error {
+		for _, candidate := range candidates {
+			data, err := store.ReadFile(candidate, composeLimit)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", candidate, err)
+			}
+			details.ConfigFiles = append(details.ConfigFiles, types.ConfigFile{Filename: candidate, Content: data})
+			return nil
+		}
+		return fmt.Errorf("%s: %w", candidates[0], fs.ErrNotExist)
+	}
+	if search {
+		if err := readFirst(path.Join(dir, "compose.yaml"), path.Join(dir, "compose.yml"),
+			path.Join(dir, "docker-compose.yml"), path.Join(dir, "docker-compose.yaml")); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				err = errors.New("no Compose file in this directory, upload compose.yaml or use -f FILE")
+			}
+			return details, nil, err
+		}
+		if len(overrides) == 0 {
+			err := readFirst(path.Join(dir, "compose.override.yml"), path.Join(dir, "compose.override.yaml"),
+				path.Join(dir, "docker-compose.override.yml"), path.Join(dir, "docker-compose.override.yaml"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return details, nil, err
+			}
+		}
+	} else if err := readFirst(file); err != nil {
+		return details, nil, err
+	}
+	for _, override := range overrides {
+		if err := readFirst(override); err != nil {
+			return details, nil, err
+		}
+	}
+	optional := len(envFiles) == 0
+	if optional {
+		envFiles = append(envFiles, path.Join(dir, ".env"))
+	}
+	for _, file := range envFiles {
+		b, err := store.ReadFile(file, composeLimit)
+		if optional && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("%s: %w", name, err)
+			return details, nil, fmt.Errorf("%s: %w", file, err)
 		}
-		return name, data, nil
+		values, err := dotenv.ParseWithLookup(bytes.NewReader(b), env.Resolve)
+		if err != nil {
+			return details, nil, fmt.Errorf("%s: %w", file, err)
+		}
+		maps.Copy(env, values)
 	}
-	return "", nil, errors.New("no Compose file in this directory, upload compose.yaml or use -f FILE")
+	if len(profiles) == 0 {
+		for value := range strings.SplitSeq(env["COMPOSE_PROFILES"], ",") {
+			if profile := strings.TrimSpace(value); profile != "" {
+				profiles = append(profiles, profile)
+			}
+		}
+	}
+	return details, profiles, nil
 }
 
 // Report unsupported settings before creating any disks or starting a
@@ -90,42 +165,39 @@ var supported = []tree.Path{
 }
 
 func loadProject(ctx context.Context, store files.FS, cmd settings.Project) (*composePlan, error) {
-	name, data, err := projectFile(store, string(cmd.File))
+	details, profiles, err := projectSources(store, cmd)
 	if err != nil {
 		return nil, err
 	}
-	dir := path.Dir(name)
-	env := types.Mapping{}
-	if b, err := store.ReadFile(path.Join(dir, ".env"), composeLimit); err == nil {
-		env, err = dotenv.Parse(bytes.NewReader(b))
-		if err != nil {
-			return nil, fmt.Errorf(".env: %w", err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-
+	name := details.ConfigFiles[0].Filename
+	dir, env := details.WorkingDir, details.Environment
 	var id [48]byte
 	n := cmd.ID(id[:])
+	if n == 0 {
+		return nil, errors.New("choose a project name with -p for this directory")
+	}
 	projectName := string(id[len("compose-"):n])
 	if cmd.Name == nil && env["COMPOSE_PROJECT_NAME"] != "" {
 		projectName = env["COMPOSE_PROJECT_NAME"]
 	}
-	details := types.ConfigDetails{
-		WorkingDir: dir, Environment: env, ConfigFiles: []types.ConfigFile{{Filename: name, Content: data}},
-	}
 	var unsupported []loader.UnsupportedAttribute
 	project, err := loader.LoadWithContext(ctx, details, func(o *loader.Options) {
 		o.SetProjectName(projectName, cmd.Name != nil || env["COMPOSE_PROJECT_NAME"] != "")
+		o.Profiles = profiles
 		o.ResolvePaths = false
 		o.SkipInclude, o.SkipExtends = true, true
 		o.SkipResolveEnvironment, o.SkipResolveLabels = true, true
 		for _, service := range cmd.Services[:cmd.Count] {
 			o.SelectedServices = append(o.SelectedServices, string(service))
 		}
-	}, loader.WithSupportedAttributes(supported, func(found []loader.UnsupportedAttribute) { unsupported = found }))
+	}, loader.WithSupportedAttributes(supported, func(found []loader.UnsupportedAttribute) { unsupported = append(unsupported, found...) }))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	// A project can have every service behind a profile. Listing its
+	// profiles should still work before any of them have been selected.
+	if string(cmd.List) == "--profiles" {
+		return &composePlan{project: project}, nil
 	}
 	if len(project.Services) == 0 || len(project.Services) > settings.MaxServices {
 		return nil, fmt.Errorf("a project needs 1 to %d active services", settings.MaxServices)
@@ -144,10 +216,43 @@ func loadProject(ctx context.Context, store files.FS, cmd settings.Project) (*co
 	}
 	project.WorkingDir = dir
 	plan, err := planProject(project)
-	if err == nil && len(unsupported) > 0 {
-		return nil, fmt.Errorf("unsupported Compose setting %s", unsupported[0].Path)
+	if err != nil {
+		return nil, err
 	}
-	return plan, err
+	for _, issue := range unsupported {
+		// The attribute checker sees the combined model before profile
+		// selection. Only an explicitly disabled service can be ignored.
+		parts := issue.Path.Parts()
+		if len(parts) >= 3 && parts[0] == "services" {
+			name := tree.NewPath(parts[1]).String()
+			if _, disabled := project.DisabledServices[name]; disabled {
+				continue
+			}
+		}
+		return nil, fmt.Errorf("unsupported Compose setting %s", issue.Path)
+	}
+	return plan, nil
+}
+
+func (p *composePlan) list(flag string) []string {
+	switch flag {
+	case "--volumes":
+		return p.project.VolumeNames()
+	case "--profiles":
+		var profiles []string
+		for _, service := range p.project.AllServices() {
+			profiles = append(profiles, service.Profiles...)
+		}
+		slices.Sort(profiles)
+		return slices.Compact(profiles)
+	}
+	names := p.project.ServiceNames()
+	if flag == "--images" {
+		for i, name := range names {
+			names[i] = p.project.Services[name].Image
+		}
+	}
+	return names
 }
 
 func serviceEnvironment(store files.FS, dir string, project types.Mapping, s *types.ServiceConfig) error {

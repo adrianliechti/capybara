@@ -49,6 +49,27 @@ func composeRoot(project *guest.Project) bool {
 	return true
 }
 
+// Options on the command line are relative to the shell. Pass files
+// to the launcher relative to the first Compose file, even when the
+// two paths use different aliases for the same disk.
+func composeInput(dir, name, buf []byte) []byte {
+	disk, root := mountedPath(dir)
+	if disk == nil {
+		return nil
+	}
+	source, path := mountedPath(shell.Resolve(commandShell().Directory(), name, buf))
+	if disk != source || len(path) <= len(root) {
+		return nil
+	}
+	if len(root) != 0 {
+		if string(path[:len(root)]) != string(root) || path[len(root)] != '/' {
+			return nil
+		}
+		path = path[len(root)+1:]
+	}
+	return path
+}
+
 // composeCommand returns a launch command for up, run and config. The
 // other commands work even after the user removes the Compose file.
 func composeCommand(args, dst []byte) []byte {
@@ -73,10 +94,31 @@ func composeCommand(args, dst []byte) []byte {
 		commandError("Ambiguous disk identity, choose a project name with -p.\n")
 		return nil
 	}
+	var buf [fs.MaxName]byte
+	name := buf[:project.ID(buf[:])]
+	if len(name) == 0 {
+		commandError("Choose a project name with -p for this directory.\n")
+		return nil
+	}
 	switch string(project.Action) {
 	case "up", "run", "config", "exec":
 		n := copy(dst, "compose -f ")
 		n += copy(dst[n:], project.File)
+		var scratch [fs.HostPath]byte
+		for _, option := range project.Options[:project.OptionCount] {
+			value := option.Value
+			if option.Flag != "--profile" {
+				value = composeInput(project.Directory(), value, scratch[:])
+				if len(value) == 0 {
+					commandError("Compose input files must be inside the project directory.\n")
+					return nil
+				}
+			}
+			n += copy(dst[n:], " ")
+			n += copy(dst[n:], option.Flag)
+			n += copy(dst[n:], " ")
+			n += copy(dst[n:], value)
+		}
 		if project.Name != nil {
 			n += copy(dst[n:], " -p ")
 			n += copy(dst[n:], project.Name)
@@ -115,8 +157,6 @@ func composeCommand(args, dst []byte) []byte {
 		}
 		return dst[:n]
 	}
-	var buf [fs.MaxName]byte
-	name := buf[:project.ID(buf[:])]
 	if string(project.Action) == "logs" {
 		printSelectedLog(name, &project)
 		return nil

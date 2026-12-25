@@ -275,7 +275,7 @@ func TestComposeRemote(t *testing.T) {
 		}
 		capy("put", file, "shop/"+name)
 	}
-	upload(".env", "REGISTRY="+hub.at+"\n")
+	upload(".env", "REGISTRY="+hub.at+"\nLABEL=ready\n")
 	upload("compose.yaml", `services:
   a:
     image: "${REGISTRY}echo"
@@ -292,6 +292,36 @@ func TestComposeRemote(t *testing.T) {
 		return capy(append(project, args...)...)
 	}
 	compose("config", "-q")
+	upload("test.env", "MODE=ci-${LABEL}\n")
+	upload("compose.override.yaml", `services:
+  a:
+    profiles: [web]
+  b:
+    profiles: [manual]
+  check:
+    profiles: [test]
+    image: "${REGISTRY}box"
+    mem_limit: 256m
+    command: ["sh", "-ec", "echo ${MODE:-local}"]
+`)
+	for _, opt := range []string{"-f", "--env-file"} {
+		out, err := r.try("", "", "timmy", "compose", "-f", "shop/compose.yaml", opt, ".env", "config", "-q")
+		if err == nil || !strings.Contains(out, "inside the project directory") {
+			t.Fatalf("outside file accepted: %s, %v %q", opt, err, out)
+		}
+	}
+	out := compose("-f", "shop/compose.override.yaml", "--env-file", "shop/.env", "--env-file", "shop/test.env", "--profile", "test", "run", "--exit-code-from", "check")
+	if !strings.Contains(out, "check | ci-ready") || strings.Contains(out, "a | ") || strings.Contains(out, "b | ") {
+		t.Fatal(out)
+	}
+	// Automatic discovery uses the override. An explicit -f below uses
+	// just the original file and the two services without profiles.
+	m.send("cd shop")
+	m.until("capybara:/mnt/main/shop> ")
+	m.ask("capybara:/mnt/main/shop> ", "timmy compose config --profiles", "\nmanual\ntest\nweb\n")
+	m.ask("capybara:/mnt/main/shop> ", "timmy compose --profile test config --services", "\ncheck\n")
+	m.send("cd")
+	m.until(prompt)
 	if out := compose("up", "-d"); !strings.Contains(out, "Detached process") {
 		t.Fatal(out)
 	}

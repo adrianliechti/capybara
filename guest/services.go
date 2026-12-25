@@ -106,12 +106,8 @@ func runCompose(cmd settings.Project) error {
 			return nil
 		}
 		if cmd.List != nil {
-			for _, name := range p.project.ServiceNames() {
-				if string(cmd.List) == "--images" {
-					fmt.Println(p.project.Services[name].Image)
-				} else {
-					fmt.Println(name)
-				}
+			for _, name := range p.list(string(cmd.List)) {
+				fmt.Println(name)
 			}
 			return nil
 		}
