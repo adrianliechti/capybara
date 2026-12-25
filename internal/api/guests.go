@@ -148,7 +148,23 @@ func (d *newDisk) make(s *Service) error {
 		}
 		disk, _ := splitVolume(d.From)
 		if other, _ := splitVolume(d.Name); other != disk {
-			return refuse(http.StatusBadRequest, "A clone has to be on the same disk as %s.", d.From)
+			// A label and a UUID can describe the same filesystem. The
+			// kernel checks the actual stores again at clone time.
+			state, err := s.volumes()
+			if err != nil {
+				return err
+			}
+			same := false
+			for i := range state.Disks {
+				v := &state.Disks[i]
+				if v.selectedBy(disk) && v.selectedBy(other) {
+					same = true
+					break
+				}
+			}
+			if !same {
+				return refuse(http.StatusBadRequest, "A clone has to be on the same disk as %s.", d.From)
+			}
 		}
 		return s.do("volume clone %s %s", d.From, d.Name)
 	}

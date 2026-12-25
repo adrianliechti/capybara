@@ -19,7 +19,14 @@ import (
 
 // Resolve alternate UUID and mount names against this disk only. A
 // duplicate UUID cannot select a disk, even when its label is unique.
-func (d DiskVolumes) matches(input, full string) bool {
+func (d *DiskVolumes) selectedBy(key string) bool {
+	if strings.HasPrefix(key, "by-uuid/") {
+		return d.UUID != "" && !d.DuplicateUUID && key == "by-uuid/"+d.UUID
+	}
+	return key == d.Disk || key == "main" && d.Disk == ""
+}
+
+func (d *DiskVolumes) matches(input, full string) bool {
 	if input == full {
 		return true
 	}
@@ -31,7 +38,7 @@ func (d DiskVolumes) matches(input, full string) bool {
 	if name != vol {
 		return false
 	}
-	return key == d.Disk || key == "main" && d.Disk == "" || d.UUID != "" && !d.DuplicateUUID && key == "by-uuid/"+d.UUID
+	return d.selectedBy(key)
 }
 
 func (c *Settings) needs(d DiskVolumes, v *Volume) bool {
@@ -119,7 +126,7 @@ func (s *Service) removeVolume(w http.ResponseWriter, r *http.Request) error {
 	case v.User != "":
 		return refuse(http.StatusConflict, "The guest %s uses the volume %s. Stop it first.", v.User, v.Name)
 	}
-	return s.do("volume rm %s", v.Name)
+	return s.do("volume rm %s", r.PathValue("name"))
 }
 
 // putVolume stores a disk under a new name, as it is or compressed with gzip.
@@ -176,6 +183,9 @@ func (s *Service) getVolume(w http.ResponseWriter, r *http.Request) error {
 // export writes a volume, compressed. A download with a clone takes one and
 // removes it at the end, so the guest that has the volume can go on.
 func (s *Service) export(w http.ResponseWriter, name string, d *download) error {
+	if err := validVolume(name); err != nil {
+		return err
+	}
 	source := name
 	if d.clone {
 		disk, _ := splitVolume(name)
@@ -201,7 +211,8 @@ func (s *Service) export(w http.ResponseWriter, name string, d *download) error 
 	d.progress(0, size)
 	h := w.Header()
 	h.Set("Content-Type", "application/gzip")
-	h.Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(name, ":", "-")+`.raw.gz"`)
+	_, filename := splitVolume(name)
+	h.Set("Content-Disposition", `attachment; filename="`+filename+`.raw.gz"`)
 	h.Set("Volume-Size", strconv.FormatInt(size, 10))
 	// The parts of a gzip file can be compressed on their own. The first has
 	// only the size. Most of a volume is empty, so zeros are compressed once.

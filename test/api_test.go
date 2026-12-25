@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -238,6 +239,11 @@ func TestAPI(t *testing.T) {
 	}
 
 	// The machine
+	type drive struct {
+		Bytes       uint64
+		Main        bool
+		UUID, Mount string
+	}
 	var machine struct {
 		Name    string
 		Built   int64
@@ -249,21 +255,19 @@ func TestAPI(t *testing.T) {
 			Address, Gateway string
 			Bits             int
 		}
-		Drives []struct {
-			Bytes uint64
-			Main  bool
-		}
+		Drives []drive
 	}
 	b.get("/v1/machine", &machine)
+	root := ""
+	for _, d := range machine.Drives {
+		if d.Main && d.Bytes >= 16<<30 && d.Mount == "main" && len(d.UUID) == 36 {
+			root = "/mnt/by-uuid/" + d.UUID + "/.volumes/"
+		}
+	}
 	if machine.Name == "" || machine.CPUs < 1 || machine.Memory < 256<<20 || machine.Free == 0 || machine.Free > machine.Memory ||
 		time.Since(time.Unix(machine.Built, 0)) > 48*time.Hour || time.Since(time.Unix(machine.Clock.Time, 0)).Abs() > time.Hour ||
 		machine.Network.Address != "10.0.2.15" || machine.Network.Gateway != "10.0.2.2" || machine.Network.Bits != 24 ||
-		!slices.ContainsFunc(machine.Drives, func(d struct {
-			Bytes uint64
-			Main  bool
-		}) bool {
-			return d.Main && d.Bytes >= 16<<30
-		}) {
+		root == "" {
 		t.Fatalf("%+v", machine)
 	}
 
@@ -302,7 +306,7 @@ func TestAPI(t *testing.T) {
 			t.Fatalf("DELETE %s: %d %s", path, code, out)
 		}
 	}
-	b.do("POST", "/v1/volumes", `{"name":"twin","size_mib":0,"from":"shop"}`)
+	b.do("POST", "/v1/volumes", `{"name":"`+root+`twin","size_mib":0,"from":"/mnt/main/.volumes/shop"}`)
 	if v := b.volumes()["twin"]; v.Shared == 0 || v.Shared > v.Used {
 		t.Fatalf("%+v", v)
 	}
@@ -321,7 +325,7 @@ func TestAPI(t *testing.T) {
 	}
 	b.do("PUT", "/v1/volumes/back", string(packed), "Content-Encoding", "gzip")
 	raw := bytes.Repeat([]byte("Capybara"), 300<<10)
-	b.do("PUT", "/v1/volumes/raw", string(raw))
+	b.do("PUT", "/v1/volumes/"+url.PathEscape(root+"raw"), string(raw))
 	z, err = gzip.NewReader(bytes.NewReader(b.download("raw")))
 	if err != nil {
 		t.Fatal(err)
