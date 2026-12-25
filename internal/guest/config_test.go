@@ -62,7 +62,7 @@ func TestParse(t *testing.T) {
 		"env=CAPYBARA_VM=abc":                "reserved",
 		"env=CAPYBARA_NETWORK=on":            "reserved",
 		strings.Repeat("arg=x ", MaxArgs+1):  "too many arguments",
-		"files=usb:data":                     "main disk",
+		"files=/mnt/backup/.volumes/data":    "main disk",
 		"files=../data":                      "main disk",
 		"files=.":                            "one volume",
 		"files=app disk=app":                 "both files and disk",
@@ -102,7 +102,7 @@ func TestWholeDisk(t *testing.T) {
 		}
 	}
 	var c Config
-	if err := c.Parse([]byte("disk=usb disk=usb:data disk=usb2")); err != "" || c.DiskCount != 3 || !c.HasDisk([]byte("usb:data")) {
+	if err := c.Parse([]byte("disk=usb disk=/mnt/backup/.volumes/data disk=usb2")); err != "" || c.DiskCount != 3 || !c.HasDisk([]byte("/mnt/backup/.volumes/data")) {
 		t.Fatal(err)
 	}
 }

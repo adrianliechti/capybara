@@ -81,6 +81,13 @@ func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
 		s.unmount()
 		return err.String()
 	}
+	if !files.UUID.Valid() && !files.ReadOnly() {
+		// Pre-UUID media receive a persistent ID on their first writable mount.
+		var seed [16]byte
+		if randomBytes(seed[:]) {
+			files.Identify(fs.NewUUID(seed), files.Label())
+		}
+	}
 	return ""
 }
 
@@ -166,7 +173,7 @@ func (store *volumeStore) holder(index int) (*process, *volumeFile) {
 // openVolume returns noEntry for a path that is no volume's.
 func (p *process) openVolume(path, flags uint64) uint64 {
 	const prefix = uint64(len(guest.VolumePath))
-	var name [fs.MaxVolumeName + 6]byte
+	var name [guest.MaxVolumePath + 1]byte
 	head := p.user(path, prefix, vm.Read)
 	if head == nil || string(head) != guest.VolumePath {
 		return noEntry

@@ -11,14 +11,14 @@ import (
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
-// A unit is a USB or SATA disk, usb or usb2 or sata and so on, which can come and
-// go at any time. One that Capybara has prepared has files and volumes like the main
-// disk, whose names start with that of the unit: usb:dir/name for a file and
-// usb:name for a volume. Any other stays as it is, and one guest can have all
-// of it.
+// USB and SATA slots are temporary handles for discovery and formatting.
+// Only prepared filesystems appear under /mnt, by name and by UUID.
 type unit struct {
+	route      [32]byte
+	routeSize  int
 	sharedDisk          // without a device if there is no disk
 	disk       unitDisk // the same one
+	alias      [fs.MaxLabel]byte
 	stick      usb.Disk // what it is for USB
 	volume     fs.Volume
 	store      volumeStore
@@ -140,47 +140,43 @@ func findMain(from, to int, wait uint64, poll func()) bool {
 	}
 }
 
-// splitName divides usb:rest, and returns no unit for another name. A name
-// with a disk that is not there, or not Capybara's, is not good.
-func splitName(name []byte) (u *unit, rest []byte, good bool) {
-	for i, ch := range name {
-		if ch == '/' {
-			break
-		}
-		if ch == ':' {
-			u = findUnit(guest.WholeDisk(name[:i]))
-			return u, name[i+1:], u != nil && u.volume.Mounted() && !u.reserved
-		}
+func (u *unit) setAlias() {
+	clear(u.alias[:])
+	if label := u.volume.Label(); len(label) != 0 {
+		copy(u.alias[:], label)
+	} else if u.volume.UUID.Valid() {
+		copy(u.alias[:], "disk-")
+		copy(u.alias[5:], u.volume.UUID[:8])
 	}
-	return nil, name, true
 }
 
-// storeOf returns where a volume is, and its name there. The store is nil if
-// the name is that of a whole disk, or of none.
+func (u *unit) mountName() []byte {
+	n := 0
+	for n < len(u.alias) && u.alias[n] != 0 {
+		n++
+	}
+	return u.alias[:n]
+}
+
 func storeOf(name []byte) (*volumeStore, []byte) {
-	u, rest, good := splitName(name)
-	switch {
-	case !good || guest.WholeDisk(name) != 0:
+	if len(name) == 0 {
+		return &store, nil
+	} // volume format
+	disk, vol := guest.SplitVolume(name)
+	if vol == nil {
 		return nil, nil
-	case u != nil:
-		return &u.store, rest
 	}
-	return &store, name
+	if len(disk) == 0 {
+		return &store, vol
+	}
+	return mountedStore(disk), vol
 }
 
-// volumeOf does the same for a file.
 func volumeOf(path []byte) (*fs.Volume, []byte) {
-	if len(path) >= 5 && string(path[:5]) == "/mnt/" {
-		return mountedPath(path[5:])
+	if len(path) != 0 && path[0] == '/' {
+		return mountedPath(path)
 	}
-	u, rest, good := splitName(path)
-	switch {
-	case !good:
-		return nil, nil
-	case u != nil:
-		return &u.volume, rest
-	}
-	return &volume, path
+	return volume, path
 }
 
 // user returns a process that has the disk or one of its volumes.
@@ -276,6 +272,7 @@ func (u *unit) mount() {
 		printText(msg)
 		return
 	}
+	u.setAlias()
 	printText("WFS2 mounted")
 	if u.volume.ReadOnly() {
 		printText(" read-only")
@@ -345,11 +342,13 @@ func (u *unit) describe() {
 func listUnitVolumes() {
 	for i := range units {
 		if u := &units[i]; u.usable() && u.volume.Mounted() {
-			var prefix [7]byte
-			n := copy(prefix[:], u.name())
-			prefix[n] = ':'
+			var prefix [guest.MaxVolumePath]byte
+			n := u.volumePrefix(prefix[:])
+			if n == 0 {
+				continue
+			}
 			u.store.Lock()
-			u.store.list(prefix[:n+1])
+			u.store.list(prefix[:n])
 			u.store.Unlock()
 		}
 	}

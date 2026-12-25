@@ -134,7 +134,7 @@ func newClient(address, print, session string) *client {
 			return nil
 		},
 	}
-	return &client{"https://" + address, session, &http.Client{Transport: &http.Transport{
+	return &client{base: "https://" + address, session: session, http: &http.Client{Transport: &http.Transport{
 		TLSClientConfig:   config,
 		ForceAttemptHTTP2: true, // one connection for a console's two directions
 	}}}

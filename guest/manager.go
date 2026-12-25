@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/api"
 	"github.com/adrianliechti/capybara/internal/files"
+	hostfs "github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
 )
 
@@ -55,7 +57,7 @@ func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) 
 	case controlList:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, uintptr(qp), uintptr(len(q)), 0, 0, 0)
 	case controlRun:
-		n, second, errno = syscall.RawSyscall6(sysControl, op, uintptr(pp), uintptr(len(p)), uintptr(qp), uintptr(len(q)), 0)
+		n, second, errno = syscall.RawSyscall6(sysControl, op, uintptr(pp), uintptr(len(p)), uintptr(qp), uintptr(len(q)), a)
 	case controlRead:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, b, uintptr(qp), uintptr(len(q)), uintptr(pp))
 	case controlWrite:
@@ -73,6 +75,21 @@ func shell(line string) (string, error) {
 	out := make([]byte, 64<<10)
 	n, _, err := control(controlRun, 0, []byte(line), 0, out)
 	return string(out[:n]), err
+}
+
+func shellAt(line, cwd string) (string, string, error) {
+	if len(cwd) >= hostfs.HostPath || strings.IndexByte(cwd, 0) >= 0 {
+		return "", cwd, syscall.EINVAL
+	}
+	dir := make([]byte, hostfs.HostPath)
+	copy(dir, cwd)
+	out := make([]byte, 64<<10)
+	n, _, err := control(controlRun, uintptr(unsafe.Pointer(&dir[0])), []byte(line), 0, out)
+	runtime.KeepAlive(dir)
+	if err != nil {
+		return "", cwd, err
+	}
+	return string(out[:n]), string(dir[:bytes.IndexByte(dir, 0)]), nil
 }
 
 // quiet runs a command that says nothing if it succeeds.
@@ -395,11 +412,12 @@ func serve(port string) error {
 			w.Write(out)
 			return
 		}
-		out, err := shell(string(line))
+		out, cwd, err := shellAt(string(line), r.URL.Query().Get("cwd"))
 		if err != nil {
 			fail(w, http.StatusBadRequest, errors.New("expected one line of printable ASCII"))
 			return
 		}
+		w.Header().Set("X-Capybara-Cwd", cwd)
 		io.WriteString(w, out)
 	})
 	server := &http.Server{

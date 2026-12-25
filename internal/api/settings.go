@@ -186,19 +186,17 @@ func validGuest(name string) error {
 
 // splitVolume returns the disk of a volume, which is empty for the main one.
 func splitVolume(name string) (disk, volume string) {
-	if disk, volume, ok := strings.Cut(name, ":"); ok {
-		return disk, volume
-	}
-	return "", name
+	key, vol := guest.SplitVolume([]byte(name))
+	return string(key), string(vol)
 }
 
 func validVolume(name string) error {
-	disk, volume := splitVolume(name)
-	if strings.Contains(name, ":") && guest.WholeDisk([]byte(disk)) == 0 {
-		return refuse(http.StatusBadRequest, "There is no disk %q.", disk)
+	if guest.WholeDisk([]byte(name)) != 0 {
+		return refuse(http.StatusBadRequest, "%s is a whole disk.", name)
 	}
-	if disk == "" && guest.WholeDisk([]byte(volume)) != 0 {
-		return refuse(http.StatusBadRequest, "%s is the name of a whole disk. Choose another one for the volume.", volume)
+	_, volume := splitVolume(name)
+	if volume == "" && (strings.Contains(name, ":") || strings.HasPrefix(name, "/mnt/")) {
+		return refuse(http.StatusBadRequest, "There is no disk at %q. Use /mnt/NAME/.volumes/VOLUME.", name)
 	}
 	return validName(volume, fs.MaxVolumeName)
 }

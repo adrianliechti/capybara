@@ -16,8 +16,9 @@ const (
 const MaxLine = 1024
 
 type Shell struct {
+	Expanded     [MaxLine + 1]byte // working space for the command callback
 	FS           *fs.Volume
-	Mounts       func()                                 // show the prepared disks under /mnt
+	Mounts       func(uuid bool)                        // show the prepared disks under /mnt
 	Find         func(path []byte) (*fs.Volume, []byte) // for several disks, instead of FS
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
@@ -26,6 +27,9 @@ type Shell struct {
 	Guests       [2]string                // those that came with the kernel, or nothing
 	Standalone   bool                     // devices with a local filesystem and no machine actions
 	Exec         func(line []byte) Action // runs lines elsewhere, see cmd/capy
+	cwd          [fs.HostPath]byte
+	cwdLen       int
+	paths        [2][fs.HostPath]byte
 	line         [MaxLine]byte
 	n            int
 	last         [MaxLine]byte
@@ -60,7 +64,7 @@ func (s *Shell) number(n int) {
 	s.bytes(buf[i:])
 }
 
-func (s *Shell) Prompt() { s.text("capybara> ") }
+func (s *Shell) Prompt() { s.text("capybara:"); s.bytes(s.Directory()); s.text("> ") }
 
 // Redraw restores a partially typed command after a console notification.
 func (s *Shell) Redraw() {
@@ -177,6 +181,7 @@ func word(b []byte) ([]byte, []byte) {
 }
 
 const fileHelp = `  ls [DIR]            list files and sizes in bytes
+  cd [DIR], pwd       change or print the current directory
   touch NAME          create an empty file if absent
   write NAME [TEXT]   create or replace, no implicit newline
   append NAME TEXT    add text to the end of a file
@@ -209,8 +214,9 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 `
 
 const diskHelp = `
-ls /mnt lists prepared disks. Use /mnt/main/dir/name or /mnt/usb/dir/name.
-The short form usb:dir/name also works. Try volume create usb:backup 4096.
+ls /mnt lists prepared disks. Use disk label DEVICE NAME to name one.
+cd /mnt/archive or cd /mnt/by-uuid/UUID selects the same disk.
+For a managed volume try volume create /mnt/archive/.volumes/data 4096.
 `
 
 const editingHelp = `
@@ -224,7 +230,13 @@ func (s *Shell) at(path []byte) (*fs.Volume, []byte) {
 	if s.Find != nil {
 		return s.Find(path)
 	}
-	return s.FS, path
+	if string(path) == Home {
+		return s.FS, nil
+	}
+	if len(path) > len(Home) && string(path[:len(Home)+1]) == Home+"/" {
+		return s.FS, path[len(Home)+1:]
+	}
+	return nil, nil
 }
 
 func (s *Shell) list(dir []byte) fs.Result {
@@ -338,6 +350,29 @@ func (s *Shell) execute(line []byte) Action {
 	extra := len(trim(rest)) != 0
 	var result fs.Result
 	switch string(cmd) {
+	case "cd", "ls", "df", "mkdir", "touch", "write", "append", "cat", "rm", "mv":
+		if len(name) != 0 || string(cmd) == "ls" || string(cmd) == "df" {
+			name = Resolve(s.Directory(), name, s.paths[0][:])
+			if name == nil {
+				s.text("error: invalid filename\n")
+				return Continue
+			}
+		}
+	}
+	switch string(cmd) {
+	case "pwd":
+		if len(name) > 0 {
+			s.text("usage: pwd\n")
+		} else {
+			s.bytes(s.Directory())
+			s.Put('\n')
+		}
+	case "cd":
+		if extra {
+			s.text("usage: cd [DIR]\n")
+		} else {
+			result = s.cd(name)
+		}
 	case "":
 		return Continue
 	case "usb":
@@ -360,6 +395,13 @@ func (s *Shell) execute(line []byte) Action {
 		} else if s.Network == nil {
 			s.text("network offline\n")
 		} else {
+			if len(dst) != 0 {
+				dst = Resolve(s.Directory(), dst, s.paths[0][:])
+				if dst == nil {
+					s.text("error: invalid filename\n")
+					return Continue
+				}
+			}
 			s.Network(cmd, name, dst)
 		}
 	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "temp", "volume", "disk", "api", "date", "update", "password", "keyboard":
@@ -384,9 +426,16 @@ func (s *Shell) execute(line []byte) Action {
 			s.text("usage: ls [DIR]\n")
 			return Continue
 		}
-		if s.Mounts != nil && (string(name) == "/mnt" || string(name) == "/mnt/") {
-			s.Mounts()
-		} else {
+		switch string(name) {
+		case "/":
+			s.text("mnt/\n")
+		case "/mnt", "/mnt/by-uuid":
+			if s.Mounts != nil {
+				s.Mounts(string(name) == "/mnt/by-uuid")
+			} else if string(name) == "/mnt" {
+				s.text("main/\n")
+			}
+		default:
 			result = s.list(name)
 		}
 	case "df":
@@ -457,7 +506,12 @@ func (s *Shell) execute(line []byte) Action {
 			s.text("usage: mv OLD NEW\n")
 			return Continue
 		}
-		result = s.rename(name, dst)
+		dst = Resolve(s.Directory(), dst, s.paths[1][:])
+		if dst == nil {
+			result = fs.BadName
+		} else {
+			result = s.rename(name, dst)
+		}
 	case "cat", "rm", "touch", "mkdir":
 		if len(name) == 0 || extra {
 			s.text("usage: ")

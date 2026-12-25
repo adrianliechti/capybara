@@ -105,7 +105,7 @@ func (c *client) update(args []string, password string) error {
 // again has the same session on another connection.
 func (c *client) again() *client {
 	t := c.http.Transport.(*http.Transport).Clone()
-	return &client{c.base, c.session, &http.Client{Transport: t}}
+	return &client{base: c.base, session: c.session, http: &http.Client{Transport: t}}
 }
 
 // follow waits until the machine has decided about the new version. Each

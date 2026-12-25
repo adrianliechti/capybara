@@ -13,13 +13,15 @@ import (
 
 // driveCommand shows the drives, or prepares one of them for Capybara.
 func driveCommand(args []byte) {
-	const usage = "usage: disk, disk test [MIB] or disk format NAME\n"
+	const usage = "usage: disk, disk test [MIB], disk label DEVICE NAME or disk format DEVICE\n"
 	if op, more := shell.Word(args); string(op) == "test" {
 		testDisk(more)
 		return
 	}
 	op, name, confirm, ok := words3(args)
 	switch {
+	case ok && string(op) == "label":
+		labelDrive(name, confirm)
 	case !ok || len(op) != 0 && (string(op) != "format" || len(name) == 0):
 		printText(usage)
 	case len(op) == 0:
@@ -29,6 +31,60 @@ func driveCommand(args []byte) {
 	default:
 		formatDrive(name, confirm)
 	}
+}
+
+// Changing a label changes only the short mount name. A UUID path stays
+// usable after moving the disk between controllers or renaming it.
+func labelDrive(name, label []byte) {
+	u := findUnit(guest.WholeDisk(name))
+	switch {
+	case u == nil || !u.volume.Mounted():
+		printText("error: select a prepared secondary disk with disk\n")
+	case u.reserved || u.user() != nil:
+		printText("error: disk is in use\n")
+	case !fs.ValidLabel(label):
+		printText("usage: disk label DEVICE NAME (1-32 letters, digits, dots, dashes or underscores)\n")
+	default:
+		for i := range units {
+			if other := &units[i]; other != u && other.usable() && string(other.mountName()) == string(label) {
+				printText("error: mount name already in use\n")
+				return
+			}
+		}
+		u.reserved = true
+		err := u.volume.Identify(u.volume.UUID, label)
+		u.reserved = false
+		if err != fs.OK {
+			printError(err)
+			return
+		}
+		u.setAlias()
+		reportMount(&u.store)
+	}
+}
+
+func reportMount(s *volumeStore) {
+	if s.files == nil || !s.files.Mounted() {
+		return
+	}
+	if key := s.key(false); lookupMount(key, false) == s {
+		printText("  /mnt/")
+		printBytes(key)
+	} else if len(key) != 0 {
+		printText("  duplicate mount name ")
+		printBytes(key)
+	} else {
+		printText("  missing filesystem ID")
+	}
+	if id := s.key(true); id != nil {
+		if lookupMount(id, true) != s {
+			printText("  duplicate UUID ")
+		} else {
+			printText("  UUID ")
+		}
+		printBytes(id)
+	}
+	put('\n')
 }
 
 func formatDrive(name, confirm []byte) {
@@ -90,11 +146,13 @@ func (u *unit) format(name, confirm []byte) {
 		return
 	}
 	u.mount()
-	printText("\nThe names of its files and volumes start with ")
-	printBytes(name)
-	printText(":\n")
+	put('\n')
+	if u.volume.Mounted() {
+		u.reserved = false
+		reportMount(&u.store)
+	}
 	if needsDisk() {
-		printText("From the next start on, it is the main disk and they have their own names.\n")
+		printText("On the next start it will be mounted at /mnt/main.\n")
 	}
 }
 
@@ -164,6 +222,13 @@ func prepareDrive(d block.Device, beside bool) bool {
 	clear(b)
 	s := (*scratch)(unsafe.Pointer(&b[0]))
 	s.volume.Beside = beside
+	var seed [16]byte
+	if !randomBytes(seed[:]) {
+		printText("error: cannot generate a filesystem UUID\n")
+		frames.ReleaseBlock(memory)
+		return false
+	}
+	s.volume.UUID = fs.NewUUID(seed)
 	err := s.volume.Format(d)
 	if err == fs.OK {
 		err = s.store.Format(d)
@@ -214,6 +279,9 @@ func listDrives() bool {
 		default:
 			printText(" MiB, not in use\n")
 		}
+		if d == drives.Device && volume.Mounted() {
+			reportMount(&store)
+		}
 		describeDrive(d)
 	}
 	for i := range units {
@@ -256,6 +324,16 @@ func listDrives() bool {
 			}
 		}
 		put('\n')
+		if u.routeSize != 0 {
+			printText("  USB port ")
+			printBytes(u.route[:u.routeSize])
+			put('\n')
+		}
+		if u.main {
+			reportMount(&store)
+		} else if u.usable() && !u.reserved && u.volume.Mounted() {
+			reportMount(&u.store)
+		}
 	}
 	return some
 }

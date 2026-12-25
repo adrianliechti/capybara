@@ -52,6 +52,20 @@ func usbImage(t *testing.T, path, mib string) {
 	if out, err := exec.Command(os.Getenv("DISK_TOOL"), "create", path, mib).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	diskTool(t, "label", path, "archive")
+}
+
+func formatSecondary(t *testing.T, m *machine, device, erase string) {
+	t.Helper()
+	m.send("disk format " + device + erase)
+	got := m.until(prompt)
+	if !strings.Contains(got, "WFS2 mounted, volumes 1015 MiB, free 1014\n") || !strings.Contains(got, "/mnt/disk-") || !strings.Contains(got, "  UUID ") {
+		t.Fatal(got)
+	}
+	if device == "sata3" && !strings.Contains(got, "mounted at /mnt/main") {
+		t.Fatal(got)
+	}
+	m.ask(prompt, "disk label "+device+" archive", "/mnt/archive  UUID ")
 }
 
 // partitioned makes a disk with one partition that starts with "keep me", and
@@ -126,9 +140,9 @@ func TestBoardUSBDisk(t *testing.T) {
 	m, _ := bootCard(t, "base", usbStick(path)...)
 	m.appears(stranger)
 	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, not Capybara's")
-	m.expect("ls usb:", "error: no filesystem mounted\n")
-	m.expect("write usb:note text", "error: no filesystem mounted\n")
-	m.expect("volume create usb:data 10", "error: there is no such disk of Capybara\n")
+	m.expect("ls /mnt/archive/", "error: no filesystem mounted\n")
+	m.expect("write /mnt/archive/note text", "error: no filesystem mounted\n")
+	m.expect("volume create /mnt/archive/.volumes/data 10", "error: there is no such disk of Capybara\n")
 	m.expect("volume create usb 10", "error: there is no such disk of Capybara\n")
 	m.expect("disk format usb2", "error: no such disk\n")
 	m.expect("disk format usb yes", "usage: disk format NAME erase\n")
@@ -140,39 +154,38 @@ func TestBoardUSBDisk(t *testing.T) {
 	unchanged()
 	m.expect("write note card", "")
 	m.expect("volume create data 20", "")
-	m.expect("disk format usb erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
-		"The names of its files and volumes start with usb:\n")
+	formatSecondary(t, m, "usb", " erase")
 	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's")
-	m.expect("write usb:note stick", "")
-	m.expect("mkdir usb:etc", "")
-	m.expect("mv usb:note usb:etc", "")
-	m.expect("mv note usb:etc", "error: it is on another disk\n")
-	line := strings.Repeat("0123456789", 100)
-	for range 70 {
-		m.expect("append usb:long "+line, "")
+	m.expect("write /mnt/archive/note stick", "")
+	m.expect("mkdir /mnt/archive/etc", "")
+	m.expect("mv /mnt/archive/note /mnt/archive/etc", "")
+	m.expect("mv note /mnt/archive/etc", "error: it is on another disk\n")
+	line := strings.Repeat("0123456789", 70)
+	for range 100 {
+		m.expect("append /mnt/archive/long "+line, "")
 	}
-	m.expect("volume create usb:data 100", "")
-	m.expect("volume create usb:data 100", "error: destination already exists\n")
+	m.expect("volume create /mnt/archive/.volumes/data 100", "")
+	m.expect("volume create /mnt/archive/.volumes/data 100", "error: destination already exists\n")
 	m.send("reboot")
 	m.until(prompt)
 	m.appears(mounted + "1012\n")
 	m.expect("cat note", "card\n")
-	m.expect("cat usb:etc/note", "stick\n")
-	m.expect("ls usb:", "dir  etc/\n70000  long\n")
+	m.expect("cat /mnt/archive/etc/note", "stick\n")
+	m.expect("ls /mnt/archive/", "dir  etc/\n70000  long\n")
 	m.send("volume")
 	got := m.until(prompt)
-	for _, want := range []string{"\ndisk   data  20 MiB", "\ndisk   usb:data  100 MiB", "\nfree   3828 of 3830 MiB\n", "\nfree   usb:  1012 of 1015 MiB\n"} {
+	for _, want := range []string{"\ndisk   data  20 MiB", "\ndisk   /mnt/archive/.volumes/data  100 MiB", "\nfree   3828 of 3830 MiB\n", "\nfree   /mnt/archive/.volumes/  1012 of 1015 MiB\n"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("no %q in %s", want, got)
 		}
 	}
-	m.expect("volume rm usb:data", "")
+	m.expect("volume rm /mnt/archive/.volumes/data", "")
 	m.expect("disk format usb", "usb has 1024 MiB and is not empty. It has files and volumes of Capybara.\n"+
 		"Everything on it would be lost. If that is right: disk format usb erase\n")
-	m.expect("cat usb:etc/note", "stick\n")
-	m.expect("volume create usb:data 10", "")
+	m.expect("cat /mnt/archive/etc/note", "stick\n")
+	m.expect("volume create /mnt/archive/.volumes/data 10", "")
 	m.stop()
-	if got := image(t, "cat", path, "long"); got != strings.Repeat(line, 70) {
+	if got := image(t, "cat", path, "long"); got != strings.Repeat(line, 100) {
 		t.Fatal(len(got))
 	}
 	if got := image(t, "check", path); got != "WFS2 OK, 2 files verified\n" {
@@ -182,15 +195,14 @@ func TestBoardUSBDisk(t *testing.T) {
 	// It can also start again without anything.
 	m, _ = bootCard(t, "base", usbStick(path)...)
 	m.appears(mounted + "1012\n")
-	m.expect("disk format usb erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
-		"The names of its files and volumes start with usb:\n")
-	m.expect("ls usb:", "(empty)\n")
+	formatSecondary(t, m, "usb", " erase")
+	m.expect("ls /mnt/archive/", "(empty)\n")
 	m.send("volume")
-	if got := m.until(prompt); strings.Contains(got, "usb:data") || !strings.Contains(got, "\nfree   usb:  1014 of 1015 MiB\n") {
+	if got := m.until(prompt); strings.Contains(got, "/mnt/archive/.volumes/data") || !strings.Contains(got, "\nfree   /mnt/archive/.volumes/  1014 of 1015 MiB\n") {
 		t.Fatal(got)
 	}
-	m.expect("write usb:note again", "")
-	m.expect("volume create usb:data 10", "")
+	m.expect("write /mnt/archive/note again", "")
+	m.expect("volume create /mnt/archive/.volumes/data 10", "")
 	m.stop()
 	if got := image(t, "check", path); got != "WFS2 OK, 1 files verified\n" {
 		t.Fatal(got)
@@ -207,10 +219,10 @@ func TestBoardUSBVolume(t *testing.T) {
 	free := m.free()
 	m.expect("volume create root 4096", "") // the first is for Debian
 	m.expect("volume create data 50", "")
-	m.expect("volume create usb:data 50", "")
-	m.expect("write both.vm guest=mola cpus=2 disk=root disk=data disk=usb:data autostart=on", "")
-	m.expect("write other.vm guest=mola disk=usb:data", "")
-	m.expect("write none.vm guest=mola disk=usb2:data", "")
+	m.expect("volume create /mnt/archive/.volumes/data 50", "")
+	m.expect("write both.vm guest=mola cpus=2 disk=root disk=data disk=/mnt/archive/.volumes/data autostart=on", "")
+	m.expect("write other.vm guest=mola disk=/mnt/archive/.volumes/data", "")
+	m.expect("write none.vm guest=mola disk=/mnt/other/.volumes/data", "")
 	run := func(start string) {
 		t.Helper()
 		m.send(start)
@@ -226,12 +238,12 @@ func TestBoardUSBVolume(t *testing.T) {
 	m.ask(linux, "dd if=/dev/urandom of=/tmp/noise bs=1M count=20 2>/dev/null; dd if=/tmp/noise of=/dev/vdd bs=1M seek=5 conv=fsync 2>/dev/null; echo done", "\ndone\n")
 	m.ask(linux, "echo 3 >/proc/sys/vm/drop_caches; dd if=/dev/vdd bs=1M skip=5 count=20 2>/dev/null | cmp - /tmp/noise && echo same", "\nsame\n")
 	m.detach()
-	m.expect("volume rm usb:data", "error: volume is in use\n")
+	m.expect("volume rm /mnt/archive/.volumes/data", "error: volume is in use\n")
 	m.expect("disk format usb erase", "error: a guest uses the disk\n")
 	m.expect("start other", "A disk of the configuration is in use.\n")
 	m.expect("start none", "A disk of the configuration does not exist. See volume and disk.\n")
 	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's, used by both")
-	m.expect("write usb:note beside", "")
+	m.expect("write /mnt/archive/note beside", "")
 	m.expect("kill 1", "")
 	if got := m.free(); got != free {
 		t.Errorf("%d KiB are free, %d before", got, free)
@@ -276,7 +288,7 @@ func TestBoardUSBWhole(t *testing.T) {
 	}
 	m.expect("write whole.vm guest=mola disk="+first+" disk="+second, "")
 	m.expect("write thief.vm guest=mola disk="+first, "")
-	m.expect("write volume.vm guest=mola disk="+first+":data", "")
+	m.expect("write volume.vm guest=mola disk=/mnt/"+first+"/.volumes/data", "")
 	m.send("start whole")
 	m.until("Started process 1.\n" + prompt)
 	m.attach(1, linux)
@@ -327,10 +339,10 @@ func TestBoardUSBPull(t *testing.T) {
 	command("device_add", stick)
 	m.appears(mounted + "1014\n")
 	free := m.free()
-	m.expect("volume create usb:data 500", "")
-	m.expect("write usb:note kept", "")
+	m.expect("volume create /mnt/archive/.volumes/data 500", "")
+	m.expect("write /mnt/archive/note kept", "")
 	m.expect("volume create root 4096", "")
-	m.expect("write web.vm guest=mola disk=root disk=usb:data", "")
+	m.expect("write web.vm guest=mola disk=root disk=/mnt/archive/.volumes/data", "")
 	typed := func() {
 		t.Helper()
 		for _, key := range []string{"m", "e", "m", "ret"} {
@@ -353,11 +365,11 @@ func TestBoardUSBPull(t *testing.T) {
 		m.detach()
 		// The keyboard and the shell work while the disk is busy.
 		typed()
-		m.expect("cat usb:note", "kept\n")
+		m.expect("cat /mnt/archive/note", "kept\n")
 		command("device_del", map[string]any{"id": "stick"})
 		m.appears("USB disk usb: it is gone.\n")
 		typed()
-		m.expect("cat usb:note", "error: no filesystem mounted\n")
+		m.expect("cat /mnt/archive/note", "error: no filesystem mounted\n")
 		m.send("volume")
 		if got := m.until(prompt); strings.Contains(got, "usb") {
 			t.Fatal(got)
@@ -371,7 +383,7 @@ func TestBoardUSBPull(t *testing.T) {
 		plug(ports[1])
 		command("device_add", stick)
 		m.appears("QEMU QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free ")
-		m.expect("cat usb:note", "kept\n")
+		m.expect("cat /mnt/archive/note", "kept\n")
 		// The guest from before does not get the disk back.
 		m.attach(1, linux)
 		m.ask(linux, "dd if=/dev/vdc of=/dev/null bs=1M skip=460 count=1 2>/dev/null || echo unreadable", "\nunreadable\n")
@@ -449,4 +461,77 @@ func TestBoardUSBProblems(t *testing.T) {
 		m.stop()
 	}
 	unchanged()
+}
+
+// Swap physical ports, rename a drive, and attach a byte-for-byte clone.
+// A program may keep using the original UUID only while it is unambiguous.
+func TestBoardMountIdentity(t *testing.T) {
+	if os.Getenv("TEST_BOARD") == "" {
+		t.Skip("run make test-pi5")
+	}
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.img"), filepath.Join(dir, "b.img")
+	usbImage(t, a, "32")
+	usbImage(t, b, "32")
+	diskTool(t, "label", b, "logs")
+	id := strings.TrimSpace(diskTool(t, "uuid", a))
+	second := strings.TrimSpace(diskTool(t, "uuid", b))
+	if id == second || len(id) != 36 {
+		t.Fatal(id, second)
+	}
+	root := "/mnt/by-uuid/" + id
+	bootPair := func(first, other string) *machine {
+		m, _ := bootCard(t, "base", twoSticks(first, other, "")...)
+		m.appears("USB disk usb2: ")
+		m.ask(prompt, "disk", "USB port ")
+		return m
+	}
+	m := bootPair(a, b)
+	m.expect("write /mnt/archive/hello from-a", "")
+	m.expect("write /mnt/logs/hello from-b", "")
+	m.expect("cat "+root+"/hello", "from-a\n")
+	m.ask(prompt, "ls /mnt/by-uuid", id+"/")
+	m.send("cd /mnt/archive")
+	m.until("capybara:/mnt/archive> ")
+	m.ask("capybara:/mnt/archive> ", "cat ../logs/hello", "from-b\n")
+	m.send("cd")
+	m.until(prompt)
+	m.stop()
+
+	m = bootPair(b, a)
+	m.expect("cat /mnt/archive/hello", "from-a\n")
+	m.expect("cat /mnt/logs/hello", "from-b\n")
+	m.expect("cat "+root+"/hello", "from-a\n")
+	m.send("disk")
+	list := m.until(prompt)
+	device := "usb"
+	if strings.Index(list, id) > strings.Index(list, second) {
+		device = "usb2"
+	}
+	m.expect("disk label "+device+" logs", "error: mount name already in use\n")
+	m.ask(prompt, "disk label "+device+" renamed", "/mnt/renamed  UUID "+id)
+	m.expect("cat /mnt/archive/hello", "error: no filesystem mounted\n")
+	m.expect("cat /mnt/renamed/hello", "from-a\n")
+	m.expect("cat "+root+"/hello", "from-a\n")
+	m.stop()
+
+	data, err := os.ReadFile(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(b, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m = bootPair(a, b)
+	m.ask(prompt, "disk", "duplicate UUID "+id)
+	m.ask(prompt, "disk", "duplicate mount name renamed")
+	m.expect("cat "+root+"/hello", "error: no filesystem mounted\n")
+	m.expect("cat /mnt/renamed/hello", "error: no filesystem mounted\n")
+	m.stop()
+	if next := strings.TrimSpace(diskTool(t, "uuid", b, "new")); len(next) != 36 || next == id {
+		t.Fatal(next)
+	}
+	if got := strings.TrimSpace(diskTool(t, "label", b)); got != "renamed" {
+		t.Fatal(got)
+	}
 }

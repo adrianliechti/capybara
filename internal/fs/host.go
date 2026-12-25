@@ -18,7 +18,7 @@ const (
 )
 
 // HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
-const HostPath = (MaxName+1)*(MaxDepth+1) + 16
+const HostPath = (MaxName+1)*(MaxDepth+1) + 64
 const HostPutLimit = 16 << 20 // one atomic upload
 const HostDir = 040000
 
@@ -86,12 +86,15 @@ func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now 
 	case HostRead:
 		return v.ReadBytes(f.Number, offset, data)
 	case HostWrite:
-		if offset > ^uint64(0)-uint64(len(data)) {
+		if offset > ^uint64(0)-uint64(len(data)) || offset > f.Size+HostPutLimit {
 			return 0, TooLarge
 		}
 		end := max(f.Size, offset+uint64(len(data)))
 		return len(data), v.Rewrite(f.Number, offset, data, end, now)
 	case HostResize:
+		if offset > f.Size+HostPutLimit {
+			return 0, TooLarge
+		}
 		return 0, v.Rewrite(f.Number, 0, nil, offset, now)
 	case HostAttrs:
 		if len(data) != 8 {

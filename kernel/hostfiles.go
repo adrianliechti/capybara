@@ -10,39 +10,101 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// The OS and its clients share the same mount names. Only a disk with a
-// filesystem prepared by Capybara appears here. A guest's disks never do.
-func mountedPath(path []byte) (*fs.Volume, []byte) {
-	i := 0
-	for i < len(path) && path[i] != '/' {
-		i++
-	}
-	device, rest := path[:i], path[min(i+1, len(path)):]
-	if string(device) == "main" && volume.Mounted() {
-		return &volume, rest
-	}
-	u := findUnit(guest.WholeDisk(device))
-	if u != nil && !u.reserved && u.volume.Mounted() {
-		return &u.volume, rest
-	}
-	return nil, nil
-}
-
-// mountName(0) is the boot disk. The other slots can be empty.
-func mountName(i int) []byte {
+// A discovery slot can change when a cable moves. Translate both the
+// filesystem's mount name and its UUID here, including for the launcher.
+func mountStore(i int) *volumeStore {
 	if i == 0 {
 		if volume.Mounted() {
-			return unsafe.Slice(unsafe.StringData("main"), 4)
+			return &store
 		}
 	} else if u := &units[i-1]; u.usable() && !u.reserved && u.volume.Mounted() {
-		return u.name()
+		return &u.store
 	}
 	return nil
 }
 
-func listMounts() {
+func (d *volumeStore) key(uuid bool) []byte {
+	if uuid {
+		if d.files.UUID.Valid() {
+			return d.files.UUID[:]
+		}
+		return nil
+	}
+	if d.unit == nil {
+		return unsafe.Slice(unsafe.StringData("main"), 4)
+	}
+	return d.unit.mountName()
+}
+
+// If two disks have the same label or a cloned UUID, that selector is
+// ambiguous. Never fall back to the first disk in enumeration order.
+func lookupMount(key []byte, uuid bool) *volumeStore {
+	if len(key) == 0 {
+		return nil
+	}
+	var found *volumeStore
 	for i := 0; i <= len(units); i++ {
-		if name := mountName(i); name != nil {
+		if d := mountStore(i); d != nil && string(d.key(uuid)) == string(key) {
+			if found != nil {
+				return nil
+			}
+			found = d
+		}
+	}
+	return found
+}
+
+func mountedStore(selector []byte) *volumeStore {
+	if len(selector) > len(guest.ByUUID) && string(selector[:len(guest.ByUUID)]) == guest.ByUUID {
+		return lookupMount(selector[len(guest.ByUUID):], true)
+	}
+	return lookupMount(selector, false)
+}
+
+func mountedPath(path []byte) (*fs.Volume, []byte) {
+	key, rest := guest.SplitMount(path)
+	if d := mountedStore(key); d != nil {
+		return d.files, rest
+	}
+	return nil, nil
+}
+
+func mountName(i int, uuid bool) []byte {
+	if d := mountStore(i); d != nil {
+		if name := d.key(uuid); lookupMount(name, uuid) == d {
+			return name
+		}
+	}
+	return nil
+}
+
+func (u *unit) mountSelector(buf []byte) int {
+	if key := u.mountName(); lookupMount(key, false) == &u.store {
+		return copy(buf, key)
+	}
+	if id := u.store.key(true); lookupMount(id, true) == &u.store {
+		n := copy(buf, guest.ByUUID)
+		return n + copy(buf[n:], id)
+	}
+	return 0
+}
+
+func (u *unit) volumePrefix(buf []byte) int {
+	n := copy(buf, guest.MountRoot)
+	l := u.mountSelector(buf[n:])
+	if l == 0 {
+		return 0
+	}
+	n += l
+	return n + copy(buf[n:], "/"+guest.VolumeDir)
+}
+
+func listMounts(uuid bool) {
+	if !uuid {
+		printText("by-uuid/\n")
+	}
+	for i := 0; i <= len(units); i++ {
+		if name := mountName(i, uuid); name != nil {
 			printBytes(name)
 			printText("/\n")
 		}
@@ -55,7 +117,7 @@ func hostPath(name []byte) (*fs.Volume, []byte, uint64) {
 	if len(name) < 6 || string(name[:5]) != "/mnt/" {
 		return nil, nil, noEntry
 	}
-	d, path := mountedPath(name[5:])
+	d, path := mountedPath(name)
 	if d == nil {
 		return nil, nil, noEntry
 	}
@@ -64,7 +126,7 @@ func hostPath(name []byte) (*fs.Volume, []byte, uint64) {
 			return nil, nil, invalid
 		}
 	}
-	if d == &volume && fs.ManagementFile(path) {
+	if fs.ManagementFile(path) {
 		return nil, nil, accessDenied
 	}
 	return d, path, 0
@@ -135,14 +197,19 @@ func (p *process) hostFiles(t *thread) uint64 {
 }
 
 func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
-	if string(name) == "/" || string(name) == "/mnt" {
+	uuid := string(name) == "/mnt/by-uuid"
+	if string(name) == "/" || string(name) == "/mnt" || uuid {
 		if stat || string(name) == "/" {
 			list[0].Directory([]byte("mnt"))
 			return 1
 		}
 		n := 0
+		if !uuid {
+			list[0].Directory([]byte("by-uuid"))
+			n++
+		}
 		for i := 0; i <= len(units); i++ {
-			if disk := mountName(i); disk != nil && n < len(list) {
+			if disk := mountName(i, uuid); disk != nil && n < len(list) {
 				list[n].Directory(disk)
 				n++
 			}
@@ -171,7 +238,7 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 	}
 	n := 0
 	for i := 1; i <= fs.MaxFiles && n < len(list); i++ {
-		if f, ok := d.In(dir, i); ok && !(d == &volume && dir == 0 && fs.ManagementFile(f.Name)) {
+		if f, ok := d.In(dir, i); ok && !(dir == 0 && fs.ManagementFile(f.Name)) {
 			d.Describe(&list[n], f)
 			n++
 		}

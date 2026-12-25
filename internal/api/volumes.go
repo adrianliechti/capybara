@@ -17,13 +17,31 @@ import (
 	"time"
 )
 
-func (c *Settings) needs(v *Volume) bool {
-	if v.Image {
-		return c.Image == v.Name
+// Resolve alternate UUID and mount names against this disk only. A
+// duplicate UUID cannot select a disk, even when its label is unique.
+func (d DiskVolumes) matches(input, full string) bool {
+	if input == full {
+		return true
 	}
-	return c.Files == v.Name || slices.Contains(c.Disks, v.Name) || slices.ContainsFunc(c.Mounts, func(m string) bool {
+	key, vol := splitVolume(input)
+	if vol == "" {
+		return false
+	}
+	_, name := splitVolume(full)
+	if name != vol {
+		return false
+	}
+	return key == d.Disk || key == "main" && d.Disk == "" || d.UUID != "" && !d.DuplicateUUID && key == "by-uuid/"+d.UUID
+}
+
+func (c *Settings) needs(d DiskVolumes, v *Volume) bool {
+	match := func(name string) bool { return d.matches(name, v.Name) }
+	if v.Image {
+		return match(c.Image)
+	}
+	return match(c.Files) || slices.ContainsFunc(c.Disks, match) || slices.ContainsFunc(c.Mounts, func(m string) bool {
 		name, _, _ := strings.Cut(m, ":/")
-		return name == v.Name
+		return match(name)
 	})
 }
 
@@ -43,14 +61,14 @@ func (s *Service) disks() ([]DiskVolumes, error) {
 		for j := range d.Volumes {
 			o := &d.Volumes[j]
 			if d.Disk != "" {
-				o.Name = d.Disk + ":" + o.Name
+				o.Name = "/mnt/" + d.Disk + "/.volumes/" + o.Name
 			}
 			if o.User == "api" {
 				o.User, o.Copied = "", true
 			}
 			o.Needed = []string{}
 			for _, g := range list {
-				if c := g.Settings; c != nil && c.needs(o) {
+				if c := g.Settings; c != nil && c.needs(*d, o) {
 					o.Needed = append(o.Needed, g.Name)
 				}
 			}
@@ -67,7 +85,7 @@ func (s *Service) volume(name string) (*Volume, error) {
 	}
 	for _, d := range disks {
 		for i := range d.Volumes {
-			if d.Volumes[i].Name == name {
+			if d.matches(name, d.Volumes[i].Name) {
 				return &d.Volumes[i], nil
 			}
 		}
@@ -162,7 +180,7 @@ func (s *Service) export(w http.ResponseWriter, name string, d *download) error 
 	if d.clone {
 		disk, _ := splitVolume(name)
 		if source = "download." + strings.ToLower(rand.Text()[:8]); disk != "" {
-			source = disk + ":" + source
+			source = "/mnt/" + disk + "/.volumes/" + source
 		}
 		if err := s.do("volume clone %s %s", name, source); err != nil {
 			return err

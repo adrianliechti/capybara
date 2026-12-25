@@ -52,8 +52,9 @@ type serviceVolume struct {
 
 func projectFile(store files.FS, file string) (string, []byte, error) {
 	candidates := []string{file}
-	if file == "" {
-		candidates = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
+	search := file == "" || strings.HasSuffix(file, "/")
+	if search {
+		candidates = []string{file + "compose.yaml", file + "compose.yml", file + "docker-compose.yaml", file + "docker-compose.yml"}
 	}
 	for _, name := range candidates {
 		name, err := files.Path(name)
@@ -61,7 +62,7 @@ func projectFile(store files.FS, file string) (string, []byte, error) {
 			return "", nil, err
 		}
 		data, err := store.ReadFile(name, composeLimit)
-		if file == "" && errors.Is(err, fs.ErrNotExist) {
+		if search && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
@@ -69,7 +70,7 @@ func projectFile(store files.FS, file string) (string, []byte, error) {
 		}
 		return name, data, nil
 	}
-	return "", nil, errors.New("no Compose file in /mnt/main, upload compose.yaml or use -f FILE")
+	return "", nil, errors.New("no Compose file in this directory, upload compose.yaml or use -f FILE")
 }
 
 // Report unsupported settings before creating any disks or starting a

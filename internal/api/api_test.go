@@ -214,9 +214,9 @@ func TestSettings(t *testing.T) {
 	for _, text := range []string{
 		"memory=256 cpus=1",
 		"run=app memory=512 cpus=1 forward=127.0.0.1:8123:80/tcp forward=8123:53/udp",
-		"image=mola memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
+		"image=mola memory=1024 cpus=4 disk=web disk=/mnt/backup/.volumes/data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
 		"guest=mola memory=512 cpus=1 network=own",
-		"run=postgres:19 memory=1024 cpus=1 mount=usb:pgdata:/var/lib/postgresql mount=assets:/srv:ro forward=5432:5432",
+		"run=postgres:19 memory=1024 cpus=1 mount=/mnt/backup/.volumes/pgdata:/var/lib/postgresql mount=assets:/srv:ro forward=5432:5432",
 		"guest=timmy run=nginx:1.29 arg=nginx-debug env=A=1 memory=512 cpus=1 disk=web forward=8080:80",
 		"image=tool guest=native files=home arg=-p arg=foo=bar env=FLAG=1 env=HOME=/tmp memory=256 cpus=1",
 		"memory=512 cpus=1 address=192.168.1.50/24,192.168.1.1",
@@ -312,7 +312,7 @@ func TestGuests(t *testing.T) {
 		{strings.Repeat("a", 60), "", "1 to", 400},
 		{"new", `,"new_disk":{"name":"web","size_mib":8,"from":""}`, "already is something", 409},
 		{"new", `,"new_disk":{"name":"new","size_mib":0,"from":""}`, "1 MiB to 512 GiB", 409},
-		{"new", `,"new_disk":{"name":"usb:new","size_mib":0,"from":"web"}`, "same disk", 409},
+		{"new", `,"new_disk":{"name":"/mnt/backup/.volumes/new","size_mib":0,"from":"web"}`, "same disk", 409},
 		{"new", `,"new_disk":{"name":"new","size_mib":0,"from":"nothing"}`, "does not exist", 409},
 		{"new", `,"surprise":1`, "not valid", 400},
 	} {

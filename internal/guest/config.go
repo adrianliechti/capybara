@@ -88,6 +88,9 @@ func (c *Config) Parse(text []byte) string {
 func (c *Config) set(key, value []byte) string {
 	switch string(key) {
 	case "image":
+		if !VolumeName(value) {
+			return "image must name a volume"
+		}
 		c.Image = value
 	case "files":
 		if c.Files != nil || len(value) > 32 || string(value) == "." || string(value) == ".." || WholeDisk(value) != 0 {
@@ -158,6 +161,9 @@ func (c *Config) set(key, value []byte) string {
 		}
 		c.Restart = len(value) == 2
 	case "disk":
+		if WholeDisk(value) == 0 && !VolumeName(value) {
+			return "disk must name a volume or whole device"
+		}
 		return c.addDisk(value, Mount{})
 	case "mount":
 		return c.volume(value)

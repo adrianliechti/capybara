@@ -62,7 +62,7 @@ func TestFollow(t *testing.T) {
 		server.EnableHTTP2 = true
 		server.StartTLS()
 		dial := func() *client {
-			return &client{server.URL, "before", &http.Client{Transport: &http.Transport{
+			return &client{base: server.URL, session: "before", http: &http.Client{Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}}}
 		}
 		err := follow(dial, "password", "A", time.Millisecond, 100*time.Millisecond, time.Second)

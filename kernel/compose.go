@@ -5,27 +5,61 @@ package main
 import (
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// composeCommand returns true when the command needs a launcher. The
+// composeCommand returns a launch command for up, run and config. The
 // other commands work even after the user removes the Compose file.
-func composeCommand(args []byte) bool {
+func composeCommand(args, dst []byte) []byte {
 	var project guest.Project
 	if problem := project.Parse(args); problem != "" {
 		printText(problem)
 		put('\n')
-		return false
+		return nil
 	}
+	var path [fs.HostPath + 1]byte
+	resolved := shell.Resolve(commandShell().Directory(), project.File, path[:fs.HostPath])
+	if len(resolved) < 6 || string(resolved[:5]) != "/mnt/" {
+		printText("Select a project under /mnt.\n")
+		return nil
+	}
+	if len(project.File) == 0 || project.File[len(project.File)-1] == '/' {
+		resolved = resolved[:len(resolved)+1]
+		resolved[len(resolved)-1] = '/'
+	}
+	project.File = resolved
 	switch string(project.Action) {
 	case "up", "run", "config":
-		return true
+		n := copy(dst, "compose -f ")
+		n += copy(dst[n:], project.File)
+		if project.Name != nil {
+			n += copy(dst[n:], " -p ")
+			n += copy(dst[n:], project.Name)
+		}
+		n += copy(dst[n:], " ")
+		n += copy(dst[n:], project.Action)
+		if project.Detached {
+			n += copy(dst[n:], " -d")
+		}
+		if project.Quiet {
+			n += copy(dst[n:], " -q")
+		}
+		for _, service := range project.Services[:project.Count] {
+			n += copy(dst[n:], " ")
+			n += copy(dst[n:], service)
+		}
+		if n > guest.MaxConfig {
+			printText("command too long\n")
+			return nil
+		}
+		return dst[:n]
 	}
 	var buf [fs.MaxName]byte
 	name := buf[:project.ID(buf[:])]
 	if string(project.Action) == "logs" {
 		printLog(name)
-		return false
+		return nil
 	}
 	for _, q := range processes {
 		if q == nil || !q.temporary || q.config.Project.Action == nil || q.name != buf {
@@ -50,10 +84,10 @@ func composeCommand(args []byte) bool {
 			printBytes(name)
 			printText(".\n")
 		}
-		return false
+		return nil
 	}
 	printText("Project is not running.\n")
-	return false
+	return nil
 }
 
 // The bundled launcher reads YAML in user space. It sends one list of

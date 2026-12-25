@@ -19,24 +19,6 @@ func nameOK(name []byte, max int) bool {
 	return true
 }
 
-// VolumeName accepts a named volume on the main disk or a prepared drive.
-// Whole devices, host paths and Capybara's own file storage are excluded.
-func VolumeName(name []byte) bool {
-	if WholeDisk(name) != 0 {
-		return false
-	}
-	for i, ch := range name {
-		if ch == ':' {
-			if WholeDisk(name[:i]) == 0 {
-				return false
-			}
-			name = name[i+1:]
-			break
-		}
-	}
-	return nameOK(name, 32) && string(name) != ".files"
-}
-
 func cut(text []byte, ch byte) ([]byte, []byte) {
 	for i, b := range text {
 		if b == ch {
@@ -48,7 +30,7 @@ func cut(text []byte, ch byte) ([]byte, []byte) {
 
 const mountUsage = "a mount needs a named volume and an absolute path, as in data:/app"
 
-// volume accepts NAME:/path and usb:NAME:/path, optionally followed by a mode.
+// volume accepts NAME:/path, optionally followed by a mode.
 func (c *Config) volume(value []byte) string {
 	i := 0
 	for i+1 < len(value) && !(value[i] == ':' && value[i+1] == '/') {
@@ -118,6 +100,7 @@ func (c *Config) longMount(value []byte) string {
 	return c.AddMount(name, m)
 }
 
+// AddMount validates the same directory rules for run and Compose.
 func (c *Config) AddMount(name []byte, m Mount) string {
 	if !VolumeName(name) || len(m.Target) == 0 || m.Target[0] != '/' {
 		return mountUsage

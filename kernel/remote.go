@@ -20,7 +20,7 @@ const (
 	controlProject = 8 // launcher registers resources, then reports service state
 	controlFiles   = 7 // operation, name, offset, data, length
 	controlList    = 0 // records, size -> bytes
-	controlRun     = 1 // line, length, output, size -> bytes
+	controlRun     = 1 // line, length, output, size, optional cwd (in/out) -> bytes
 	controlRead    = 2 // process, position, data, size, optional name -> bytes, position
 	controlWrite   = 3 // process, data, size -> bytes
 	controlState   = 4 // what, output, size -> bytes of JSON, see state.go
@@ -77,7 +77,7 @@ func initRemote() {
 		ended  [16]endedLog
 		next   int
 	})(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: &volume, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
+	remoteShell = shell.Shell{FS: volume, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
 // remoteNetwork leaves the commands that wait for an answer to the service.
@@ -108,7 +108,7 @@ func (p *process) control(t *thread) uint64 {
 	case controlList:
 		return p.listGuests(x[1], x[2])
 	case controlRun:
-		return p.runCommand(x[1], x[2], x[3], x[4])
+		return p.runCommand(x[1], x[2], x[3], x[4], x[5])
 	case controlState:
 		return p.describe(x[1], x[2], x[3])
 	case controlRead, controlWrite:
@@ -205,7 +205,7 @@ func (p *process) listGuests(addr, size uint64) uint64 {
 	return n
 }
 
-func (p *process) runCommand(line, length, output, size uint64) uint64 {
+func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 	if length > shell.MaxLine {
 		return invalid
 	}
@@ -220,12 +220,34 @@ func (p *process) runCommand(line, length, output, size uint64) uint64 {
 			return invalid
 		}
 	}
+	// The service holds no global working directory. Each remote session
+	// supplies its own. Internal management commands always use the main disk.
+	remoteShell.SetDirectory(nil)
+	if cwd != 0 {
+		var dir [fs.HostPath]byte
+		if p.user(cwd, fs.HostPath, vm.Write) == nil {
+			return badAddress
+		}
+		n, err := p.userString(cwd, dir[:])
+		if err != 0 || !remoteShell.SetDirectory(dir[:n]) {
+			return invalid
+		}
+	}
 	capture.active, capture.size, caller = true, 0, p
 	action := remoteShell.Run(text[:n])
 	if action == shell.PowerOff || action == shell.Reboot {
 		powerWanted, powerAt = action, counter()+frequency()/2
 	}
 	capture.active, caller = false, nil
+	if cwd != 0 {
+		p.activate()
+		dest := p.user(cwd, fs.HostPath, vm.Write)
+		if dest == nil {
+			return badAddress
+		}
+		n := copy(dest, remoteShell.Directory())
+		dest[n] = 0
+	}
 	return p.answer(output, size)
 }
 

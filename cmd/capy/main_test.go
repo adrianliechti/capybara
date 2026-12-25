@@ -245,7 +245,7 @@ func TestShell(t *testing.T) {
 	}
 	out.Reset()
 	if err := c.shell(newKeyboard(strings.NewReader("lx\bs\r\x1b[A\r\x04rm all\r")), &out, true); err != nil ||
-		out.String() != "capybara> lx\b \bs\r\nran ls\r\ncapybara> ls\r\nran ls\r\ncapybara> " {
+		out.String() != "capybara:/mnt/main> lx\b \bs\r\nran ls\r\ncapybara:/mnt/main> ls\r\nran ls\r\ncapybara:/mnt/main> " {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 }

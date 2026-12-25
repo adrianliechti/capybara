@@ -13,7 +13,7 @@ import (
 
 var (
 	disk    block.Device // nil without one
-	volume  fs.Volume
+	volume  *fs.Volume
 	console shell.Shell
 )
 
@@ -77,7 +77,7 @@ func main() {
 	} else {
 		printHint() // before guests that take long to start
 	}
-	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
+	console.FS, console.Put, console.Network, console.Machine = volume, put, networkCommand, machineCommand
 	console.Find, console.Mounts = volumeOf, listMounts
 	for i, name := range guestNames {
 		if load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0 {
@@ -107,7 +107,7 @@ var greeted bool
 func mountVolume(d block.Device) string {
 	drives.Device = d
 	disk = &drives
-	return store.mountFiles(disk, &volume)
+	return store.mountFiles(disk, volume)
 }
 
 func powerAction(action shell.Action) {

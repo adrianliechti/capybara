@@ -111,14 +111,18 @@ type fileState struct {
 }
 
 type Drive struct {
-	Name    string `json:"name"`
-	Model   string `json:"model,omitempty"`
-	Bytes   uint64 `json:"bytes,omitempty"`
-	Main    bool   `json:"main"`           // Capybara's disk
-	Own     bool   `json:"own"`            // it has files and volumes of Capybara
-	Next    bool   `json:"next,omitempty"` // Capybara's disk from the next start on
-	User    string `json:"user,omitempty"` // the guest that has it or a volume of it
-	Problem string `json:"problem,omitempty"`
+	USBPort       string `json:"usb_port,omitempty"`
+	Mount         string `json:"mount,omitempty"`
+	UUID          string `json:"uuid,omitempty"`
+	DuplicateUUID bool   `json:"duplicate_uuid,omitempty"`
+	Name          string `json:"name"`
+	Model         string `json:"model,omitempty"`
+	Bytes         uint64 `json:"bytes,omitempty"`
+	Main          bool   `json:"main"`           // Capybara's disk
+	Own           bool   `json:"own"`            // it has files and volumes of Capybara
+	Next          bool   `json:"next,omitempty"` // Capybara's disk from the next start on
+	User          string `json:"user,omitempty"` // the guest that has it or a volume of it
+	Problem       string `json:"problem,omitempty"`
 }
 
 type volumesState struct {
@@ -127,14 +131,17 @@ type volumesState struct {
 
 // DiskVolumes is a disk of Capybara with its volumes.
 type DiskVolumes struct {
-	Disk     string   `json:"disk"` // usb and so on, empty for the main one
-	Ready    bool     `json:"volumes_ready"`
-	ReadOnly bool     `json:"read_only"`
-	Damaged  bool     `json:"damaged"`
-	Total    uint64   `json:"total"`
-	Free     uint64   `json:"free"`
-	Files    uint64   `json:"files"` // used by large files of the shell
-	Volumes  []Volume `json:"volumes"`
+	Mount         string   `json:"mount,omitempty"`
+	UUID          string   `json:"uuid,omitempty"`
+	DuplicateUUID bool     `json:"duplicate_uuid,omitempty"`
+	Disk          string   `json:"disk"` // mount selector, empty for the main disk
+	Ready         bool     `json:"volumes_ready"`
+	ReadOnly      bool     `json:"read_only"`
+	Damaged       bool     `json:"damaged"`
+	Total         uint64   `json:"total"`
+	Free          uint64   `json:"free"`
+	Files         uint64   `json:"files"` // used by large files of the shell
+	Volumes       []Volume `json:"volumes"`
 }
 
 type Volume struct {

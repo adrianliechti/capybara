@@ -34,7 +34,10 @@ func (p *process) describe(what, output, size uint64) uint64 {
 		store.describe(&w, nil)
 		for i := range units {
 			if u := &units[i]; u.usable() && u.volume.Mounted() {
-				u.store.describe(&w, u.name())
+				var selector [fs.MaxName]byte
+				if n := u.mountSelector(selector[:]); n > 0 {
+					u.store.describe(&w, selector[:n])
+				}
 			}
 		}
 		w.Close(']')
@@ -120,6 +123,15 @@ func describeAddress(w *facts.Writer, s *netstack.Stack) {
 	w.Flag("conflict", s.Conflict != netstack.MAC{})
 }
 
+func describeMount(w *facts.Writer, s *volumeStore) {
+	if key := s.key(false); lookupMount(key, false) == s {
+		w.Bytes("mount", key)
+	}
+	if id := s.key(true); id != nil {
+		w.Bytes("uuid", id)
+		w.Flag("duplicate_uuid", lookupMount(id, true) != s)
+	}
+}
 func describeDrives(w *facts.Writer) {
 	for i := 0; ; i++ {
 		name, d := fixedDrive(i)
@@ -134,6 +146,9 @@ func describeDrives(w *facts.Writer) {
 		w.Number("bytes", d.Sectors()*512)
 		w.Flag("main", d == drives.Device && volume.Mounted())
 		w.Flag("next", d == prepared)
+		if d == drives.Device && volume.Mounted() {
+			describeMount(w, &store)
+		}
 		w.Close('}')
 	}
 	for i := range units {
@@ -144,6 +159,9 @@ func describeDrives(w *facts.Writer) {
 		w.Open("", '{')
 		w.Bytes("name", u.name())
 		w.Bytes("model", u.disk.Model())
+		if u.routeSize != 0 {
+			w.Bytes("usb_port", u.route[:u.routeSize])
+		}
 		switch {
 		case u.disk.Gone():
 			w.Text("problem", "it was pulled out")
@@ -155,6 +173,11 @@ func describeDrives(w *facts.Writer) {
 			w.Number("bytes", u.Sectors()*512)
 			w.Flag("main", u.main)
 			w.Flag("own", u.volume.Mounted())
+			if u.main {
+				describeMount(w, &store)
+			} else if u.volume.Mounted() {
+				describeMount(w, &u.store)
+			}
 		}
 		if p := u.user(); p != nil {
 			w.Bytes("user", nameOf(&p.name))
@@ -252,6 +275,7 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 	s.Lock()
 	w.Open("", '{')
 	w.Bytes("disk", disk)
+	describeMount(w, s)
 	w.Flag("volumes_ready", s.Mounted())
 	w.Flag("read_only", s.files.ReadOnly())
 	w.Flag("damaged", s.files.Damaged())

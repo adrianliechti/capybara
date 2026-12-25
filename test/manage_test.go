@@ -84,6 +84,13 @@ func TestManagement(t *testing.T) {
 		t.Fatal(err)
 	}
 	do("put", file, "/mnt/main/project/compose.yaml")
+	if out, err := try("", "cd project\npwd\ncat compose.yaml\ncd ..\npwd\nexit\n", "console"); err != nil || !strings.Contains(out, "/mnt/main/project\n"+project+"/mnt/main\n") {
+		t.Fatalf("console directory: %q, %v", out, err)
+	}
+	if got := do("run", "pwd"); got != "/mnt/main\n" {
+		t.Fatalf("shared current directory %q", got)
+	}
+	m.expect("pwd", "/mnt/main\n")
 	if got := do("get", "project/compose.yaml"); got != project {
 		t.Fatal(got)
 	}

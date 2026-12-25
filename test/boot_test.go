@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	prompt = "capybara> "
+	prompt = "capybara:/mnt/main> "
 
 	// The questions of a machine that has no password. See until.
 	question = "New password, or Enter to do this later: "

@@ -173,6 +173,7 @@ func (c *client) shell(keys *keyboard, out io.Writer, echo bool) error {
 	editor := shell.Shell{Put: func(ch byte) { say(string(rune(ch))) }}
 	editor.Exec = func(line []byte) shell.Action {
 		run(string(line))
+		editor.SetDirectory([]byte(c.cwd))
 		if end != nil {
 			return shell.Attached // no prompt
 		}
@@ -278,7 +279,11 @@ func (c *client) command(line string, keys *keyboard, out io.Writer, say func(st
 func (c *client) post(line string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return c.textContext(ctx, "POST", "/v1/command", line)
+	path := "/v1/command"
+	if c.cwd != "" && c.cwd != shell.Home {
+		path += "?cwd=" + url.QueryEscape(c.cwd)
+	}
+	return c.textContext(ctx, "POST", path, line)
 }
 
 func (c *client) attach(id string, keys *keyboard, out io.Writer, say func(string)) error {

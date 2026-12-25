@@ -78,7 +78,17 @@ volumes:
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080", tcp), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
-	const cmd = "timmy compose -p shop "
+	m.expect("mkdir stacks", "")
+	m.expect("mv compose.yaml stacks", "")
+	m.expect("mv .env stacks", "")
+	m.expect("mv client.env stacks", "")
+	m.send("cd stacks")
+	m.until("capybara:/mnt/main/stacks> ")
+	m.ask("capybara:/mnt/main/stacks> ", "timmy compose config", hub.at+"echo")
+	m.ask("capybara:/mnt/main/stacks> ", "timmy compose -f ./compose.yaml config", "name: stacks")
+	m.send("cd ..")
+	m.until(prompt)
+	const cmd = "timmy compose -f stacks/compose.yaml -p shop "
 	m.ask(prompt, cmd+"config", hub.at+"echo")
 	if hub.served.Load() != 0 {
 		t.Fatal("config pulled an image")

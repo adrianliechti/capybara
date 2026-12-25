@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -76,7 +77,9 @@ func createImage(path string, mib uint64, root string) error {
 		return err
 	}
 	d := image{file: f, sectors: sectors}
-	result := fs.Format(d)
+	var seed [16]byte
+	rand.Read(seed[:])
+	result := (&fs.Volume{UUID: fs.NewUUID(seed)}).Format(d)
 	if result == fs.OK && mib != 0 && (root == "" || sectors >= fs.StoreSectors) {
 		result = new(fs.Store).Format(d)
 	}
@@ -470,6 +473,8 @@ func listVolumes(d image) error {
 
 const usage = `usage: disk create IMAGE [MIB]
        disk grow IMAGE MIB
+       disk uuid IMAGE [new]
+       disk label IMAGE [NAME]
        disk check-image FILE [arm64|amd64 [INTERPRETER]]
        disk --native create IMAGE MIB DIRECTORY
        disk volumes IMAGE
@@ -527,7 +532,8 @@ func run(args []string) error {
 		return importVolume(args[1], args[2], args[3], fs.DiskVolume)
 	case op == "import-image" && len(args) == 4:
 		return importVolume(args[1], args[2], args[3], fs.ImageVolume)
-	case (op == "ls" || op == "check" || op == "volumes") && len(args) == 2,
+	case (op == "uuid" || op == "label") && (len(args) == 2 || len(args) == 3),
+		(op == "ls" || op == "check" || op == "volumes") && len(args) == 2,
 		(op == "cat" || op == "mkdir") && len(args) == 3,
 		(op == "export" || op == "put") && len(args) == 4:
 	default:
@@ -535,7 +541,7 @@ func run(args []string) error {
 	}
 	path := args[1]
 	flags := os.O_RDONLY
-	if op == "mkdir" || op == "put" {
+	if op == "mkdir" || op == "put" || (op == "label" || op == "uuid") && len(args) == 3 {
 		flags = os.O_RDWR
 	}
 	f, err := os.OpenFile(path, flags, 0)
@@ -558,6 +564,29 @@ func run(args []string) error {
 		return err
 	}
 	switch op {
+	case "label", "uuid":
+		if len(args) == 3 {
+			id, label := v.UUID, v.Label()
+			if op == "label" {
+				label = []byte(args[2])
+			} else if args[2] != "new" {
+				return errors.New(usage)
+			}
+			if op == "uuid" || !id.Valid() {
+				var seed [16]byte
+				rand.Read(seed[:])
+				id = fs.NewUUID(seed)
+			}
+			if result := v.Identify(id, label); result != fs.OK {
+				return fmt.Errorf("%s: %s", op, result)
+			}
+		}
+		if op == "label" {
+			fmt.Println(string(v.Label()))
+		} else if v.UUID.Valid() {
+			fmt.Println(string(v.UUID[:]))
+		}
+		return nil
 	case "put":
 		return put(v, args[2], args[3])
 	case "mkdir":

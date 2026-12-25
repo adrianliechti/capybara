@@ -23,6 +23,13 @@ timmy compose [-f FILE] [-p PROJECT] up [-d] | run | config | ps | logs | down
 timmy volume ls | create NAME [MIB] | rm NAME
 `
 
+func commandShell() *shell.Shell {
+	if capture.active {
+		return &remoteShell
+	}
+	return &console
+}
+
 func timmyCommand(args []byte) shell.Action {
 	if !bundledGuest([]byte("timmy")) {
 		printText("This image has no Timmy.\n")
@@ -32,7 +39,7 @@ func timmyCommand(args []byte) shell.Action {
 	first, more := shell.Word(rest)
 	switch string(cmd) {
 	case "compose":
-		if !composeCommand(rest) {
+		if args = composeCommand(rest, commandShell().Expanded[:]); args == nil {
 			return shell.Continue
 		}
 	case "port":

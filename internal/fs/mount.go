@@ -43,6 +43,8 @@ func (v *Volume) writeSuper(d block.Device, place int) bool {
 	if v.Beside {
 		b[8] = 1
 	}
+	copy(b[16:52], v.UUID[:])
+	copy(b[52:84], v.label[:])
 	put32(b, checksum(b[4:]))
 	return d.Write(uint64(place*blockSectors), b) && d.Flush()
 }
@@ -68,6 +70,14 @@ func (v *Volume) readMark() {
 		b = b[BlockSize:]
 	}
 	v.Beside = b[8]&1 != 0
+	copy(v.UUID[:], b[16:52])
+	if !v.UUID.Valid() {
+		v.UUID = UUID{}
+	}
+	copy(v.label[:], b[52:84])
+	if !ValidLabel(v.Label()) {
+		clear(v.label[:])
+	}
 }
 
 // Signed tells the same about the first two blocks of a device.
@@ -98,6 +108,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	if !first && !second {
 		return Corrupt
 	}
+	mismatch := !same(v.staging[16:84], v.staging[BlockSize+16:BlockSize+84])
 	v.readMark()
 	if !v.readTable(d) {
 		return IOError
@@ -106,7 +117,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.mark(tableFirst, 2*tableBlocks, true)
 	v.dev = d
 	v.check()
-	if first != second && !v.readOnly {
+	if !v.readOnly && (first != second || mismatch) {
 		place := 0
 		if first {
 			place = 1

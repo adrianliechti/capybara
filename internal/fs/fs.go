@@ -88,6 +88,8 @@ type Volume struct {
 	// not take its place. Format puts it into the superblocks, where Found and
 	// Mount get it from.
 	Beside bool
+	UUID   UUID
+	label  [MaxLabel]byte
 
 	dev      block.Device
 	readOnly bool
