@@ -36,9 +36,11 @@ func loadGuest(name []byte) *process {
 	case err == fs.OK && len(name)+len(guest.Suffix) <= len(file) && !isPath(name):
 		config = data
 	case bundledGuest(name):
-		if config = []byte("guest=mola"); name[0] == 't' {
-			config = []byte("guest=timmy")
+		if string(name) == "timmy" {
+			printText(timmyHelp)
+			return nil
 		}
+		config = []byte("guest=mola")
 	case string(name) == "mola" || string(name) == "timmy":
 		printText("This image has no guest of that name. See help.\n")
 		return nil
@@ -169,7 +171,7 @@ func findProcess(arg []byte) *process {
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
 	arg, _ := shell.Word(args)
-	if capture.active && (string(cmd) == "mola" || string(cmd) == "timmy" || string(cmd) == "attach" || string(cmd) == "password") {
+	if capture.active && (string(cmd) == "mola" || string(cmd) == "attach" || string(cmd) == "password") {
 		printText("unavailable on this console\n")
 		return shell.Continue
 	}
@@ -194,7 +196,9 @@ func machineCommand(cmd, args []byte) shell.Action {
 		updateCommand(args)
 	case "log":
 		printLog(arg)
-	case "mola", "timmy":
+	case "timmy":
+		return timmyCommand(args)
+	case "mola":
 		if startGuest(cmd, true) {
 			return shell.Attached
 		}

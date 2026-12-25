@@ -102,6 +102,11 @@ const (
 // is there, and the index of box names the other one first.
 func newRegistry(t *testing.T) *registry {
 	t.Helper()
+	return buildRegistry(t, false)
+}
+
+func buildRegistry(t *testing.T, withLargeImage bool) *registry {
+	t.Helper()
 	path := os.Getenv("TEST_BUSYBOX")
 	if path == "" {
 		t.Skip("run make test-timmy")
@@ -145,11 +150,16 @@ func newRegistry(t *testing.T) *registry {
 	shell := object{"Cmd": []string{"/bin/sh"}, "Env": []string{"PATH=/bin", "COLOR=green", "PS1=box# "}, "WorkingDir": "/srv"}
 	index, _ := json.Marshal(object{"schemaVersion": 2, "mediaType": indexType, "manifests": []object{build(other, shell, missing), build(arch, shell, layers)}})
 	r.content["box"], r.types["box"] = index, indexType
+	reader := build(arch, object{"Env": []string{"PATH=/bin"}}, layers)
+	r.content["reader"], r.types["reader"] = r.content[reader["digest"].(string)], manifestType
 	// The two builds of BusyBox have different options for a server that stays.
 	const serve = "nc -%s -p 8080 -e cat /etc/motd"
 	web := build(arch, object{"User": "www", "Entrypoint": []string{"/bin/sh", "-c"}, "Env": []string{"PATH=/bin"},
 		"Cmd": []string{"id; " + fmt.Sprintf(serve, "lk") + " 2>/dev/null || " + fmt.Sprintf(serve, "ll")}}, layers)
 	r.content["web"], r.types["web"] = r.content[web["digest"].(string)], manifestType
+	if !withLargeImage {
+		return r
+	}
 	// The files of big have 400 MiB, which is more than a guest's memory.
 	files = files[:0]
 	contents := map[string][]byte{}

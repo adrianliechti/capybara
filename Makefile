@@ -16,8 +16,9 @@ DISK ?= data.img
 DISK_SIZE ?= 65536
 comma := ,
 NETWORK ?= on
-# RAM of the virtual machine in MiB.
-MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,2048)
+# RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
+# beside a 1 GiB container, including an unpacked image in memory.
+MEMORY ?= 2048
 MMU ?= software
 CPUS ?= $(if $(filter arm64,$(ARCH)),4,2)
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
@@ -360,21 +361,19 @@ launcher: | $(BUILD)
 	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
 	$(if $(WITH_TIMMY),cp guest/timmy.go "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
 
-ifeq ($(WITH_TIMMY),)
-guest-mola guests: launcher
-	$(BUILD_GUEST) -o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES) "$(GUEST_DIR)/mola.go"
-else
-# Timmy's module has the packages for images. The workspace has it use the
-# same Roomette as Mola.
-guest-mola: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
-guest-timmy: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go"
-guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go" "$(GUEST_DIR)/timmy.go"
-guest-mola guest-timmy guests: launcher
-	printf 'go %s\nuse (\n\t"%s"\n\t"%s"\n)\n' "$$(awk '$$1 == "go" { print $$2 }' "$(TIMMY)/go.mod")" \
-		"$(abspath $(TIMMY))" "$(abspath $(ROOMETTE))" >"$(GUEST_DIR)/go.work"
-	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go -C "$(TIMMY)" build -trimpath -ldflags="-s -w" \
-		-o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES)
+# The launcher and the kernel share internal/guest for parsing commands and
+# settings. Timmy supplies the registry client and uses the same Roomette as Mola.
+GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
+guest-mola guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
+ifneq ($(WITH_TIMMY),)
+guest-timmy guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go"
 endif
+guest-mola $(if $(WITH_TIMMY),guest-timmy) guests: launcher
+	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
+	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
+	echo ')' >>"$(GUEST_DIR)/go.work"
+	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go build -trimpath -ldflags="-s -w" \
+		-o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES)
 
 hello: | $(BUILD)
 	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
@@ -386,7 +385,7 @@ guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=o
 	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
 	-device loader,addr=0x41fff030,data=$(2),data-len=4
 ifeq ($(PLATFORM),pc)
-run test-timmy: $(EFI_DEFAULT)
+run test-timmy test-postgres: $(EFI_DEFAULT)
 DEFAULT_FLAGS = $(subst fat:$(BUILD)/efi,fat:$(BUILD)/efi-default,$(QEMUFLAGS))
 else
 DEFAULT_FLAGS = $(QEMUFLAGS) $(call guests_flags,guests,$(GUEST_BITS))
@@ -709,6 +708,14 @@ test-mola: guests hello all $(BUILD)/disk
 test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
 		go test -tags=integration -run ^TestTimmy -count=1 -v ./test
+
+# The official PostgreSQL image, its own server and client, and a named
+# volume that survives a reboot. Requires access to the registry.
+POSTGRES_IMAGE ?= postgres:19
+.PHONY: test-postgres
+test-postgres: guests all $(BUILD)/disk
+	$(TEST_ENV) TEST_POSTGRES="$(POSTGRES_IMAGE)" TEST_LONG=1 TEST_TIMEOUT=15m QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run '^TestPostgres$$' -count=1 -timeout=32m -v ./test
 
 # The guest is on the disk. The boot loader supplies only the kernel.
 test-storage: guest-mola all $(BUILD)/disk

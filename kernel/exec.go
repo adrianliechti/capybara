@@ -44,7 +44,7 @@ func (a *arguments) environment() {
 	a.next++ // terminating nil of argv
 }
 
-func (p *process) initialStack(cmd, arg []byte) bool {
+func (p *process) initialStack(cmd, arg, config []byte) bool {
 	a := arguments{next: 1, used: 16}
 	switch {
 	case p.tool || p.admin:
@@ -64,7 +64,7 @@ func (p *process) initialStack(cmd, arg []byte) bool {
 	a.environment()
 	a.add(guest.ConfigVariable + "=")
 	a.used--
-	a.used += copy(a.data[a.used:], p.text[:p.textSize]) + 1
+	a.used += copy(a.data[a.used:], config) + 1
 	if link != nil {
 		a.add("CAPYBARA_NETWORK=on")
 	} else {

@@ -240,3 +240,33 @@ func TestBoardKeyboard(t *testing.T) {
 	chooseByKeys(m, command)
 	m.stop()
 }
+
+// On a default card the two launchers are commands. No workload runs or
+// needs a configuration file, and a container can keep its data on USB.
+func TestBoardTimmy(t *testing.T) {
+	if os.Getenv("TEST_BOARD") == "" {
+		t.Skip("run make test-pi4 or test-pi5")
+	}
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "stick.img")
+	usbImage(t, path, "1024")
+	m, _ := bootCard(t, "default", usbStick(path)...)
+	m.appears(mounted + "1014\n")
+	m.ask(prompt, "timmy", "timmy run [OPTIONS] IMAGE")
+	m.expect("ps", "ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n")
+	m.send("timmy run -it -v usb:data:/db " + hub.at + "box")
+	m.until(box)
+	m.ask(box, "echo on-usb >/db/marker; sync", "")
+	m.send("exit")
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
+	m.send("timmy run --rm -v usb:data:/again:ro " + hub.at + "box cat /again/marker")
+	if got := m.until(prompt); !strings.Contains(got, "\non-usb\n") || !strings.Contains(got, "Roomette exited with status 0\n") {
+		t.Fatal(got)
+	}
+	m.send("ls")
+	if got := m.until(prompt); strings.Contains(got, ".vm") {
+		t.Fatal(got)
+	}
+	m.stop()
+}

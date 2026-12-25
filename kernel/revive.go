@@ -40,7 +40,7 @@ type revival struct {
 // off. Nobody calls it for one that somebody killed.
 func (p *process) revive() *revival {
 	again := p.config.Restart && p.exitCode != endedWell && p.exitCode != endedStopped
-	if p.admin || (p.exitCode != endedReboot || p.native()) && !again {
+	if p.admin || p.temporary || (p.exitCode != endedReboot || p.native()) && !again {
 		return nil
 	}
 	for i := range revivals {

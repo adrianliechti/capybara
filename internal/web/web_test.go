@@ -278,6 +278,7 @@ func TestSettings(t *testing.T) {
 		"memory=256 cpus=1",
 		"image=mola memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
 		"guest=mola memory=512 cpus=1 network=own",
+		"run=postgres:19 memory=1024 cpus=1 mount=usb:pgdata:/var/lib/postgresql mount=assets:/srv:ro forward=5432:5432",
 		"guest=timmy run=nginx:1.29 arg=nginx-debug env=A=1 memory=512 cpus=1 disk=web forward=8080:80",
 		"image=tool guest=native files=home arg=-p arg=foo=bar env=FLAG=1 env=HOME=/tmp memory=256 cpus=1",
 		"memory=512 cpus=1 address=192.168.1.50/24,192.168.1.1",
@@ -333,8 +334,15 @@ func TestGuests(t *testing.T) {
 	if g := l["loose"]; g.State != "running" || g.Settings != nil {
 		t.Errorf("%+v", g)
 	}
-	if !l["api"].Service || !l["mola"].Bundled || l["mola"].State != "off" {
-		t.Errorf("%+v %+v", l["api"], l["mola"])
+	if !l["api"].Service || l["mola"] != nil || l["timmy"] != nil {
+		t.Errorf("unexpected guest inventory: %+v", l)
+	}
+	var machine struct {
+		Bundled []string `json:"bundled_guests"`
+	}
+	s.get("/v1/machine", &machine)
+	if !slices.Equal(machine.Bundled, []string{"mola", "timmy"}) {
+		t.Errorf("missing launchers: %+v", machine)
 	}
 
 	settings := `"settings":{"image":"mola","guest":"","memory":512,"cpus":2,"disks":[],"ports":[],"network":"shared","address":"","autostart":true,"restart":false}`
@@ -401,7 +409,7 @@ func TestGuests(t *testing.T) {
 	if code, body := s.do("DELETE", "/v1/guests/web", ""); code != 409 || !strings.Contains(body, "still runs") {
 		t.Error(code, body)
 	}
-	if code, body := s.do("DELETE", "/v1/guests/mola", ""); code != 409 {
+	if code, body := s.do("DELETE", "/v1/guests/mola", ""); code != 404 {
 		t.Error(code, body)
 	}
 	if code, body := s.do("DELETE", "/v1/guests/copy", ""); code != 200 || f.files["copy.vm"] != "" {
@@ -427,12 +435,16 @@ func squeeze(data []byte, comment string) string {
 func TestVolumes(t *testing.T) {
 	f := newFake()
 	f.files["web.vm"] = "disk=web"
+	f.files["db.vm"] = "run=postgres:19 mount=old:/var/lib/postgresql"
 	data := make([]byte, 3<<20)
 	rand.Read(data[1<<20 : 1<<20+5000])
 	f.volumes = []*fakeVolume{{"web", false, data, "web"}, {"old", false, slices.Clone(data), ""}}
 	s := start(t, f)
 	var disks []DiskVolumes
 	s.get("/v1/volumes", &disks)
+	if needed := disks[0].Volumes[0].Needed; !slices.Equal(needed, []string{"db"}) {
+		t.Fatalf("mount used by %v", needed)
+	}
 	if v := disks[0].Volumes[1]; len(disks) != 1 || v.Name != "web" || v.User != "web" || v.Size != 3<<20 || !slices.Equal(v.Needed, []string{"web"}) {
 		t.Fatalf("%+v", disks)
 	}

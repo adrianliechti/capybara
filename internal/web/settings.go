@@ -22,6 +22,7 @@ type Settings struct {
 	Memory    int      `json:"memory"` // MiB
 	CPUs      int      `json:"cpus"`
 	Disks     []string `json:"disks"`
+	Mounts    []string `json:"mounts,omitempty"` // NAME:/path[:ro] inside a container
 	Ports     []Port   `json:"ports"`
 	Network   string   `json:"network"` // shared or own
 	Address   string   `json:"address"` // a fixed one of its own
@@ -61,6 +62,8 @@ func readSettings(text string) Settings {
 			s.CPUs = n
 		case key == "disk":
 			s.Disks = append(s.Disks, value)
+		case key == "mount":
+			s.Mounts = append(s.Mounts, value)
 		case key == "forward":
 			host, to, _ := strings.Cut(value, ":")
 			var p Port
@@ -104,6 +107,9 @@ func (s *Settings) text() (string, error) {
 	add("cpus", strconv.Itoa(s.CPUs))
 	for _, disk := range s.Disks {
 		add("disk", disk)
+	}
+	for _, mount := range s.Mounts {
+		add("mount", mount)
 	}
 	for i, p := range s.Ports {
 		if p.Host == servicePort {

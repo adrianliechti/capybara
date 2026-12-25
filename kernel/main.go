@@ -86,6 +86,7 @@ func main() {
 			console.Guests[i] = name
 		}
 	}
+	remoteShell.Guests = console.Guests
 	working()
 	startCPUs()
 	if crashRow < recovery.MaxRow {

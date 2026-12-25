@@ -165,7 +165,7 @@ func TestConsole(t *testing.T) {
 		}
 	})
 	var out bytes.Buffer
-	if err := c.guestConsole("web", 0, newKeyboard(strings.NewReader("ls\n\x14ignored")), &out); err != nil {
+	if err := c.guestConsole("web", 0, false, newKeyboard(strings.NewReader("ls\n\x14ignored")), &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-typed; got != "ls\n" {

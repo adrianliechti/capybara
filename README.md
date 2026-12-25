@@ -15,12 +15,17 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 
 `run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
 
-At `capybara>`, `mola` starts Debian and `timmy` a container of Alpine. Type `uname -srm` and `tty` there for a quick check. **Type `exit` in Linux to return to Capybara, then `poweroff` to close QEMU.** Ctrl-] stops a stuck guest. [Other containers](docs/machines.md#run-a-container) come from a registry. After `FORWARD=8080 task run:arm64`, this one answers at `http://localhost:8080`:
+At `capybara>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
 
 ```text
-write web.vm run=nginx forward=8080:80
-start web
+timmy run -it alpine
+uname -srm
+exit
+timmy run -d --name web -p 8080:80 nginx
+ps
 ```
+
+Mola and Timmy are launchers. A fresh machine has no configured guests. A command starts one on demand. Ctrl-T detaches from its console, `attach web` connects to it, and Ctrl-] stops a stuck guest. Type `poweroff` at the Capybara prompt to close QEMU.
 
 **With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
 
@@ -184,7 +189,8 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
 | `make test-go-dynamic-stdlib`, `make test-rust-dynamic-stdlib`, `make test-python-dynamic-stdlib` (optional) | Run the corresponding upstream tests with a Linux dynamic linker |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
-| `make test-timmy` | Run containers from a registry on this computer: the first start, later ones without the registry, damaged downloads, users, ports and volumes |
+| `make test-timmy` | Run containers from a local registry, check the console, ports, named volumes, offline restarts and damaged downloads |
+| `make test-postgres` (optional) | Run the official PostgreSQL image and its SQL client, reboot and read the same table from a fresh container |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |

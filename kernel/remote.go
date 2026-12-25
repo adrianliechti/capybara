@@ -19,7 +19,7 @@ const (
 
 	controlList  = 0 // records, size -> bytes
 	controlRun   = 1 // line, length, output, size -> bytes
-	controlRead  = 2 // process, position, data, size -> bytes, position
+	controlRead  = 2 // process, position, data, size, optional name -> bytes, position
 	controlWrite = 3 // process, data, size -> bytes
 	controlState = 4 // what, output, size -> bytes of JSON, see state.go
 
@@ -35,6 +35,7 @@ type guestRecord struct {
 
 // endedLog keeps what a guest wrote last.
 type endedLog struct {
+	slot   uint64 // process number of a temporary container, or 0
 	name   [48]byte
 	logged uint64
 	log    [consoleOutput]byte
@@ -99,22 +100,37 @@ func (p *process) control(t *thread) uint64 {
 	case controlState:
 		return p.describe(x[1], x[2], x[3])
 	case controlRead, controlWrite:
-		if x[1] < 1 || x[1] > maxProcesses || processes[x[1]-1] == nil {
+		if x[1] < 1 || x[1] > maxProcesses {
 			return ^uint64(2) // ESRCH
 		}
 		q := processes[x[1]-1]
-		if x[0] == controlRead {
-			from := max(x[2], q.logged-min(q.logged, consoleOutput))
-			n := min(q.logged-min(q.logged, from), x[4])
-			dst := p.user(x[3], n, vm.Write)
-			if dst == nil && n != 0 {
+		// A short-lived container can exit between two reads. When the
+		// client follows a run, match the name as well as the slot, then
+		// drain the same ring from the log saved by bury.
+		if x[5] != 0 {
+			name := p.user(x[5], 48, vm.Read)
+			if name == nil {
 				return badAddress
 			}
-			for i := range dst {
-				dst[i] = q.log[(from+uint64(i))%consoleOutput]
+			if q == nil || !q.temporary || string(q.name[:]) != string(name) {
+				if x[0] == controlRead {
+					for i := range remote.ended {
+						e := &remote.ended[i]
+						if e.slot == x[1] && string(e.name[:]) == string(name) {
+							n := p.readOutput(t, &e.log, e.logged)
+							t.second(^uint64(0)) // last bytes of the run
+							return n
+						}
+					}
+				}
+				return ^uint64(2)
 			}
-			t.second(from)
-			return n
+		}
+		if q == nil {
+			return ^uint64(2)
+		}
+		if x[0] == controlRead {
+			return p.readOutput(t, &q.log, q.logged)
 		}
 		q = q.terminal()
 		n := min(x[3], q.input.Space())
@@ -136,6 +152,21 @@ func (p *process) control(t *thread) uint64 {
 		return p.describeUpdate(x[1], x[2])
 	}
 	return invalid
+}
+
+func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64) uint64 {
+	x := &t.x
+	from := max(x[2], logged-min(logged, consoleOutput))
+	n := min(logged-min(logged, from), x[4])
+	dst := p.user(x[3], n, vm.Write)
+	if dst == nil && n != 0 {
+		return badAddress
+	}
+	for i := range dst {
+		dst[i] = log[(from+uint64(i))%consoleOutput]
+	}
+	t.second(from)
+	return n
 }
 
 func (p *process) listGuests(addr, size uint64) uint64 {
@@ -211,7 +242,10 @@ func (p *process) bury() {
 		remote.next = (remote.next + 1) % len(remote.ended)
 	}
 	e := &remote.ended[slot]
-	e.name, e.logged = p.name, p.logged
+	e.name, e.logged, e.slot = p.name, p.logged, 0
+	if p.temporary {
+		e.slot = uint64(p.slot + 1)
+	}
 	copy(e.log[:], p.log[:])
 }
 

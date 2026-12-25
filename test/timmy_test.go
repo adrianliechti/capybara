@@ -21,6 +21,12 @@ func TestTimmy(t *testing.T) {
 	arch := os.Getenv("TEST_ARCH")
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
+	// An empty first block does not mean a volume is unused.
+	raw := filepath.Join(t.TempDir(), "raw")
+	if err := os.WriteFile(raw, append(make([]byte, 4096), "keep me"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "import", path, "used", raw)
 	port := freePort(t)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:80", port), 1))
 	m := boot(t, diskArgs(path)...)
@@ -88,6 +94,10 @@ func TestTimmy(t *testing.T) {
 	}
 
 	// The volume keeps its container.
+	m.expect("write used.vm run="+hub.at+"box disk=used", "")
+	fails("used", "refusing to format a volume with data")
+	m.expect("write wrong.vm run="+hub.at+"box mount=box:/keep", "")
+	fails("wrong", "not a Timmy named volume")
 	m.expect("write other.vm run="+hub.at+"web disk=box", "")
 	fails("other", "the volume has a container of "+hub.at+"box:latest, use another one for "+hub.at+"web:latest\n")
 	m.expect("write same.vm guest=timmy disk=box", "")
@@ -153,7 +163,7 @@ func checkContainerNetwork(t *testing.T, m *machine) {
 // An image that is larger than the memory ends the guest and says why. It has
 // one line about the files, and not one for each.
 func TestTimmyTooBig(t *testing.T) {
-	hub := newRegistry(t)
+	hub := buildRegistry(t, true)
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	m := boot(t, diskArgs(path)...)
@@ -182,5 +192,140 @@ func TestTimmyTooBig(t *testing.T) {
 	m.send("exit")
 	m.until("Roomette exited with status 0\n")
 	m.until(prompt)
+	m.stop()
+}
+
+// A command creates a temporary container. Only its explicitly mounted
+// directories survive, even when a different image mounts the volumes.
+func TestTimmyRun(t *testing.T) {
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "16384")
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	free := m.free()
+	m.ask(prompt, "timmy", "timmy run [OPTIONS] IMAGE")
+	m.ask(prompt, "start timmy", "timmy run [OPTIONS] IMAGE")
+	m.ask(prompt, "timmy run -it", "needs an image")
+	m.ask(prompt, "timmy run --no-such-flag foo", "unknown option")
+	m.ask(prompt, "timmy run -v usb:/a foo", "named volume")
+	if hub.served.Load() != 0 || m.free() != free {
+		t.Fatal("help or an invalid command started a container")
+	}
+
+	m.expect("timmy volume create logs 8192", "")
+	m.send("timmy run --rm --name first -it -v data:/srv -v logs:/logs:nocopy -e 'COLOR=sea green' " + hub.at + "box")
+	if got := m.until(box); !strings.Contains(got, "Downloading "+hub.at+"box:latest") {
+		t.Fatal(got)
+	}
+	m.ask(box, "tty; busybox stty size; hostname; echo \"$COLOR\"; cat note", "\n/dev/pts/0\n24 80\nfirst\nsea green\nmine\n")
+	m.ask(box, "echo saved >note; echo message >/logs/file; touch /temporary; sync", "")
+	m.detach()
+	m.expect("timmy volume rm data", "error: volume is in use\n")
+	m.expect("timmy run -v data:/srv "+hub.at+"box", "A disk of the configuration is in use.\n")
+	m.attach(1, box)
+	m.send("exit")
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
+	m.ask(prompt, "timmy volume ls", "data")
+	m.send("ls")
+	if got := m.until(prompt); strings.Contains(got, ".vm") {
+		t.Fatal(got)
+	}
+	m.send("timmy run -v logs:/old --mount type=volume,src=data,dst=/other,readonly " + hub.at + "reader sh -c 'cat /old/file /other/note; touch /other/fail || echo readonly; test ! -f /temporary && echo fresh'")
+	if got := m.until(prompt); !strings.Contains(got, "\nmessage\nsaved\n") || !strings.Contains(got, "\nreadonly\nfresh\n") || !strings.Contains(got, "Roomette exited with status 0") {
+		t.Fatal(got)
+	}
+
+	m.expect("write saved.vm run="+hub.at+"box mount=data:/keep", "")
+	m.expect("timmy run --name saved "+hub.at+"box", "That name is already in use. Choose another with --name.\n")
+	m.send("start saved")
+	m.until("Started process 1.\n" + prompt)
+	m.send("attach 1")
+	m.until(box)
+	m.ask(box, "cat /keep/note", "\nsaved\n")
+	m.send("exit")
+	m.until(prompt)
+
+	m.send("timmy run -dit --name detached -v data:/keep " + hub.at + "box")
+	m.until("Detached process 1 (detached).\n" + prompt)
+	m.send("attach 1")
+	m.until(box)
+	m.ask(box, "cat /keep/note", "\nsaved\n")
+	m.send("exit")
+	m.until(prompt)
+	m.expect("timmy volume rm logs", "")
+	if got := m.free(); got != free {
+		t.Fatalf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}
+
+// The remote shell starts the same temporary guests as the local console.
+// It only takes over the terminal for a foreground run.
+func TestTimmyConsole(t *testing.T) {
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "16384")
+	port := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	r := newRemote(t, port)
+	r.login(findPrint(m.choose(secret)))
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		out, err := r.try("", stdin, args...)
+		if err != nil {
+			t.Fatalf("capy %q: %v, %s", args, err, out)
+		}
+		return out
+	}
+	empty := run("", "guests")
+	if len(strings.Split(strings.TrimSpace(empty), "\n")) != 1 || !strings.Contains(empty, "NAME") {
+		t.Fatal(empty)
+	}
+	const announce = "Ctrl-T returns to this shell."
+	out := run("timmy\ntimmy run --name interactive -it -e COLOR='bright red' "+hub.at+"box\n\x14timmy run -dit --name background "+hub.at+"box\nexit\n", "console")
+	if !strings.Contains(out, "timmy run [OPTIONS] IMAGE") || strings.Count(out, announce) != 1 || !strings.Contains(out, "Detached process") {
+		t.Fatal(out)
+	}
+	if got := run("", "guests"); !strings.Contains(got, "interactive ") || !strings.Contains(got, "background ") {
+		t.Fatal(got)
+	}
+	for attempt := 0; ; attempt++ {
+		out = run("echo seen-$COLOR\n", "console", "interactive")
+		if strings.Contains(out, "seen-bright red") {
+			break
+		}
+		if attempt == 20 {
+			t.Fatalf("interactive: %s", out)
+		}
+	}
+	run("", "stop", "interactive")
+	run("", "stop", "background")
+	if got := run("", "guests"); got != empty {
+		t.Fatalf("after stop: %s", got)
+	}
+	// The run may end between console reads. Its last line must arrive
+	// exactly once, also when the client already reached the end of stdin.
+	out = run("timmy run --name short "+hub.at+"box sh -c 'echo result-$((40+2))'\n", "console")
+	if strings.Count(out, "result-42") != 1 || strings.Contains(out, "does not run") {
+		t.Fatal(out)
+	}
+	out = run("", "run", "timmy", "run", "--name", "oneoff", "-e", "COLOR=blue sky", hub.at+"box", "sh", "-c", "echo \"$COLOR\"; echo \"it's done\"")
+	if !strings.Contains(out, "Started process") {
+		t.Fatal(out)
+	}
+	for attempt := 0; ; attempt++ {
+		out = run("", "logs", "oneoff")
+		if strings.Contains(out, "blue sky\nit's done\n") {
+			break
+		}
+		if attempt == 100 {
+			t.Fatalf("batch: %s", out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	m.stop()
 }

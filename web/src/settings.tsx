@@ -66,6 +66,7 @@ export function SettingsForm({
     files: settings.files || "",
     args: (settings.args || []).join(" "),
     env: (settings.env || []).join(" "),
+    mounts: (settings.mounts || []).join(" "),
     memory: String(settings.memory),
     cpus: String(settings.cpus),
     ports: settings.ports.map((p) => ({ host: String(p.host), guest: String(p.guest) })),
@@ -113,7 +114,7 @@ export function SettingsForm({
         image: kind === "image" ? program : "",
         guest: kind === "image" ? draft.kind : program,
         ...(native && { files: draft.files }),
-        ...(container && { run: draft.run.trim() }),
+        ...(container && { run: draft.run.trim(), mounts: words(draft.mounts) }),
         ...((native || container) && { args: words(draft.args), env: words(draft.env) }),
         memory: Number(draft.memory),
         cpus: Number(draft.cpus),
@@ -170,6 +171,16 @@ export function SettingsForm({
             {...exact}
           />
         )}
+        {container && (
+          <Input
+            label="Named volumes"
+            hint="Use existing volumes of at least 4 GiB. Separate mounts with spaces and add :ro for read-only access."
+            placeholder="pgdata:/var/lib/postgresql"
+            value={draft.mounts}
+            onChange={(e) => change({ mounts: e.target.value })}
+            {...exact}
+          />
+        )}
         {native && (
           <Select
             label="Its files"
@@ -218,7 +229,7 @@ export function SettingsForm({
         {(choices.length > 0 || !first) && ((!native && room > 0) || draft.disks.length > 0) && (
           <Field
             label={first ? "More disks" : "Disks"}
-            hint={!first && !draft.disks.length ? "Without a disk, the guest forgets everything when it ends." : undefined}
+            hint={!first && !draft.disks.length && !(container && draft.mounts.trim()) ? "Without a disk, the guest forgets everything when it ends." : undefined}
           >
             {draft.disks.map((disk, i) => (
               <div className="entry" key={i}>
@@ -382,7 +393,7 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
     { value: "new" as const, label: "A new, empty disk", description: "Linux sets it up at the first start.", icon: HardDrive, ready: places.length },
     { value: "clone" as const, label: "A clone of a volume", description: "The same contents, and its own way from then on.", icon: CopyPlus, ready: volumes.length },
     { value: "old" as const, label: "A volume that is there", description: "Such as one that you uploaded.", icon: Database, ready: volumes.length },
-    { value: "none" as const, label: "No disk", description: "It forgets everything when it ends.", icon: Ban, ready: 1 },
+    { value: "none" as const, label: "No disk", description: "Only named volumes keep their data.", icon: Ban, ready: 1 },
   ].filter((o) => o.ready);
 
   return (
