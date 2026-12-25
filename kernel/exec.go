@@ -65,6 +65,11 @@ func (p *process) initialStack(cmd, arg, config []byte) bool {
 	a.add(guest.ConfigVariable + "=")
 	a.used--
 	a.used += copy(a.data[a.used:], config) + 1
+	if p.temporary {
+		a.add("CAPYBARA_CWD=")
+		a.used--
+		a.used += copy(a.data[a.used:], commandShell().Directory()) + 1
+	}
 	if link != nil {
 		a.add("CAPYBARA_NETWORK=on")
 	} else {

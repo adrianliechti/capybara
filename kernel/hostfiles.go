@@ -141,8 +141,14 @@ func (p *process) hostFiles(t *thread) uint64 {
 		return err
 	}
 	name := file[:n]
-	if !p.admin && !p.config.Project.AllowsInput(name) {
-		return accessDenied
+	if !p.admin {
+		if p.config.Run == nil {
+			if !p.config.Project.AllowsInput(name) {
+				return accessDenied
+			}
+		} else if p.binding(name, op) == nil {
+			return accessDenied
+		}
 	}
 	if op == fs.HostStat || op == fs.HostList {
 		const stride = uint64(unsafe.Sizeof(fs.HostEntry{}))
@@ -165,6 +171,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 		n, err := p.userString(x[4], target[:])
 		if err != 0 {
 			return err
+		}
+		if !p.admin && p.binding(name, op) != p.binding(target[:n], op) {
+			return accessDenied
 		}
 		dest, to, err := hostPath(target[:n])
 		if err != 0 {

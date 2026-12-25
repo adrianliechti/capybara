@@ -89,9 +89,49 @@ func remoteNetwork(cmd, _, _ []byte) {
 	}
 }
 
+// WFS2 has per-volume scratch pages, and a slow disk drops the kernel
+// lock. Serialize filesystem and project operations with the physical
+// shell and management service on CPU 0, even for multi-CPU launchers.
+var pendingControl bool
+
+func serveControl() {
+	pendingControl = false
+	for _, p := range processes {
+		if p == nil || p.exited || p.execing {
+			continue
+		}
+		for i := 0; i < p.threadEnd; i++ {
+			t := &p.threads[i]
+			if t.status != controlWait || t.running {
+				continue
+			}
+			t.running = true
+			p.activate()
+			t.x[0] = t.arg
+			t.result(p.control(t))
+			t.status, t.running = runnable, false
+			t.finishMask()
+			p.deactivate()
+			p.kick()
+			if p.exited || p.execing {
+				break
+			}
+		}
+	}
+}
+
 func (p *process) control(t *thread) uint64 {
 	x := &t.x
 	if !p.admin {
+		if c := thisCPU(); c.index != 0 && (x[0] == controlFiles || x[0] == controlProject && x[1] == 0) && p.config.Image == nil && (p.config.Run != nil || p.config.Project.Action != nil) {
+			t.status = controlWait
+			c.yield, pendingControl = true, true
+			sendKick(0)
+			return 0
+		}
+		if x[0] == controlFiles && p.config.Run != nil && p.config.Image == nil {
+			return p.hostFiles(t)
+		}
 		if p.temporary && p.config.Project.Action != nil {
 			if x[0] == controlProject {
 				return p.projectControl(t)

@@ -4,6 +4,7 @@ package files
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"io/fs"
 	"path"
@@ -153,5 +154,11 @@ func (f FS) Update(name string, body []byte, exclusive bool) error {
 		return syscall.EFBIG
 	}
 	_, err := f(op, name, 0, body)
+	return err
+}
+
+// Attributes changes only the supported Unix permission bits and mtime.
+func (f FS) Attributes(name string, mode uint64, modified time.Time) error {
+	_, err := f(disk.HostAttrs, name, mode&0777, binary.LittleEndian.AppendUint64(nil, uint64(modified.UnixNano())))
 	return err
 }

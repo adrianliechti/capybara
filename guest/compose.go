@@ -86,7 +86,7 @@ var supported = []tree.Path{
 	"services.*.depends_on.*.*", "services.*.healthcheck.*", "services.*.labels.*",
 	"services.*.networks.*.aliases", "services.*.ports.[].*", "services.*.expose",
 	"services.*.volumes.[].type", "services.*.volumes.[].target", "services.*.volumes.[].source",
-	"services.*.volumes.[].read_only", "services.*.volumes.[].volume.nocopy",
+	"services.*.volumes.[].read_only", "services.*.volumes.[].volume.nocopy", "services.*.volumes.[].bind.create_host_path",
 }
 
 func loadProject(ctx context.Context, store files.FS, cmd settings.Project) (*composePlan, error) {
@@ -137,6 +137,7 @@ func loadProject(ctx context.Context, store files.FS, cmd settings.Project) (*co
 		}
 		project.Services[key] = service
 	}
+	project.WorkingDir = dir
 	plan, err := planProject(project)
 	if err == nil && len(unsupported) > 0 {
 		return nil, fmt.Errorf("unsupported Compose setting %s", unsupported[0].Path)
@@ -226,6 +227,14 @@ func planProject(p *types.Project) (*composePlan, error) {
 	resources.WriteString("run=compose")
 	count, mem := 0, 0
 	used := map[string]string{}
+	writable := map[string]bool{}
+	for _, s := range plan.services {
+		for _, v := range s.volumes {
+			if v.Bind && !v.ReadOnly {
+				writable[v.name] = true
+			}
+		}
+	}
 	for _, s := range plan.services {
 		mem += s.memory
 		fmt.Fprintf(&resources, " arg=%s", s.config.Name)
@@ -234,6 +243,9 @@ func planProject(p *types.Project) (*composePlan, error) {
 		}
 		for i, v := range s.volumes {
 			if prev, ok := used[v.name]; ok {
+				if v.Bind {
+					continue
+				}
 				return nil, fmt.Errorf("volume %s is already mounted by %s, use one guest per volume", v.name, prev)
 			}
 			used[v.name] = s.config.Name
@@ -241,6 +253,9 @@ func planProject(p *types.Project) (*composePlan, error) {
 				plan.external |= 1 << count
 			}
 			fmt.Fprintf(&resources, " mount=%s:/%d", v.name, count)
+			if v.Bind && !writable[v.name] {
+				resources.WriteString(":ro")
+			}
 			count++
 		}
 	}
@@ -348,6 +363,25 @@ func prepareService(p *types.Project, c types.ServiceConfig) (*servicePlan, erro
 	}
 	s.forwards = config.Forwards[:config.ForwardCount]
 	for _, v := range c.Volumes {
+		if v.Type == "bind" {
+			src := v.Source
+			if !path.IsAbs(src) {
+				if !fs.ValidPath(path.Clean(src)) {
+					return nil, fmt.Errorf("bind %q escapes the project", src)
+				}
+				src = path.Join(p.WorkingDir, src)
+			}
+			src = path.Clean(src)
+			if !settings.BindSource([]byte(src)) {
+				return nil, fmt.Errorf("use a named volume or a path below /mnt for %q", src)
+			}
+			m := settings.Mount{Target: []byte(strings.TrimSuffix(v.Target, "/")), ReadOnly: v.ReadOnly, Bind: true}
+			if problem := config.AddMount([]byte(src), m); problem != "" {
+				return nil, errors.New(problem)
+			}
+			s.volumes = append(s.volumes, serviceVolume{src, m})
+			continue
+		}
 		if v.Type != "volume" || v.Source == "" {
 			return nil, fmt.Errorf("use a named volume for %q, such as data:/data", v.Target)
 		}
@@ -360,7 +394,7 @@ func prepareService(p *types.Project, c types.ServiceConfig) (*servicePlan, erro
 		}
 		target := strings.TrimSuffix(v.Target, "/")
 		m := settings.Mount{Target: []byte(target), ReadOnly: v.ReadOnly, NoCopy: v.Volume != nil && v.Volume.NoCopy}
-		if strings.ContainsAny(target, "\n\r\x00") || strings.ContainsAny(source.Name, "\n\r\x00") {
+		if !settings.VolumeName([]byte(source.Name)) || strings.ContainsAny(target, "\n\r\x00") {
 			return nil, errors.New("invalid volume path")
 		}
 		if problem := config.AddMount([]byte(source.Name), m); problem != "" {

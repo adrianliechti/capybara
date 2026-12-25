@@ -3,8 +3,8 @@ package guest
 // Mount binds a named volume at Target inside a container. The kernel gives
 // the launcher access to just its disks, never a path in the host filesystem.
 type Mount struct {
-	Target           []byte
-	ReadOnly, NoCopy bool
+	Target                 []byte
+	ReadOnly, NoCopy, Bind bool
 }
 
 func nameOK(name []byte, max int) bool {
@@ -28,7 +28,7 @@ func cut(text []byte, ch byte) ([]byte, []byte) {
 	return text, nil
 }
 
-const mountUsage = "a mount needs a named volume and an absolute path, as in data:/app"
+const mountUsage = "a mount needs a named volume or a path under /mnt and an absolute target, as in data:/app"
 
 // volume accepts NAME:/path, optionally followed by a mode.
 func (c *Config) volume(value []byte) string {
@@ -63,7 +63,7 @@ func (c *Config) volume(value []byte) string {
 
 // longMount is the explicit --mount type=volume,src=NAME,dst=/path form.
 func (c *Config) longMount(value []byte) string {
-	var name []byte
+	var name, kind []byte
 	var m Mount
 	for value != nil {
 		var part []byte
@@ -71,9 +71,10 @@ func (c *Config) longMount(value []byte) string {
 		key, v := cut(part, '=')
 		switch string(key) {
 		case "type":
-			if string(v) != "volume" {
-				return "only named volume mounts are available"
+			if kind != nil || string(v) != "volume" && string(v) != "bind" {
+				return mountUsage
 			}
+			kind = v
 		case "source", "src":
 			if name != nil || len(v) == 0 {
 				return mountUsage
@@ -97,12 +98,16 @@ func (c *Config) longMount(value []byte) string {
 			return "expected --mount type=volume,src=NAME,dst=/path"
 		}
 	}
+	if (string(kind) == "bind") != BindSource(name) {
+		return mountUsage
+	}
 	return c.AddMount(name, m)
 }
 
 // AddMount validates the same directory rules for run and Compose.
 func (c *Config) AddMount(name []byte, m Mount) string {
-	if !VolumeName(name) || len(m.Target) == 0 || m.Target[0] != '/' {
+	m.Bind = BindSource(name)
+	if (!m.Bind && !VolumeName(name)) || m.Bind && m.NoCopy || len(m.Target) == 0 || m.Target[0] != '/' {
 		return mountUsage
 	}
 	for part := m.Target[1:]; part != nil; {

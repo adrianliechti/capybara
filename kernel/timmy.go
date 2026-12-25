@@ -15,7 +15,7 @@ const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
   -e NAME=VALUE       set an environment variable
   -p [IP:]HOST:PORT   publish a port (append /udp for UDP, default TCP)
   -v NAME:/path[:ro]  keep a directory on a named volume
-  --mount SPEC        type=volume,src=NAME,dst=/path[,readonly]
+  -v ./dir:/path[:ro] share a host directory or file under /mnt\n  --mount SPEC        type=volume|bind,src=NAME,dst=/path[,readonly]
   -m SIZE, --cpus N   memory in MiB or with m/g suffix, and CPUs (default 1g, 1)
   --rm                remove on exit (always, keeping named volumes)
 timmy port NAME        list published ports

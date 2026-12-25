@@ -30,6 +30,7 @@ const (
 	lockWait
 	reading
 	descriptorWait
+	controlWait
 )
 
 type thread struct {
@@ -79,6 +80,7 @@ type process struct {
 	temporary    bool                  // an unsaved Timmy run or project
 	plan         [guest.MaxConfig]byte // a Compose project's resource requests
 	stage        [guest.MaxServices]byte
+	binds        [guest.MaxDisks]binding
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
 	threadEnd    int // bound scheduler scans by the highest occupied slot
@@ -295,7 +297,18 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 	if problem := p.checkPorts(config); problem != "" {
 		return problem
 	}
+	// Validate ordinary shares first, before allocating any named disks.
 	for i, name := range config.Disks[:config.DiskCount] {
+		if m := config.Mounts[i]; m.Bind {
+			if config.Image != nil || !p.binds[i].prepare(name, p.temporary) {
+				return "A bind source must be an existing file or directory below a mounted disk."
+			}
+		}
+	}
+	for i, name := range config.Disks[:config.DiskCount] {
+		if config.Mounts[i].Bind {
+			continue
+		}
 		if config.Mounts[i].Target != nil {
 			if problem := containerVolume(name, p.temporary && external&(1<<i) == 0); problem != "" {
 				return problem
@@ -354,6 +367,9 @@ func step() {
 		provoke(c.provoked)
 	}
 	if c.index == 0 {
+		if pendingControl {
+			serveControl()
+		}
 		superviseMachine()
 		superviseAPI()
 		superviseGuests()
@@ -423,7 +439,7 @@ func (p *process) ready(now uint64, deadline *uint64) {
 	woken := 0
 	for i := range p.threads[:p.threadEnd] {
 		t := &p.threads[i]
-		if t.running || t.status == unused || t.status == runnable || t.status == forkWait {
+		if t.running || t.status == unused || t.status == runnable || t.status == forkWait || t.status == controlWait {
 			continue
 		}
 		if t.status == signalWait {

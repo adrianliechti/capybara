@@ -186,6 +186,9 @@ func (u *unit) user() *process {
 			continue
 		}
 		for i := range p.volumes {
+			if b := &p.binds[i]; b.n != 0 && b.id == u.volume.UUID {
+				return p
+			}
 			if f := &p.volumes[i]; f.index != 0 && f.unit == u {
 				return p
 			}

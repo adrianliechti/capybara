@@ -382,3 +382,33 @@ func TestTimmyPublish(t *testing.T) {
 	m.expect("kill echo", "")
 	m.stop()
 }
+
+// A bind presents real WFS2 files. It has no copy-up and does not format
+// anything. Mix a named disk, directory and single file in the same run.
+func TestTimmyBind(t *testing.T) {
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "8192")
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.expect("mkdir site", "")
+	m.expect("write site/index public", "")
+	m.expect("write config private", "")
+	m.ask(prompt, "timmy run -v /mnt/main/missing:/data "+hub.at+"box", "existing file")
+	m.ask(prompt, "timmy run -v /mnt/main/password:/data "+hub.at+"box", "existing file")
+	m.send("timmy run -it -v ./site:/www -v data:/srv -v /mnt/main/config:/config:ro " + hub.at + "box")
+	m.until(box)
+	m.ask(box, "cat /www/index; echo; cat /config; echo; cat /srv/note", "\npublic\nprivate\nmine\n")
+	m.ask(box, "echo nope >/config || echo protected", "protected")
+	m.ask(box, "busybox mkdir /www/sub; echo guest >/www/sub/message; sync", "")
+	m.detach()
+	m.expect("cat site/sub/message", "guest\n")
+	m.expect("cat config", "private\n")
+	m.expect("write site/index updated", "")
+	m.attach(1, box)
+	m.ask(box, "cat /www/index; echo", "\nupdated\n")
+	m.send("exit")
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
+	m.stop()
+}

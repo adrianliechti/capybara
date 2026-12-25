@@ -50,7 +50,7 @@ kwbox vsock open 3=%d -- /bin/sh /run/kw-lower/timmy-guest %s %t %t </dev/hvc0 >
 status=$?
 /usr/lib/kw/shutdown >/dev/null
 # The standard shutdown only handles the first data disk.
-for dir in /run/timmy-volume-*; do
+for dir in /run/timmy-volume-* /run/timmy-bind-*; do
     if mountpoint -q "$dir"; then
         umount "$dir" || status=1
     fi
@@ -81,6 +81,10 @@ cd "$bundle"
 # Only the directory files is visible in the container. It never sees the
 # guest system, lost+found, or a partial copy after an interrupted first run.
 volumes() {
+    while read -r tag dir mode; do
+        mkdir -p "$dir"
+        mount -t virtiofs -o "$mode,nosuid,nodev" "$tag" "$dir"
+    done </run/kw-lower/timmy-shares
     while read -r device dir copy; do
         IFS= read -r target
         if [ "$dir" != /data ]; then
@@ -201,18 +205,29 @@ func runContainer(o options, cfg roomette.Config, service *instance) error {
 		defer disk.File.Close()
 		cfg.Disks = append(cfg.Disks, disk)
 	}
-	var mounts []byte
+	var mounts, shares []byte
 	for i, m := range o.mounts {
+		if m.Bind {
+			source, info, err := share(&cfg, m, i)
+			if err != nil {
+				return fmt.Errorf("bind %s: %w", m.name, err)
+			}
+			o.mounts[i].source = source
+			shares = append(shares, info...)
+			continue
+		}
 		disk, err := openVolume(m.name, namedDisk)
 		if err != nil {
 			return fmt.Errorf("volume %s: %w", m.name, err)
 		}
 		defer disk.File.Close()
-		dev, dir := o.volumePath(i)
+		dev, dir := volumePath(len(cfg.Disks))
+		o.mounts[i].source = dir + "/files"
 		mounts = fmt.Appendf(mounts, "%s %s %t\n%s\n", dev, dir, !m.NoCopy, m.Target)
 		cfg.Disks = append(cfg.Disks, disk)
 	}
 	cfg.InitFiles["timmy-mounts"] = mounts
+	cfg.InitFiles["timmy-shares"] = shares
 	cfg.Sockets = vsock.New()
 	defer cfg.Sockets.Close()
 	ln, err := cfg.Sockets.Listen(0)
@@ -581,14 +596,13 @@ func (c *container) spec(o options, host string) (*specs.Spec, error) {
 		// programs open a pager for even a single line of output.
 		spec.Process.ConsoleSize = &specs.Box{Height: 24, Width: 80}
 	}
-	for i, m := range o.mounts {
-		_, dir := o.volumePath(i)
+	for _, m := range o.mounts {
 		opts := []string{"bind", "nodev", "nosuid"}
 		if m.ReadOnly {
 			opts = append(opts, "ro")
 		}
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: string(m.Target), Type: "bind", Source: dir + "/files", Options: opts,
+			Destination: string(m.Target), Type: "bind", Source: m.source, Options: opts,
 		})
 	}
 	return spec, nil
@@ -596,8 +610,8 @@ func (c *container) spec(o options, host string) (*specs.Spec, error) {
 
 // Roomette puts the read-only system on vda, followed by the saved root
 // (if any), then the named disks in the order in which they were specified.
-func (o options) volumePath(i int) (device, dir string) {
-	letter := 'b' + rune(len(o.volumes)+i)
+func volumePath(i int) (device, dir string) {
+	letter := 'a' + rune(i)
 	dir = "/data"
 	if letter != 'b' {
 		dir = fmt.Sprintf("/run/timmy-volume-%c", letter)

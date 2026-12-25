@@ -70,7 +70,9 @@ func TestCompose(t *testing.T) {
         condition: service_healthy
     volumes:
       - state:/srv
-    command: ["sh","-ec","cat note; nc echo 8888; echo $$COLOR >note; echo done"]
+      - ./shared:/out
+      - ./client.env:/etc/compose-env:ro
+    command: ["sh","-ec","cat note; nc echo 8888; cat /etc/compose-env > /out/result; echo $$COLOR >note; echo done"]
 volumes:
   state: {}
 `)
@@ -79,6 +81,7 @@ volumes:
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	m.expect("mkdir stacks", "")
+	m.expect("mkdir stacks/shared", "")
 	m.expect("mv compose.yaml stacks", "")
 	m.expect("mv .env stacks", "")
 	m.expect("mv client.env stacks", "")
@@ -122,6 +125,7 @@ volumes:
 	m.expect(cmd+"ps", "Project is not running.\n")
 	m.ask(prompt, cmd+"logs", "echo service stopped")
 	m.ask(prompt, "timmy volume ls", "shop_state")
+	m.expect("cat stacks/shared/result", "COLOR=blue\n")
 	m.ask(prompt, cmd+"up -d", "Detached process")
 	waitCommand(t, m, cmd+"ps", "client  exited")
 	m.ask(prompt, cmd+"logs", "client | blue")

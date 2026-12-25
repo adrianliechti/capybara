@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,7 +39,8 @@ type options struct {
 }
 
 type mount struct {
-	name string
+	name   string
+	source string
 	settings.Mount
 }
 
@@ -52,7 +54,15 @@ func parse(c *settings.Config) options {
 	}
 	for i, name := range c.Disks[:c.DiskCount] {
 		if m := c.Mounts[i]; m.Target != nil {
-			o.mounts = append(o.mounts, mount{string(name), m})
+			root := string(name)
+			if m.Bind && !path.IsAbs(root) {
+				cwd := os.Getenv("CAPYBARA_CWD")
+				if cwd == "" {
+					cwd = "/mnt/main"
+				}
+				root = path.Join(cwd, root)
+			}
+			o.mounts = append(o.mounts, mount{name: root, Mount: m})
 		} else {
 			o.volumes = append(o.volumes, string(name))
 		}

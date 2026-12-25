@@ -229,7 +229,7 @@ func (s *instance) run(all map[string]*instance) error {
 	c := s.config
 	o := options{guest: "timmy", run: c.Image, tty: c.Tty, env: c.Environment.ToMapping().Values()}
 	for _, v := range s.volumes {
-		o.mounts = append(o.mounts, mount{v.name, v.Mount})
+		o.mounts = append(o.mounts, mount{name: v.name, Mount: v.Mount})
 	}
 	cfg := roomette.Config{Kernel: roomette.Bundle, CPUs: s.cpus, Memory: int64(s.memory) << 20, Network: s.network, Console: &s.output}
 	policy, retries, limited := strings.Cut(c.Restart, ":")

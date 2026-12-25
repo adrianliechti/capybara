@@ -48,3 +48,28 @@ func VolumeName(name []byte) bool {
 	_, vol := SplitVolume(name)
 	return vol != nil
 }
+
+// BindSource identifies an ordinary file or directory. A disk root and
+// its reserved block-volume namespace can never be exposed by a bind.
+func BindSource(src []byte) bool {
+	var path []byte
+	switch {
+	case string(src) == ".":
+		return true // the launcher must be inside a project directory
+	case len(src) > 2 && string(src[:2]) == "./":
+		path = src[2:]
+	default:
+		_, path = SplitMount(src)
+	}
+	if len(path) == 0 {
+		return false
+	}
+	for path != nil {
+		var part []byte
+		part, path = cut(path, '/')
+		if !nameOK(part, 48) || string(part) == ".volumes" {
+			return false
+		}
+	}
+	return true
+}
