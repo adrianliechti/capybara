@@ -9,6 +9,46 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
+// A project at the root of a disk must get the same default name from
+// both mount paths, even if its label changes. Project files below a
+// subdirectory already use the directory's name. Resolve the full UUID
+// before shortening it for display and generated volume names.
+func composeRoot(project *guest.Project) bool {
+	dir := project.Directory()
+	key, rest := guest.SplitMount(dir)
+	if len(key) == 0 || len(rest) != 0 {
+		return true
+	}
+	d := mountedStore(key)
+	if d == nil {
+		return true // logs and down can still work without the disk
+	}
+	prefix := shell.Home
+	var id []byte
+	if d != &store {
+		id = d.key(true)
+		if lookupMount(id, true) != d {
+			return project.Name != nil
+		}
+		if project.Name == nil {
+			for i := 1; i <= len(units); i++ {
+				if other := mountStore(i); other != nil && other != d && string(other.files.UUID[:8]) == string(id[:8]) {
+					return false
+				}
+			}
+		}
+		prefix = guest.MountRoot + guest.ByUUID
+	}
+	// The path buffer has room for a mount plus one file component.
+	n := len(prefix) + len(id)
+	file := project.File[len(dir):]
+	project.File = project.File[:n+len(file)]
+	copy(project.File[n:], file)
+	copy(project.File, prefix)
+	copy(project.File[len(prefix):], id)
+	return true
+}
+
 // composeCommand returns a launch command for up, run and config. The
 // other commands work even after the user removes the Compose file.
 func composeCommand(args, dst []byte) []byte {
@@ -29,6 +69,10 @@ func composeCommand(args, dst []byte) []byte {
 		resolved[len(resolved)-1] = '/'
 	}
 	project.File = resolved
+	if !composeRoot(&project) {
+		commandError("Ambiguous disk identity, choose a project name with -p.\n")
+		return nil
+	}
 	switch string(project.Action) {
 	case "up", "run", "config", "exec":
 		n := copy(dst, "compose -f ")

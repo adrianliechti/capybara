@@ -170,6 +170,12 @@ func (p *Project) ID(buf []byte) int {
 		return n + copy(buf[n:], p.Name)
 	}
 	dir := p.Directory()
+	// A full UUID plus "_data" would exceed the block-volume name limit.
+	// The kernel uses this spelling for both aliases of a disk root.
+	if key, rest := SplitMount(dir); len(key) == len(ByUUID)+36 && len(rest) == 0 {
+		n += copy(buf[n:], "disk-")
+		return n + copy(buf[n:], key[len(ByUUID):len(ByUUID)+8])
+	}
 	for i := len(dir) - 1; i >= 0; i-- {
 		if dir[i] == '/' {
 			dir = dir[i+1:]

@@ -274,3 +274,66 @@ func TestBoardTimmy(t *testing.T) {
 	}
 	m.stop()
 }
+
+// A project on removable storage can keep both its working files and its
+// database with it. Boot from a fresh card each time to rule out main.
+func TestBoardComposeMount(t *testing.T) {
+	if os.Getenv("TEST_BOARD") == "" {
+		t.Skip("run make test-pi4 or test-pi5")
+	}
+	hub := newRegistry(t)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "project.img"), filepath.Join(dir, "other.img")
+	usbImage(t, a, "1024")
+	usbImage(t, b, "32")
+	diskTool(t, "label", b, "other")
+	id := strings.TrimSpace(diskTool(t, "uuid", a))
+	root := "/mnt/by-uuid/" + id
+	putFile(t, a, "compose.yaml", `services:
+  writer:
+    image: `+hub.at+`box
+    mem_limit: 256m
+    volumes:
+      - state:/data
+      - ./shared:/work
+    command: ["sh","-ec","if test -f /data/token; then cat /data/token; else echo kept > /data/token; echo created; fi; cat /work/input > /work/output"]
+volumes:
+  state:
+    name: `+root+`/.volumes/db
+`)
+	bootPair := func(first, second string) *machine {
+		m, _ := bootCard(t, "default", twoSticks(first, second, "")...)
+		m.appears("USB disk usb2: ")
+		return m
+	}
+	run := func(m *machine, dir, want string) {
+		t.Helper()
+		at := "capybara:" + dir + "> "
+		m.send("cd " + dir)
+		m.until(at)
+		m.ask(at, "timmy compose config", "name: disk-"+id[:8])
+		m.send("timmy compose up")
+		got := m.until(at)
+		if !strings.Contains(got, "writer | "+want) || !strings.Contains(got, "Roomette exited with status 0") {
+			t.Fatal(got)
+		}
+		m.send("cd")
+		m.until(prompt)
+	}
+	m := bootPair(a, b)
+	m.expect("mkdir /mnt/archive/shared", "")
+	m.expect("write /mnt/archive/shared/input first", "")
+	run(m, "/mnt/archive", "created")
+	m.expect("cat "+root+"/shared/output", "first\n")
+	m.stop()
+
+	diskTool(t, "label", a, "renamed")
+	diskTool(t, "label", b, "archive")
+	m = bootPair(b, a)
+	m.expect("write /mnt/renamed/shared/input second", "")
+	run(m, root, "kept")
+	m.expect("cat /mnt/renamed/shared/output", "second\n")
+	m.ask(prompt, "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
+	m.expect("ls /mnt/archive", "(empty)\n")
+	m.stop()
+}

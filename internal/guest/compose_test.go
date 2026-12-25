@@ -18,6 +18,9 @@ func TestComposeCommand(t *testing.T) {
 	for input, want := range map[string]string{
 		"config -q": "compose-default", "ps -f dev/compose.yml": "compose-dev",
 		"down -f /mnt/main/compose.yaml": "compose-default", "logs -p test": "compose-test",
+		"ps -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/":                  "compose-disk-842422f2",
+		"up -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/compose.yml":       "compose-disk-842422f2",
+		"ps -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/shop/compose.yaml": "compose-shop",
 	} {
 		if err := p.Parse([]byte(input)); err != "" || string(id[:p.ID(id[:])]) != want {
 			t.Fatal(input, err)

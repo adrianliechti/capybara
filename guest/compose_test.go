@@ -134,3 +134,24 @@ volumes:
 		}
 	}
 }
+
+func TestComposeDiskRoot(t *testing.T) {
+	const root = "/mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/"
+	inputs := map[string]string{
+		root + "compose.yaml": `services:
+  db:
+    image: postgres:19
+    volumes: [data:/var/lib/postgresql]
+volumes:
+  data: {}
+`,
+	}
+	cmd := settings.Project{Action: []byte("up"), File: []byte(root)}
+	plan, err := loadProject(t.Context(), projectInputs(t, inputs), cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.services[0].volumes[0].name; got != "disk-842422f2_data" {
+		t.Fatalf("automatic volume name %q", got)
+	}
+}
