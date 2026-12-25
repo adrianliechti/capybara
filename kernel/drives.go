@@ -7,6 +7,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/shell"
 )
 
@@ -35,7 +36,15 @@ func driveCommand(args []byte) {
 // Changing a label changes only the short mount name. A UUID path stays
 // usable after moving the disk between controllers or renaming it.
 func labelDrive(name, label []byte) {
-	u, _ := wholeUnit(name)
+	u, hardware := wholeUnit(name)
+	if !hardware {
+		// A mount root selects one prepared filesystem. Never extend
+		// this shortcut to format or whole-disk passthrough.
+		key, rest := guest.SplitMount(name)
+		if d := mountedStore(key); d != nil && len(rest) == 0 {
+			u = d.unit
+		}
+	}
 	switch {
 	case u == nil || !u.volume.Mounted():
 		printText("error: select a prepared secondary disk with disk\n")
@@ -56,6 +65,9 @@ func labelDrive(name, label []byte) {
 		if err != fs.OK {
 			printError(err)
 			return
+		}
+		if old := u.mountName(); lookupMount(old, false) == &u.store {
+			commandShell().Relabel(old, label)
 		}
 		u.setAlias()
 		reportMount(&u.store)

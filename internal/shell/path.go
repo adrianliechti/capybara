@@ -84,6 +84,30 @@ func (s *Shell) SetDirectory(name []byte) bool {
 	return true
 }
 
+// Relabel follows the short mount name in the shell which changed it.
+// A working directory spelled with the UUID already stays valid.
+func (s *Shell) Relabel(old, name []byte) {
+	if cwd := s.Directory(); len(cwd) > 5 && string(cwd[:5]) == "/mnt/" {
+		s.moved(5, old, name)
+	}
+}
+
+// moved substitutes a whole path prefix, including when an ancestor of
+// the current directory moves. The part before offset stays unchanged.
+func (s *Shell) moved(offset int, old, name []byte) {
+	dir := s.cwd[offset:s.cwdLen]
+	if len(old) == 0 || len(dir) < len(old) || string(dir[:len(old)]) != string(old) || len(dir) > len(old) && dir[len(old)] != '/' {
+		return
+	}
+	n := s.cwdLen - len(old) + len(name)
+	if n >= len(s.cwd) {
+		return
+	}
+	copy(s.cwd[offset+len(name):n], dir[len(old):])
+	copy(s.cwd[offset:], name)
+	s.cwdLen = n
+}
+
 func (s *Shell) cd(name []byte) fs.Result {
 	if len(name) == 0 {
 		s.cwdLen = 0

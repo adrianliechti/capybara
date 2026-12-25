@@ -19,7 +19,7 @@ Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its
 
 ### Choose a stable disk path
 
-The shell starts at `capybara:/mnt/main>`. Each console remembers its own working directory. Use `pwd` to see it, `cd ..` to move up, `cd` to return home and `ls /mnt` to see mounted filesystems. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
+The shell starts at `capybara:/mnt/main>`. Each console remembers its own working directory. If you rename that directory, one of its parents or its disk label in the same shell, the prompt follows the change. Use `pwd` to see it, `cd ..` to move up, `cd` to return home and `ls /mnt` to see mounted filesystems. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
 
 | What you want to identify | Example | When it changes |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation
 
 **Check the model, size and port before formatting.** `disk format usb` prepares an empty USB disk. If it already holds data, the command reports that and stops. **Adding `erase` destroys the contents.** Leave a drive with existing partitions unformatted to [pass it through to Linux](raspberry-pi.md#use-usb-disks).
 
-On a prepared secondary disk, `disk label usb archive` sets its name. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved. Duplicate selectors are unavailable until the conflict is resolved. A disk image copied byte for byte carries its UUID with it. With the image offline, use `go run ./cmd/disk uuid copy.img new` on the copy and give it a distinct label before attaching both.
+On a prepared secondary disk, `disk label usb archive` sets its name. To change it, specify a mount root such as `disk label /mnt/archive photos` or use the full UUID path. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved. Duplicate selectors are unavailable until the conflict is resolved. A disk image copied byte for byte carries its UUID with it. With the image offline, use `go run ./cmd/disk uuid copy.img new` on the copy and give it a distinct label before attaching both.
 
 ```text
 disk

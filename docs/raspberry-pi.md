@@ -162,7 +162,7 @@ volume create /mnt/archive/.volumes/backup 4096
 write web.vm guest=mola disk=web disk=/mnt/archive/.volumes/backup
 ```
 
-The name `archive` travels with the disk. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/mnt/main`. A secondary disk can supply `image=` as well as `disk=`. From another computer, `capy import /mnt/archive/.volumes/web web.raw` restores a backup into a new volume.
+The name `archive` travels with the disk. To rename it, use `disk label /mnt/archive photos`. The label command also accepts the full path under `/mnt/by-uuid`. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/mnt/main`. A secondary disk can supply `image=` as well as `disk=`. From another computer, `capy import /mnt/archive/.volumes/web web.raw` restores a backup into a new volume.
 
 **Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
 

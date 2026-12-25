@@ -313,32 +313,38 @@ func (s *Shell) usage(disk []byte) fs.Result {
 }
 
 // rename moves a file into a directory if there is one of the new name.
-func (s *Shell) rename(old, name []byte) fs.Result {
-	volume, old := s.at(old)
-	other, name := s.at(name)
+func (s *Shell) rename(from, to []byte) fs.Result {
+	volume, old := s.at(from)
+	other, name := s.at(to)
 	if volume == nil || other == nil {
 		return fs.NoVolume
 	}
 	if volume != other {
 		return fs.OtherDisk
 	}
-	if _, err := volume.Directory(name); err != fs.OK {
-		return volume.Rename(old, name)
-	}
 	var path [MaxLine]byte
-	base := len(old)
-	for base > 0 && old[base-1] != '/' {
-		base--
+	if _, err := volume.Directory(name); err == fs.OK {
+		base := len(old)
+		for base > 0 && old[base-1] != '/' {
+			base--
+		}
+		n := copy(path[:], name)
+		if n > 0 && path[n-1] != '/' {
+			n += copy(path[n:], "/")
+		}
+		n += copy(path[n:], old[base:])
+		name = path[:n]
+		if !s.Internal && (string(name) == "api.key" || string(name) == "ssh.key") {
+			return fs.BadName
+		}
 	}
-	n := copy(path[:], name)
-	if n > 0 && path[n-1] != '/' {
-		n += copy(path[n:], "/")
+	if err := volume.Rename(old, name); err != fs.OK {
+		return err
 	}
-	n += copy(path[n:], old[base:])
-	if !s.Internal && (string(path[:n]) == "api.key" || string(path[:n]) == "ssh.key") {
-		return fs.BadName
+	if disk, dir := s.at(s.Directory()); disk == volume {
+		s.moved(s.cwdLen-len(dir), old, name)
 	}
-	return volume.Rename(old, path[:n])
+	return fs.OK
 }
 
 // Run executes one command. The caller has checked that it is a line.
@@ -555,6 +561,10 @@ func (s *Shell) execute(line []byte) Action {
 				result = fs.OK
 			}
 		case 'r':
+			if d, dir := s.at(s.Directory()); d == volume && len(dir) > 0 && string(dir) == string(name) {
+				s.fail("error: current directory, use cd first\n")
+				return Continue
+			}
 			result = volume.Remove(name)
 		case 't':
 			result = volume.Touch(name)
