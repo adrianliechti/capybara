@@ -150,8 +150,12 @@ func (c Remote) Exec(ctx context.Context, line string, in io.Reader, out io.Writ
 	// The guest console is a terminal. End a piped password line even
 	// when the caller used printf without a final newline.
 	args := strings.Fields(line)
-	if !tty && len(args) > 2 && args[0] == "timmy" && (args[1] == "login" || args[1] == "compose" && args[2] == "login") {
-		in = io.MultiReader(in, strings.NewReader("\n"))
+	if !tty && len(args) >= 2 && args[0] == "timmy" {
+		if args[1] == "login" || len(args) > 2 && (args[1] == "compose" || args[1] == "registry") && args[2] == "login" {
+			// Either the password alone or both username and password
+			// may be piped. An absent second line cancels an empty login.
+			in = io.MultiReader(in, strings.NewReader("\n\n"))
+		}
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()

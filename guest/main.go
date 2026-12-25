@@ -235,7 +235,9 @@ func main() {
 		status := 1
 		// Unsaved commands do not participate in the supervisor's restart
 		// policy. Forward their exact status to scripts and SSH clients.
-		if code, ok := err.(containerExit); ok && strings.HasPrefix(os.Getenv(settings.ConfigVariable), "run ") {
+		var code containerExit
+		launch := os.Getenv(settings.ConfigVariable)
+		if errors.As(err, &code) && (strings.HasPrefix(launch, "run ") || strings.HasPrefix(launch, "compose ")) {
 			status = int(code)
 		}
 		var end *roomette.ExitError

@@ -107,3 +107,30 @@ func TestComposeReject(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeDiskPaths(t *testing.T) {
+	const id = "by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305"
+	for _, key := range []string{"archive", id} {
+		root := "/mnt/" + key
+		inputs := map[string]string{
+			root + "/shop/.env": "DATA=" + root + "/.volumes/db\n",
+			root + "/shop/compose.yaml": `services:
+  db:
+    image: postgres:19
+    volumes: [data:/var/lib/postgresql, ./init:/init:ro]
+volumes:
+  data:
+    name: "${DATA}"
+    external: true
+`,
+		}
+		cmd := settings.Project{Action: []byte("up"), File: []byte(root + "/shop/")}
+		plan, err := loadProject(t.Context(), projectInputs(t, inputs), cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.external != 1 || !strings.Contains(plan.resources, "mount="+root+"/.volumes/db:/0") || !strings.Contains(plan.resources, "mount="+root+"/shop/init:/1:ro") {
+			t.Fatal(plan.resources)
+		}
+	}
+}

@@ -215,6 +215,19 @@ func describeGuests(w *facts.Writer) {
 				w.Number("host", uint64(f.Host))
 				w.Number("guest", uint64(f.Guest))
 				w.Flag("udp", f.UDP)
+				if f.Service != 0 {
+					w.Bytes("service", p.config.Args[f.Service-1])
+				}
+				w.Close('}')
+			}
+			w.Close(']')
+		}
+		if p.config.Project.Action != nil && string(p.config.Run) == "compose" {
+			w.Open("services", '[')
+			for i, name := range p.config.Args[:p.config.ArgCount] {
+				w.Open("", '{')
+				w.Bytes("name", name)
+				w.Text("state", guest.Stage(p.stage[i]))
 				w.Close('}')
 			}
 			w.Close(']')

@@ -22,8 +22,10 @@ const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
 timmy port NAME        list published ports
 timmy [compose] exec [-it|-T] NAME COMMAND [ARG...]
 timmy login [-u USER] [--password-stdin] [REGISTRY] | timmy logout [REGISTRY]
-  Login is shared with Compose until logout or reboot.
-timmy compose [-f FILE] [-p PROJECT] up [-d] | run | config | ps | logs | down
+  timmy compose login and timmy registry login share this session until logout or reboot.
+timmy compose [-f FILE] [-p PROJECT] up [-d | --exit-code-from SERVICE] [SERVICE...]
+  run | config [-q | --services | --images]
+  ps [SERVICE...] | logs [SERVICE...] | port [--protocol udp] SERVICE PORT | down
 timmy volume ls | create NAME [MIB] | rm NAME
 `
 
@@ -34,6 +36,11 @@ func commandShell() *shell.Shell {
 	return &console
 }
 
+func commandError(message string) {
+	commandShell().Failed = true
+	printText(message)
+}
+
 func timmyCommand(args []byte) shell.Action {
 	if !bundledGuest([]byte("timmy")) {
 		printText("This image has no Timmy.\n")
@@ -41,7 +48,7 @@ func timmyCommand(args []byte) shell.Action {
 	}
 	cmd, rest := shell.Word(args)
 	first, more := shell.Word(rest)
-	if string(cmd) == "compose" && (string(first) == "login" || string(first) == "logout") {
+	if (string(cmd) == "compose" || string(cmd) == "registry") && (string(first) == "login" || string(first) == "logout") {
 		cmd, args = first, rest
 	}
 	switch string(cmd) {
@@ -52,9 +59,11 @@ func timmyCommand(args []byte) shell.Action {
 		}
 	case "port":
 		if len(first) == 0 || len(more) != 0 {
-			printText("usage: timmy port NAME\n")
+			commandError("usage: timmy port NAME\n")
 		} else if p := findProcess(first); p != nil {
-			p.printPorts()
+			p.printPorts(nil)
+		} else {
+			commandShell().Failed = true
 		}
 		return shell.Continue
 	case "volume":
@@ -66,6 +75,9 @@ func timmyCommand(args []byte) shell.Action {
 			return shell.Continue
 		}
 	default:
+		if len(cmd) != 0 && string(cmd) != "help" && string(cmd) != "--help" && string(cmd) != "-h" {
+			commandShell().Failed = true
+		}
 		printText(timmyHelp)
 		return shell.Continue
 	}
@@ -150,7 +162,7 @@ func timmyVolume(args []byte) {
 					size = []byte("4096")
 				}
 				if parseNumber(size, 1<<20) < defaultVolumeMiB {
-					printText("Timmy needs at least 4096 MiB.\n")
+					commandError("Timmy needs at least 4096 MiB.\n")
 					return
 				}
 				manageVolume(op, name, size)
@@ -158,7 +170,7 @@ func timmyVolume(args []byte) {
 			}
 		}
 	}
-	printText("usage: timmy volume ls | create NAME [MIB] | rm NAME\n")
+	commandError("usage: timmy volume ls | create NAME [MIB] | rm NAME\n")
 }
 
 type diskRequest struct {
@@ -194,18 +206,37 @@ func (d *diskRequest) checkVolume(auto bool, count int) string {
 	return problem
 }
 
-func (p *process) printPorts() {
+func (p *process) printPorts(project *guest.Project) bool {
+	found := false
 	for _, f := range p.config.Forwards[:p.config.ForwardCount] {
-		printNumber(uint64(f.Guest))
-		if f.UDP {
-			printText("/udp")
-		} else {
-			printText("/tcp")
+		if f.Service != 0 {
+			name := p.config.Args[f.Service-1]
+			if project != nil && !project.Selects(name) {
+				continue
+			}
+			if project == nil || project.Port == 0 {
+				printBytes(name)
+				printText("  ")
+			}
 		}
-		printText(" -> ")
+		if project != nil && project.Port != 0 {
+			if project.Port != f.Guest || project.UDP != f.UDP {
+				continue
+			}
+		} else {
+			printNumber(uint64(f.Guest))
+			if f.UDP {
+				printText("/udp")
+			} else {
+				printText("/tcp")
+			}
+			printText(" -> ")
+		}
 		printIP(f.IP)
 		put(':')
 		printNumber(uint64(f.Host))
 		put('\n')
+		found = true
 	}
+	return found
 }

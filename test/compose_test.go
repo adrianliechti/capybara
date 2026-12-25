@@ -246,3 +246,128 @@ func TestComposeExec(t *testing.T) {
 	m.expect("kill plain", "")
 	m.stop()
 }
+
+func TestComposeRemote(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	port := freePort(t)
+	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", flags, 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	r := newRemote(t, port)
+	r.login(findPrint(m.choose(secret)))
+	capy := func(args ...string) string {
+		t.Helper()
+		out, err := r.try("", "", args...)
+		if err != nil {
+			t.Fatalf("capy %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+		return out
+	}
+	capy("run", "mkdir", "shop")
+	upload := func(name, text string) {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		capy("put", file, "shop/"+name)
+	}
+	upload(".env", "REGISTRY="+hub.at+"\n")
+	upload("compose.yaml", `services:
+  a:
+    image: "${REGISTRY}echo"
+    mem_limit: 256m
+    ports: ["127.0.0.1:8811:8888", "127.0.0.1:9911:9090/udp"]
+  b:
+    image: "${REGISTRY}echo"
+    mem_limit: 256m
+    ports: ["8822:8888"]
+`)
+	project := []string{"timmy", "compose", "-f", "shop/compose.yaml"}
+	compose := func(args ...string) string {
+		t.Helper()
+		return capy(append(project, args...)...)
+	}
+	compose("config", "-q")
+	if out := compose("up", "-d"); !strings.Contains(out, "Detached process") {
+		t.Fatal(out)
+	}
+	until := time.Now().Add(2 * time.Minute)
+	for {
+		out := capy("guests")
+		if strings.Count(out, "running") == 2 && strings.Contains(out, "compose-shop") {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("guests: %s\nlog: %s", out, compose("logs"))
+		}
+		time.Sleep(350 * time.Millisecond)
+	}
+	if out := compose("ps", "b"); !strings.Contains(out, "b  running") || !strings.Contains(out, "0.0.0.0:8822") || strings.Contains(out, "a  running") || strings.Contains(out, ":8811") {
+		t.Fatal(out)
+	}
+	if out := compose("port", "a", "8888"); strings.TrimSpace(out) != "127.0.0.1:8811" {
+		t.Fatal(out)
+	}
+	if out := compose("port", "--protocol", "udp", "a", "9090"); strings.TrimSpace(out) != "127.0.0.1:9911" {
+		t.Fatal(out)
+	}
+	if out, err := r.try("", "", append(project, "port", "b", "9090")...); err == nil || !strings.Contains(out, "does not publish") {
+		t.Fatalf("missing port: %v: %s", err, out)
+	}
+	if out := compose("exec", "-T", "b", "sh", "-c", "echo 'through capy'"); !strings.Contains(out, "through capy") {
+		t.Fatal(out)
+	}
+	checkLog := func() {
+		t.Helper()
+		if out := compose("logs", "a"); !strings.Contains(out, "a | echo service ready") || strings.Contains(out, "b |") {
+			t.Fatal(out)
+		}
+	}
+	checkLog()
+	compose("down")
+	m.until("Roomette exited with status 0")
+	m.until(prompt)
+	checkLog()
+	m.stop()
+}
+
+func TestComposeExitCode(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	for _, code := range []int{0, 7} {
+		putFile(t, path, fmt.Sprintf("ci%d.yaml", code), fmt.Sprintf(`services:
+  server:
+    image: %secho
+    mem_limit: 256m
+  tests:
+    image: %sbox
+    mem_limit: 256m
+    depends_on: [server]
+    command: ["sh", "-c", "echo checked; exit %d"]
+`, hub.at, hub.at, code))
+	}
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.ask(prompt, "timmy compose -f ci0.yaml config --services", "\nserver\ntests\n")
+	m.ask(prompt, "timmy compose -f ci0.yaml config --images", hub.at+"echo")
+	m.ask(prompt, "timmy compose -f ci0.yaml run --exit-code-from missing", "no active service missing")
+	if hub.served.Load() != 0 {
+		t.Fatal("configuration queries started a pull")
+	}
+	for _, code := range []int{0, 7} {
+		m.send(fmt.Sprintf("timmy compose -f ci%d.yaml run --exit-code-from tests", code))
+		out := m.until(prompt)
+		for _, want := range []string{"tests | checked", "server | echo service stopped", fmt.Sprintf("Roomette exited with status %d", code)} {
+			if !strings.Contains(out, want) {
+				t.Fatal(out)
+			}
+		}
+		m.expect("timmy compose ps", "Project is not running.\n")
+	}
+	m.stop()
+}

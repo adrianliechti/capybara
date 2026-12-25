@@ -164,7 +164,7 @@ Timmy shares just that subtree over virtiofs. Changes are visible on both sides.
 
 ### Sign in to a registry
 
-`timmy login` uses Docker Hub by default. For another registry give its host and optional port. Enter the password or access token at the hidden prompt. `timmy compose login` and `timmy compose logout` are aliases for the same host-wide registry session.
+`timmy login` uses Docker Hub by default. For another registry give its host and optional port. Enter the password or access token at the hidden prompt. `timmy compose login` and `timmy registry login` are aliases for the same host-wide registry session. Use `logout` with any of the three spellings to end it.
 
 ```text
 timmy compose login -u alice ghcr.io
@@ -248,16 +248,18 @@ cd shop
 timmy compose config -q
 timmy compose up -d
 timmy compose ps
-timmy compose logs
+timmy compose port db 5432
+timmy compose logs client
 timmy compose exec -T db psql -U postgres -c 'SELECT version()'
 timmy compose down
 ```
 
-`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `capy timmy compose -f shop/compose.yaml ps` addresses the same project.
+`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. Specify service names after `ps` or `logs` to narrow the output. `capy guests` also lists each service under its project. `port db 5432` prints the published address and port for the database. For UDP use `port --protocol udp dns 53`. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `capy timmy compose -f shop/compose.yaml ps` addresses the same project.
 
 - Timmy searches the current directory for `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`. `-f FILE` selects one file. It reads `.env` beside that file and resolves `env_file` and relative binds under the project directory. Each input file can be up to 256 KiB.
 - The supervisor uses the directory name, or `default` at `/mnt/main`. Choose `-p shop` to set an explicit name for all commands. A top-level `name` or `COMPOSE_PROJECT_NAME` in `.env` also affects the names of generated volumes. Explicit `-p` takes priority. Use it for projects in different folders with the same basename.
-- `up -d db` starts selected services and their dependencies. `run` is an alias for `up`. A failed required health check stops startup. Supported dependencies are `service_started`, `service_healthy` and `service_completed_successfully`. Services can restart with `always`, `unless-stopped` or `on-failure[:N]` while the supervisor runs.
+- Use `config --services` and `config --images` to inspect the resolved names without printing the environment.
+- `up -d db` starts selected services and their dependencies. `run` is an alias for `up`. For a one-shot job use `timmy compose run --exit-code-from client`. Once the client finishes, Timmy stops the other services and returns the client’s exit status. A failed required health check stops startup. Supported dependencies are `service_started`, `service_healthy` and `service_completed_successfully`. Services can restart with `always`, `unless-stopped` or `on-failure[:N]` while the supervisor runs.
 - Use a volume's `name: /mnt/archive/.volumes/pgdata` to place it on a particular disk. Add `external: true` to require an existing volume. A named volume belongs to one service at a time. Multiple services can bind the same host directory.
 - Each service runs in a separate Linux guest with its own memory and CPUs. The project supports up to eight services, four distinct mounts and eight published ports. Each service can join one local network with DNS aliases. Mark it `internal: true` for an isolated network.
 - Use published images and explicit host ports. Image builds, privileged containers, multiple replicas, external networks and the Docker daemon API are outside this implementation. `config` reports unsupported settings before launching services.
@@ -448,7 +450,7 @@ Your own programs can use the same API as `capy`. Start a session with `POST /v1
 
 | Request | Effect |
 | --- | --- |
-| `GET /v1/guests` | List what runs, what is about to start again, and what has a file `NAME.vm`, with the settings |
+| `GET /v1/guests` | List running and saved guests, restart delays and published ports. Compose supervisors include `services` with the name and state of each service |
 | `POST /v1/guests` | Create a guest: `name`, `settings`, `start`, and for a new disk `new_disk` with a `name` and `size_mib`, or `from` to clone |
 | `PUT /v1/guests/NAME`, `DELETE` | Change the settings, or delete them but not the disks |
 | `GET /v1/guests/NAME/log` | The last output, also of a guest that ended |

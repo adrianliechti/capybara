@@ -43,6 +43,7 @@ type Forward struct {
 	Host, Guest uint16
 	IP          netstack.IP
 	UDP         bool
+	Service     byte // one-based index in a Compose plan, zero outside one
 }
 
 func (f Forward) Conflicts(g Forward) bool {

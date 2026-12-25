@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,10 +56,30 @@ func trustRegistry(t *testing.T, cert []byte) {
 
 func TestTimmyLogin(t *testing.T) {
 	hub := newRegistry(t)
-	token := rand.Text()
+	token, ticket := rand.Text(), rand.Text()
+	var bearer, scoped atomic.Bool
 	private := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pw, ok := r.BasicAuth()
-		if !ok || user != "capy" || pw != token {
+		authorized := ok && user == "capy" && pw == token
+		if bearer.Load() {
+			if r.URL.Path == "/token" {
+				if !authorized || r.URL.Query().Get("service") != "registry" {
+					http.Error(w, "credentials required", http.StatusUnauthorized)
+					return
+				}
+				if strings.Contains(r.URL.Query().Get("scope"), "repository:box:pull") {
+					scoped.Store(true)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"token":"%s","expires_in":300}`, ticket)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer "+ticket {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="https://`+r.Host+`/token",service="registry"`)
+				http.Error(w, "token required", http.StatusUnauthorized)
+				return
+			}
+		} else if !authorized {
 			w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
 			http.Error(w, "login required", http.StatusUnauthorized)
 			return
@@ -109,7 +130,7 @@ func TestTimmyLogin(t *testing.T) {
 	m.ask(prompt, "timmy run "+server+"/box cat /etc/motd", "\nsecond\n")
 	m.ask(prompt, "timmy compose logout "+server, "Logged out")
 	m.ask(prompt, "timmy compose up", "Roomette exited with status 1")
-	login("timmy login --password-stdin -u capy", token, "Login succeeded")
+	login("timmy registry login --password-stdin -u capy", token, "Login succeeded")
 	m.ask(prompt, "timmy compose up", "reader | second")
 	m.ask(prompt, "timmy logout "+server, "Logged out")
 	// Exercise the same private registry via capy. The input may be a
@@ -123,8 +144,20 @@ func TestTimmyLogin(t *testing.T) {
 	if got, err := remote.try("", "", "timmy", "compose", "up"); err != nil || !strings.Contains(got, "reader | second") || strings.Contains(got, token) {
 		t.Fatalf("capy compose up: %v %q", err, strings.ReplaceAll(got, token, "<redacted>"))
 	}
-	if got, err := remote.try("", "", "timmy", "logout", server); err != nil || !strings.Contains(got, "Logged out") {
+	if got, err := remote.try("", "", "timmy", "registry", "logout", server); err != nil || !strings.Contains(got, "Logged out") {
 		t.Fatalf("logout: %v %q", err, got)
 	}
+	// A token service challenges the client again for a repository
+	// scope when pulling. A reboot must forget the verified credential.
+	bearer.Store(true)
+	login("timmy compose login -u capy --password-stdin", token, "Login succeeded")
+	m.ask(prompt, "timmy compose up", "reader | second")
+	if !scoped.Load() {
+		t.Fatal("no pull-scoped registry token requested")
+	}
+	m.stop()
+	m = boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.ask(prompt, "timmy compose up", "Roomette exited with status 1")
 	m.stop()
 }

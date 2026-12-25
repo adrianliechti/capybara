@@ -105,6 +105,9 @@ func (c *client) textContext(ctx context.Context, method, path, body string) (st
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
+	if err == nil && resp.Header.Get("X-Capybara-Status") == "1" {
+		err = console.ErrCommand
+	}
 	return string(b), err
 }
 
@@ -119,7 +122,8 @@ type guest struct {
 	CPU      uint64    `json:"cpu_ms"`
 	Memory   uint64    `json:"memory_bytes"`
 	// Address is that of a guest with one of its own.
-	Address string `json:"address"`
+	Address  string                         `json:"address"`
+	Services []struct{ Name, State string } `json:"services"`
 }
 
 func (c *client) list() ([]guest, error) {
@@ -150,6 +154,9 @@ func (c *client) guests() error {
 			line = fmt.Sprintf("%-20s %10s", g.Name, fmt.Sprintf("in %d s", g.StartsIn))
 		}
 		fmt.Println(strings.TrimRight(line, " "))
+		for _, service := range g.Services {
+			fmt.Printf("  %-18s %10s\n", service.Name, service.State)
+		}
 	}
 	return nil
 }

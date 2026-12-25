@@ -51,7 +51,14 @@ type Config struct {
 
 // Parse reads words of the form key=value, separated by spaces or newlines.
 // It returns a description of the first mistake, or nothing.
-func (c *Config) Parse(text []byte) string {
+func (c *Config) Parse(text []byte) string { return c.parse(text, false) }
+
+// ParseProject accepts the resource list of a Compose supervisor. Each
+// arg=SERVICE is followed by its forwards, so the kernel can identify
+// the owner even when several services listen on the same guest port.
+func (c *Config) ParseProject(text []byte) string { return c.parse(text, true) }
+
+func (c *Config) parse(text []byte, project bool) string {
 	*c = Config{Memory: 256, CPUs: 1, Interactive: true, TTY: true}
 	if len(text) > MaxConfig {
 		return "configuration too long"
@@ -79,8 +86,15 @@ func (c *Config) Parse(text []byte) string {
 				return "expected ASCII"
 			}
 		}
+		before := c.ForwardCount
 		if problem := c.set(word[:split], value); problem != "" {
 			return problem
+		}
+		if project && c.ForwardCount > before {
+			if c.ArgCount == 0 || c.ArgCount > MaxServices {
+				return "a Compose port needs a service"
+			}
+			c.Forwards[before].Service = byte(c.ArgCount)
 		}
 	}
 	return c.validate()

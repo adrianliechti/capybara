@@ -84,11 +84,13 @@ type machineState struct {
 		ID          int
 		Name        string
 		Service     bool
+		Services    []ComposeService
 		Ran, Uptime uint64
 		Memory      uint64
 		Output      uint64
 		CPUs        int
 		Ports       []struct {
+			Service     string
 			Host, Guest int
 			IP          address
 			UDP         bool

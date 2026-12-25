@@ -130,6 +130,11 @@ func loadProject(ctx context.Context, store files.FS, cmd settings.Project) (*co
 	if len(project.Services) == 0 || len(project.Services) > settings.MaxServices {
 		return nil, fmt.Errorf("a project needs 1 to %d active services", settings.MaxServices)
 	}
+	if cmd.ExitFrom != nil {
+		if _, ok := project.Services[string(cmd.ExitFrom)]; !ok {
+			return nil, fmt.Errorf("no active service %s for --exit-code-from", cmd.ExitFrom)
+		}
+	}
 	for _, key := range project.ServiceNames() {
 		service := project.Services[key]
 		if err := serviceEnvironment(store, dir, project.Environment, &service); err != nil {
@@ -262,7 +267,7 @@ func planProject(p *types.Project) (*composePlan, error) {
 	fmt.Fprintf(&resources, " memory=%d", mem)
 	plan.resources = resources.String()
 	var check settings.Config
-	if problem := check.Parse([]byte(plan.resources)); problem != "" {
+	if problem := check.ParseProject([]byte(plan.resources)); problem != "" {
 		return nil, errors.New(problem)
 	}
 	return plan, nil

@@ -23,9 +23,33 @@ func TestComposeCommand(t *testing.T) {
 			t.Fatal(input, err)
 		}
 	}
-	for _, input := range []string{"", "up -p", "-p ../a up", "up --bad", "logs -d", "config -d", "-f a -f b up", "-p a --project-name b up", "up -q", "ps extra"} {
+	for _, input := range []string{"", "up -p", "-p ../a up", "up --bad", "logs -d", "config -d", "-f a -f b up", "-p a --project-name b up", "up -q", "ps --protocol tcp", "port name", "port --protocol dns app 123", "port db 0", "port db 65536", "down extra", "up -d --exit-code-from db", "--exit-code-from a exec web sh", "config --services --images", "up --services", "ps --exit-code-from a"} {
 		if p.Parse([]byte(input)) == "" {
 			t.Errorf("accepted %q", input)
 		}
+	}
+}
+
+func TestComposeSelection(t *testing.T) {
+	var c Config
+	if err := c.ParseProject([]byte("run=compose arg=db forward=5432:80 arg=web forward=8080:80 forward=8080:80/udp")); err != "" {
+		t.Fatal(err)
+	}
+	for i, want := range []byte{1, 2, 2} {
+		if got := c.Forwards[i].Service; got != want {
+			t.Fatalf("owner of port %d: %d", i, got)
+		}
+	}
+	if err := c.ParseProject([]byte("run=compose forward=5432:80 arg=db")); err == "" {
+		t.Fatal("accepted a forward without an owner")
+	}
+	var p Project
+	for _, line := range []string{"logs db init", "ps db", "port db 80", "port --protocol=udp db 80"} {
+		if err := p.Parse([]byte(line)); err != "" || !p.Selects([]byte("db")) || p.Selects([]byte("web")) {
+			t.Fatal(line, err)
+		}
+	}
+	if p.Port != 80 || !p.UDP {
+		t.Fatal("wrong UDP selection")
 	}
 }

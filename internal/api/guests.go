@@ -10,28 +10,36 @@ import (
 	"github.com/adrianliechti/capybara/internal/guest"
 )
 
+// ComposeService is a service in a running Timmy project. Keep the
+// supervisor's settings and registry credentials out of this summary.
+type ComposeService struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
 // Guest is one that runs, that is to start again or that has a file NAME.vm.
 // The management service itself is in the list too.
 type Guest struct {
-	Name     string    `json:"name"`
-	State    string    `json:"state"` // running, waiting or off
-	Service  bool      `json:"service,omitempty"`
-	Bundled  bool      `json:"bundled,omitempty"` // it came with the machine and needs no file
-	ID       int       `json:"id,omitempty"`
-	CPU      uint64    `json:"cpu_ms"`
-	Uptime   uint64    `json:"uptime_s"`
-	Memory   uint64    `json:"memory_bytes"`
-	CPUs     int       `json:"cpus"`              // of the machine, which it has now
-	Address  string    `json:"address,omitempty"` // of its own
-	Own      bool      `json:"own_address"`
-	Conflict bool      `json:"address_in_use,omitempty"` // by somebody else
-	Restarts uint64    `json:"restarts"`
-	Last     string    `json:"last_end,omitempty"` // why it started again, or will
-	StartsIn uint64    `json:"starts_in_s,omitempty"`
-	Log      bool      `json:"log"` // there is output to show
-	Ports    []Port    `json:"ports,omitempty"`
-	Settings *Settings `json:"settings,omitempty"`
-	Problem  string    `json:"problem,omitempty"` // with the settings
+	Name     string           `json:"name"`
+	State    string           `json:"state"` // running, waiting or off
+	Service  bool             `json:"service,omitempty"`
+	Bundled  bool             `json:"bundled,omitempty"` // it came with the machine and needs no file
+	ID       int              `json:"id,omitempty"`
+	CPU      uint64           `json:"cpu_ms"`
+	Uptime   uint64           `json:"uptime_s"`
+	Memory   uint64           `json:"memory_bytes"`
+	CPUs     int              `json:"cpus"`              // of the machine, which it has now
+	Address  string           `json:"address,omitempty"` // of its own
+	Own      bool             `json:"own_address"`
+	Conflict bool             `json:"address_in_use,omitempty"` // by somebody else
+	Restarts uint64           `json:"restarts"`
+	Last     string           `json:"last_end,omitempty"` // why it started again, or will
+	StartsIn uint64           `json:"starts_in_s,omitempty"`
+	Log      bool             `json:"log"` // there is output to show
+	Ports    []Port           `json:"ports,omitempty"`
+	Services []ComposeService `json:"services,omitempty"`
+	Settings *Settings        `json:"settings,omitempty"`
+	Problem  string           `json:"problem,omitempty"` // with the settings
 }
 
 const (
@@ -66,12 +74,13 @@ func (s *Service) guests() ([]*Guest, error) {
 		g.State, g.Service, g.ID, g.Log = running, p.Service, p.ID, p.Output != 0
 		g.CPU, g.Uptime, g.Memory, g.CPUs = p.Ran, p.Uptime, p.Memory, p.CPUs
 		g.Restarts, g.Last = p.Restarts, p.Last
+		g.Services = p.Services
 		for _, f := range p.Ports {
 			protocol := "tcp"
 			if f.UDP {
 				protocol = "udp"
 			}
-			g.Ports = append(g.Ports, Port{Host: f.Host, Guest: f.Guest, IP: f.IP.String(), Protocol: protocol})
+			g.Ports = append(g.Ports, Port{Service: f.Service, Host: f.Host, Guest: f.Guest, IP: f.IP.String(), Protocol: protocol})
 		}
 		if p.Network != nil {
 			g.Own, g.Address, g.Conflict = true, address(p.Network.Address).String(), p.Network.Conflict

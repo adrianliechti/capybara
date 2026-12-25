@@ -544,7 +544,7 @@ func volumeCommand(args []byte) {
 func manageVolume(op, name, size []byte) {
 	store, name := storeOf(name)
 	if store == nil {
-		printText("error: there is no such disk of Capybara\n")
+		commandError("error: there is no such disk of Capybara\n")
 		return
 	}
 	store.Lock()
@@ -561,28 +561,28 @@ func (store *volumeStore) manage(op, name, size []byte) {
 	created := name
 	if string(op) == "clone" {
 		if len(name) == 0 || len(size) == 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		var target *volumeStore
 		if target, created = storeOf(size); target != store {
-			printText("error: a clone is on the same disk as the volume\n")
+			commandError("error: a clone is on the same disk as the volume\n")
 			return
 		}
 	}
 	if store.unit == nil && op[0] == 'c' && guest.WholeDisk(created) != 0 {
-		printText("error: a whole disk has this name\n")
+		commandError("error: a whole disk has this name\n")
 		return
 	}
 	err := fs.OK
 	switch string(op) {
 	case "format":
 		if len(name) != 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		if store.Mounted() {
-			printText("error: there already are volumes\n")
+			commandError("error: there already are volumes\n")
 			return
 		}
 		if store.files == nil || !store.files.Mounted() {
@@ -595,14 +595,14 @@ func (store *volumeStore) manage(op, name, size []byte) {
 	case "create-image": // the service writes it next
 		bytes := parseNumber(size, elfLimit-elfBase)
 		if bytes == 0 {
-			printText("error: an image has up to 288 MiB\n")
+			commandError("error: an image has up to 288 MiB\n")
 			return
 		}
 		err = store.Create(name, fs.ImageVolume, bytes)
 	case "create":
 		mib := parseNumber(size, 1<<20)
 		if mib == 0 || mib > blockSize/4 { // see volumeFile.chunks
-			printText("error: size must be 1 to 524288 MiB\n")
+			commandError("error: size must be 1 to 524288 MiB\n")
 			return
 		}
 		err = store.Create(name, fs.DiskVolume, mib<<20)
@@ -610,23 +610,23 @@ func (store *volumeStore) manage(op, name, size []byte) {
 		err = store.clone(name, created)
 	case "rm":
 		if len(name) == 0 || len(size) != 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		var index int
 		if index, err = store.Find(name); err == fs.OK {
 			if openFile(store, index) != nil {
-				printText("error: volume is in use\n")
+				commandError("error: volume is in use\n")
 				return
 			}
 			err = store.Remove(name)
 		}
 	default:
-		printText(usage)
+		commandError(usage)
 		return
 	}
 	if err != fs.OK {
-		printText("error: ")
+		commandError("error: ")
 		printText(err.String())
 		put('\n')
 	}

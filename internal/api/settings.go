@@ -32,6 +32,7 @@ type Settings struct {
 
 // Port is one of Capybara's that leads to one of the guest's.
 type Port struct {
+	Service  string `json:"service,omitempty"`
 	Host     int    `json:"host"`
 	Guest    int    `json:"guest"`
 	IP       string `json:"ip,omitempty"`

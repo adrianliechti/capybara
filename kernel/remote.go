@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -358,12 +359,43 @@ func (p *process) bury() {
 	copy(e.log[:], p.log[:])
 }
 
-func printLog(name []byte) {
+func printLog(name []byte) { printSelectedLog(name, nil) }
+
+// Timmy prefixes each complete line with the service name and " | ".
+// The ring can wrap anywhere, including in the middle of a prefix.
+func logLineMatches(log *[consoleOutput]byte, at, end uint64, project *guest.Project) bool {
+	if project == nil || project.Count == 0 {
+		return true
+	}
+	var name [fs.MaxName]byte
+	for n := 0; n <= len(name) && at+2 < end; n++ {
+		b := log[at%consoleOutput]
+		if b == ' ' && log[(at+1)%consoleOutput] == '|' && log[(at+2)%consoleOutput] == ' ' {
+			return project.Selects(name[:n])
+		}
+		if b == '\n' || n == len(name) {
+			break
+		}
+		name[n] = b
+		at++
+	}
+	return false
+}
+
+func printSelectedLog(name []byte, project *guest.Project) {
 	var key [48]byte
 	copy(key[:], name)
 	show := func(log *[consoleOutput]byte, logged uint64) {
+		start, selected := true, false
 		for at := logged - min(logged, consoleOutput); at < logged; at++ {
-			put(log[at%consoleOutput])
+			if start {
+				selected = logLineMatches(log, at, logged, project)
+			}
+			b := log[at%consoleOutput]
+			if selected {
+				put(b)
+			}
+			start = b == '\n'
 		}
 		put('\n')
 	}

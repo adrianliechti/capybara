@@ -14,15 +14,14 @@ import (
 func composeCommand(args, dst []byte) []byte {
 	var project guest.Project
 	if problem := project.Parse(args); problem != "" {
-		commandShell().Failed = true
-		printText(problem)
+		commandError(problem)
 		put('\n')
 		return nil
 	}
 	var path [fs.HostPath + 1]byte
 	resolved := shell.Resolve(commandShell().Directory(), project.File, path[:fs.HostPath])
 	if len(resolved) < 6 || string(resolved[:5]) != "/mnt/" {
-		printText("Select a project under /mnt.\n")
+		commandError("Select a project under /mnt.\n")
 		return nil
 	}
 	if len(project.File) == 0 || project.File[len(project.File)-1] == '/' {
@@ -42,12 +41,19 @@ func composeCommand(args, dst []byte) []byte {
 		n += copy(dst[n:], project.Action)
 		if project.Exec != nil {
 			if n+1+len(project.Exec) > guest.MaxConfig {
-				commandShell().Failed = true
-				printText("command too long\n")
+				commandError("command too long\n")
 				return nil
 			}
 			n += copy(dst[n:], " ")
 			n += copy(dst[n:], project.Exec)
+		}
+		if project.ExitFrom != nil {
+			n += copy(dst[n:], " --exit-code-from ")
+			n += copy(dst[n:], project.ExitFrom)
+		}
+		if project.List != nil {
+			n += copy(dst[n:], " ")
+			n += copy(dst[n:], project.List)
 		}
 		if project.Detached {
 			n += copy(dst[n:], " -d")
@@ -60,7 +66,7 @@ func composeCommand(args, dst []byte) []byte {
 			n += copy(dst[n:], service)
 		}
 		if n > guest.MaxConfig {
-			printText("command too long\n")
+			commandError("command too long\n")
 			return nil
 		}
 		return dst[:n]
@@ -68,7 +74,7 @@ func composeCommand(args, dst []byte) []byte {
 	var buf [fs.MaxName]byte
 	name := buf[:project.ID(buf[:])]
 	if string(project.Action) == "logs" {
-		printLog(name)
+		printSelectedLog(name, &project)
 		return nil
 	}
 	for _, q := range processes {
@@ -76,16 +82,23 @@ func composeCommand(args, dst []byte) []byte {
 			continue
 		}
 		switch string(project.Action) {
+		case "port":
+			if !q.printPorts(&project) {
+				commandError("The service does not publish that port.\n")
+			}
 		case "ps":
 			printBytes(name)
 			put('\n')
 			for i, service := range q.config.Args[:q.config.ArgCount] {
+				if !project.Selects(service) {
+					continue
+				}
 				printBytes(service)
 				printText("  ")
 				printText(guest.Stage(q.stage[i]))
 				put('\n')
 			}
-			q.printPorts()
+			q.printPorts(&project)
 		default:
 			// Ctrl-C asks the supervisor to stop services in reverse order.
 			q.consoleByte(3)
@@ -95,6 +108,9 @@ func composeCommand(args, dst []byte) []byte {
 			printText(".\n")
 		}
 		return nil
+	}
+	if string(project.Action) == "port" {
+		commandShell().Failed = true
 	}
 	printText("Project is not running.\n")
 	return nil
@@ -121,7 +137,7 @@ func (p *process) projectControl(t *thread) uint64 {
 	}
 	n := copy(p.plan[:], src)
 	var config guest.Config
-	problem := config.Parse(p.plan[:n])
+	problem := config.ParseProject(p.plan[:n])
 	if problem == "" {
 		if string(config.Run) != "compose" || config.Image != nil || config.Own || config.ArgCount < 1 || config.ArgCount > guest.MaxServices {
 			return invalid

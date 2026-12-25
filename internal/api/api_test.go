@@ -662,3 +662,26 @@ func TestCertificate(t *testing.T) {
 		t.Error(print)
 	}
 }
+
+func TestMountIdentity(t *testing.T) {
+	const id = "67789aee-34cf-4a4a-99bb-a2c8a599e3c4"
+	const uuid = "/mnt/by-uuid/" + id + "/.volumes/db"
+	d := DiskVolumes{Disk: "archive", Mount: "archive", UUID: id}
+	const full = "/mnt/archive/.volumes/db"
+	if !d.matches(uuid, full) || !d.matches(full, full) || d.matches("db", full) || d.matches(uuid, full+"2") {
+		t.Fatal("failed to resolve a secondary disk by alias")
+	}
+	c := Settings{Mounts: []string{uuid + ":/data:ro"}}
+	v := Volume{Name: full}
+	if !c.needs(d, &v) {
+		t.Fatal("a saved mount was lost after a label change")
+	}
+	d.DuplicateUUID = true
+	if d.matches(uuid, full) || c.needs(d, &v) || !d.matches(full, full) {
+		t.Fatal("duplicate UUID should disable only that selector")
+	}
+	main := DiskVolumes{Mount: "main", UUID: id}
+	if !main.matches("db", "db") || !main.matches("/mnt/main/.volumes/db", "db") || !main.matches(uuid, "db") || main.matches(full, "db") {
+		t.Fatal("failed to resolve a main disk by alias")
+	}
+}

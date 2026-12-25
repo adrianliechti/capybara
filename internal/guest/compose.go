@@ -7,15 +7,19 @@ const MaxServices = 8
 type Project struct {
 	File, Name, Action []byte
 	Exec               []byte // original arguments, including quotes
+	ExitFrom, List     []byte
 	Detached, Quiet    bool
 	Services           [MaxServices][]byte
 	Count              int
+	Port               uint16
+	UDP                bool
 }
 
-const ComposeUsage = "timmy compose [-f FILE] [-p PROJECT] up [-d] [SERVICE...] | run | config [-q] | ps | logs | exec [-it|-T] SERVICE COMMAND | down"
+const ComposeUsage = "timmy compose [-f FILE] [-p PROJECT] up [-d | --exit-code-from SERVICE] [SERVICE...] | run | config [-q | --services | --images] | ps [SERVICE...] | logs [SERVICE...] | port [--protocol tcp|udp] SERVICE PORT | exec [-it|-T] SERVICE COMMAND | down"
 
 func (p *Project) Parse(args []byte) string {
 	*p = Project{}
+	protocol := false
 	for len(args) > 0 {
 		word, left := cut(args, ' ')
 		args = left
@@ -24,7 +28,7 @@ func (p *Project) Parse(args []byte) string {
 		}
 		flag, value := cut(word, '=')
 		switch string(flag) {
-		case "-f", "--file", "-p", "--project-name":
+		case "-f", "--file", "-p", "--project-name", "--protocol", "--exit-code-from":
 			if value == nil {
 				for len(args) > 0 && args[0] == ' ' {
 					args = args[1:]
@@ -34,7 +38,17 @@ func (p *Project) Parse(args []byte) string {
 			if len(value) == 0 {
 				return ComposeUsage
 			}
-			if string(flag) == "-f" || string(flag) == "--file" {
+			if string(flag) == "--exit-code-from" {
+				if p.ExitFrom != nil || !nameOK(value, 48) || value[0] == '-' {
+					return ComposeUsage
+				}
+				p.ExitFrom = value
+			} else if string(flag) == "--protocol" {
+				if protocol || string(value) != "tcp" && string(value) != "udp" {
+					return ComposeUsage
+				}
+				protocol, p.UDP = true, string(value) == "udp"
+			} else if string(flag) == "-f" || string(flag) == "--file" {
 				if p.File != nil {
 					return "only one Compose file is supported"
 				}
@@ -52,6 +66,11 @@ func (p *Project) Parse(args []byte) string {
 			p.Detached = true
 		case "-q", "--quiet":
 			p.Quiet = true
+		case "--services", "--images":
+			if p.List != nil {
+				return ComposeUsage
+			}
+			p.List = word
 		default:
 			if word[0] == '-' {
 				return ComposeUsage
@@ -59,7 +78,7 @@ func (p *Project) Parse(args []byte) string {
 			if p.Action == nil {
 				p.Action = word
 				if string(word) == "exec" {
-					if p.Detached || p.Quiet || len(args) == 0 {
+					if protocol || p.Detached || p.Quiet || p.ExitFrom != nil || p.List != nil || len(args) == 0 {
 						return ExecUsage
 					}
 					p.Exec = args
@@ -74,6 +93,11 @@ func (p *Project) Parse(args []byte) string {
 			}
 		}
 	}
+	if protocol && string(p.Action) != "port" ||
+		p.ExitFrom != nil && (p.Detached || string(p.Action) != "up" && string(p.Action) != "run") ||
+		p.List != nil && (p.Quiet || string(p.Action) != "config") {
+		return ComposeUsage
+	}
 	switch string(p.Action) {
 	case "up", "run":
 		if p.Quiet {
@@ -83,7 +107,20 @@ func (p *Project) Parse(args []byte) string {
 		if p.Detached {
 			return ComposeUsage
 		}
-	case "ps", "logs", "down", "stop":
+	case "port":
+		if p.Detached || p.Quiet || p.Count != 2 {
+			return ComposeUsage
+		}
+		port, ok := number(p.Services[1], 1, 65535)
+		if !ok {
+			return ComposeUsage
+		}
+		p.Port, p.Count = uint16(port), 1
+	case "ps", "logs":
+		if p.Detached || p.Quiet {
+			return ComposeUsage
+		}
+	case "down", "stop":
 		if p.Detached || p.Quiet || p.Count != 0 {
 			return ComposeUsage
 		}
@@ -91,6 +128,16 @@ func (p *Project) Parse(args []byte) string {
 		return ComposeUsage
 	}
 	return ""
+}
+
+// Selects reports whether a ps, port or logs command includes this service.
+func (p *Project) Selects(name []byte) bool {
+	for _, service := range p.Services[:p.Count] {
+		if string(service) == string(name) {
+			return true
+		}
+	}
+	return p.Count == 0
 }
 
 func projectName(s []byte) bool {

@@ -105,6 +105,16 @@ func runCompose(cmd settings.Project) error {
 		if cmd.Quiet {
 			return nil
 		}
+		if cmd.List != nil {
+			for _, name := range p.project.ServiceNames() {
+				if string(cmd.List) == "--images" {
+					fmt.Println(p.project.Services[name].Image)
+				} else {
+					fmt.Println(name)
+				}
+			}
+			return nil
+		}
 		body, err := p.project.MarshalYAML()
 		if err == nil {
 			_, err = os.Stdout.Write(body)
@@ -175,7 +185,11 @@ func runCompose(cmd settings.Project) error {
 			}
 		}
 	}()
-	exits := make(chan error, len(services))
+	type result struct {
+		service string
+		err     error
+	}
+	exits := make(chan result, len(services))
 	for _, s := range services {
 		go func() {
 			err := s.run(byName)
@@ -188,16 +202,17 @@ func runCompose(cmd settings.Project) error {
 			}
 			s.output.flush()
 			close(s.done)
-			exits <- err
+			exits <- result{s.config.Name, err}
 		}()
 	}
 	for range services {
 		select {
 		case <-interrupt:
-		case err = <-exits:
-			if err == nil {
+		case end := <-exits:
+			if end.err == nil && string(cmd.ExitFrom) != end.service {
 				continue
 			}
+			err = end.err
 		}
 		for _, s := range slices.Backward(services) {
 			s.cancel()
