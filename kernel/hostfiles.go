@@ -163,6 +163,12 @@ func (p *process) hostFiles(t *thread) uint64 {
 	if err != 0 {
 		return err
 	}
+	if _, blocks := d.BlockPath(path); blocks {
+		if op != fs.HostSpace {
+			return accessDenied
+		}
+		path = nil
+	}
 	if len(path) == 0 && op != fs.HostSpace {
 		return accessDenied
 	}
@@ -182,7 +188,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 		if d != dest {
 			return ^uint64(17)
 		} // EXDEV
-		if len(to) == 0 {
+		if _, blocks := dest.BlockPath(to); blocks || len(to) == 0 {
 			return accessDenied
 		}
 		if op == fs.HostReplace {
@@ -232,6 +238,31 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 	if err != 0 {
 		return err
 	}
+	if child, blocks := d.BlockPath(path); blocks {
+		if len(child) != 0 {
+			if _, n := d.NextBlock(0, child, &list[0]); n == 0 {
+				return noEntry
+			}
+			if !stat {
+				return fileError(fs.NotDirectory)
+			}
+			return 1
+		}
+		if stat {
+			list[0].Directory(path)
+			list[0].Mode = fs.HostDir | 0555
+			return 1
+		}
+		at := 0
+		for i := range list {
+			next, n := d.NextBlock(at, nil, &list[i])
+			if n == 0 {
+				return uint64(i)
+			}
+			at = next
+		}
+		return uint64(len(list))
+	}
 	if stat {
 		if len(path) == 0 {
 			list[0].Directory(name[5:])
@@ -249,6 +280,13 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 		return fileError(why)
 	}
 	n := 0
+	if dir == 0 {
+		if _, ok := d.BlockPath([]byte(fs.VolumeDir)); ok {
+			list[0].Directory([]byte(fs.VolumeDir))
+			list[0].Mode = fs.HostDir | 0555
+			n++
+		}
+	}
 	for i := 1; i <= fs.MaxFiles && n < len(list); i++ {
 		if f, ok := d.In(dir, i); ok && !(dir == 0 && fs.ManagementFile(f.Name)) {
 			d.Describe(&list[n], f)

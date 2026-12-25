@@ -64,6 +64,9 @@ func (s *Service) filesRequest(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Capybara-Type", "directory")
 		return reply(w, list)
 	}
+	if info.Volume != "" {
+		return refuse(http.StatusConflict, "Use the volume API or capy export for a block volume.")
+	}
 	w.Header().Set("Capybara-Type", "file")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", fmt.Sprint(info.Size()))

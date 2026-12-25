@@ -120,6 +120,12 @@ func (s *Shell) cd(name []byte) fs.Result {
 		if d == nil {
 			return fs.NoVolume
 		}
+		if child, blocks := d.BlockPath(path); blocks {
+			if len(child) != 0 {
+				return fs.NotDirectory
+			}
+			break
+		}
 		if _, err := d.Directory(path); err != fs.OK {
 			return err
 		}

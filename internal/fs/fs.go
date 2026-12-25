@@ -175,6 +175,12 @@ func (v *Volume) locate(path []byte) (dir int, name []byte, slot int, err Result
 			return 0, nil, -1, BadName
 		}
 		slot = v.child(dir, name)
+		// Keep a mounted disk's block-volume namespace distinct from
+		// ordinary files. Existing directories on older media can still
+		// be read and moved out of the way.
+		if !v.UnixNames && dir == 0 && slot < 0 && string(name) == VolumeDir {
+			return 0, nil, -1, BadName
+		}
 		if cut == len(path) {
 			return dir, name, slot, OK
 		}

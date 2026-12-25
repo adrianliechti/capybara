@@ -44,9 +44,12 @@ write projects/hello hi
 cd
 cat /mnt/archive/projects/hello
 volume create /mnt/archive/.volumes/data 8192
+ls /mnt/archive/.volumes
 ```
 
 Ordinary files live under the mount. `.volumes/NAME` selects a thin block volume for commands that take a volume. For example, `pgdata` always means `/mnt/main/.volumes/pgdata`, even after `cd`. Substitute the UUID path for `/mnt/archive` in a saved configuration to keep using a disk after a rename. `disk test` measures the main disk with a temporary volume.
+
+Use `ls .volumes` at a disk root, `capy files /mnt/archive/.volumes` or SFTP to see the disk and image names and their sizes in bytes. This directory is read-only. To create, clone or remove volumes, use `volume`. Use `capy import` and `capy export` for raw content. If an older disk already contains an ordinary file or directory named `.volumes`, move it aside to see the volume list.
 
 With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 

@@ -47,6 +47,61 @@ func TestHostFiles(t *testing.T) {
 	op(HostRead, 0, data, NotFound)
 }
 
+func TestHostVolumeDirectory(t *testing.T) {
+	v, _ := large(t, 8)
+	dir := []byte(VolumeDir)
+	want(t, v.MakeDirectory(dir), BadName)
+	want(t, v.Write(dir, []byte("other"), false), BadName)
+	want(t, v.Write([]byte("note"), nil, false), OK)
+	want(t, v.Rename([]byte("note"), dir), BadName)
+	want(t, v.MakeDirectory([]byte("app")), OK)
+	want(t, v.MakeDirectory([]byte("app/.volumes")), OK)
+	want(t, v.MakeDirectory([]byte(".volumes2")), OK)
+	for _, path := range []string{"app/.volumes", ".volumes2", ".files", "app/data"} {
+		if _, ok := v.BlockPath([]byte(path)); ok {
+			t.Fatal("mistook a file for a block volume", path)
+		}
+	}
+	want(t, v.store.Create([]byte("db"), DiskVolume, 1<<30), OK)
+	want(t, v.store.Create([]byte("launcher"), ImageVolume, 1000), OK)
+	var e HostEntry
+	at, n := v.NextBlock(0, nil, &e)
+	if string(e.Name[:n]) != "db" || e.Mode != HostBlock || e.Size != 1<<30 {
+		t.Fatal(e)
+	}
+	at, n = v.NextBlock(at, nil, &e)
+	if string(e.Name[:n]) != "launcher" || e.Mode != HostBlock|HostImage || e.Size != 1000 {
+		t.Fatal(e)
+	}
+	if _, n := v.NextBlock(at, nil, &e); n != 0 {
+		t.Fatal("exposed the file area")
+	}
+	for _, name := range []string{"db", "launcher", ".files", "missing", "other/db"} {
+		child, ok := v.BlockPath([]byte(".volumes/" + name))
+		if !ok || string(child) != name {
+			t.Fatal(name)
+		}
+		if _, n := v.NextBlock(0, child, &e); (n != 0) != (name == "db" || name == "launcher") {
+			t.Fatal(name, e)
+		}
+	}
+
+	// Private application filesystems retain Unix names. Simulate a
+	// pre-existing .volumes folder on a host disk and move it aside.
+	v.UnixNames = true
+	want(t, v.MakeDirectory(dir), OK)
+	want(t, v.Write([]byte(".volumes/db"), []byte("saved"), false), OK)
+	v.UnixNames = false
+	if _, ok := v.BlockPath(dir); ok {
+		t.Fatal("hid an existing folder")
+	}
+	want(t, v.Rename(dir, []byte("older")), OK)
+	content(t, v, "older/db", []byte("saved"))
+	if _, ok := v.BlockPath(dir); !ok {
+		t.Fatal("no block directory after rename")
+	}
+}
+
 func TestInterruptedHostUpload(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		v, d := small(t)

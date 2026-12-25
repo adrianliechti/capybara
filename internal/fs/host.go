@@ -24,6 +24,10 @@ const (
 const HostPath = (MaxName+1)*(MaxDepth+1) + 64
 const HostPutLimit = 16 << 20 // one atomic upload
 const HostDir = 040000
+const HostBlock = 1 << 16
+const HostImage = 1 << 17
+
+const VolumeDir = ".volumes"
 
 // HostEntry has the same layout in the kernel and the management service.
 type HostEntry struct {
@@ -34,6 +38,45 @@ type HostEntry struct {
 func (e *HostEntry) Directory(name []byte) {
 	*e = HostEntry{Mode: HostDir | 0755}
 	copy(e.Name[:], name)
+}
+
+// BlockPath recognizes the read-only view of the volume table. An
+// ordinary directory on an older disk takes precedence until renamed.
+func (v *Volume) BlockPath(path []byte) ([]byte, bool) {
+	if len(path) < len(VolumeDir) || string(path[:len(VolumeDir)]) != VolumeDir ||
+		len(path) > len(VolumeDir) && path[len(VolumeDir)] != '/' ||
+		v.UnixNames || !v.Mounted() || v.store == nil || !v.store.Mounted() ||
+		v.child(0, path[:len(VolumeDir)]) >= 0 {
+		return nil, false
+	}
+	return path[min(len(path), len(VolumeDir)+1):], true
+}
+
+// NextBlock copies a record and returns the next slot and the name
+// length. A zero length marks the end. Never expose the internal file
+// area, raw blocks or a pointer to a mutable volume map.
+func (v *Volume) NextBlock(at int, name []byte, e *HostEntry) (int, int) {
+	if v.Guard != nil {
+		v.Guard.Lock()
+	}
+	n := 0
+	for at < MaxVolumes && v.store != nil {
+		title, kind, size, _ := v.store.Volume(at)
+		at++
+		if title == nil || kind == FilesVolume || len(name) != 0 && string(title) != string(name) {
+			continue
+		}
+		*e = HostEntry{Size: size, Mode: HostBlock}
+		if kind == ImageVolume {
+			e.Mode |= HostImage
+		}
+		n = copy(e.Name[:], title)
+		break
+	}
+	if v.Guard != nil {
+		v.Guard.Unlock()
+	}
+	return at, n
 }
 
 func (v *Volume) Describe(e *HostEntry, f Info) {

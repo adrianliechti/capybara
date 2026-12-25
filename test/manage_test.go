@@ -132,6 +132,16 @@ func TestManagement(t *testing.T) {
 	do("image", "mola", elf)
 	t.Logf("image upload took %v", time.Since(begin))
 	do("run", "volume create web 6144")
+	if got := do("files", ".volumes"); !strings.Contains(got, "image") || !strings.Contains(got, "mola") ||
+		!strings.Contains(got, "disk") || !strings.Contains(got, "6442450944  web") || strings.Contains(got, ".files") {
+		t.Fatal(got)
+	}
+	if _, err := try("", "", "get", ".volumes/web"); err == nil {
+		t.Fatal("read a block device through the files API")
+	}
+	if _, err := try("", "", "put", file, ".volumes/web"); err == nil {
+		t.Fatal("replaced a disk through the files API")
+	}
 	do("run", "write web.vm image=mola disk=web forward=8080:80 restart=on")
 	if out, err := try("", "", "start", "nobody"); err == nil || !strings.Contains(out, "no file nobody.vm") {
 		t.Fatalf("%v: %q", err, out)

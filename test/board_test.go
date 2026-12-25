@@ -325,6 +325,7 @@ volumes:
 	m.expect("write /mnt/archive/shared/input first", "")
 	run(m, "/mnt/archive", "created")
 	m.expect("cat "+root+"/shared/output", "first\n")
+	m.expect("ls "+root+"/.volumes", "disk   4294967296  db\n")
 	m.stop()
 
 	diskTool(t, "label", a, "renamed")
@@ -333,6 +334,7 @@ volumes:
 	m.expect("write /mnt/renamed/shared/input second", "")
 	run(m, root, "kept")
 	m.expect("cat /mnt/renamed/shared/output", "second\n")
+	m.expect("ls /mnt/renamed/.volumes", "disk   4294967296  db\n")
 	m.ask(prompt, "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
 	m.expect("ls /mnt/archive", "(empty)\n")
 	m.stop()

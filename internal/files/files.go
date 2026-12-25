@@ -40,6 +40,7 @@ type Entry struct {
 	Base        string      `json:"name"`
 	Bytes       int64       `json:"size"`
 	Directory   bool        `json:"directory"`
+	Volume      string      `json:"volume,omitempty"` // disk or image, metadata only
 	Permissions fs.FileMode `json:"permissions"`
 	Modified    int64       `json:"modified_ns"`
 }
@@ -50,6 +51,9 @@ func (e Entry) ModTime() time.Time { return time.Unix(0, e.Modified) }
 func (e Entry) IsDir() bool        { return e.Directory }
 func (e Entry) Sys() any           { return nil }
 func (e Entry) Mode() fs.FileMode {
+	if e.Volume != "" {
+		return fs.ModeDevice
+	}
 	if e.Directory {
 		return e.Permissions | fs.ModeDir
 	}
@@ -73,6 +77,11 @@ func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
 			Directory: o.Mode&disk.HostDir != 0, Permissions: fs.FileMode(o.Mode & 0777),
 			Modified: int64(o.Modified),
 		}
+		if o.Mode&disk.HostImage != 0 {
+			entries[i].Volume = "image"
+		} else if o.Mode&disk.HostBlock != 0 {
+			entries[i].Volume = "disk"
+		}
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Base, b.Base) })
 	return entries, nil
@@ -91,7 +100,7 @@ func (f FS) Stat(name string) (Entry, error) {
 }
 
 func (f FS) List(name string) ([]Entry, error) {
-	return f.entries(disk.HostList, name, disk.MaxFiles)
+	return f.entries(disk.HostList, name, disk.MaxFiles+1) // virtual .volumes at the root
 }
 
 // ReadFile is deliberately bounded, including when a file grows during

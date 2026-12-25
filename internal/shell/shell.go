@@ -221,7 +221,8 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 const diskHelp = `
 ls /mnt lists prepared disks. Use disk label DEVICE NAME to name one.
 cd /mnt/archive or cd /mnt/by-uuid/UUID selects the same disk.
-For a managed volume try volume create /mnt/archive/.volumes/data 4096.
+ls /mnt/archive/.volumes lists block volumes. For a new one try
+volume create /mnt/archive/.volumes/data 4096.
 `
 
 const editingHelp = `
@@ -252,6 +253,31 @@ func (s *Shell) list(dir []byte) fs.Result {
 	volume, dir := s.at(dir)
 	if volume == nil {
 		return fs.NoVolume
+	}
+	if child, blocks := volume.BlockPath(dir); blocks {
+		var e fs.HostEntry
+		for at := 0; ; {
+			next, n := volume.NextBlock(at, child, &e)
+			if n == 0 {
+				if at == 0 {
+					if len(child) != 0 {
+						return fs.NotFound
+					}
+					s.text("(empty)\n")
+				}
+				return fs.OK
+			}
+			if e.Mode&fs.HostImage != 0 {
+				s.text("image  ")
+			} else {
+				s.text("disk   ")
+			}
+			s.number(int(e.Size))
+			s.text("  ")
+			s.bytes(e.Name[:n])
+			s.Put('\n')
+			at = next
+		}
 	}
 	number, err := volume.Directory(dir)
 	if err == fs.NotDirectory {

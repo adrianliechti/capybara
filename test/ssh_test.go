@@ -129,6 +129,13 @@ func TestSSH(t *testing.T) {
 	if out := run("pwd", true); out != "/mnt/main\n" {
 		t.Fatal("shared directory", out)
 	}
+	run("volume create state 16", true)
+	m.expect("ls .volumes", "disk   16777216  state\n")
+	m.send("cd .volumes")
+	m.until("capybara:/mnt/main/.volumes> ")
+	m.ask("capybara:/mnt/main/.volumes> ", "ls state", "disk   16777216  state")
+	m.send("cd ..")
+	m.until(prompt)
 	t.Log("transferring ordinary files")
 	transferSSH(t, c)
 	t.Run("OpenSSH", func(t *testing.T) { openSSH(t, port, hostKey) })
@@ -238,6 +245,28 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 		t.Fatal(list)
 	}
 	alias := "/mnt/by-uuid/" + list[0].Name()
+	volumes, err := fs.ReadDir(alias + "/.volumes")
+	check(err)
+	if len(volumes) != 1 || volumes[0].Name() != "state" || volumes[0].Size() != 16<<20 || volumes[0].Mode()&os.ModeDevice == 0 {
+		t.Fatalf("volume listing: %v", volumes)
+	}
+	if err := fs.Remove(".volumes/state"); err == nil {
+		t.Fatal("removed a disk as a file")
+	}
+	if err := fs.PosixRename("site/greeting", ".volumes/state"); err == nil {
+		t.Fatal("replaced a disk with a file")
+	}
+	if _, err := fs.Open(".volumes/state"); err == nil {
+		t.Fatal("read raw blocks through SFTP")
+	}
+	if _, err := fs.Create(".volumes/state"); err == nil {
+		t.Fatal("truncated a disk through SFTP")
+	}
+	stat, err := fs.Stat(".volumes/state")
+	check(err)
+	if stat.Size() != 16<<20 {
+		t.Fatal("disk changed")
+	}
 	for _, name := range []string{"api.key", "password", "/mnt/main/../main/ssh.key", alias + "/ssh.key", "/etc/passwd"} {
 		if _, err := fs.Open(name); err == nil {
 			t.Fatalf("read %s", name)
@@ -276,7 +305,7 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	check(fs.Chtimes(file+".bin", when, when))
 	f, err = fs.Open(alias + "/" + file + ".bin")
 	check(err)
-	stat, err := f.Stat()
+	stat, err = f.Stat()
 	check(err)
 	if stat.Mode().Perm() != 0600 || !stat.ModTime().Equal(when) {
 		t.Fatalf("metadata %v %v", stat.Mode(), stat.ModTime())

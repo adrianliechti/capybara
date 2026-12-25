@@ -56,6 +56,8 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 		return nil, err
 	case e.IsDir():
 		return nil, syscall.EISDIR
+	case e.Volume != "":
+		return nil, os.ErrPermission
 	case flags.Creat && flags.Excl:
 		return nil, os.ErrExist
 	case flags.Trunc:

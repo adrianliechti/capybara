@@ -66,6 +66,8 @@ func (c *client) fileCommand(op string, args []string) error {
 		for _, e := range entries {
 			if e.Directory {
 				fmt.Printf("%12s  %s/\n", "", e.Base)
+			} else if e.Volume != "" {
+				fmt.Printf("%-5s  %12d  %s\n", e.Volume, e.Bytes, e.Base)
 			} else {
 				fmt.Printf("%12d  %s\n", e.Bytes, e.Base)
 			}
