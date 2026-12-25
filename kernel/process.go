@@ -80,6 +80,7 @@ type process struct {
 	temporary    bool                  // an unsaved Timmy run or project
 	plan         [guest.MaxConfig]byte // a Compose project's resource requests
 	stage        [guest.MaxServices]byte
+	session      execSession
 	binds        [guest.MaxDisks]binding
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
@@ -221,6 +222,11 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	if p.temporary {
 		if msg := p.config.ParseLaunch(p.text[:p.textSize]); msg != "" {
 			return msg
+		}
+		if p.config.Project.Exec != nil {
+			if problem := p.linkExec(); problem != "" {
+				return problem
+			}
 		}
 		if !p.nameContainer() {
 			return "That name is already in use. Choose another with --name."

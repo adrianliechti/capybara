@@ -14,6 +14,7 @@ import (
 func composeCommand(args, dst []byte) []byte {
 	var project guest.Project
 	if problem := project.Parse(args); problem != "" {
+		commandShell().Failed = true
 		printText(problem)
 		put('\n')
 		return nil
@@ -30,7 +31,7 @@ func composeCommand(args, dst []byte) []byte {
 	}
 	project.File = resolved
 	switch string(project.Action) {
-	case "up", "run", "config":
+	case "up", "run", "config", "exec":
 		n := copy(dst, "compose -f ")
 		n += copy(dst[n:], project.File)
 		if project.Name != nil {
@@ -39,6 +40,15 @@ func composeCommand(args, dst []byte) []byte {
 		}
 		n += copy(dst[n:], " ")
 		n += copy(dst[n:], project.Action)
+		if project.Exec != nil {
+			if n+1+len(project.Exec) > guest.MaxConfig {
+				commandShell().Failed = true
+				printText("command too long\n")
+				return nil
+			}
+			n += copy(dst[n:], " ")
+			n += copy(dst[n:], project.Exec)
+		}
 		if project.Detached {
 			n += copy(dst[n:], " -d")
 		}
@@ -92,7 +102,7 @@ func composeCommand(args, dst []byte) []byte {
 
 // The bundled launcher reads YAML in user space. It sends one list of
 // resources, checked exactly as for a single run, before booting any service.
-// Only named volumes can be requested. No host paths or whole drives.
+// Shares use the same mount checks as timmy run. Never pass whole drives.
 func (p *process) projectControl(t *thread) uint64 {
 	x := &t.x
 	if x[1] != 0 {

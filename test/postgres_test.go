@@ -88,6 +88,9 @@ volumes:
 	}
 	m.detach()
 	waitCommand(t, m, "timmy compose ps", "client  exited")
+	// This connects inside the same service, including the database
+	// created through the project network by the separate client.
+	m.ask(prompt, `timmy compose exec -T db psql -XqAtw -P pager=off -U postgres -c "SELECT answer FROM capybara"`, "\n42\n")
 	m.expect("timmy compose down", "Stopping compose-default.\n")
 	m.until("Roomette exited with status 0")
 	m.until(prompt)

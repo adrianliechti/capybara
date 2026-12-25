@@ -17,6 +17,7 @@ const (
 	sysControl = 0x4350
 	apiPort    = 8443
 
+	controlExec     = 11 // attach to a running container through its launcher
 	controlSSH      = 10 // get desired state, optionally report listener state
 	controlRegistry = 9  // Timmy registry credentials for this boot
 	controlProject  = 8  // launcher registers resources, then reports service state
@@ -126,6 +127,12 @@ func serveControl() {
 func (p *process) control(t *thread) uint64 {
 	x := &t.x
 	if !p.admin {
+		if x[0] == controlExec && p.temporary && p.config.Image == nil && !p.native() {
+			return p.execSession(t)
+		}
+		if p.config.Project.Exec != nil {
+			return unsupported
+		}
 		if x[0] == controlRegistry && p.config.Image == nil && !p.native() {
 			return p.registry(t)
 		}

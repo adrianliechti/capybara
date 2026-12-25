@@ -110,7 +110,7 @@ volumes() {
 }
 
 container() {
-    crun --root /run/timmy --cgroup-manager=disabled run --bundle . timmy 3>&-
+    crun --root /run/timmy-runtime/state --cgroup-manager=disabled run --bundle . timmy 3>&-
 }
 if [ -f image.json ]; then
     stat -c %s image.json >&3
@@ -140,6 +140,7 @@ while read -r request n <&3; do
         ;;
     run)
         head -c $n <&3 >config.json
+        mkdir -p /run/timmy-runtime/state
         volumes
         status=0
         if [ -f /run/timmy-manage ]; then
@@ -240,6 +241,7 @@ func runContainer(o options, cfg roomette.Config, service *instance) error {
 	}
 	cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = fmt.Appendf(nil, timmyInit, ln.Port(), bundle, o.interactive, o.tty)
 	cfg.InitFiles["timmy-guest"] = []byte(timmyGuest)
+	cfg.InitFiles["timmy-exec"] = execScript
 	cfg.InitFiles["timmy-hosts"] = fmt.Appendf(nil, "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 %s\n", host)
 
 	ctx, stop := context.WithCancelCause(context.Background())
@@ -325,9 +327,14 @@ func (g *guest) serve(o options, host string) (int, error) {
 			return 0, fmt.Errorf("the volume has a container of %s, use another one for %s", familiar(c.Image), reference.FamiliarString(ref))
 		}
 	}
+	var script []byte
 	if s := g.service; s != nil {
 		s.apply(&c)
-		script := s.manager(c.Config.StopSignal)
+		script = s.manager(c.Config.StopSignal)
+	} else if strings.HasPrefix(os.Getenv("CAPYBARA_VM"), "run ") {
+		script = []byte(execManager)
+	}
+	if script != nil {
 		if err := g.ask("manage", len(script), script); err != nil {
 			return 0, err
 		}
@@ -351,6 +358,9 @@ func (g *guest) serve(o options, host string) (int, error) {
 	}
 	if g.service != nil {
 		g.service.control <- g.control
+	}
+	if script != nil {
+		go g.acceptExec(spec.Process)
 	}
 	status, err := g.number()
 	fmt.Fprintln(g.control, "ok")

@@ -87,6 +87,9 @@ func (s *instance) notice(line string) bool {
 }
 
 func runCompose(cmd settings.Project) error {
+	if cmd.Exec != nil {
+		return waitExec()
+	}
 	ctx := context.Background()
 	p, err := loadProject(ctx, files.Control, cmd)
 	if err != nil {
@@ -320,7 +323,7 @@ func durationOr(d *types.Duration, fallback time.Duration) time.Duration {
 }
 
 func (s *instance) manager(imageSignal string) []byte {
-	const crun = "crun --root /run/timmy --cgroup-manager=disabled"
+	const crun = "crun --root /run/timmy-runtime/state --cgroup-manager=disabled"
 	signal := cmp.Or(s.config.StopSignal, imageSignal, "TERM")
 	b := fmt.Appendf(nil, `until %s state timmy 2>/dev/null | grep -q '"running"'; do sleep 0.05; done
 echo running >&3
@@ -367,7 +370,7 @@ probe_pid=$!
 trap 'kill "$probe_pid" 2>/dev/null; exit' TERM EXIT
 `, retries)
 	}
-	return fmt.Appendf(b, `if read -r request <&3 && [ "$request" = stop ]; then
+	return fmt.Appendf(b, execManager+`if [ "$request" = stop ]; then
     %s kill timmy %s 3>&-
 fi
 `, crun, shellArg(signal))

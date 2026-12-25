@@ -138,3 +138,49 @@ volumes:
 	m.expect(cmd+"ps", "Project is not running.\n")
 	m.stop()
 }
+
+func TestComposeExec(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	putFile(t, path, "compose.yaml", `services:
+  server:
+    image: `+hub.at+`echo
+    mem_limit: 256m
+    working_dir: /srv
+    environment:
+      COLOR: blue
+      PS1: "box# "
+`)
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	const cmd = "timmy compose -p project "
+	m.expect(cmd+"exec -T server pwd", "The container or service is not running.\n")
+	m.ask(prompt, cmd+"up -d", "Detached process")
+	waitCommand(t, m, cmd+"ps", "server  running")
+	m.expect(cmd+"exec -it missing sh", "The container or service is not running.\n")
+	served := hub.served.Load()
+	m.ask(prompt, cmd+`exec -T server sh -c 'echo "$COLOR in $PWD"; echo survived >flag'`, "\nblue in /srv\n")
+	m.send(cmd + "exec -it server sh")
+	m.until(box)
+	m.ask(box, "cat flag", "\nsurvived\n")
+	m.send("exit 7")
+	m.until("Roomette exited with status 7\n")
+	m.until(prompt)
+	m.ask(prompt, cmd+"ps", "server  running")
+	m.send(cmd + "logs")
+	if out := m.until(prompt); strings.Contains(out, "survived") || !strings.Contains(out, "echo service ready") {
+		t.Fatal(out)
+	}
+	if served != hub.served.Load() {
+		t.Fatal("exec pulled a new image")
+	}
+	m.expect(cmd+"down", "Stopping compose-project.\n")
+	m.until("Roomette exited with status 0")
+	m.until(prompt)
+	m.ask(prompt, "timmy run -d --name plain "+hub.at+"echo", "Detached process")
+	waitCommand(t, m, "log plain", "echo service ready")
+	m.ask(prompt, `timmy exec plain sh -c 'cat /etc/motd'`, "\nsecond\n")
+	m.expect("kill plain", "")
+	m.stop()
+}

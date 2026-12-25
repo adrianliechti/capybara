@@ -20,6 +20,7 @@ const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
   -m SIZE, --cpus N   memory in MiB or with m/g suffix, and CPUs (default 1g, 1)
   --rm                remove on exit (always, keeping named volumes)
 timmy port NAME        list published ports
+timmy [compose] exec [-it|-T] NAME COMMAND [ARG...]
 timmy login [-u USER] [--password-stdin] [REGISTRY] | timmy logout [REGISTRY]
   Login is shared with Compose until logout or reboot.
 timmy compose [-f FILE] [-p PROJECT] up [-d] | run | config | ps | logs | down
@@ -44,7 +45,7 @@ func timmyCommand(args []byte) shell.Action {
 		cmd, args = first, rest
 	}
 	switch string(cmd) {
-	case "login", "logout":
+	case "login", "logout", "exec":
 	case "compose":
 		if args = composeCommand(rest, commandShell().Expanded[:]); args == nil {
 			return shell.Continue
@@ -101,7 +102,7 @@ func timmyCommand(args []byte) shell.Action {
 func (p *process) nameContainer() bool {
 	var buf [fs.MaxName]byte
 	n := copy(buf[:], p.config.Name)
-	if project := &p.config.Project; project.Action != nil && string(project.Action) != "config" {
+	if project := &p.config.Project; project.Action != nil && string(project.Action) != "config" && project.Exec == nil {
 		n = project.ID(buf[:])
 	}
 	if n == 0 {

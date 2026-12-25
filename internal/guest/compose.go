@@ -6,12 +6,13 @@ const MaxServices = 8
 
 type Project struct {
 	File, Name, Action []byte
+	Exec               []byte // original arguments, including quotes
 	Detached, Quiet    bool
 	Services           [MaxServices][]byte
 	Count              int
 }
 
-const ComposeUsage = "timmy compose [-f FILE] [-p PROJECT] up [-d] [SERVICE...] | run | config [-q] | ps | logs | down"
+const ComposeUsage = "timmy compose [-f FILE] [-p PROJECT] up [-d] [SERVICE...] | run | config [-q] | ps | logs | exec [-it|-T] SERVICE COMMAND | down"
 
 func (p *Project) Parse(args []byte) string {
 	*p = Project{}
@@ -57,6 +58,13 @@ func (p *Project) Parse(args []byte) string {
 			}
 			if p.Action == nil {
 				p.Action = word
+				if string(word) == "exec" {
+					if p.Detached || p.Quiet || len(args) == 0 {
+						return ExecUsage
+					}
+					p.Exec = args
+					return ""
+				}
 			} else {
 				if !nameOK(word, 48) || p.Count == len(p.Services) {
 					return "invalid service name or too many services"

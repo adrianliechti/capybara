@@ -165,8 +165,12 @@ func TestSSH(t *testing.T) {
 	if err != nil || string(b) != "tcp reply\n" {
 		t.Fatalf("tunnel: %q %v", b, err)
 	}
+	if got := run("timmy exec echo cat /etc/motd", true); !strings.Contains(got, "second") {
+		t.Fatal(got)
+	}
 	run("kill echo", true)
-	m.expect("ssh off", off)
+	m.send("ssh off")
+	m.until("ssh off\n" + off + prompt)
 	disconnected := make(chan error, 1)
 	go func() { disconnected <- c.Wait() }()
 	select {

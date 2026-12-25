@@ -166,6 +166,13 @@ func next(line []byte) (word, rest []byte, problem string) {
 // The latter starts with "run " and has no key=value prefix.
 func (c *Config) ParseLaunch(text []byte) string {
 	action, args := cut(text, ' ')
+	if string(action) == "exec" {
+		if len(args) == 0 || len(text) > MaxConfig {
+			return ExecUsage
+		}
+		*c = Config{Memory: MinMemory, CPUs: 1, Project: Project{Action: action, Exec: args}}
+		return ""
+	}
 	if string(action) == "login" || string(action) == "logout" {
 		*c = Config{Memory: 128, CPUs: 1}
 		return c.Login.Parse(action, args)
@@ -180,6 +187,9 @@ func (c *Config) ParseLaunch(text []byte) string {
 		}
 		if reason := c.Project.Parse(text[8:]); reason != "" {
 			return reason
+		}
+		if c.Project.Exec != nil {
+			c.Memory, c.CPUs = MinMemory, 1
 		}
 		c.Detach = c.Project.Detached
 		return ""

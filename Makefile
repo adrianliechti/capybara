@@ -346,14 +346,14 @@ GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/ports.go"
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
 	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
-	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
+	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
 
 # The launcher and the kernel share internal/guest for parsing commands and
 # settings. Timmy supplies the registry client and uses the same Roomette as Mola.
 GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
 guest-mola guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
 ifneq ($(WITH_TIMMY),)
-guest-timmy guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go" "$(GUEST_DIR)/login.go" "$(GUEST_DIR)/share.go" "$(GUEST_DIR)/compose.go" "$(GUEST_DIR)/services.go"
+guest-timmy guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go" "$(GUEST_DIR)/login.go" "$(GUEST_DIR)/share.go" "$(GUEST_DIR)/compose.go" "$(GUEST_DIR)/services.go" "$(GUEST_DIR)/exec.go"
 endif
 # The bundled guests and their BSS can exceed the low 128 MiB ELF window.
 # Link in the user range above the devices, with room for both ELF headers.
