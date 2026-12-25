@@ -2,7 +2,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, Ban, CopyPlus, Database, HardDrive, Plus, X } from "lucide-react";
 import { api, look, useGuests, useMachine, useVolumes } from "./api";
-import { bytes, diskTitle } from "./format";
+import { bytes, diskTitle, volumePrefix, volumeRoot } from "./format";
 import type { Disk, Guest, Machine, Settings } from "./types";
 import { Button, Checkbox, Choice, exact, Field, Input, Loading, Page, Panel, Problem, Segmented, Select, useTell, useWork } from "./ui";
 
@@ -69,7 +69,7 @@ export function SettingsForm({
     mounts: (settings.mounts || []).join(" "),
     memory: String(settings.memory),
     cpus: String(settings.cpus),
-    ports: settings.ports.map((p) => ({ host: String(p.host), guest: String(p.guest) })),
+    ports: settings.ports.map((p) => ({ ...p, host: String(p.host), guest: String(p.guest) })),
   }));
   const { busy, error, run } = useWork();
   const change = (part: Partial<typeof draft>) => {
@@ -87,7 +87,7 @@ export function SettingsForm({
   const homes = known(
     [
       { value: "", label: "Temporary, gone when it ends" },
-      ...volumes.filter((v) => !v.name.includes(":") && v.size >= 8 * 2 ** 20 && v.size <= 4 * 2 ** 30).map((v) => ({ value: v.name, label: `${v.name}, ${bytes(v.size)}` })),
+      ...volumes.filter((v) => !v.name.includes("/") && v.size >= 8 * 2 ** 20 && v.size <= 4 * 2 ** 30).map((v) => ({ value: v.name, label: `${v.name}, ${bytes(v.size)}` })),
     ],
     draft.files,
   );
@@ -95,7 +95,7 @@ export function SettingsForm({
   const choices = known(
     [
       ...volumes.map((v) => ({ value: v.name, label: `${v.name}, ${bytes(v.size)}` })),
-      ...whole.map((d) => ({ value: d.name, label: `${d.name}, the whole disk${d.model ? ` ${d.model.trim()}` : ""}` })),
+      ...whole.map((d) => ({ value: d.device_path || d.name, label: `${d.device_path || d.name}, the whole disk${d.model ? ` ${d.model.trim()}` : ""}` })),
     ],
     ...draft.disks,
   );
@@ -119,7 +119,7 @@ export function SettingsForm({
         memory: Number(draft.memory),
         cpus: Number(draft.cpus),
         disks: draft.disks,
-        ports: draft.ports.map((p) => ({ host: Number(p.host), guest: Number(p.guest) })),
+        ports: draft.ports.map((p) => ({ ...p, host: Number(p.host), guest: Number(p.guest) })),
         network: draft.network,
         address: draft.network === "own" ? draft.address.trim() : "",
         autostart: draft.autostart,
@@ -358,7 +358,6 @@ export function NewGuestPage() {
 }
 
 // The names of volumes on other disks begin with that of the disk.
-const prefix = (volume: string) => (volume.includes(":") ? `${volume.split(":")[0]}:` : "");
 
 function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[]; guests: Guest[] }) {
   const places = disks.filter((d) => d.volumes_ready);
@@ -375,8 +374,8 @@ function NewGuest({ machine, disks, guests }: { machine: Machine; disks: Disk[];
   const create = async (settings: Settings) => {
     const request: Record<string, unknown> = { name, settings, start };
     const native = settings.guest === "native"; // its files are a volume that is there
-    if (!native && source === "new") request.new_disk = { name: (place && `${place}:`) + name, size_mib: Number(size) * 1024, from: "" };
-    if (!native && source === "clone") request.new_disk = { name: prefix(from) + name, size_mib: 0, from };
+    if (!native && source === "new") request.new_disk = { name: volumeRoot(place) + name, size_mib: Number(size) * 1024, from: "" };
+    if (!native && source === "clone") request.new_disk = { name: volumePrefix(from) + name, size_mib: 0, from };
     if (!native && source === "old") {
       if (!old) throw new Error("Choose a volume that no guest uses now.");
       settings.disks.unshift(old);

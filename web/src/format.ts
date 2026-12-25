@@ -33,8 +33,12 @@ export const list = (names: string[]) =>
 
 export const sentence = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1);
 
-export const diskTitle = (disk: string) =>
-  disk ? `${disk.startsWith("usb") ? "USB" : "SATA"} disk ${disk}` : "Main disk";
+export const diskTitle = (disk: string) => disk ? `/mnt/${disk}` : "Main disk";
+
+export const volumeRoot = (disk: string) => disk ? `/mnt/${disk}/.volumes/` : "";
+
+export const volumePrefix = (name: string) => name.slice(0, name.lastIndexOf("/") + 1);
+export const volumeName = (name: string) => name.slice(name.lastIndexOf("/") + 1);
 
 // loss says what goes with a volume. Clones have a part of the data too.
 export function loss(v: Pick<Volume, "used" | "shared">): string {

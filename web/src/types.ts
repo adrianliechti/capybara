@@ -1,6 +1,6 @@
 // The answers of the service, see internal/web.
 
-export type Port = { host: number; guest: number };
+export type Port = { host: number; guest: number; protocol?: "tcp" | "udp"; ip?: string };
 
 export type Settings = {
   image: string; // a volume, or empty for the guest that came with the machine
@@ -66,6 +66,9 @@ export type Disk = {
 };
 
 export type Drive = {
+  device_path?: string;
+  uuid?: string;
+  mount?: string;
   name: string;
   model?: string;
   bytes?: number;

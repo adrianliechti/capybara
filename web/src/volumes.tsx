@@ -2,15 +2,14 @@
 import { useRef, useState, type ReactNode } from "react";
 import { CopyPlus, Database, Download, HardDrive, Package, Plus, Trash2, Upload } from "lucide-react";
 import { api, at, look, message, useVolumes } from "./api";
-import { bytes, diskTitle, list, loss } from "./format";
+import { bytes, diskTitle, volumePrefix, volumeRoot, volumeName, list, loss } from "./format";
 import { guestLink } from "./guests";
 import { download, upload } from "./transfers";
 import type { Disk, Volume } from "./types";
 import { Button, Empty, exact, Input, Lead, Loading, Meter, Notice, Page, Panel, Problem, Segmented, Select, useAsk, useTell } from "./ui";
 
 const nameHint = "Up to 32 letters, digits, dots, dashes and underscores.";
-const nameInput = { name: "name", required: true, maxLength: 37, pattern: "((usb|sata)[2-9]?:)?[A-Za-z0-9._\\-]+", ...exact };
-const prefix = (volume: string) => (volume.includes(":") ? `${volume.split(":")[0]}:` : "");
+const nameInput = { name: "name", required: true, maxLength: 32, pattern: "[A-Za-z0-9._\\-]+", ...exact };
 
 /** Which disk a new volume goes to, if there is a choice. */
 function Place({ disks }: { disks: Disk[] }) {
@@ -18,7 +17,7 @@ function Place({ disks }: { disks: Disk[] }) {
   const [disk, setDisk] = useState(ready[0]?.disk || "");
   return (
     <>
-      <input type="hidden" name="disk" value={disk && `${disk}:`} />
+      <input type="hidden" name="disk" value={volumeRoot(disk)} />
       {ready.length > 1 && (
         <Select label="On" value={disk} onChange={setDisk} options={ready.map((d) => ({ value: d.disk, label: `${diskTitle(d.disk)}, ${bytes(d.free)} free` }))} />
       )}
@@ -216,12 +215,12 @@ function Row({ volume: v }: { volume: Volume }) {
               {v.user} runs, so the clone is like its disk after a loss of power. {sync}
             </p>
           )}
-          <Input label="Name of the clone" hint={nameHint} defaultValue={`${v.name.slice(0, 26)}-copy`} autoFocus {...nameInput} />
+          <Input label="Name of the clone" hint={nameHint} defaultValue={`${volumeName(v.name).slice(0, 26)}-copy`} autoFocus {...nameInput} />
         </>
       ),
       run: async (data) => {
         const name = String(data.get("name"));
-        await api("POST", "/v1/volumes", { name: name.includes(":") ? name : prefix(v.name) + name, size_mib: 0, from: v.name });
+        await api("POST", "/v1/volumes", { name: volumePrefix(v.name) + name, size_mib: 0, from: v.name });
         await look();
       },
     });
