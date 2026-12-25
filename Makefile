@@ -183,7 +183,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestWeb|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestAPI|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -310,22 +310,9 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-# The pages of the web interface. Go embeds what npm builds.
-PAGES := internal/web/dist/index.html.gz
-WEB := $(filter-out %_test.go,$(wildcard internal/web/*.go)) $(PAGES)
-.PHONY: web dev-web
-web: $(PAGES)
-web/node_modules/.package-lock.json: web/package.json web/package-lock.json
-	npm --prefix web ci --no-fund --no-audit --loglevel=error
-	@touch $@
-$(PAGES): web/node_modules/.package-lock.json web/index.html web/tsconfig.json web/vite.config.ts $(wildcard web/src/* web/public/*)
-	npm --prefix web run --silent build -- --logLevel warn
+API := $(filter-out %_test.go,$(wildcard internal/api/*.go))
 
-# Shows changes of the pages at once, with invented guests or, with CAPYBARA, on a machine.
-dev-web: web
-	@$(if $(CAPYBARA),,WEB_DEMO=127.0.0.1:9443 go test -run TestDemo -timeout 0 -v ./internal/web & trap "kill $$!" EXIT;) npm --prefix web run --silent dev
-
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(WEB) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
@@ -724,7 +711,7 @@ test-storage: guest-mola all $(BUILD)/disk
 
 test-management: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestWeb|TestNewPassword)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestAPI|TestNewPassword)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest-mola all $(BUILD)/disk

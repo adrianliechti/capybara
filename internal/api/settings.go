@@ -1,4 +1,4 @@
-package web
+package api
 
 import (
 	"fmt"
@@ -113,7 +113,7 @@ func (s *Settings) text() (string, error) {
 	}
 	for i, p := range s.Ports {
 		if p.Host == servicePort {
-			return "", refuse(http.StatusBadRequest, "Port %d is the one of this page. Choose another for the guest.", servicePort)
+			return "", refuse(http.StatusBadRequest, "Port %d is reserved for the management API. Choose another for the guest.", servicePort)
 		}
 		if slices.ContainsFunc(s.Ports[:i], func(q Port) bool { return q.Host == p.Host }) {
 			return "", refuse(http.StatusBadRequest, "Port %d is there twice.", p.Host)

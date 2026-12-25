@@ -62,7 +62,7 @@ func Ask(in io.Reader, out io.Writer, m Machine, first bool) error {
 		t.ask = askPassword
 	}
 	if first {
-		t.say("Welcome to Capybara OS. This machine has no password yet. Choose one, and you\ncan manage the machine from a browser or from another computer.\n")
+		t.say("Welcome to Capybara OS. This machine has no password yet. Choose one, and you\ncan manage the machine from another computer.\n")
 	}
 	for {
 		text, err := t.choose()

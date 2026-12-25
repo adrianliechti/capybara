@@ -11,7 +11,7 @@ import (
 )
 
 // What the shell tells people, the management service gets as JSON. State in
-// internal/web/state.go has the same names. Addresses and times are numbers.
+// internal/api/state.go has the same names. Addresses and times are numbers.
 const (
 	stateMachine = 0 // with its guests
 	stateVolumes = 1

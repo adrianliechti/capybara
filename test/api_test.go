@@ -19,15 +19,15 @@ import (
 	"time"
 )
 
-// browser sends what the pages of the management service send.
-type browser struct {
+// apiClient exercises the HTTPS management API without the command-line client.
+type apiClient struct {
 	t       *testing.T
 	url     string
 	session string
 	client  *http.Client
 }
 
-func (b *browser) request(method, path string, body io.Reader, headers ...string) *http.Response {
+func (b *apiClient) request(method, path string, body io.Reader, headers ...string) *http.Response {
 	b.t.Helper()
 	req, err := http.NewRequestWithContext(b.t.Context(), method, b.url+path, body)
 	if err != nil {
@@ -44,7 +44,7 @@ func (b *browser) request(method, path string, body io.Reader, headers ...string
 	return resp
 }
 
-func (b *browser) try(method, path, body string, headers ...string) (int, string) {
+func (b *apiClient) try(method, path, body string, headers ...string) (int, string) {
 	b.t.Helper()
 	resp := b.request(method, path, strings.NewReader(body), headers...)
 	defer resp.Body.Close()
@@ -55,7 +55,7 @@ func (b *browser) try(method, path, body string, headers ...string) (int, string
 	return resp.StatusCode, string(data)
 }
 
-func (b *browser) do(method, path, body string, headers ...string) string {
+func (b *apiClient) do(method, path, body string, headers ...string) string {
 	b.t.Helper()
 	code, text := b.try(method, path, body, headers...)
 	if code/100 != 2 {
@@ -64,7 +64,7 @@ func (b *browser) do(method, path, body string, headers ...string) string {
 	return text
 }
 
-type webGuest struct {
+type apiGuest struct {
 	Name, State string
 	ID          int
 	Memory      int `json:"memory_bytes"`
@@ -74,9 +74,9 @@ type webGuest struct {
 	}
 }
 
-func (b *browser) guest(name string) (g webGuest) {
+func (b *apiClient) guest(name string) (g apiGuest) {
 	b.t.Helper()
-	var list []webGuest
+	var list []apiGuest
 	b.get("/v1/guests", &list)
 	for _, o := range list {
 		if o.Name == name {
@@ -86,32 +86,32 @@ func (b *browser) guest(name string) (g webGuest) {
 	return g
 }
 
-type webVolume struct {
+type apiVolume struct {
 	Name, User         string
 	Image              bool
 	Size, Used, Shared uint64
 	Needed             []string `json:"needed_by"`
 }
 
-func (b *browser) volumes() map[string]webVolume {
+func (b *apiClient) volumes() map[string]apiVolume {
 	b.t.Helper()
 	var disks []struct {
 		Disk        string
 		Total, Free uint64
-		Volumes     []webVolume
+		Volumes     []apiVolume
 	}
 	b.get("/v1/volumes", &disks)
 	if len(disks) != 1 || disks[0].Disk != "" || disks[0].Free == 0 || disks[0].Free > disks[0].Total {
 		b.t.Fatalf("%+v", disks)
 	}
-	m := map[string]webVolume{}
+	m := map[string]apiVolume{}
 	for _, v := range disks[0].Volumes {
 		m[v.Name] = v
 	}
 	return m
 }
 
-func (b *browser) get(path string, v any) {
+func (b *apiClient) get(path string, v any) {
 	b.t.Helper()
 	text := b.do("GET", path, "")
 	if err := json.Unmarshal([]byte(text), v); err != nil {
@@ -120,7 +120,7 @@ func (b *browser) get(path string, v any) {
 }
 
 // console types and reads until it finds something.
-func (b *browser) console(name, input, want string) {
+func (b *apiClient) console(name, input, want string) {
 	b.t.Helper()
 	path := fmt.Sprintf("/v1/guests/%s/console?id=%d", name, b.guest(name).ID)
 	if input != "" {
@@ -143,7 +143,7 @@ func (b *browser) console(name, input, want string) {
 	}
 }
 
-func (b *browser) download(name string) []byte {
+func (b *apiClient) download(name string) []byte {
 	b.t.Helper()
 	var at struct{ Path string }
 	if err := json.Unmarshal([]byte(b.do("POST", "/v1/downloads", `{"name":"`+name+`"}`)), &at); err != nil {
@@ -161,9 +161,9 @@ func (b *browser) download(name string) []byte {
 	return data
 }
 
-// TestWeb goes the way of somebody with a browser: log in, upload an image,
+// TestAPI exercises the management endpoints: log in, upload an image,
 // create a guest, use its console, copy volumes and reboot.
-func TestWeb(t *testing.T) {
+func TestAPI(t *testing.T) {
 	elf := os.Getenv("TEST_IMAGE")
 	if elf == "" || os.Getenv("NETWORK") != "on" {
 		t.Skip("run make test-management")
@@ -179,7 +179,7 @@ func TestWeb(t *testing.T) {
 	print := findPrint(m.choose(secret))
 
 	var seen []byte // the certificate
-	b := &browser{t: t, url: fmt.Sprintf("https://127.0.0.1:%d", port), client: &http.Client{Transport: &http.Transport{
+	b := &apiClient{t: t, url: fmt.Sprintf("https://127.0.0.1:%d", port), client: &http.Client{Transport: &http.Transport{
 		ForceAttemptHTTP2: true,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 			seen = s.PeerCertificates[0].Raw
@@ -207,7 +207,7 @@ func TestWeb(t *testing.T) {
 	resp := b.request("GET", "/", nil)
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(page, []byte(`src="/assets/`)) || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+	if resp.StatusCode != http.StatusNotFound || bytes.Contains(page, []byte(`src="/assets/`)) || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Fatalf("%s %v %s", resp.Status, resp.Header, page)
 	}
 	if code, _ := b.try("GET", "/v1/guests", ""); code != http.StatusUnauthorized {
@@ -330,12 +330,12 @@ func TestWeb(t *testing.T) {
 		t.Fatalf("a volume comes back differently: %d bytes, %v", len(got), err)
 	}
 
-	// The volume that went through the browser has the guest's files.
+	// The volume that went through the client has the guest's files.
 	b.do("POST", "/v1/guests", `{"name":"second","settings":`+strings.Replace(settings, `"disks":[],"ports":[{"host":8080,"guest":80}]`, `"disks":["back"],"ports":[]`, 1)+`,"start":true}`)
 	b.console("second", "", linux)
 	b.console("second", "cat /root/note\r", "web-42\r\n")
 
-	// Many pages with a console, and clients that take nothing.
+	// Many clients with a console, and clients that take nothing.
 	id := b.guest("second").ID
 	for range 20 {
 		go func() {
@@ -364,7 +364,7 @@ func TestWeb(t *testing.T) {
 	}
 	t.Logf("with 20 consoles and two stuck downloads, an answer took up to %v", longest)
 	if longest > 3*time.Second {
-		t.Error("others slow a page down")
+		t.Error("others slow a request down")
 	}
 
 	for _, name := range []string{"second", "shop"} {
@@ -382,7 +382,7 @@ func TestWeb(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 
-	// After the reboot, the session is over and the browser finds the same
+	// After the reboot, the session is over and the client finds the same
 	// certificate. The guest starts by itself.
 	b.do("POST", "/v1/machine/reboot", "")
 	m.until("Rebooting.\n")

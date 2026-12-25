@@ -1,4 +1,4 @@
-package web
+package api
 
 import (
 	"bufio"
@@ -234,7 +234,7 @@ func (s *Service) export(w http.ResponseWriter, name string, d *download) error 
 var zeros [256 << 10]byte
 
 // A browser saves a file by itself if it opens an address, and cannot send its
-// session along. So a page asks for an address first, which works once.
+// session along. A client can ask for a one-use address first.
 type downloads struct {
 	mu   sync.Mutex
 	list []*download
@@ -335,7 +335,7 @@ func (s *Service) download(w http.ResponseWriter, r *http.Request, id string) er
 	}
 	s.downloads.mu.Unlock()
 	if d == nil {
-		return refuse(http.StatusNotFound, "This address worked once. Start the download again on the page with the volumes.")
+		return refuse(http.StatusNotFound, "This address worked once. Request a new download link.")
 	}
 	state := "failed"
 	defer func() { d.turn(state) }()

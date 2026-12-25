@@ -1,4 +1,4 @@
-package web
+package api
 
 import (
 	"crypto/rand"
@@ -14,14 +14,14 @@ import (
 )
 
 // Whoever knows the password of the machine gets a session, which ends by
-// itself. A page and capy keep the number of the session, not the password, and
+// itself. Clients keep the number of the session, not the password, and
 // send it in a header. A cookie would also go to the guests, because cookies do
 // not tell the ports of an address apart, and other sites could make the browser
 // use it.
 
 const (
 	maxSessions = 16
-	idleSession = time.Hour // a page that nobody sees asks for nothing
+	idleSession = time.Hour
 	longSession = 12 * time.Hour
 )
 
@@ -32,7 +32,7 @@ type sessions struct {
 
 type session struct {
 	since, used time.Time
-	program     bool // not a page
+	program     bool // unrestricted client
 }
 
 func (s *session) over(now time.Time) bool {
@@ -138,10 +138,10 @@ func (s *Service) allow(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "There is no session, or it is over. Log in again.", http.StatusUnauthorized)
 		return false
 	}
-	// The pages do not need the shell, which could show the record of the
+	// Restricted sessions cannot use the shell, which could show the record of the
 	// password, nor another kernel, which could do anything.
 	if !program && (r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET") {
-		http.Error(w, "A browser cannot do this. Use capy.", http.StatusForbidden)
+		http.Error(w, "This operation requires a program session.", http.StatusForbidden)
 		return false
 	}
 	return true
@@ -176,7 +176,7 @@ func (s *Service) logIn(w http.ResponseWriter, r *http.Request, right func(strin
 	}
 	var in struct {
 		Password string `json:"password"`
-		Program  bool   `json:"program"` // capy can do more than a page
+		Program  bool   `json:"program"` // request administrative commands
 	}
 	if err := take(w, r, &in); err != nil {
 		return err

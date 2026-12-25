@@ -1,4 +1,4 @@
-package web
+package api
 
 import (
 	"io"
@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Machine is what the page about the machine shows. The version is the time of
+// Machine describes the host. The version is the time of
 // the build, until updates bring more.
 type Machine struct {
 	Name       string   `json:"name"`

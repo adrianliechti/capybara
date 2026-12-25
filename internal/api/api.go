@@ -1,21 +1,12 @@
-// Package web is what a browser gets from the management service: the pages,
-// whose sources are in the folder web of the project, and the requests behind
-// them, which answer in JSON. guest/manager.go connects it to the kernel.
-package web
+// Package api implements the management service. guest/manager.go connects it to the kernel.
+package api
 
 import (
-	"bytes"
-	"compress/gzip"
-	"crypto/sha256"
-	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -157,70 +148,8 @@ func (s *Service) register(api *http.ServeMux) {
 	}
 }
 
-// "make web" fills the folder, with all but the pictures compressed.
-//
-//go:embed all:dist
-var dist embed.FS
-
-type page struct {
-	data      []byte
-	packed    bool // with gzip
-	kind, tag string
-}
-
-func pages() map[string]page {
-	list := map[string]page{}
-	fs.WalkDir(dist, "dist", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasPrefix(d.Name(), ".") {
-			return err
-		}
-		data, err := dist.ReadFile(name)
-		sum := sha256.Sum256(data)
-		at, packed := strings.CutSuffix(strings.TrimPrefix(name, "dist"), ".gz")
-		kind := map[string]string{
-			".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-			".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp",
-		}[path.Ext(at)]
-		if at == "/index.html" {
-			at = "/"
-		}
-		list[at] = page{data, packed, kind, `"` + hex.EncodeToString(sum[:8]) + `"`}
-		return err
-	})
-	return list
-}
-
-func (p *page) serve(w http.ResponseWriter, r *http.Request) {
-	h := w.Header()
-	h.Set("Cache-Control", "no-cache") // but it can ask if it is still the same
-	h.Set("ETag", p.tag)
-	h.Set("Content-Type", p.kind)
-	h.Set("Vary", "Accept-Encoding")
-	if r.Header.Get("If-None-Match") == p.tag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	if !p.packed {
-		w.Write(p.data)
-		return
-	}
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		h.Set("Content-Encoding", "gzip")
-		w.Write(p.data)
-		return
-	}
-	h.Del("ETag") // which is that of the compressed page
-	if z, err := gzip.NewReader(bytes.NewReader(p.data)); err == nil {
-		io.Copy(w, z)
-	}
-}
-
-// protect keeps a browser from doing more with an answer than the pages need.
-// They load nothing from elsewhere and have no scripts or styles in the HTML,
-// no other page can have them in a frame, and no text becomes HTML by mistake.
 func protect(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
-		"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -229,11 +158,10 @@ func protect(h http.Header) {
 	h.Set("Cache-Control", "no-store")
 }
 
-// Handler serves the pages to everybody, and api and the requests of the pages
-// to those who have a session, for which they need the right password.
+// Handler requires a session for the API, apart from login. A one-use
+// download link identifies its recipient by the ticket in its path.
 func (s *Service) Handler(right func(password string) (bool, error), api *http.ServeMux) http.Handler {
 	s.register(api)
-	list := pages()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		protect(w.Header())
 		w, done := beWaiting(w, r)
@@ -249,23 +177,15 @@ func (s *Service) Handler(right func(password string) (bool, error), api *http.S
 			}
 			return
 		}
-		if !localName(r.Host) {
-			http.Error(w, "Open this page by the IP address of the machine, or by a name of your own network.", http.StatusMisdirectedRequest)
-			return
-		}
-		if r.Method != "GET" && r.Method != "HEAD" {
-			http.Error(w, "This address only has pages.", http.StatusMethodNotAllowed)
-			return
-		}
-		if id, ok := strings.CutPrefix(r.URL.Path, "/download/"); ok {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/download/"); ok && (r.Method == "GET" || r.Method == "HEAD") {
+			if !localName(r.Host) {
+				http.Error(w, "Use a local address for downloads.", http.StatusMisdirectedRequest)
+				return
+			}
 			serve(func(w http.ResponseWriter, r *http.Request) error { return s.download(w, r, id) })(w, r)
 			return
 		}
-		if p, ok := list[r.URL.Path]; ok {
-			p.serve(w, r)
-		} else {
-			http.Error(w, "There is no such page.", http.StatusNotFound)
-		}
+		http.NotFound(w, r)
 	})
 }
 

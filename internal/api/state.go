@@ -1,4 +1,4 @@
-package web
+package api
 
 import (
 	"encoding/binary"
@@ -143,7 +143,7 @@ type Volume struct {
 	Needed []string `json:"needed_by"` // guests whose settings name it
 }
 
-// recent keeps an answer of the kernel for a moment, so that many pages ask it
+// recent keeps an answer of the kernel for a moment, so that many clients ask it
 // no more often than one.
 type recent[T any] struct {
 	at    time.Time

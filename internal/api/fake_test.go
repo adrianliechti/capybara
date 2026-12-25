@@ -1,13 +1,8 @@
-package web
+package api
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -286,61 +281,5 @@ func (s *site) get(path string, v any) {
 	code, body := s.do("GET", path, "")
 	if err := json.Unmarshal([]byte(body), v); code != 200 || err != nil {
 		s.t.Fatalf("%s: %d, %v in %s", path, code, err, body)
-	}
-}
-
-// TestDemo shows the pages with invented guests, for work on them:
-// WEB_DEMO=127.0.0.1:9443 go test -run TestDemo -timeout 0 ./internal/web
-func TestDemo(t *testing.T) {
-	at := os.Getenv("WEB_DEMO")
-	if at == "" {
-		t.Skip("for a browser only")
-	}
-	f := newFake()
-	f.files["web.vm"] = "image=mola disk=web memory=512 forward=8080:80 autostart=on restart=on"
-	f.files["database.vm"] = "image=mola disk=database memory=1024 cpus=2 network=own"
-	f.files["test.vm"] = "image=mola disk=test"
-	f.files["crash.log"] = "=== The kernel crashed on 2026-12-20 10:11:12 UTC, 300 s after its start. The console before:\nKernel panic: test\n"
-	f.volumes = []*fakeVolume{{"mola", true, make([]byte, 58<<20), ""}, {"web", false, make([]byte, 64<<20), "web"}, {"test", false, make([]byte, 48<<20), ""}, {"database", false, make([]byte, 32<<20), "database"}}
-	f.running["web"], f.running["database"] = 2, 3
-	f.logs["web"] = "Debian GNU/Linux 13\r\nmola# "
-	f.logs["test"] = "the end\r\n"
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	cert, err := Certificate(key, nil, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/guests/{name}/console", func(w http.ResponseWriter, r *http.Request) {
-		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		for range 150 {
-			f.mu.Lock()
-			text := f.logs[r.PathValue("name")]
-			f.mu.Unlock()
-			if len(text) > from {
-				w.Header().Set("Next", strconv.Itoa(len(text)))
-				io.WriteString(w, text[from:])
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		w.Header().Set("Next", strconv.Itoa(from))
-	})
-	mux.HandleFunc("POST /v1/guests/{name}/console", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.logs[r.PathValue("name")] += strings.ReplaceAll(string(b), "\r", "\r\nmola# ")
-	})
-	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) { f.run("start " + r.PathValue("name")) })
-	mux.HandleFunc("POST /v1/guests/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		delete(f.running, r.PathValue("name"))
-	})
-	server := &http.Server{Addr: at, Handler: New(f.system()).Handler(right, mux), TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}}}
-	fmt.Println("https://"+at, "with the password", secret)
-	if err := server.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
-		t.Fatal(err)
 	}
 }

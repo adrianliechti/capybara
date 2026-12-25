@@ -41,12 +41,12 @@ SD card  /  WFS2 mounted, first start, volumes 29538 MiB, free 29537
 Ethernet  /  192.168.1.20
 
 Welcome to Capybara OS. This machine has no password yet. Choose one, and you
-can manage the machine from a browser or from another computer.
+can manage the machine from another computer.
 
 Which keyboard is this?
 ```
 
-Choose the layout of your keyboard and [a password](machines.md#choose-the-password). The Pi then shows its address for a browser and opens the shell.
+Choose the layout of your keyboard and [a password](machines.md#choose-the-password). The Pi then shows the management address and certificate fingerprint and opens the shell.
 
 Go through these steps in order. If one fails, the output up to there says the most, so take a photo.
 
@@ -57,7 +57,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
 6. **A guest runs.** Type `mola` with the default card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=mola cpus=4` starts one with four.
-8. **You can manage it from your computer.** Open the address that `api` shows [in a browser](machines.md#use-the-web-interface), or [log in with `capy`](machines.md#use-the-command-line).
+8. **You can manage it from your computer.** Use the address that `api` shows to [log in with `capy`](machines.md#use-the-command-line).
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |

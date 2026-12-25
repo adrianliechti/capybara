@@ -31,7 +31,7 @@ const usage = `usage: capy login ADDRESS         log in, with the password of th
        capy image NAME FILE        store a program that starts guests
        capy import NAME FILE       copy a raw disk to a new volume
        capy export NAME FILE       copy a volume that no guest uses to a new file
-       capy web                    show the address for a browser, and the fingerprint
+       capy api                    show the API address and certificate fingerprint
                                    of the certificate that it should show
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
@@ -148,9 +148,8 @@ func (c *client) guests() error {
 	return nil
 }
 
-// web prints what a browser needs. The server has shown that it has the right
-// certificate.
-func (c *client) web() error {
+// api prints the address and fingerprint of the authenticated server.
+func (c *client) api() error {
 	resp, err := c.do("GET", "/v1/session", nil, 0)
 	if err != nil {
 		return err
@@ -271,7 +270,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := (op == "guests" || op == "web") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
+	valid := (op == "guests" || op == "api") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	switch {
 	case op == "login" && len(args) <= 3:
@@ -289,8 +288,8 @@ func run(args []string) error {
 	switch op {
 	case "guests":
 		return c.guests()
-	case "web":
-		return c.web()
+	case "api":
+		return c.api()
 	case "image":
 		return c.image(args[1], args[2])
 	case "import":

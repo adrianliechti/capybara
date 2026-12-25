@@ -205,7 +205,7 @@ The answers are not signed, so whoever controls the network controls the time. A
 
 ## Manage from another computer
 
-Capybara has a [web interface](#use-the-web-interface) and serves `capy`, a program for the command line. Both need the password of the machine.
+The `capy` command-line client uses the [management API](#requests) over HTTPS. Log in with the machine password.
 
 ### Choose the password
 
@@ -213,7 +213,7 @@ A machine asks for its password at the first start:
 
 ```text
 Welcome to Capybara OS. This machine has no password yet. Choose one, and you
-can manage the machine from a browser or from another computer.
+can manage the machine from another computer.
 
 Which keyboard is this?
   1  US
@@ -227,15 +227,15 @@ New password, or Enter to do this later: *************
 The same once more: *************
 The password is set. The command password changes it.
 
-In a browser:    https://192.168.1.20:8443
+Management API:  https://192.168.1.20:8443
 On a computer:   capy login 192.168.1.20
-Both ask for the password of this machine. Before you type it, compare the
+Before you type the password, compare the
 SHA-256 fingerprint of the certificate:
 16:DB:17:2B:B8:F5:6D:E0:4D:07:77:5D:AD:17:9B:76:
 57:5B:B7:9C:E2:CE:72:99:45:4C:4C:5D:93:F4:FB:5F
 ```
 
-- The question about the keyboard comes only if there is a USB keyboard, also if you connect it later. Without the right layout, the keys would give another password here than in your browser. `keyboard ch` changes the layout, with `us`, `uk`, `de` or `ch`.
+- The question about the keyboard comes only if there is a USB keyboard, also if you connect it later. Without the right layout, the keys would give another password here than on your computer. `keyboard ch` changes the layout, with `us`, `uk`, `de` or `ch`.
 - The password has 8 characters or more. It stays on the disk, but only as a salted hash (PBKDF2 with 600,000 rounds of HMAC-SHA-256), from which nobody can read it.
 - With Enter you get to the shell without a password. Nobody can manage the machine over the network then, and it asks again at the next start. Guests with `autostart=on` do not wait for the answer.
 - `password` in the shell changes it and ends all sessions. **This is also the way back if you forgot it.** The console of the machine itself asks for no password, so whoever is at its keyboard or serial line controls it.
@@ -268,7 +268,7 @@ build/capy export backup web.raw
 build/capy run volume rm backup
 ```
 
-`guests`, `stop`, `logs`, `run` and `web` complete the list. `image NAME FILE` stores a program that starts guests, for `image=NAME`. `make guest-mola` and `make guest-timmy` build `build/mola.elf` and `build/timmy.elf`.
+`guests`, `stop`, `logs`, `run` and `api` complete the list. `image NAME FILE` stores a program that starts guests, for `image=NAME`. `make guest-mola` and `make guest-timmy` build `build/mola.elf` and `build/timmy.elf`.
 
 `update` replaces [Capybara itself](#update-capybara).
 
@@ -276,38 +276,11 @@ The first login shows the fingerprint of the machine's certificate. Compare it w
 
 A session ends after 12 hours, when the machine starts again, with `capy logout` and with a new password. Then `capy` asks for the password again. Before `capy update` it always does, because it has to log in again after the restart. With several machines, commands go to the one of the last login, or to the one whose address is in `CAPYBARA`. The certificates and sessions are in `capybara/machines.json`, in the folder of your user account for settings, and only you can read the file.
 
-The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for the login and the empty pages of the web interface. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds. To replace the key and certificate, type `api off`, remove `api.key`, `api.cert` and `api.print`, and type `api on`.
-
-### Use the web interface
-
-Open `https://ADDRESS:8443` in a browser on a computer or phone, with the address that `api` prints, and log in with the [password](#choose-the-password) of the machine.
-
-- **Guests** shows what runs and creates a guest with its disk in one step. Each guest is also in the side bar, with its state, and has a page with its console and its settings, which are the file `NAME.vm`.
-- **Volumes** creates, clones, deletes, uploads and downloads. A download of a volume in use is a copy as of now, for which the page takes a clone and removes it again. An upload can be a raw disk, a file `.raw.gz` from such a download, or an image that starts guests, such as `mola.elf`.
-- **Machine** shows the hardware, disks, network, time, the crash log and the versions of Capybara. It can reboot, power off and go to the other version. Only `capy update` installs a new one.
-
-The menu at the bottom of the side bar has the light and dark appearance and the way out. This device remembers the appearance and the width of the side bar, and nothing else.
-
-**The browser warns you the first time**, because nobody but the machine itself vouches for its certificate. Chrome says "Your connection is not private", and other browsers use similar words. Compare the certificate before you go on:
-
-1. Type `api` on the machine, or `capy web` on a computer that has logged in before. Both show the SHA-256 fingerprint of the certificate.
-2. Have the browser show the certificate. In Chrome, click "Not secure" beside the address and then the certificate's details. Firefox has "View Certificate" behind "Advanced". Safari shows it behind "Show Details". The exact words change with the versions.
-3. Compare the SHA-256 fingerprint of the certificate, not the one of the public key that Chrome shows below. Some browsers write it in small letters and without colons.
-4. If all of it is the same, go on past the warning and log in. **If it differs, do not enter the password**: something between you and the machine could read it.
-
-The browser remembers your decision, some of them only for a few days. The certificate stays the same across reboots, so a new warning with another fingerprint means another machine, or that somebody removed `api.cert`.
-
-The page does not keep the password. It gets a session, which ends when you log out or close the window, after an hour without a request, after 12 hours, and when the service starts again. Up to 16 sessions can be open, and another one ends the one that was idle for the longest time. If you let the browser store the password, its store protects the machine. The session of a page cannot use Capybara's shell or install another version, but it can do all that the pages offer.
-
-By name, the page only opens under one of your own network: one without a dot, or one that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`. Otherwise the owner of a public name could make it lead to your machine. An IP address always works.
-
-**The console** is a terminal with 80 columns and 24 rows, which is what Linux in a guest expects. "Fit to window" makes it as large as the window and types `stty` with the new size, so use it at the prompt of a shell. "Keys" shows the keys that a phone lacks, or that a browser keeps for itself, such as Ctrl-W. Shift-Tab leaves the terminal. `export TERM=xterm-256color` gives programs their colors. If a guest writes faster than the network carries it, output between is missing.
-
-"Stop" is like pulling the plug. To shut a guest down in order, type `poweroff` in its console. A container ends with its program.
+The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for login and one-use download links. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds. To replace the key and certificate, type `api off`, remove `api.key`, `api.cert` and `api.print`, and type `api on`.
 
 ### Requests
 
-The pages use the same requests as `capy` and as your own programs. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
+Your own programs can use the same API as `capy`. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
 
 | Request | Effect |
 | --- | --- |
@@ -330,7 +303,7 @@ The pages use the same requests as `capy` and as your own programs. Start a sess
 | `GET /v1/update` | The versions of Capybara, and whether one was taken back |
 | `PUT /v1/update` | Store another version and restart with it, only for programs |
 | `POST /v1/update/switch` | Restart with the version that does not run |
-| `POST /v1/session`, `DELETE` | Start a session with `password`, or end it. Without `program`, it is one for a page, which cannot do everything and ends after an hour without a request |
+| `POST /v1/session`, `DELETE` | Start a session with `password`, or end it. Without `program`, the session cannot run shell commands or install updates and expires after an hour of inactivity |
 | `POST /v1/command` | Run a line in the shell, only for programs |
 
 ## Update Capybara

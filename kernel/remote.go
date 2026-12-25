@@ -351,11 +351,11 @@ func apiCommand(args []byte) {
 		printText("The management service starts. Type api for its address.\n")
 		return
 	}
-	printText("In a browser:    https://")
+	printText("Management API:  https://")
 	printIP(network.Address)
 	printText(":8443\nOn a computer:   capy login ")
 	printIP(network.Address)
-	printText("\nBoth ask for the password of this machine. Before you type it, compare the\nSHA-256 fingerprint of the certificate:\n")
+	printText("\nBefore you type the password, compare the\nSHA-256 fingerprint of the certificate:\n")
 	hash, _ := volume.Read([]byte(apiPrint))
 	for i, ch := range hash {
 		if i == len(hash)/2+1 {

@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management from a browser or the command line. See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management using `capy` or the HTTPS API. See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
@@ -98,7 +98,6 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 
 - Go 1.26 or later for Capybara, GNU Make, and QEMU for your target, including user networking. The tested Roomette checkout requires Go 1.27.4 or later.
 - AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. The tests of Timmy and `make test-busybox` download a static BusyBox and check its pinned hash.
-- [Node.js](https://nodejs.org/) 22.18 or later with npm builds the pages of the web interface. The first build downloads their packages.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run` and `make run-base`.
 
 The kernel and disk utility have no external Go dependencies. The guests build with `-mod=readonly` in the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
@@ -192,7 +191,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-timmy` | Run containers from a local registry, check the console, ports, named volumes, offline restarts and damaged downloads |
 | `make test-postgres` (optional) | Run the official PostgreSQL image and its SQL client, reboot and read the same table from a fresh container |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
-| `make test-management` | Install and use a guest over the network only, with `capy` and with the requests of the web interface |
+| `make test-management` | Install and use a guest over the network only, with `capy` and the management API |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |
 | `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, correct the clock under running programs, and start guests again after errors |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |

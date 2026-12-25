@@ -28,7 +28,7 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/password"
-	"github.com/adrianliechti/capybara/internal/web"
+	"github.com/adrianliechti/capybara/internal/api"
 )
 
 const (
@@ -144,7 +144,7 @@ func identity() (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 	der, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(old))
-	cert, err := web.Certificate(key, der, time.Now())
+	cert, err := api.Certificate(key, der, time.Now())
 	if err != nil {
 		return tls.Certificate{}, err
 	}
@@ -153,8 +153,8 @@ func identity() (tls.Certificate, error) {
 			return tls.Certificate{}, err
 		}
 	}
-	// For somebody to compare with what the browser shows.
-	if err := quiet("write api.print " + web.Fingerprint(cert)); err != nil {
+	// For somebody to compare with what the client shows.
+	if err := quiet("write api.print " + api.Fingerprint(cert)); err != nil {
 		return tls.Certificate{}, err
 	}
 	return tls.Certificate{Certificate: [][]byte{cert}, PrivateKey: key}, nil
@@ -294,7 +294,7 @@ type disk struct {
 
 func (d disk) Size() int64 { return d.size }
 
-func openVolume(name string) (web.Disk, error) {
+func openVolume(name string) (api.Disk, error) {
 	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func serve(port string) error {
 	if err != nil {
 		return err
 	}
-	site := web.New(web.System{State: state, Run: shell, Store: store, Open: openVolume})
+	site := api.New(api.System{State: state, Run: shell, Store: store, Open: openVolume})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) {
 		if g, err := find(r.PathValue("name"), ""); err == nil {
