@@ -18,11 +18,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/adrianliechti/capybara/internal/console"
 )
 
 const usage = `usage: capy login ADDRESS         log in, with the password of the machine
        capy logout                 end this session
        capy guests                 list running and saved guests
+       capy disks                  show mount names, UUIDs and USB ports
+       capy timmy [ARG...]         run Timmy on the machine, including Compose
        capy start NAME             start the guest of NAME.vm
        capy stop NAME              end a guest at once, like a power loss
        capy console                use Capybara's shell, exit leaves
@@ -272,7 +276,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := op == "files" && len(args) <= 2 ||
+	valid := op == "timmy" || op == "disks" && len(args) == 1 || op == "files" && len(args) <= 2 ||
 		(op == "put" || op == "get") && len(args) >= 2 && len(args) <= 3 ||
 		(op == "guests" || op == "api") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
@@ -294,6 +298,10 @@ func run(args []string) error {
 		return c.fileCommand(op, args[1:])
 	case "guests":
 		return c.guests()
+	case "disks":
+		return c.disks(os.Stdout)
+	case "timmy":
+		return c.terminal(nil, timmyCommand(args))
 	case "api":
 		return c.api()
 	case "image":
@@ -305,21 +313,14 @@ func run(args []string) error {
 	case "update":
 		return c.update(args[1:], password)
 	case "console":
-		return c.terminal(args[1:])
+		return c.terminal(args[1:], "")
 	case "start", "stop":
 		_, err := c.text("POST", "/v1/guests/"+url.PathEscape(args[1])+"/"+op, "")
 		return err
 	}
 	line := strings.Join(args[1:], " ")
-	if op == "run" && len(args) > 2 && args[1] == "timmy" && args[2] == "run" {
-		// The host shell has already removed quotes. Preserve each argument.
-		words := slices.Clone(args[1:])
-		for i, v := range words {
-			if len(v) == 0 || strings.ContainsAny(v, " '\"\\") {
-				words[i] = "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
-			}
-		}
-		line = strings.Join(words, " ")
+	if op == "run" && args[1] == "timmy" {
+		line = timmyCommand(args[1:])
 	}
 	if op == "logs" {
 		line = "log " + args[1]
@@ -329,9 +330,27 @@ func run(args []string) error {
 	return err
 }
 
+// Preserve arguments already split by the caller's shell. Capybara's
+// Timmy parser does not perform command or variable expansion.
+func timmyCommand(args []string) string {
+	words := slices.Clone(args)
+	for i, v := range words {
+		if len(v) == 0 || strings.ContainsAny(v, " '\"\\") {
+			words[i] = "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
+		}
+	}
+	return strings.Join(words, " ")
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		var status console.ExitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
+		if !errors.Is(err, console.ErrCommand) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }

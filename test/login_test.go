@@ -85,6 +85,8 @@ func TestTimmyLogin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "256")
 	putFile(t, path, "compose.yaml", "services:\n  reader:\n    image: "+server+"/box\n    command: [cat, /etc/motd]\n    mem_limit: 128m\n")
+	api := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", api), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	login := func(cmd, secret, want string) {
@@ -110,5 +112,19 @@ func TestTimmyLogin(t *testing.T) {
 	login("timmy login --password-stdin -u capy", token, "Login succeeded")
 	m.ask(prompt, "timmy compose up", "reader | second")
 	m.ask(prompt, "timmy logout "+server, "Logged out")
+	// Exercise the same private registry via capy. The input may be a
+	// token with no trailing newline. It must not reach stdout or logs.
+	remote := newRemote(t, api)
+	remote.login(findPrint(m.choose(secret)))
+	out, err := remote.try("", token, "timmy", "compose", "login", "-u", "capy", "--password-stdin", server)
+	if err != nil || strings.Contains(out, token) || !strings.Contains(out, "Login succeeded") {
+		t.Fatalf("capy login: %v %q", err, strings.ReplaceAll(out, token, "<redacted>"))
+	}
+	if got, err := remote.try("", "", "timmy", "compose", "up"); err != nil || !strings.Contains(got, "reader | second") || strings.Contains(got, token) {
+		t.Fatalf("capy compose up: %v %q", err, strings.ReplaceAll(got, token, "<redacted>"))
+	}
+	if got, err := remote.try("", "", "timmy", "logout", server); err != nil || !strings.Contains(got, "Logged out") {
+		t.Fatalf("logout: %v %q", err, got)
+	}
 	m.stop()
 }

@@ -251,3 +251,28 @@ func TestShell(t *testing.T) {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 }
+
+func TestDisks(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/machine" {
+			t.Error(r.URL)
+		}
+		io.WriteString(w, `{"drives":[{"name":"usb","bytes":1073741824,"mount":"archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true}]}`)
+	})
+	var b bytes.Buffer
+	if err := c.disks(&b); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"1024 MiB", "/mnt/archive", "id (duplicate)", "/dev/disk/by-path/usb-2-4.3"} {
+		if !strings.Contains(b.String(), want) {
+			t.Error(want, b.String())
+		}
+	}
+}
+
+func TestTimmyCommand(t *testing.T) {
+	got := timmyCommand([]string{"timmy", "compose", "exec", "db", "sh", "-c", "echo 'quoted words'", ""})
+	if got != `timmy compose exec db sh -c 'echo '\''quoted words'\''' ''` {
+		t.Fatal(got)
+	}
+}

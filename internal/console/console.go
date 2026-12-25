@@ -147,6 +147,12 @@ func (c Remote) Exec(ctx context.Context, line string, in io.Reader, out io.Writ
 	if len(line) > shell.MaxLine || strings.IndexFunc(line, func(r rune) bool { return r < 32 || r >= 127 }) >= 0 {
 		return errors.New("expected one line of printable ASCII")
 	}
+	// The guest console is a terminal. End a piped password line even
+	// when the caller used printf without a final newline.
+	args := strings.Fields(line)
+	if !tty && len(args) > 2 && args[0] == "timmy" && (args[1] == "login" || args[1] == "compose" && args[2] == "login") {
+		in = io.MultiReader(in, strings.NewReader("\n"))
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	s := session{Remote: c, ctx: ctx, keys: newKeyboard(ctx, in), out: out, tty: tty, cwd: shell.Home}

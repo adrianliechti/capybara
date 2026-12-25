@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"text/tabwriter"
 
 	"github.com/adrianliechti/capybara/internal/files"
 )
@@ -92,4 +93,41 @@ func (c *client) fileCommand(op string, args []string) error {
 		return err
 	}
 	return errors.New(usage)
+}
+
+func (c *client) disks(out io.Writer) error {
+	resp, err := c.do("GET", "/v1/machine", nil, 0)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var machine struct {
+		Drives []struct {
+			Name, Mount, UUID, Model, Problem, User string
+			Bytes                                   uint64
+			DuplicateUUID                           bool   `json:"duplicate_uuid"`
+			Path                                    string `json:"device_path"`
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&machine); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "DEVICE\tSIZE\tMOUNT\tUUID\tPORT\tDETAILS")
+	for _, d := range machine.Drives {
+		if d.Mount != "" {
+			d.Mount = "/mnt/" + d.Mount
+		}
+		if d.DuplicateUUID {
+			d.UUID += " (duplicate)"
+		}
+		details := d.Model
+		if d.Problem != "" {
+			details = d.Problem
+		} else if d.User != "" {
+			details += " in use by " + d.User
+		}
+		fmt.Fprintf(w, "%s\t%d MiB\t%s\t%s\t%s\t%s\n", d.Name, d.Bytes>>20, d.Mount, d.UUID, d.Path, details)
+	}
+	return w.Flush()
 }

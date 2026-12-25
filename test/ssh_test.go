@@ -168,6 +168,14 @@ func TestSSH(t *testing.T) {
 	if got := run("timmy exec echo cat /etc/motd", true); !strings.Contains(got, "second") {
 		t.Fatal(got)
 	}
+	admin := newRemote(t, api)
+	admin.login(https)
+	if out, err := admin.try("", "", "disks"); err != nil || !strings.Contains(out, "/mnt/main") || !strings.Contains(out, "UUID") {
+		t.Fatalf("disks: %q %v", out, err)
+	}
+	if out, err := admin.try("", "", "timmy", "exec", "echo", "sh", "-c", "echo 'through capy'"); err != nil || !strings.Contains(out, "through capy") {
+		t.Fatalf("exec: %q %v", out, err)
+	}
 	run("kill echo", true)
 	m.send("ssh off")
 	m.until("ssh off\n" + off + prompt)
@@ -178,7 +186,9 @@ func TestSSH(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("ssh off left the connection alive")
 	}
-	newRemote(t, api).login(https)
+	if out, err := admin.try("", "", "run", "pwd"); err != nil || out != "/mnt/main\n" {
+		t.Fatalf("api after ssh off: %v %q", err, out)
+	}
 	m.ask(prompt, "ssh on", "SSH and SFTP")
 	if fingerprint() != print {
 		t.Fatal("host key changed")

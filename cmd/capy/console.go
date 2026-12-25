@@ -106,8 +106,8 @@ func stty(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// terminal opens the console of a guest, or the shell without a name.
-func (c *client) terminal(name []string) error {
+// terminal opens the host shell, attaches to a guest or runs one command.
+func (c *client) terminal(name []string, line string) error {
 	state, err := stty("-g")
 	raw := err == nil
 	if raw {
@@ -128,7 +128,9 @@ func (c *client) terminal(name []string) error {
 		return err
 	}
 	ctx := context.Background()
-	if len(name) == 0 {
+	if line != "" {
+		err = c.remote().Exec(ctx, line, os.Stdin, os.Stdout, raw)
+	} else if len(name) == 0 {
 		err = c.remote().Shell(ctx, os.Stdin, os.Stdout, raw)
 	} else {
 		err = c.remote().Attach(ctx, console.Target{Name: name[0]}, os.Stdin, os.Stdout)
