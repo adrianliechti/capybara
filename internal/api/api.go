@@ -170,6 +170,9 @@ func (s *Service) Handler(right func(password string) (bool, error), api *http.S
 	s.register(api)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		protect(w.Header())
+		// Preserve net/http's request body for its post-handler drain. In
+		// particular, a large unfinished upload should close immediately.
+		r = r.WithContext(r.Context())
 		w, done := beWaiting(w, r)
 		defer done()
 		if r.Method != "GET" && r.Method != "HEAD" {
@@ -208,6 +211,7 @@ func beWaiting(w http.ResponseWriter, r *http.Request) (http.ResponseWriter, fun
 	c := http.NewResponseController(w)
 	c.SetWriteDeadline(time.Time{}) // of the request before
 	if r.Body != nil && r.Body != http.NoBody {
+		c.SetReadDeadline(time.Now().Add(patience))
 		r.Body = waitingBody{r.Body, c}
 	}
 	return &waiting{w, c}, func() { c.SetWriteDeadline(time.Now().Add(patience)) }
@@ -230,7 +234,11 @@ type waitingBody struct {
 func (b waitingBody) Read(p []byte) (int, error) {
 	b.control.SetReadDeadline(time.Now().Add(patience))
 	n, err := b.ReadCloser.Read(p)
-	b.control.SetReadDeadline(time.Time{})
+	// Keep a deadline while net/http drains an unread body. If the
+	// upload already timed out, it must not start waiting again.
+	if err == io.EOF {
+		b.control.SetReadDeadline(time.Time{})
+	}
 	return n, err
 }
 

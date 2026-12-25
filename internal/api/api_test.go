@@ -607,16 +607,19 @@ func TestSlowClient(t *testing.T) {
 		return c
 	}
 	sends := ask("PUT /v1/volumes/part HTTP/1.1\r\nContent-Length: 2000000")
+	small := ask("PUT /v1/volumes/tiny HTTP/1.1\r\nContent-Length: 64")
 	takes := ask("GET /v1/volumes/big HTTP/1.1")
 	if code, _ := s.do("GET", "/v1/machine", ""); code != 200 {
 		t.Fatal(code)
 	}
-	sends.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if b, err := io.ReadAll(sends); err != nil || !strings.Contains(string(b), "400 Bad Request") {
-		t.Errorf("the upload that does not go on: %v %q", err, b)
-	}
-	if f.volume("part") != nil {
-		t.Error("half an upload stays")
+	for name, conn := range map[string]net.Conn{"part": sends, "tiny": small} {
+		conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if b, err := io.ReadAll(conn); err != nil || !strings.Contains(string(b), "400 Bad Request") {
+			t.Errorf("unfinished upload %s: %v %q", name, err, b)
+		}
+		if f.volume(name) != nil {
+			t.Error("half an upload stays", name)
+		}
 	}
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		f.mu.Lock()
