@@ -282,6 +282,21 @@ A session ends after 12 hours, when the machine starts again, with `capy logout`
 
 The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for login and one-use download links. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds. To replace the key and certificate, type `api off`, remove `api.key`, `api.cert` and `api.print`, and type `api on`.
 
+### Work with files
+
+Use the host filesystem for project files, scripts and configuration. The boot disk's files are under `/mnt/main`. A prepared USB or SATA disk appears alongside it as `/mnt/usb`, `/mnt/sata` and so on. The local shell also accepts `usb:dir/name`. Paths in `capy` are relative to `/mnt/main` unless you give an absolute path.
+
+```sh
+capy files /mnt
+capy run mkdir /mnt/main/shop
+capy put compose.yaml /mnt/main/shop/compose.yaml
+capy files shop
+capy get shop/compose.yaml
+capy get shop/compose.yaml downloaded.yaml
+```
+
+`capy put` replaces a file in one commit. It takes at most 16 MiB per upload. `capy get` writes to standard output or creates a new local file. The file service excludes management credentials and settings. It never mounts a guest filesystem. A Timmy named volume is a separate disk with its own filesystem, which keeps ownership and database files across container replacements. Mount that disk inside a guest with `-v`. Cloning a volume is independent of copying a host folder.
+
 ### Requests
 
 Your own programs can use the same API as `capy`. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
@@ -296,6 +311,8 @@ Your own programs can use the same API as `capy`. Start a session with `POST /v1
 | `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N. `id=ID` tells guests of one name apart |
 | `POST /v1/guests/NAME/console` | Type the body |
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
+| `GET /v1/files?path=PATH` | List a directory as JSON or download a file. The header `Capybara-Type` is `directory` or `file`. Requires a program session |
+| `PUT /v1/files?path=PATH`, `POST` | Upload a file or make a directory. Requires a program session |
 | `GET /v1/volumes` | List the volumes of all disks with their sizes, and the guests that need them |
 | `POST /v1/volumes` | Create a volume: `name`, and `size_mib` or `from` to clone |
 | `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |

@@ -156,7 +156,7 @@ df usb:
 write web.vm guest=mola disk=web disk=usb:backup
 ```
 
-`mv` does not move files from one disk to another. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
+Use `ls /mnt` to see the prepared disks. `/mnt/usb/dir/name` and `usb:dir/name` address the same file. `mv` works within one disk. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
 
 **Give all of it to one guest.** With `disk=usb` in its file, a guest sees the disk with its partitions, and Linux can read what another computer wrote. This works for every disk that Capybara has not prepared. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
 

@@ -140,7 +140,7 @@ func (s *Service) allow(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// Restricted sessions cannot use the shell, which could show the record of the
 	// password, nor another kernel, which could do anything.
-	if !program && (r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET") {
+	if !program && (r.URL.Path == "/v1/files" || r.URL.Path == "/v1/command" || r.URL.Path == "/v1/update" && r.Method != "GET") {
 		http.Error(w, "This operation requires a program session.", http.StatusForbidden)
 		return false
 	}

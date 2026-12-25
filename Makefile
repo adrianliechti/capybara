@@ -310,7 +310,7 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-API := $(filter-out %_test.go,$(wildcard internal/api/*.go))
+API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go))
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/

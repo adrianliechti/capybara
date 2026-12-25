@@ -258,7 +258,7 @@ The machine's own clock is read once, at boot. After that the kernel [asks a tim
 
 ## Management service
 
-[The service](../guest/manager.go) is a Go program that runs as a process on CPU 0. HTTP and TLS are its business alone. It reaches the kernel through one private system call, which other processes cannot use: list the processes, run a line of the shell, read and write a console, and describe the machine or the volumes. [The kernel writes these descriptions](../kernel/state.go) as JSON into a static buffer of 64 KiB, without a heap. So nobody has to take apart text that is meant for people.
+[The service](../guest/manager.go) is a Go program that runs as a process on CPU 0. HTTP and TLS are its business alone. It reaches the kernel through one private system call, which other processes cannot use: list the processes, run a line of the shell, read and write a console, describe the machine or the volumes, and access ordinary files on prepared disks. [The kernel writes these descriptions](../kernel/state.go) as JSON into a static buffer of 64 KiB, without a heap. So nobody has to take apart text that is meant for people.
 
 [The management API](../internal/api) serves JSON over HTTPS. Authenticated clients send the session in a header. It stays separate from cookies that a client might send to a guest on another port. The service does not serve a browser interface.
 

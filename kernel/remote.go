@@ -17,6 +17,7 @@ const (
 	sysControl = 0x4350
 	apiPort    = 8443
 
+	controlFiles = 7 // operation, name, offset, data, length
 	controlList  = 0 // records, size -> bytes
 	controlRun   = 1 // line, length, output, size -> bytes
 	controlRead  = 2 // process, position, data, size, optional name -> bytes, position
@@ -75,7 +76,7 @@ func initRemote() {
 		ended  [16]endedLog
 		next   int
 	})(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: &volume, Find: console.Find, Put: put, Network: remoteNetwork, Machine: machineCommand}
+	remoteShell = shell.Shell{FS: &volume, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
 // remoteNetwork leaves the commands that wait for an answer to the service.
@@ -93,6 +94,8 @@ func (p *process) control(t *thread) uint64 {
 	}
 	x := &t.x
 	switch x[0] {
+	case controlFiles:
+		return p.hostFiles(t)
 	case controlList:
 		return p.listGuests(x[1], x[2])
 	case controlRun:

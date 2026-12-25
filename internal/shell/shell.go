@@ -17,6 +17,7 @@ const MaxLine = 1024
 
 type Shell struct {
 	FS           *fs.Volume
+	Mounts       func()                                 // show the prepared disks under /mnt
 	Find         func(path []byte) (*fs.Volume, []byte) // for several disks, instead of FS
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
@@ -208,8 +209,8 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 `
 
 const diskHelp = `
-Files and volumes on another disk of Capybara have its name before them, as in
-ls usb: or cat usb:dir/name or volume create sata:backup 4096 or df usb:
+ls /mnt lists prepared disks. Use /mnt/main/dir/name or /mnt/usb/dir/name.
+The short form usb:dir/name also works. Try volume create usb:backup 4096.
 `
 
 const editingHelp = `
@@ -383,7 +384,11 @@ func (s *Shell) execute(line []byte) Action {
 			s.text("usage: ls [DIR]\n")
 			return Continue
 		}
-		result = s.list(name)
+		if s.Mounts != nil && (string(name) == "/mnt" || string(name) == "/mnt/") {
+			s.Mounts()
+		} else {
+			result = s.list(name)
+		}
 	case "df":
 		if extra {
 			s.text("usage: df [DISK]\n")

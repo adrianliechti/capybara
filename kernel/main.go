@@ -78,9 +78,7 @@ func main() {
 		printHint() // before guests that take long to start
 	}
 	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
-	if len(units) != 0 {
-		console.Find = volumeOf
-	}
+	console.Find, console.Mounts = volumeOf, listMounts
 	for i, name := range guestNames {
 		if load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0 {
 			console.Guests[i] = name

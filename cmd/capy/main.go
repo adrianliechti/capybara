@@ -32,7 +32,9 @@ const usage = `usage: capy login ADDRESS         log in, with the password of th
        capy import NAME FILE       copy a raw disk to a new volume
        capy export NAME FILE       copy a volume that no guest uses to a new file
        capy api                    show the API address and certificate fingerprint
-                                   of the certificate that it should show
+       capy files [DIR]            list files on a prepared disk
+       capy put FILE [REMOTE]      upload a file to /mnt/main or another disk
+       capy get REMOTE [FILE]      copy to a new local file or standard output
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192
                                    write web.vm image=mola disk=web forward=8080:80
@@ -270,7 +272,9 @@ func run(args []string) error {
 	if len(args) > 0 {
 		op = args[0]
 	}
-	valid := (op == "guests" || op == "api") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
+	valid := op == "files" && len(args) <= 2 ||
+		(op == "put" || op == "get") && len(args) >= 2 && len(args) <= 3 ||
+		(op == "guests" || op == "api") && len(args) == 1 || (op == "image" || op == "import" || op == "export") && len(args) == 3 || op == "run" && len(args) > 1 || op == "update" && len(args) <= 2 || op == "console" && len(args) == 1 ||
 		(op == "start" || op == "stop" || op == "console" || op == "logs") && len(args) == 2
 	switch {
 	case op == "login" && len(args) <= 3:
@@ -286,6 +290,8 @@ func run(args []string) error {
 		return err
 	}
 	switch op {
+	case "files", "put", "get":
+		return c.fileCommand(op, args[1:])
 	case "guests":
 		return c.guests()
 	case "api":

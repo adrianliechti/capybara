@@ -27,8 +27,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/adrianliechti/capybara/internal/password"
 	"github.com/adrianliechti/capybara/internal/api"
+	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/password"
 )
 
 const (
@@ -354,7 +355,7 @@ func serve(port string) error {
 	if err != nil {
 		return err
 	}
-	site := api.New(api.System{State: state, Run: shell, Store: store, Open: openVolume})
+	site := api.New(api.System{Files: files.Control, State: state, Run: shell, Store: store, Open: openVolume})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/guests/{name}/start", func(w http.ResponseWriter, r *http.Request) {
 		if g, err := find(r.PathValue("name"), ""); err == nil {

@@ -1,0 +1,157 @@
+// Package files gives the management protocols a common view of ordinary
+// files under /mnt. The kernel owns all disk access and path validation.
+package files
+
+import (
+	"bytes"
+	"io"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	disk "github.com/adrianliechti/capybara/internal/fs"
+)
+
+// FS is one operation of the private file service.
+type FS func(op uintptr, name string, offset uint64, data []byte) (int, error)
+
+// Path expands a relative name on the boot disk. Absolute names always
+// start at the virtual root, with the prepared disks under /mnt.
+func Path(name string) (string, error) {
+	if strings.IndexByte(name, 0) >= 0 || strings.Contains("/"+name+"/", "/../") {
+		return "", fs.ErrInvalid
+	}
+	if !path.IsAbs(name) {
+		name = "/mnt/main/" + name
+	}
+	name = path.Clean(name)
+	if name != "/" && name != "/mnt" && !strings.HasPrefix(name, "/mnt/") || len(name) >= disk.HostPath {
+		return "", fs.ErrInvalid
+	}
+	return name, nil
+}
+
+type Entry struct {
+	Base        string      `json:"name"`
+	Bytes       int64       `json:"size"`
+	Directory   bool        `json:"directory"`
+	Permissions fs.FileMode `json:"permissions"`
+	Modified    int64       `json:"modified_ns"`
+}
+
+func (e Entry) Name() string       { return e.Base }
+func (e Entry) Size() int64        { return e.Bytes }
+func (e Entry) ModTime() time.Time { return time.Unix(0, e.Modified) }
+func (e Entry) IsDir() bool        { return e.Directory }
+func (e Entry) Sys() any           { return nil }
+func (e Entry) Mode() fs.FileMode {
+	if e.Directory {
+		return e.Permissions | fs.ModeDir
+	}
+	return e.Permissions
+}
+
+func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
+	raw := make([]disk.HostEntry, limit)
+	b := unsafe.Slice((*byte)(unsafe.Pointer(&raw[0])), limit*int(unsafe.Sizeof(raw[0])))
+	n, err := f(op, name, 0, b)
+	if err != nil {
+		return nil, err
+	}
+	if n < 0 || n > limit {
+		return nil, syscall.EIO
+	}
+	entries := make([]Entry, n)
+	for i, o := range raw[:n] {
+		entries[i] = Entry{
+			Base: string(bytes.TrimRight(o.Name[:], "\x00")), Bytes: int64(o.Size),
+			Directory: o.Mode&disk.HostDir != 0, Permissions: fs.FileMode(o.Mode & 0777),
+			Modified: int64(o.Modified),
+		}
+	}
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Base, b.Base) })
+	return entries, nil
+}
+
+func (f FS) Stat(name string) (Entry, error) {
+	list, err := f.entries(disk.HostStat, name, 1)
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(list) == 0 {
+		return Entry{}, fs.ErrNotExist
+	}
+	list[0].Base = path.Base(name)
+	return list[0], nil
+}
+
+func (f FS) List(name string) ([]Entry, error) {
+	return f.entries(disk.HostList, name, disk.MaxFiles)
+}
+
+// ReadFile is deliberately bounded, including when a file grows during
+// the read. SFTP and the download API use positioned reads for large files.
+func (f FS) ReadFile(name string, limit int) ([]byte, error) {
+	b := make([]byte, limit+1)
+	n, err := f(disk.HostRead, name, 0, b)
+	if err != nil {
+		return nil, err
+	}
+	if n > limit {
+		return nil, syscall.EFBIG
+	}
+	return b[:n], nil
+}
+
+type File struct {
+	FS   FS
+	Path string
+}
+
+func (o File) ReadAt(b []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fs.ErrInvalid
+	}
+	n, err := o.FS(disk.HostRead, o.Path, uint64(off), b)
+	if err == nil && n < len(b) {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (o File) WriteAt(b []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fs.ErrInvalid
+	}
+	n, err := o.FS(disk.HostWrite, o.Path, uint64(off), b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func (f FS) Rename(from, to string) error {
+	dest, err := Path(to)
+	if err != nil {
+		return err
+	}
+	_, err = f(disk.HostRename, from, 0, append([]byte(dest), 0))
+	return err
+}
+
+// Update replaces a file atomically, optionally requiring a new name.
+func (f FS) Update(name string, body []byte, exclusive bool) error {
+	op := uintptr(disk.HostPut)
+	if exclusive {
+		op = disk.HostCreate
+	}
+	if len(body) > disk.HostPutLimit {
+		return syscall.EFBIG
+	}
+	_, err := f(op, name, 0, body)
+	return err
+}

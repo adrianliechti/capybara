@@ -124,6 +124,8 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
+Use `ls /mnt` to find prepared disks. [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
+
 Run `task run` and enter these commands at `capybara>`.
 
 ```text

@@ -170,6 +170,9 @@ func storeOf(name []byte) (*volumeStore, []byte) {
 
 // volumeOf does the same for a file.
 func volumeOf(path []byte) (*fs.Volume, []byte) {
+	if len(path) >= 5 && string(path[:5]) == "/mnt/" {
+		return mountedPath(path[5:])
+	}
 	u, rest, good := splitName(path)
 	switch {
 	case !good:

@@ -64,6 +64,49 @@ func TestManagement(t *testing.T) {
 		}
 		return out
 	}
+	// Files use the same names on the physical and remote consoles. Test
+	// a binary larger than the shell can print and a real multiline file.
+	if got := do("files", "/mnt"); !strings.Contains(got, "main/") {
+		t.Fatal(got)
+	}
+	if got := do("files"); strings.Contains(got, "api.key") || strings.Contains(got, "password") {
+		t.Fatal(got)
+	}
+	for _, name := range []string{"password", "api.key", "/mnt/main/./api.key", "/mnt/main/../main/password", "/mnt/gone/file"} {
+		if out, err := try("", "", "get", name); err == nil {
+			t.Fatalf("%s was readable (%d bytes)", name, len(out))
+		}
+	}
+	do("run", "mkdir /mnt/main/project")
+	file := filepath.Join(dir, "compose.yaml")
+	const project = "services:\n  web:\n    image: nginx\n"
+	if err := os.WriteFile(file, []byte(project), 0600); err != nil {
+		t.Fatal(err)
+	}
+	do("put", file, "/mnt/main/project/compose.yaml")
+	if got := do("get", "project/compose.yaml"); got != project {
+		t.Fatal(got)
+	}
+	m.ask(prompt, "cat /mnt/main/project/compose.yaml", project)
+	data := bytes.Repeat([]byte{0, 1, 2, 3, 10, 13, 27, 255, 0}, 32051)
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	do("put", file, "project/binary")
+	copyPath := filepath.Join(dir, "download")
+	do("get", "project/binary", copyPath)
+	if b, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(data, b) {
+		t.Fatalf("file download: %d bytes, %v", len(b), err)
+	}
+	if _, err := try("", "", "get", "project/compose.yaml", copyPath); err == nil {
+		t.Fatal("overwrote a local file")
+	}
+	if _, err := try("", "", "put", file, "/mnt/main/api.key"); err == nil {
+		t.Fatal("overwrote api.key")
+	}
+	do("run", "rm project/binary")
+	do("run", "rm project/compose.yaml")
+	do("run", "rm project")
 	if os.Getenv("TEST_BOARD") == "" { // it did not start from its disk
 		const none = "there is nothing to update"
 		if out := do("update"); !strings.HasPrefix(out, "version  ") || !strings.Contains(out, none) {

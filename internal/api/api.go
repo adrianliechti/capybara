@@ -10,12 +10,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/adrianliechti/capybara/internal/files"
 )
 
 const servicePort = 8443
 
 // System is what the service needs from the kernel.
 type System struct {
+	Files files.FS
 	State func(what int) ([]byte, error)                      // JSON, see kernel/state.go
 	Run   func(line string) (string, error)                   // of the shell
 	Store func(name string, body io.Reader, size int64) error // fills a new volume
@@ -124,6 +127,9 @@ func plain(out string) string {
 
 func (s *Service) register(api *http.ServeMux) {
 	for pattern, h := range map[string]func(w http.ResponseWriter, r *http.Request) error{
+		"GET /v1/files":                s.filesRequest,
+		"PUT /v1/files":                s.filesRequest,
+		"POST /v1/files":               s.filesRequest,
 		"GET /v1/session":              func(http.ResponseWriter, *http.Request) error { return nil },
 		"DELETE /v1/session":           s.logOut,
 		"GET /v1/guests":               s.listGuests,
