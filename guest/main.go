@@ -27,6 +27,7 @@ import (
 var products = map[string]func(options, roomette.Config) error{}
 
 var compose func(settings.Project) error
+var login func(settings.Login) error
 
 type options struct {
 	guest            string
@@ -81,6 +82,12 @@ func run() error {
 	var c settings.Config
 	if problem := c.ParseLaunch([]byte(os.Getenv(settings.ConfigVariable))); problem != "" {
 		return errors.New(problem)
+	}
+	if c.Login.Action != nil {
+		if login == nil {
+			return errors.New("this image has no Timmy")
+		}
+		return login(c.Login)
 	}
 	if c.Project.Action != nil {
 		if compose == nil {

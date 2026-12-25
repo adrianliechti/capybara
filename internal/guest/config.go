@@ -43,6 +43,7 @@ type Config struct {
 
 	// Console options for an unsaved timmy run. Saved containers have
 	// an interactive terminal and take their name from the file.
+	Login                    Login
 	Project                  Project
 	Name                     []byte
 	Detach, Interactive, TTY bool

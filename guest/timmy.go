@@ -463,9 +463,14 @@ func pull(ctx context.Context, image string) (v1.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+	options, err := registryOptions(ref.Context().Registry)
+	if err != nil {
+		return nil, err
+	}
+	options = append(options, remote.WithContext(ctx))
 	var desc *remote.Descriptor
 	for try := 0; ; try++ {
-		desc, err = remote.Get(ref, remote.WithContext(ctx))
+		desc, err = remote.Get(ref, options...)
 		var refused *transport.Error
 		if err == nil || try == 5 || errors.As(err, &refused) || ctx.Err() != nil {
 			break

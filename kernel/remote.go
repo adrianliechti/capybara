@@ -17,13 +17,14 @@ const (
 	sysControl = 0x4350
 	apiPort    = 8443
 
-	controlProject = 8 // launcher registers resources, then reports service state
-	controlFiles   = 7 // operation, name, offset, data, length
-	controlList    = 0 // records, size -> bytes
-	controlRun     = 1 // line, length, output, size, optional cwd (in/out) -> bytes
-	controlRead    = 2 // process, position, data, size, optional name -> bytes, position
-	controlWrite   = 3 // process, data, size -> bytes
-	controlState   = 4 // what, output, size -> bytes of JSON, see state.go
+	controlRegistry = 9 // Timmy registry credentials for this boot
+	controlProject  = 8 // launcher registers resources, then reports service state
+	controlFiles    = 7 // operation, name, offset, data, length
+	controlList     = 0 // records, size -> bytes
+	controlRun      = 1 // line, length, output, size, optional cwd (in/out) -> bytes
+	controlRead     = 2 // process, position, data, size, optional name -> bytes, position
+	controlWrite    = 3 // process, data, size -> bytes
+	controlState    = 4 // what, output, size -> bytes of JSON, see state.go
 
 	apiOn    = "api.on"    // the service runs, also after a reboot
 	apiPrint = "api.print" // the hash of its certificate, for clients to compare
@@ -43,7 +44,10 @@ type endedLog struct {
 	log    [consoleOutput]byte
 }
 
-var remote *struct {
+var remote *serviceMemory
+
+type serviceMemory struct {
+	logins [16]registryLogin
 	output [64 << 10]byte
 	ended  [16]endedLog
 	next   int
@@ -72,11 +76,7 @@ func initRemote() {
 	}
 	b := physicalMemory(block, blockSize)
 	clear(b)
-	remote = (*struct {
-		output [64 << 10]byte
-		ended  [16]endedLog
-		next   int
-	})(unsafe.Pointer(&b[0]))
+	remote = (*serviceMemory)(unsafe.Pointer(&b[0]))
 	remoteShell = shell.Shell{FS: volume, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
@@ -123,6 +123,9 @@ func serveControl() {
 func (p *process) control(t *thread) uint64 {
 	x := &t.x
 	if !p.admin {
+		if x[0] == controlRegistry && p.config.Image == nil && !p.native() {
+			return p.registry(t)
+		}
 		if c := thisCPU(); c.index != 0 && (x[0] == controlFiles || x[0] == controlProject && x[1] == 0) && p.config.Image == nil && (p.config.Run != nil || p.config.Project.Action != nil) {
 			t.status = controlWait
 			c.yield, pendingControl = true, true

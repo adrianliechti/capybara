@@ -165,6 +165,11 @@ func next(line []byte) (word, rest []byte, problem string) {
 // ParseLaunch accepts saved settings or a one-shot run from the console.
 // The latter starts with "run " and has no key=value prefix.
 func (c *Config) ParseLaunch(text []byte) string {
+	action, args := cut(text, ' ')
+	if string(action) == "login" || string(action) == "logout" {
+		*c = Config{Memory: 128, CPUs: 1}
+		return c.Login.Parse(action, args)
+	}
 	if len(text) >= 4 && string(text[:4]) == "run " {
 		return c.ParseRun(text[4:])
 	}
