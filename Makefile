@@ -15,6 +15,7 @@ DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
 DISK_SIZE ?= 65536
 comma := ,
+space := $(subst ,, )
 NETWORK ?= on
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
@@ -112,8 +113,15 @@ ifeq ($(NETWORK),on)
 NETTOOL := $(BUILD)/nettool.elf
 # Ports of this computer's loopback interface that lead to Capybara.
 API_PORT ?=
+SSH_PORT ?=
 FORWARD ?=
-HOSTFWD := $(if $(API_PORT),$(comma)hostfwd=tcp:127.0.0.1:$(API_PORT)-:8443)$(foreach p,$(FORWARD),$(comma)hostfwd=tcp:127.0.0.1:$(p)-:$(p))
+UDP_FORWARD ?=
+hostfwd = $(comma)hostfwd=$(1):127.0.0.1:$(2)-:$(3)
+HOSTFWD := $(subst $(space),,\
+    $(if $(API_PORT),$(call hostfwd,tcp,$(API_PORT),8443))\
+    $(if $(SSH_PORT),$(call hostfwd,tcp,$(SSH_PORT),22))\
+    $(foreach p,$(FORWARD),$(call hostfwd,tcp,$(p),$(p)))\
+    $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
 QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 ifeq ($(PLATFORM),pc)
 NIC ?= e1000e

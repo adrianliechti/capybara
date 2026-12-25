@@ -327,7 +327,17 @@ func TestDirectories(t *testing.T) {
 			m.expect("cat etc/net/dns", "9.9.9.9\n")
 			m.expect("append long !", "")
 			m.expect("mv etc/net net", "")
-			m.expect("ls /", "0  empty\ndir  etc/\n65537  long\ndir  net/\n")
+			m.expect("pwd", "/mnt/main\n")
+			m.expect("ls /", "mnt/\n")
+			m.expect("ls /mnt", "by-uuid/\nmain/\n")
+			m.expect("ls /mnt/main", "0  empty\ndir  etc/\n65537  long\ndir  net/\n")
+			m.send("cd etc")
+			const here = "capybara:/mnt/main/etc> "
+			m.until(here)
+			m.ask(here, "pwd", "\n/mnt/main/etc\n")
+			m.ask(here, "cat ../net/./dns", "\n9.9.9.9\n")
+			m.send("cd")
+			m.until(prompt)
 			m.stop()
 			if got := image(t, "cat", path, "long"); got != long+"!" {
 				t.Fatal(len(got))

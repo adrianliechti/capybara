@@ -4,12 +4,16 @@ package test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +49,7 @@ func TestSSH(t *testing.T) {
 		return print
 	}
 	print := fingerprint()
+	var hostKey ssh.PublicKey
 	dial := func(user, text string) (*ssh.Client, error) {
 		t.Helper()
 		cfg := &ssh.ClientConfig{
@@ -53,6 +58,7 @@ func TestSSH(t *testing.T) {
 				if ssh.FingerprintSHA256(key) != print {
 					return fmt.Errorf("wrong host key")
 				}
+				hostKey = key
 				return nil
 			},
 		}
@@ -125,6 +131,7 @@ func TestSSH(t *testing.T) {
 	}
 	t.Log("transferring ordinary files")
 	transferSSH(t, c)
+	t.Run("OpenSSH", func(t *testing.T) { openSSH(t, port, hostKey) })
 	t.Log("running an image and forwarding a local port")
 	if got := run("timmy run "+hub.at+"box cat /etc/motd", true); !strings.Contains(got, "second") {
 		t.Fatal(got)
@@ -286,4 +293,58 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	}
 	check(fs.Remove(file + ".bin"))
 	check(fs.RemoveDirectory("site/assets"))
+}
+
+// Exercise a second SSH implementation when the host has the OpenSSH
+// command-line clients. Pin the key already checked on the serial console.
+// Use separate credentials and known hosts from the developer's account.
+func openSSH(t *testing.T, port int, key ssh.PublicKey) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the temporary password prompt requires a POSIX shell")
+	}
+	for _, tool := range []string{"ssh", "sftp"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(err)
+		}
+	}
+	dir := t.TempDir()
+	save := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ask := save("ask", []byte("#!/bin/sh\nprintf '%s\\n' \"$TEST_PASSWORD\"\n"))
+	hosts := save("hosts", fmt.Appendf(nil, "[127.0.0.1]:%d %s", port, ssh.MarshalAuthorizedKey(key)))
+	run := func(tool, input string, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		flags := []string{"-F", "/dev/null", "-oPort=" + strconv.Itoa(port),
+			"-oUserKnownHostsFile=" + hosts, "-oGlobalKnownHostsFile=/dev/null", "-oStrictHostKeyChecking=yes",
+			"-oPreferredAuthentications=password", "-oNumberOfPasswordPrompts=1", "-oConnectTimeout=10"}
+		cmd := exec.CommandContext(ctx, tool, append(flags, args...)...)
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader(input)
+		cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "DISPLAY=test",
+			"SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=" + ask, "TEST_PASSWORD=" + secret}
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, b)
+		}
+		return strings.ReplaceAll(string(b), "\r", "")
+	}
+	if got := run("ssh", "", "-T", "capy@127.0.0.1", "pwd"); !strings.Contains(got, "/mnt/main\n") {
+		t.Fatal(got)
+	}
+	data := bytes.Repeat([]byte("file from OpenSSH\x00\n"), 6000)
+	save("source", data)
+	out := run("sftp", "pwd\nput source uploaded\nget uploaded copy\nrm uploaded\nbye\n", "capy@127.0.0.1")
+	got, err := os.ReadFile(filepath.Join(dir, "copy"))
+	if err != nil || !bytes.Equal(got, data) || !strings.Contains(out, "/mnt/main") {
+		t.Fatalf("sftp round trip: %v: %s", err, out)
+	}
 }
