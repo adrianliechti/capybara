@@ -77,7 +77,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
 | `disk` | Volume for the guest, up to four times, or once for a container. The first needs 4 GiB or more. An empty one gets a file system, and then keeps changes across restarts. Without a volume they are gone when the guest ends. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
 | `mount` | A named volume for Timmy, such as `pgdata:/var/lib/postgresql` or `usb:assets:/srv:ro`. Create it first. A guest can use up to four disks and mounts in total |
-| `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
+| `forward` | `[IP:]HOST:GUEST` with optional `/tcp` or `/udp`. Repeat up to eight times |
 | `network` | `own` gives the guest [its own address](#give-a-guest-its-own-address), `shared` is the default |
 | `address` | `IP/BITS,GATEWAY`, a fixed address of its own |
 | `autostart` | `on` starts the guest with the machine |
@@ -103,13 +103,17 @@ The first command opens a shell. Type `exit` to return. The second runs one comm
 | `-d`, `--detach` | Start in the background |
 | `--name NAME` | Set the name and hostname. Otherwise Timmy chooses a name |
 | `-e NAME=VALUE`, `--env` | Set an environment variable. Repeat for more |
-| `-p HOST:PORT`, `--publish` | Publish a TCP port. Only requested ports are forwarded |
+| `-p [IP:]HOST:PORT`, `--publish` | Publish a TCP port, or append `/udp` for UDP |
 | `-v NAME:/path`, `--volume` | Keep a directory in a named volume. Append `:ro` for read-only access or `:nocopy` to skip the initial copy |
 | `--mount SPEC` | Use `type=volume,src=NAME,dst=/path`. The optional flags are `readonly` and `volume-nocopy` |
 | `-m SIZE`, `--memory` | Memory for Linux, including the unpacked image. Default 1 GiB. Use MiB or a suffix like `768m` or `2g` |
 | `--cpus N` | Virtual CPUs, 1 by default |
 
 Options go before the image. Arguments after it replace the image's command and retain its entrypoint. Use quotes or a backslash to keep a space in a value. The Capybara shell does no variable expansion. For example, `timmy run --rm -e 'COLOR=sea green' alpine sh -c 'echo "$COLOR"'` runs the expansion in the container. Roomette can translate an image for the other CPU, which takes longer.
+
+### Publish ports
+
+`-p 8080:80` publishes TCP port 80 on port 8080 of every host interface. Use `-p 127.0.0.1:8080:80` for loopback only. Specify `-p 1053:53/udp -p 1053:53/tcp` for both protocols on the same number. The host reserves TCP ports 22 and 8443 for management. Use `timmy port web` to inspect the mappings for a running guest named `web`. Under QEMU the virtual host has a separate network. A connection from the computer running QEMU also needs a corresponding QEMU host forward.
 
 ### Keep a database on a named volume
 

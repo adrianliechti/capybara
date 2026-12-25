@@ -163,7 +163,7 @@ func checkContainerNetwork(t *testing.T, m *machine) {
 // An image that is larger than the memory ends the guest and says why. It has
 // one line about the files, and not one for each.
 func TestTimmyTooBig(t *testing.T) {
-	hub := buildRegistry(t, true)
+	hub := newRegistry(t, "big")
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	m := boot(t, diskArgs(path)...)
@@ -327,5 +327,58 @@ func TestTimmyConsole(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	m.stop()
+}
+
+// The host can publish TCP and UDP on the same number. A second TCP
+// publication must fail before the guest downloads anything.
+func TestTimmyPublish(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	tcp := freePort(t)
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp := socket.LocalAddr().(*net.UDPAddr).Port
+	socket.Close()
+	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=udp:127.0.0.1:%d-:8080", tcp, udp)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.send("timmy run --name echo -p 8080:8888/tcp -p 0.0.0.0:8080:9090/udp " + hub.at + "echo")
+	m.until("echo service ready")
+	m.detach()
+	m.expect("timmy port echo", "8888/tcp -> 0.0.0.0:8080\n9090/udp -> 0.0.0.0:8080\n")
+	m.expect("timmy run -d -p 8080:80 "+hub.at+"web", "A published port is already in use.\n")
+	c, err := net.DialTimeout("tcp4", fmt.Sprint("127.0.0.1:", tcp), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b, err := io.ReadAll(c)
+	c.Close()
+	if err != nil || string(b) != "tcp reply\n" {
+		t.Fatalf("tcp: %q, %v", b, err)
+	}
+	c, err = net.Dial("udp4", fmt.Sprint("127.0.0.1:", udp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var got [100]byte
+	for i := 0; ; i++ {
+		c.SetDeadline(time.Now().Add(time.Second))
+		c.Write([]byte("hello over udp"))
+		if n, err := c.Read(got[:]); err == nil && string(got[:n]) == "hello over udp" {
+			break
+		}
+		if i == 3 {
+			m.send("log echo")
+			t.Fatal(m.until(prompt))
+		}
+	}
+	m.expect("kill echo", "")
 	m.stop()
 }

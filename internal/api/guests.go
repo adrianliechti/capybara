@@ -29,6 +29,7 @@ type Guest struct {
 	Last     string    `json:"last_end,omitempty"` // why it started again, or will
 	StartsIn uint64    `json:"starts_in_s,omitempty"`
 	Log      bool      `json:"log"` // there is output to show
+	Ports    []Port    `json:"ports,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
 	Problem  string    `json:"problem,omitempty"` // with the settings
 }
@@ -65,6 +66,13 @@ func (s *Service) guests() ([]*Guest, error) {
 		g.State, g.Service, g.ID, g.Log = running, p.Service, p.ID, p.Output != 0
 		g.CPU, g.Uptime, g.Memory, g.CPUs = p.Ran, p.Uptime, p.Memory, p.CPUs
 		g.Restarts, g.Last = p.Restarts, p.Last
+		for _, f := range p.Ports {
+			protocol := "tcp"
+			if f.UDP {
+				protocol = "udp"
+			}
+			g.Ports = append(g.Ports, Port{Host: f.Host, Guest: f.Guest, IP: f.IP.String(), Protocol: protocol})
+		}
 		if p.Network != nil {
 			g.Own, g.Address, g.Conflict = true, address(p.Network.Address).String(), p.Network.Conflict
 		}

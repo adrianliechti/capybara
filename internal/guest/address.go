@@ -36,3 +36,56 @@ func (n *Network) parse(b []byte) bool {
 	n.Gateway = netstack.ParseIP(b[comma+1:])
 	return n.Gateway != 0 && n.Gateway != n.Address && n.Gateway&n.Mask == n.Address&n.Mask
 }
+
+// Forward publishes a port on an IPv4 address of the host. The defaults
+// are TCP and all local addresses.
+type Forward struct {
+	Host, Guest uint16
+	IP          netstack.IP
+	UDP         bool
+}
+
+func (f Forward) Conflicts(g Forward) bool {
+	return f.Host == g.Host && f.UDP == g.UDP && (f.IP == 0 || g.IP == 0 || f.IP == g.IP)
+}
+
+// Publish parses [IP:]HOST:GUEST[/tcp|udp] for both settings and commands.
+func (c *Config) Publish(value []byte) string {
+	const usage = "forward must be [IP:]HOST:GUEST[/tcp|udp]"
+	if c.ForwardCount == MaxForwards {
+		return "too many forwards"
+	}
+	ports, proto := cut(value, '/')
+	f := Forward{UDP: string(proto) == "udp"}
+	if proto != nil && !f.UDP && string(proto) != "tcp" {
+		return usage
+	}
+	host, rest := cut(ports, ':')
+	guest, last := cut(rest, ':')
+	if last != nil {
+		switch string(host) {
+		case "127.0.0.1":
+			f.IP = netstack.Loopback
+		case "0.0.0.0":
+		default:
+			if f.IP = netstack.ParseIP(host); f.IP == 0 {
+				return usage
+			}
+		}
+		host, guest = guest, last
+	}
+	from, ok1 := number(host, 1, 65535)
+	to, ok2 := number(guest, 1, 65535)
+	if !ok1 || !ok2 {
+		return usage
+	}
+	f.Host, f.Guest = uint16(from), uint16(to)
+	for _, prev := range c.Forwards[:c.ForwardCount] {
+		if f.Conflicts(prev) {
+			return "host port is there twice"
+		}
+	}
+	c.Forwards[c.ForwardCount] = f
+	c.ForwardCount++
+	return ""
+}

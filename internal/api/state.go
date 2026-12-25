@@ -88,7 +88,12 @@ type machineState struct {
 		Memory      uint64
 		Output      uint64
 		CPUs        int
-		Network     *interfaceState
+		Ports       []struct {
+			Host, Guest int
+			IP          address
+			UDP         bool
+		}
+		Network *interfaceState
 	}
 	Waiting []struct {
 		endState

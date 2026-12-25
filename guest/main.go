@@ -7,8 +7,11 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -87,7 +90,7 @@ func run() error {
 		defer network.Close()
 		cfg.Network = network
 		for _, p := range c.Forwards[:c.ForwardCount] {
-			if err := network.Publish("tcp", "0.0.0.0:"+strconv.Itoa(int(p.Host)), p.Guest); err != nil {
+			if err := publish(network, p); err != nil {
 				return err
 			}
 		}
@@ -98,6 +101,15 @@ func run() error {
 		}
 	}
 	return start(o, cfg)
+}
+
+func publish(network *roomette.Network, p settings.Forward) error {
+	proto := "tcp"
+	if p.UDP {
+		proto = "udp"
+	}
+	ip := netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, uint32(p.IP))))
+	return network.Publish(proto, net.JoinHostPort(ip.String(), strconv.Itoa(int(p.Host))), p.Guest)
 }
 
 type diskUse int

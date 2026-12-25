@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -33,8 +32,10 @@ type Settings struct {
 
 // Port is one of Capybara's that leads to one of the guest's.
 type Port struct {
-	Host  int `json:"host"`
-	Guest int `json:"guest"`
+	Host     int    `json:"host"`
+	Guest    int    `json:"guest"`
+	IP       string `json:"ip,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
 }
 
 // readSettings also takes a text with mistakes, for somebody to correct it.
@@ -65,8 +66,13 @@ func readSettings(text string) Settings {
 		case key == "mount":
 			s.Mounts = append(s.Mounts, value)
 		case key == "forward":
-			host, to, _ := strings.Cut(value, ":")
 			var p Port
+			ports, proto, _ := strings.Cut(value, "/")
+			p.Protocol = proto
+			host, to, _ := strings.Cut(ports, ":")
+			if from, dest, ok := strings.Cut(to, ":"); ok {
+				p.IP, host, to = host, from, dest
+			}
 			p.Host, _ = strconv.Atoi(host)
 			p.Guest, _ = strconv.Atoi(to)
 			s.Ports = append(s.Ports, p)
@@ -111,14 +117,18 @@ func (s *Settings) text() (string, error) {
 	for _, mount := range s.Mounts {
 		add("mount", mount)
 	}
-	for i, p := range s.Ports {
-		if p.Host == servicePort {
+	for _, p := range s.Ports {
+		if p.Host == servicePort && p.Protocol != "udp" && s.Network != "own" {
 			return "", refuse(http.StatusBadRequest, "Port %d is reserved for the management API. Choose another for the guest.", servicePort)
 		}
-		if slices.ContainsFunc(s.Ports[:i], func(q Port) bool { return q.Host == p.Host }) {
-			return "", refuse(http.StatusBadRequest, "Port %d is there twice.", p.Host)
+		value := fmt.Sprintf("%d:%d", p.Host, p.Guest)
+		if p.IP != "" {
+			value = p.IP + ":" + value
 		}
-		add("forward", fmt.Sprintf("%d:%d", p.Host, p.Guest))
+		if p.Protocol != "" {
+			value += "/" + p.Protocol
+		}
+		add("forward", value)
 	}
 	switch {
 	case s.Network == "own" && s.Address != "":

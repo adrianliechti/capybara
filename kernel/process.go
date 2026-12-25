@@ -249,6 +249,9 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
 		return "This image has no guest of that name. See help."
 	}
+	if problem := p.checkPorts(&p.config); problem != "" {
+		return problem
+	}
 	for i, name := range p.config.Disks[:p.config.DiskCount] {
 		if p.config.Mounts[i].Target != nil {
 			if problem := containerVolume(name, p.temporary); problem != "" {

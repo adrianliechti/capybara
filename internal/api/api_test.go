@@ -211,6 +211,7 @@ func TestNoPages(t *testing.T) {
 func TestSettings(t *testing.T) {
 	for _, text := range []string{
 		"memory=256 cpus=1",
+		"run=app memory=512 cpus=1 forward=127.0.0.1:8123:80/tcp forward=8123:53/udp",
 		"image=mola memory=1024 cpus=4 disk=web disk=usb:data disk=usb2 forward=8080:80 forward=2222:22 autostart=on restart=on",
 		"guest=mola memory=512 cpus=1 network=own",
 		"run=postgres:19 memory=1024 cpus=1 mount=usb:pgdata:/var/lib/postgresql mount=assets:/srv:ro forward=5432:5432",
@@ -229,8 +230,8 @@ func TestSettings(t *testing.T) {
 	for want, change := range map[string]func(s *Settings){
 		"is not valid":                    func(s *Settings) { s.Memory = 1 },
 		"has a space":                     func(s *Settings) { s.Disks = []string{"web autostart=on"} },
-		"reserved for the management API": func(s *Settings) { s.Ports = []Port{{8443, 80}} },
-		"is there twice":                  func(s *Settings) { s.Ports = []Port{{80, 80}, {80, 81}} },
+		"reserved for the management API": func(s *Settings) { s.Ports = []Port{{Host: 8443, Guest: 80}} },
+		"is there twice":                  func(s *Settings) { s.Ports = []Port{{Host: 80, Guest: 80}, {Host: 80, Guest: 81}} },
 		"are not valid":                   func(s *Settings) { s.Network = "none" },
 		"a character":                     func(s *Settings) { s.Image = "\u00fc" },
 	} {
@@ -260,7 +261,7 @@ func TestGuests(t *testing.T) {
 		return m
 	}
 	l := list()
-	if g := l["web"]; g.State != "running" || g.ID != 7 || g.Memory != 300<<20 || !g.Log || g.Settings == nil || g.Settings.Ports[0] != (Port{8080, 80}) || g.Problem != "" {
+	if g := l["web"]; g.State != "running" || g.ID != 7 || g.Memory != 300<<20 || !g.Log || g.Settings == nil || g.Settings.Ports[0] != (Port{Host: 8080, Guest: 80}) || g.Problem != "" {
 		t.Errorf("%+v", g)
 	}
 	if g := l["broken"]; g.State != "off" || g.Problem == "" || g.Settings == nil {

@@ -11,7 +11,7 @@ func TestRun(t *testing.T) {
 	if problem := c.ParseLaunch([]byte(cmd)); problem != "" {
 		t.Fatal(problem)
 	}
-	if string(c.Name) != "app" || !c.Detach || !c.TTY || !c.Interactive || c.CPUs != 3 || c.Memory != 2048 || c.ForwardCount != 1 || c.Forwards[0] != (Forward{8080, 80}) {
+	if string(c.Name) != "app" || !c.Detach || !c.TTY || !c.Interactive || c.CPUs != 3 || c.Memory != 2048 || c.ForwardCount != 1 || c.Forwards[0] != (Forward{Host: 8080, Guest: 80}) {
 		t.Fatalf("options: %+v", c)
 	}
 	if string(c.Run) != "registry:5000/team/image:tag" || c.EnvCount != 2 || string(c.Env[0]) != "COLOR=sea green" || string(c.Env[1]) != "EMPTY=" {

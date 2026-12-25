@@ -183,6 +183,18 @@ func describeGuests(w *facts.Writer) {
 			describeAddress(w, p.network)
 			w.Close('}')
 		}
+		if p.config.ForwardCount > 0 {
+			w.Open("ports", '[')
+			for _, f := range p.config.Forwards[:p.config.ForwardCount] {
+				w.Open("", '{')
+				w.Number("ip", uint64(f.IP))
+				w.Number("host", uint64(f.Host))
+				w.Number("guest", uint64(f.Guest))
+				w.Flag("udp", f.UDP)
+				w.Close('}')
+			}
+			w.Close(']')
+		}
 		p.history.describe(w)
 		w.Close('}')
 	}

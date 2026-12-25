@@ -20,9 +20,6 @@ const (
 	Suffix = ".vm"
 )
 
-// Forward is a TCP port of Capybara that leads to one of the guest.
-type Forward struct{ Host, Guest uint16 }
-
 // Config has slices of the text that it was parsed from. The zero values of
 // Image and Kind stand for what the boot loader supplied.
 type Config struct {
@@ -164,23 +161,7 @@ func (c *Config) set(key, value []byte) string {
 	case "mount":
 		return c.volume(value)
 	case "forward":
-		if c.ForwardCount == MaxForwards {
-			return "too many forwards"
-		}
-		colon := 0
-		for colon < len(value) && value[colon] != ':' {
-			colon++
-		}
-		if colon == len(value) {
-			return "forward must be HOST:GUEST"
-		}
-		host, ok1 := number(value[:colon], 1, 65535)
-		to, ok2 := number(value[colon+1:], 1, 65535)
-		if !ok1 || !ok2 {
-			return "forward must be HOST:GUEST"
-		}
-		c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
-		c.ForwardCount++
+		return c.Publish(value)
 	case "network":
 		if string(value) != "own" && string(value) != "shared" {
 			return "network must be own or shared"
@@ -208,6 +189,13 @@ func (c *Config) validate() string {
 	}
 	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
 		return "arg and env require run or guest=native"
+	}
+	if !c.Own {
+		for _, f := range c.Forwards[:c.ForwardCount] {
+			if !f.UDP && (f.Host == 22 || f.Host == 8443) {
+				return "host TCP ports 22 and 8443 are reserved for management"
+			}
+		}
 	}
 	timmy := c.Run != nil || string(c.Kind) == "timmy"
 	disks := 0

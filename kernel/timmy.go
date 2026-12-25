@@ -13,11 +13,12 @@ const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
   -d, --detach        run in the background (attach ID to connect)
   --name NAME         choose a name for ps, log and kill
   -e NAME=VALUE       set an environment variable
-  -p HOST:PORT        publish a TCP port
+  -p [IP:]HOST:PORT   publish a port (append /udp for UDP, default TCP)
   -v NAME:/path[:ro]  keep a directory on a named volume
   --mount SPEC        type=volume,src=NAME,dst=/path[,readonly]
   -m SIZE, --cpus N   memory in MiB or with m/g suffix, and CPUs (default 1g, 1)
   --rm                remove on exit (always, keeping named volumes)
+timmy port NAME        list published ports
 timmy volume ls | create NAME [MIB] | rm NAME
 `
 
@@ -27,8 +28,12 @@ func timmyCommand(args []byte) shell.Action {
 		return shell.Continue
 	}
 	cmd, rest := shell.Word(args)
-	first, _ := shell.Word(rest)
+	first, more := shell.Word(rest)
 	switch {
+	case string(cmd) == "port" && len(first) != 0 && len(more) == 0:
+		if p := findProcess(first); p != nil {
+			p.printPorts()
+		}
 	case string(cmd) == "volume":
 		timmyVolume(rest)
 	case string(cmd) != "run" || len(first) == 0 || string(first) == "--help" || string(first) == "-h":
@@ -148,4 +153,20 @@ func containerVolume(name []byte, create bool) string {
 		return err.String()
 	}
 	return problem
+}
+
+func (p *process) printPorts() {
+	for _, f := range p.config.Forwards[:p.config.ForwardCount] {
+		printNumber(uint64(f.Guest))
+		if f.UDP {
+			printText("/udp")
+		} else {
+			printText("/tcp")
+		}
+		printText(" -> ")
+		printIP(f.IP)
+		put(':')
+		printNumber(uint64(f.Host))
+		put('\n')
+	}
 }
