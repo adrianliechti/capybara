@@ -852,3 +852,44 @@ func sizes(m map[string][]byte) map[string]int {
 	}
 	return s
 }
+
+func TestPinnedRead(t *testing.T) {
+	v, dev := small(t)
+	file := []byte("updates/image")
+	data := bytes.Repeat([]byte("x"), 2*block.SectorSize)
+	want(t, v.MakeDirectory([]byte("updates")), OK)
+	want(t, v.Write(file, data, false), OK)
+	var f, other File
+	want(t, v.Pin(file, &f), OK)
+	want(t, v.Pin(file, &other), Busy)
+	info, err := v.Stat(file)
+	want(t, err, OK)
+	want(t, v.Write(file, []byte("changed"), true), Busy)
+	want(t, v.Rewrite(info.Number, 1, nil, 5, 0), Busy)
+	want(t, v.SetAttributes(info.Number, 0600, 0), Busy)
+	want(t, v.Remove(file), Busy)
+	want(t, v.Rename(file, []byte("new")), Busy)
+	want(t, v.Rename([]byte("updates"), []byte("moved")), Busy)
+	temp := []byte("updates/another")
+	want(t, v.Write(temp, data, false), OK)
+	want(t, v.ReplaceFile(temp, file), Busy)
+	want(t, v.Remove(temp), OK)
+	got := make([]byte, len(data))
+	n, err := v.ReadAt(&f, 0, got)
+	want(t, err, OK)
+	if n != len(data) || !bytes.Equal(got, data) {
+		t.Fatal("lost the pinned contents")
+	}
+	v.Unpin(&f)
+	want(t, v.Write(file, []byte("new"), false), OK)
+	want(t, v.Pin(file, &f), OK)
+	v.Unmount()
+	want(t, mount(v, dev), OK)
+	want(t, v.Pin(file, &other), OK)
+	v.Unpin(&f)
+	_, err = v.ReadAt(&f, 0, got)
+	want(t, err, IOError)
+	want(t, v.Remove(file), Busy)
+	v.Unpin(&other)
+	want(t, v.Remove(file), OK)
+}

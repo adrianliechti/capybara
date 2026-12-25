@@ -15,6 +15,17 @@ func (s *Stack) localSocket(proto byte, scope uint32, port uint16) *Socket {
 	return nil
 }
 
+// ConnectLocalIn connects a fresh TCP socket to an authorized listener
+// in another loopback namespace. It cannot move an open connection.
+func (s *Stack) ConnectLocalIn(i int, port uint16, scope uint32) int {
+	c := &s.sockets[i]
+	if c.port != 0 || c.proto != TCP || c.state != 0 || c.rest {
+		return Invalid
+	}
+	c.scope = scope
+	return s.connectLocal(i, Endpoint{Loopback, port})
+}
+
 func (s *Stack) connectLocal(i int, remote Endpoint) int {
 	c := &s.sockets[i]
 	if c.rest || c.proto == ICMP || remote.Port == 0 || c.bound != 0 && c.bound != Loopback {

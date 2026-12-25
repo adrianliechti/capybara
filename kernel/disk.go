@@ -44,7 +44,11 @@ var (
 // remain dedicated to the queue even if a request times out.
 const diskDMA = (maxCPUs+1)*block.MaxTransfer + fs.MaxSize
 
-var _ [blockSize - diskDMA - block.MaxTransfer]byte
+// Keep the main filesystem's scratch space in this block as well. It
+// needn't count against the boot loader's small kernel image window.
+const diskScratch = diskDMA + block.MaxTransfer
+
+var _ [blockSize - diskScratch - unsafe.Sizeof(fs.Volume{})]byte
 
 func initDiskBuffers() {
 	page := frames.Block()
@@ -59,6 +63,9 @@ func initDiskBuffers() {
 	clear(zeros)
 	download = bytesOf(diskBuffers+start+block.MaxTransfer, fs.MaxSize)
 	virtioBlock.dma = page + diskDMA
+	b := bytesOf(diskBuffers+diskScratch, unsafe.Sizeof(fs.Volume{}))
+	clear(b)
+	volume = (*fs.Volume)(unsafe.Pointer(&b[0]))
 }
 
 // diskBuffer is for one transfer of this CPU.

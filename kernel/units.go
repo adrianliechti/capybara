@@ -11,14 +11,14 @@ import (
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
-// A unit is a USB or SATA disk, usb or usb2 or sata and so on, which can come and
-// go at any time. One that Capybara has prepared has files and volumes like the main
-// disk, whose names start with that of the unit: usb:dir/name for a file and
-// usb:name for a volume. Any other stays as it is, and one guest can have all
-// of it.
+// USB and SATA slots are temporary handles for discovery and formatting.
+// Only prepared filesystems appear under /mnt, by name and by UUID.
 type unit struct {
+	route      [len(guest.USBPath) + 35]byte
+	routeSize  int
 	sharedDisk          // without a device if there is no disk
 	disk       unitDisk // the same one
+	alias      [fs.MaxLabel]byte
 	stick      usb.Disk // what it is for USB
 	volume     fs.Volume
 	store      volumeStore
@@ -74,6 +74,28 @@ func findUnit(n int) *unit {
 		return u
 	}
 	return nil
+}
+
+// A whole device can be selected by its temporary discovery slot or
+// the location printed by disk. Never treat a missing port as a volume.
+func wholeUnit(name []byte) (*unit, bool) {
+	if n := guest.WholeDisk(name); n != 0 {
+		return findUnit(n), true
+	}
+	if guest.USBRoute(name) == nil {
+		return nil, false
+	}
+	var found *unit
+	for i := range units {
+		u := &units[i]
+		if u.usable() && string(u.route[:u.routeSize]) == string(name) {
+			if found != nil {
+				return nil, true
+			}
+			found = u
+		}
+	}
+	return found, true
 }
 
 // usable is false for the main disk, which has its own names.
@@ -140,44 +162,47 @@ func findMain(from, to int, wait uint64, poll func()) bool {
 	}
 }
 
-// splitName divides usb:rest, and returns no unit for another name. A name
-// with a disk that is not there, or not Capybara's, is not good.
-func splitName(name []byte) (u *unit, rest []byte, good bool) {
-	for i, ch := range name {
-		if ch == '/' {
-			break
-		}
-		if ch == ':' {
-			u = findUnit(guest.WholeDisk(name[:i]))
-			return u, name[i+1:], u != nil && u.volume.Mounted() && !u.reserved
-		}
+func (u *unit) setAlias() {
+	clear(u.alias[:])
+	if label := u.volume.Label(); len(label) != 0 {
+		copy(u.alias[:], label)
+	} else if u.volume.UUID.Valid() {
+		copy(u.alias[:], "disk-")
+		copy(u.alias[5:], u.volume.UUID[:8])
 	}
-	return nil, name, true
 }
 
-// storeOf returns where a volume is, and its name there. The store is nil if
-// the name is that of a whole disk, or of none.
+func (u *unit) mountName() []byte {
+	n := 0
+	for n < len(u.alias) && u.alias[n] != 0 {
+		n++
+	}
+	return u.alias[:n]
+}
+
 func storeOf(name []byte) (*volumeStore, []byte) {
-	u, rest, good := splitName(name)
-	switch {
-	case !good || guest.WholeDisk(name) != 0:
+	if len(name) == 0 {
+		return &store, nil
+	} // volume format
+	disk, vol := guest.SplitVolume(name)
+	if vol == nil {
 		return nil, nil
-	case u != nil:
-		return &u.store, rest
 	}
-	return &store, name
+	if len(disk) == 0 {
+		return &store, vol
+	}
+	s := mountedStore(disk)
+	if s == &store && guest.WholeDisk(vol) != 0 {
+		return nil, nil
+	}
+	return s, vol
 }
 
-// volumeOf does the same for a file.
 func volumeOf(path []byte) (*fs.Volume, []byte) {
-	u, rest, good := splitName(path)
-	switch {
-	case !good:
-		return nil, nil
-	case u != nil:
-		return &u.volume, rest
+	if len(path) != 0 && path[0] == '/' {
+		return mountedPath(path)
 	}
-	return &volume, path
+	return volume, path
 }
 
 // user returns a process that has the disk or one of its volumes.
@@ -187,6 +212,9 @@ func (u *unit) user() *process {
 			continue
 		}
 		for i := range p.volumes {
+			if b := &p.binds[i]; b.n != 0 && b.id == u.volume.UUID {
+				return p
+			}
 			if f := &p.volumes[i]; f.index != 0 && f.unit == u {
 				return p
 			}
@@ -273,6 +301,7 @@ func (u *unit) mount() {
 		printText(msg)
 		return
 	}
+	u.setAlias()
 	printText("WFS2 mounted")
 	if u.volume.ReadOnly() {
 		printText(" read-only")
@@ -303,7 +332,9 @@ func (u *unit) leave() bool {
 					return false
 				}
 				if closing {
-					f.index = 0
+					// This descriptor can still be in a Go file object. Never
+					// reuse it for another transfer before the matching close.
+					f.index, f.detached, f.copying = 0, true, false
 				}
 			}
 		}
@@ -342,11 +373,13 @@ func (u *unit) describe() {
 func listUnitVolumes() {
 	for i := range units {
 		if u := &units[i]; u.usable() && u.volume.Mounted() {
-			var prefix [7]byte
-			n := copy(prefix[:], u.name())
-			prefix[n] = ':'
+			var prefix [guest.MaxVolumePath]byte
+			n := u.volumePrefix(prefix[:])
+			if n == 0 {
+				continue
+			}
 			u.store.Lock()
-			u.store.list(prefix[:n+1])
+			u.store.list(prefix[:n])
 			u.store.Unlock()
 		}
 	}

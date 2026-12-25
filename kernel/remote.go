@@ -6,42 +6,45 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
 // The management service is a user process with a private system call. It
 // gives commands to a shell of its own, and reads and writes consoles. No
-// other process may use the call.
+// other process may issue administrative commands.
 const (
 	sysControl = 0x4350
-	apiPort    = 8443
+	sshPort    = 22
 
-	controlList  = 0 // records, size -> bytes
-	controlRun   = 1 // line, length, output, size -> bytes
-	controlRead  = 2 // process, position, data, size, optional name -> bytes, position
-	controlWrite = 3 // process, data, size -> bytes
-	controlState = 4 // what, output, size -> bytes of JSON, see state.go
+	controlExec     = 11 // attach to a running container through its launcher
+	controlRegistry = 9  // Timmy registry credentials for this boot
+	controlProject  = 8  // launcher registers resources, then reports service state
+	controlFiles    = 7  // operation, name, offset, data, length
+	controlResolve  = 0  // console name or number, length -> slot, process ID
+	controlRun      = 1  // line, length, output, size, optional cwd (in/out) -> bytes
+	controlRead     = 2  // process, position, data, size, optional name -> bytes, position
+	controlWrite    = 3  // process, data, size -> bytes
+	controlCopy     = 5  // private volume transfer, see fs.CopyDisk
+	controlState    = 4  // what, output, size -> bytes of JSON, see state.go
 
-	apiOn    = "api.on"    // the service runs, also after a reboot
-	apiPrint = "api.print" // the hash of its certificate, for clients to compare
+	sshMode = "ssh.mode" // on or off, persists across restarts
 )
-
-type guestRecord struct {
-	id, ran, used, logged uint64 // ran in ms, used and logged in bytes
-	address               uint64 // of its own, or zero
-	name                  [48]byte
-}
 
 // endedLog keeps what a guest wrote last.
 type endedLog struct {
+	status byte
 	slot   uint64 // process number of a temporary container, or 0
 	name   [48]byte
 	logged uint64
 	log    [consoleOutput]byte
 }
 
-var remote *struct {
+var remote *serviceMemory
+
+type serviceMemory struct {
+	logins [16]registryLogin
 	output [64 << 10]byte
 	ended  [16]endedLog
 	next   int
@@ -60,8 +63,26 @@ var (
 
 	powerWanted shell.Action // after powerAt, for the answer to get out
 	powerAt     uint64
-	apiCheck    uint64
+	sshCheck    uint64
 )
+
+func commandShell() *shell.Shell {
+	if capture.active {
+		return &remoteShell
+	}
+	return &console
+}
+
+func commandError(message string) {
+	commandShell().Failed = true
+	printText(message)
+}
+
+func printError(err fs.Result) {
+	commandError("error: ")
+	printText(err.String())
+	put('\n')
+}
 
 func initRemote() {
 	block := frames.Block()
@@ -70,12 +91,8 @@ func initRemote() {
 	}
 	b := physicalMemory(block, blockSize)
 	clear(b)
-	remote = (*struct {
-		output [64 << 10]byte
-		ended  [16]endedLog
-		next   int
-	})(unsafe.Pointer(&b[0]))
-	remoteShell = shell.Shell{FS: &volume, Find: console.Find, Put: put, Network: remoteNetwork, Machine: machineCommand}
+	remote = (*serviceMemory)(unsafe.Pointer(&b[0]))
+	remoteShell = shell.Shell{FS: volume, Remote: true, Busy: activeSettings, Find: volumeOf, Mounts: listMounts, Put: put, Network: remoteNetwork, Machine: machineCommand}
 }
 
 // remoteNetwork leaves the commands that wait for an answer to the service.
@@ -87,27 +104,140 @@ func remoteNetwork(cmd, _, _ []byte) {
 	}
 }
 
+// WFS2 has per-volume scratch pages, and a slow disk drops the kernel
+// lock. Serialize filesystem and project operations with the physical
+// shell and management service on CPU 0, even for multi-CPU launchers.
+var pendingControl bool
+
+func serveControl() {
+	pendingControl = false
+	for _, p := range processes {
+		if p == nil || p.exited || p.execing {
+			continue
+		}
+		for i := 0; i < p.threadEnd; i++ {
+			t := &p.threads[i]
+			if t.status != controlWait || t.running {
+				continue
+			}
+			t.running = true
+			p.activate()
+			t.x[0] = t.arg
+			t.result(p.control(t))
+			t.status, t.running = runnable, false
+			t.finishMask()
+			p.deactivate()
+			p.kick()
+			if p.exited || p.execing {
+				break
+			}
+		}
+	}
+}
+
 func (p *process) control(t *thread) uint64 {
-	if !p.admin {
+	x := &t.x
+	if p.inspect {
+		switch x[0] {
+		case controlState:
+			return p.describe(x[1], x[2], x[3])
+		case controlUpdateRecord:
+			return p.describeUpdate(x[1], x[2])
+		case controlFiles:
+			if x[1] == fs.HostRead {
+				return p.hostFiles(t)
+			}
+		}
 		return unsupported
 	}
-	x := &t.x
+	if !p.admin {
+		if x[0] == controlExec && p.temporary && p.config.Image == nil && !p.native() {
+			return p.execSession(t)
+		}
+		if p.config.Project.Exec != nil {
+			return unsupported
+		}
+		if x[0] == controlRegistry && p.config.Image == nil && !p.native() {
+			return p.registry(t)
+		}
+		if c := thisCPU(); c.index != 0 && (x[0] == controlFiles || x[0] == controlProject && x[1] == 0) && p.config.Image == nil && (p.config.Run != nil || p.config.Project.Action != nil) {
+			t.status = controlWait
+			c.yield, pendingControl = true, true
+			sendKick(0)
+			return 0
+		}
+		if x[0] == controlFiles && p.config.Run != nil && p.config.Image == nil {
+			return p.hostFiles(t)
+		}
+		if p.temporary && p.config.Project.Action != nil {
+			if x[0] == controlProject {
+				return p.projectControl(t)
+			}
+			if x[0] == controlFiles && x[1] == fs.HostRead && p.config.Run == nil {
+				return p.hostFiles(t)
+			}
+		}
+		return unsupported
+	}
 	switch x[0] {
-	case controlList:
-		return p.listGuests(x[1], x[2])
+	case controlFiles:
+		return p.hostFiles(t)
+	case controlCopy:
+		if p.asks {
+			return unsupported
+		}
+		return p.copyVolume(x[1], x[2], x[3])
+	case controlResolve:
+		if x[2] == 0 || x[2] > uint64(len(p.name)) {
+			return 0
+		}
+		name := p.user(x[1], x[2], vm.Read)
+		if name == nil {
+			return badAddress
+		}
+		q := lookupProcess(name)
+		if q == nil || q.tool || q.admin {
+			return 0
+		}
+		t.second(q.pid)
+		return uint64(q.slot + 1)
 	case controlRun:
-		return p.runCommand(x[1], x[2], x[3], x[4])
+		active := updates.job.Op != 0
+		n := p.runCommand(x[1], x[2], x[3], x[4], x[5])
+		t.commandStatus(!active && updates.owner == p.pid)
+		return n
+	case controlUpdateStep:
+		if p.asks || updates.owner != p.pid || updates.job.Op == 0 {
+			return invalid
+		}
+		capture.active, capture.size, remoteShell.Failed = true, 0, false
+		more := advanceUpdate()
+		capture.active = false
+		thisCPU().yield = true
+		n := p.answer(x[1], x[2]) // the second return register overlaps an argument
+		t.commandStatus(more)
+		return n
 	case controlState:
 		return p.describe(x[1], x[2], x[3])
 	case controlRead, controlWrite:
-		if x[1] < 1 || x[1] > maxProcesses {
-			return ^uint64(2) // ESRCH
-		}
-		q := processes[x[1]-1]
-		// A short-lived container can exit between two reads. When the
-		// client follows a run, match the name as well as the slot, then
-		// drain the same ring from the log saved by bury.
-		if x[5] != 0 {
+		var q *process
+		if x[5] == 0 {
+			// A slot can be reused while the client is still attached.
+			// Never deliver its keystrokes to the next occupant.
+			for _, other := range processes {
+				if other != nil && !other.admin && !other.tool && other.pid == x[1] {
+					q = other
+					break
+				}
+			}
+		} else {
+			// A short-lived container can exit between two reads. When the
+			// client follows a run, match the name as well as the slot, then
+			// drain the same ring from the log saved by bury.
+			if x[1] < 1 || x[1] > maxProcesses {
+				return ^uint64(2) // ESRCH
+			}
+			q = processes[x[1]-1]
 			name := p.user(x[5], 48, vm.Read)
 			if name == nil {
 				return badAddress
@@ -118,7 +248,7 @@ func (p *process) control(t *thread) uint64 {
 						e := &remote.ended[i]
 						if e.slot == x[1] && string(e.name[:]) == string(name) {
 							n := p.readOutput(t, &e.log, e.logged)
-							t.second(^uint64(0)) // last bytes of the run
+							t.second(^uint64(e.status)) // final bytes and exit code
 							return n
 						}
 					}
@@ -146,8 +276,6 @@ func (p *process) control(t *thread) uint64 {
 		}
 		q.kick()
 		return n
-	case controlUpdate:
-		return p.receive(x[1], x[2], x[3], x[4], x[5])
 	case controlUpdateRecord:
 		return p.describeUpdate(x[1], x[2])
 	}
@@ -169,31 +297,7 @@ func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64)
 	return n
 }
 
-func (p *process) listGuests(addr, size uint64) uint64 {
-	const record = uint64(unsafe.Sizeof(guestRecord{}))
-	n := uint64(0)
-	for i, q := range processes {
-		if q == nil {
-			continue
-		}
-		if n+record > size {
-			break
-		}
-		words := p.words(addr+n, record/8, vm.Write)
-		if words == nil {
-			return badAddress
-		}
-		r := (*guestRecord)(unsafe.Pointer(&words[0]))
-		*r = guestRecord{uint64(i + 1), q.ran / (q.hz / 1000), q.used, q.logged, 0, q.name}
-		if q.network != &network {
-			r.address = uint64(q.network.Address)
-		}
-		n += record
-	}
-	return n
-}
-
-func (p *process) runCommand(line, length, output, size uint64) uint64 {
+func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 	if length > shell.MaxLine {
 		return invalid
 	}
@@ -208,13 +312,48 @@ func (p *process) runCommand(line, length, output, size uint64) uint64 {
 			return invalid
 		}
 	}
+	// The service holds no global working directory. Each remote session
+	// supplies its own. Internal management commands always use the main disk.
+	remoteShell.SetDirectory(nil)
+	if cwd != 0 {
+		var dir [fs.HostPath]byte
+		if p.user(cwd, fs.HostPath, vm.Write) == nil {
+			return badAddress
+		}
+		n, err := p.userString(cwd, dir[:])
+		if err != 0 || !remoteShell.SetDirectory(dir[:n]) {
+			return invalid
+		}
+	}
 	capture.active, capture.size, caller = true, 0, p
+	remoteShell.Internal = cwd == 0
 	action := remoteShell.Run(text[:n])
-	if action == shell.PowerOff || action == shell.Reboot {
+	remoteShell.Internal = false
+	if (action == shell.PowerOff || action == shell.Reboot) && preparePower(action) {
 		powerWanted, powerAt = action, counter()+frequency()/2
 	}
 	capture.active, caller = false, nil
+	if cwd != 0 {
+		p.activate()
+		dest := p.user(cwd, fs.HostPath, vm.Write)
+		if dest == nil {
+			return badAddress
+		}
+		n := copy(dest, remoteShell.Directory())
+		dest[n] = 0
+	}
 	return p.answer(output, size)
+}
+
+func (t *thread) commandStatus(more bool) {
+	switch {
+	case more:
+		t.second(2)
+	case remoteShell.Failed:
+		t.second(1)
+	default:
+		t.second(0)
+	}
 }
 
 // answer copies what was captured. Other processes may have started or ended
@@ -242,19 +381,50 @@ func (p *process) bury() {
 		remote.next = (remote.next + 1) % len(remote.ended)
 	}
 	e := &remote.ended[slot]
-	e.name, e.logged, e.slot = p.name, p.logged, 0
+	e.name, e.logged, e.slot, e.status = p.name, p.logged, 0, byte(p.exitCode)
 	if p.temporary {
 		e.slot = uint64(p.slot + 1)
 	}
 	copy(e.log[:], p.log[:])
 }
 
-func printLog(name []byte) {
+func printLog(name []byte) { printSelectedLog(name, nil) }
+
+// Timmy prefixes each complete line with the service name and " | ".
+// The ring can wrap anywhere, including in the middle of a prefix.
+func logLineMatches(log *[consoleOutput]byte, at, end uint64, project *guest.Project) bool {
+	if project == nil || project.Count == 0 {
+		return true
+	}
+	var name [fs.MaxName]byte
+	for n := 0; n <= len(name) && at+2 < end; n++ {
+		b := log[at%consoleOutput]
+		if b == ' ' && log[(at+1)%consoleOutput] == '|' && log[(at+2)%consoleOutput] == ' ' {
+			return project.Selects(name[:n])
+		}
+		if b == '\n' || n == len(name) {
+			break
+		}
+		name[n] = b
+		at++
+	}
+	return false
+}
+
+func printSelectedLog(name []byte, project *guest.Project) {
 	var key [48]byte
 	copy(key[:], name)
 	show := func(log *[consoleOutput]byte, logged uint64) {
+		start, selected := true, false
 		for at := logged - min(logged, consoleOutput); at < logged; at++ {
-			put(log[at%consoleOutput])
+			if start {
+				selected = logLineMatches(log, at, logged, project)
+			}
+			b := log[at%consoleOutput]
+			if selected {
+				put(b)
+			}
+			start = b == '\n'
 		}
 		put('\n')
 	}
@@ -270,7 +440,7 @@ func printLog(name []byte) {
 			return
 		}
 	}
-	printText("no output of ")
+	commandError("no output of ")
 	printBytes(name)
 	put('\n')
 }
@@ -280,7 +450,7 @@ func hasFile(name string) bool {
 	return err == fs.OK
 }
 
-func apiProcess() *process {
+func sshProcess() *process {
 	for _, p := range processes {
 		if p != nil && p.admin && !p.asks {
 			return p
@@ -289,79 +459,109 @@ func apiProcess() *process {
 	return nil
 }
 
-// superviseAPI starts the service, again if it ended, and carries out a
+// superviseSSH starts the service, again if it ended, and carries out a
 // delayed reboot.
-func superviseAPI() {
+func superviseSSH() {
 	now := counter()
 	if powerAt != 0 && now >= powerAt {
 		powerAction(powerWanted)
 	}
-	if capture.active || foreground != nil || now < apiCheck {
+	if capture.active || foreground != nil || now < sshCheck {
 		return
 	}
-	apiCheck = now + 2*frequency()
-	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && apiProcess() == nil && hasFile(apiOn) && hasFile(passwordFile) {
+	sshCheck = now + 2*frequency()
+	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && sshProcess() == nil && sshEnabled() {
 		capture.active, capture.size = true, 0 // no messages on the console
-		launch([]byte("api"), nil, []byte("serve"), []byte("8443"))
+		// Keep the inbox on the main filesystem, even if the boot device
+		// is a separate card. An existing folder or file is never replaced.
+		if _, err := volume.Stat([]byte("update")); err == fs.NotFound {
+			volume.MakeDirectory([]byte("update"))
+		}
+		launch([]byte("sshd"), nil, []byte("serve"), []byte("22"))
 		capture.active = false
 	}
 }
 
-func apiCommand(args []byte) {
-	op, extra := shell.Word(args)
-	if len(extra) != 0 {
-		op = []byte("?")
+// On older disks these paths were ordinary files. Keep password access
+// during the upgrade, but never promote an existing key or boot package
+// to a management request without an administrator reviewing it first.
+func legacyAccess() bool {
+	_, err := volume.Stat([]byte(sshMode))
+	return err == fs.NotFound && hasFile("api.on")
+}
+
+func migrateAccess() {
+	if !legacyAccess() {
+		return
 	}
-	err := fs.OK
-	switch string(op) {
-	case "":
-	case "on":
-		if !hasFile(passwordFile) {
-			printText("The machine has no password yet. Choose one with the command password.\n")
+	if _, err := volume.Stat([]byte(".ssh/authorized_keys")); err == fs.NotFound && !staged() {
+		volume.Write([]byte(sshMode), []byte("on"), false)
+	}
+}
+
+// An upgraded disk with no explicit SSH setting inherits its old remote
+// management switch. Leave the old settings intact for the fallback slot.
+func sshEnabled() bool {
+	if !hasFile(passwordFile) {
+		return false
+	}
+	mode, err := volume.Read([]byte(sshMode))
+	if err == fs.NotFound {
+		return hasFile("api.on")
+	}
+	return err == fs.OK && string(mode) == "on"
+}
+
+func sshReady() bool {
+	return sshProcess() != nil && network.Listens(sshPort)
+}
+
+func sshCommand(args []byte) {
+	op, extra := shell.Word(args)
+	if caller != nil && caller.asks && string(op) == "reload" && len(extra) == 0 {
+		if p := sshProcess(); p != nil {
+			p.end()
+		}
+		sshCheck = 0
+		return
+	}
+	if len(extra) != 0 || len(op) != 0 && string(op) != "on" && string(op) != "off" {
+		commandError("usage: ssh [on|off]\n")
+		return
+	}
+	if len(op) != 0 {
+		if string(op) == "on" && !hasFile(passwordFile) {
+			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}
-		err = volume.Touch([]byte(apiOn))
-		apiCheck = 0
-	case "off":
-		if err = volume.Remove([]byte(apiOn)); err == fs.NotFound {
-			err = fs.OK
+		if err := volume.Write([]byte(sshMode), op, false); err != fs.OK {
+			printError(err)
+			return
 		}
-		if p := apiProcess(); p != nil && err == fs.OK {
+		sshCheck = 0
+		if p := sshProcess(); p != nil && string(op) == "off" {
 			if p == caller {
 				p.exited = true
 			} else {
 				p.end()
 			}
 		}
-	default:
-		printText("usage: api [on|off]\n")
+	}
+	if !sshEnabled() {
+		printText("SSH and SFTP are off. Start them with ssh on.\n")
 		return
 	}
-	if err != fs.OK {
-		printText("error: ")
-		printText(err.String())
-		put('\n')
+	if !sshReady() || !network.Up() {
+		printText("SSH and SFTP are starting. Type ssh for the address or log sshd for errors.\n")
 		return
 	}
-	if !hasFile(apiOn) {
-		printText("The management service is off. Start it with api on.\n")
-		return
-	}
-	if !hasFile(apiPrint) || !network.Up() {
-		printText("The management service starts. Type api for its address.\n")
-		return
-	}
-	printText("In a browser:    https://")
+	printText("SSH and SFTP:  ssh capy@")
 	printIP(network.Address)
-	printText(":8443\nOn a computer:   capy login ")
-	printIP(network.Address)
-	printText("\nBoth ask for the password of this machine. Before you type it, compare the\nSHA-256 fingerprint of the certificate:\n")
-	hash, _ := volume.Read([]byte(apiPrint))
-	for i, ch := range hash {
-		if i == len(hash)/2+1 {
-			put('\n')
-		}
-		put(ch)
-	}
+	printText("\nCompare the Ed25519 host key fingerprint before logging in:\n")
+	hash, _ := volume.Read([]byte("ssh.print"))
+	printBytes(hash)
 	put('\n')
+	if legacyAccess() {
+		printText("Password access only. Review /.ssh/authorized_keys and /update/capybara.update,\nthen run ssh on to enable them.\n")
+	}
 }

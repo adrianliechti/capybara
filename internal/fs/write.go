@@ -32,7 +32,7 @@ func (v *Volume) Create(path []byte, appendTo bool) Result {
 	if err != OK {
 		return err
 	}
-	if err := v.writable(); err != OK {
+	if err := v.writable(slot); err != OK {
 		return err
 	}
 	w := &v.draft

@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/netstack"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -258,15 +259,39 @@ func (p *process) socketIO(f *description, write bool, data, count, addr, length
 	return uint64(n)
 }
 
+// Check before downloading an image. Guests with their own network have
+// their own port space as well.
+func (p *process) checkPorts(c *guest.Config) string {
+	if c.Own {
+		return ""
+	}
+	for _, f := range c.Forwards[:c.ForwardCount] {
+		if f.IP != 0 && f.IP != netstack.Loopback && f.IP != network.Address {
+			return "The published address is not assigned to this host."
+		}
+		for _, q := range processes {
+			if q == nil || q == p || q.config.Own || q.parent != 0 {
+				continue
+			}
+			for _, prev := range q.config.Forwards[:q.config.ForwardCount] {
+				if f.Conflicts(prev) {
+					return "A published port is already in use."
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (p *process) mayListen(port uint16) bool {
 	if p.admin {
-		return port == apiPort && !p.asks
+		return !p.asks && port == sshPort && sshEnabled()
 	}
 	if p.network != &network {
 		return true
 	}
 	for _, f := range p.config.Forwards[:p.config.ForwardCount] {
-		if f.Host == port {
+		if !f.UDP && f.IP != netstack.Loopback && f.Host == port {
 			return true
 		}
 	}
@@ -347,6 +372,21 @@ func (p *process) socketOp(f *description, n, a, b, c, d, e uint64) uint64 {
 		}
 		if n == 200 {
 			return -uint64(p.network.Bind(i, ep))
+		}
+		if p.admin && !p.asks && ep.IP == netstack.Loopback && p.network.Protocol(i) == netstack.TCP {
+			// An SSH tunnel can reach a declared host port, never an
+			// arbitrary socket in a guest's private loopback namespace.
+			for _, q := range processes {
+				if q == nil || q.config.Own || q.parent != 0 {
+					continue
+				}
+				for _, f := range q.config.Forwards[:q.config.ForwardCount] {
+					if !f.UDP && f.Host == ep.Port && (f.IP == 0 || f.IP == netstack.Loopback) {
+						return -uint64(p.network.ConnectLocalIn(i, ep.Port, q.app.scope))
+					}
+				}
+			}
+			return ^uint64(netstack.Refused - 1)
 		}
 		return -uint64(p.network.Connect(i, ep))
 	case 201: // listen

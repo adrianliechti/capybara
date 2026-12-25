@@ -43,6 +43,8 @@ func (v *Volume) writeSuper(d block.Device, place int) bool {
 	if v.Beside {
 		b[8] = 1
 	}
+	copy(b[16:52], v.UUID[:])
+	copy(b[52:84], v.label[:])
 	put32(b, checksum(b[4:]))
 	return d.Write(uint64(place*blockSectors), b) && d.Flush()
 }
@@ -68,6 +70,14 @@ func (v *Volume) readMark() {
 		b = b[BlockSize:]
 	}
 	v.Beside = b[8]&1 != 0
+	copy(v.UUID[:], b[16:52])
+	if !v.UUID.Valid() {
+		v.UUID = UUID{}
+	}
+	copy(v.label[:], b[52:84])
+	if !ValidLabel(v.Label()) {
+		clear(v.label[:])
+	}
 }
 
 // Signed tells the same about the first two blocks of a device.
@@ -79,7 +89,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.dev = nil
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
-	v.draft.active = false
+	v.draft.active, v.pinned = false, nil
 	v.changes++
 	if d.Sectors() < Sectors {
 		return TooSmall
@@ -98,6 +108,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	if !first && !second {
 		return Corrupt
 	}
+	mismatch := !same(v.staging[16:84], v.staging[BlockSize+16:BlockSize+84])
 	v.readMark()
 	if !v.readTable(d) {
 		return IOError
@@ -106,7 +117,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.mark(tableFirst, 2*tableBlocks, true)
 	v.dev = d
 	v.check()
-	if first != second && !v.readOnly {
+	if !v.readOnly && (first != second || mismatch) {
 		place := 0
 		if first {
 			place = 1
@@ -152,7 +163,7 @@ func (v *Volume) readTable(d block.Device) bool {
 // written is lost.
 func (v *Volume) Unmount() {
 	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
-	v.draft.active = false
+	v.draft.active, v.pinned = false, nil
 	v.changes++
 }
 
@@ -239,7 +250,7 @@ func (v *Volume) Extend(s *Store, used []uint64, chunks []uint32) Result {
 	if !v.Mounted() || !s.Mounted() {
 		return NoVolume
 	}
-	if v.draft.active {
+	if v.draft.active || v.pinned != nil {
 		return Busy
 	}
 	if err := s.openFiles(&v.handle, chunks); err != OK {

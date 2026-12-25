@@ -13,15 +13,17 @@ import (
 
 // driveCommand shows the drives, or prepares one of them for Capybara.
 func driveCommand(args []byte) {
-	const usage = "usage: disk, disk test [MIB] or disk format NAME\n"
+	const usage = "usage: disk, disk test [MIB], disk label DEVICE NAME or disk format DEVICE\n"
 	if op, more := shell.Word(args); string(op) == "test" {
 		testDisk(more)
 		return
 	}
 	op, name, confirm, ok := words3(args)
 	switch {
+	case ok && string(op) == "label":
+		labelDrive(name, confirm)
 	case !ok || len(op) != 0 && (string(op) != "format" || len(name) == 0):
-		printText(usage)
+		commandError(usage)
 	case len(op) == 0:
 		if !listDrives() {
 			printText("no disks\n")
@@ -31,14 +33,79 @@ func driveCommand(args []byte) {
 	}
 }
 
+// Changing a label changes only the short mount name. A UUID path stays
+// usable after moving the disk between controllers or renaming it.
+func labelDrive(name, label []byte) {
+	u, hardware := wholeUnit(name)
+	if !hardware {
+		// A mount root selects one prepared filesystem. Never extend
+		// this shortcut to format or whole-disk passthrough.
+		key, rest := guest.SplitMount(name)
+		if d := mountedStore(key); d != nil && len(rest) == 0 {
+			u = d.unit
+		}
+	}
+	switch {
+	case u == nil || !u.volume.Mounted():
+		commandError("error: select a prepared secondary disk with disk\n")
+	case u.reserved || u.user() != nil:
+		commandError("error: disk is in use\n")
+	case !fs.ValidLabel(label):
+		commandError("usage: disk label DEVICE NAME (1-32 letters, digits, dots, dashes or underscores)\n")
+	default:
+		for i := range units {
+			if other := &units[i]; other != u && other.usable() && string(other.mountName()) == string(label) {
+				commandError("error: mount name already in use\n")
+				return
+			}
+		}
+		u.reserved = true
+		err := u.volume.Identify(u.volume.UUID, label)
+		u.reserved = false
+		if err != fs.OK {
+			printError(err)
+			return
+		}
+		if old := u.mountName(); lookupMount(old, false) == &u.store {
+			commandShell().Relabel(old, label)
+		}
+		u.setAlias()
+		reportMount(&u.store)
+	}
+}
+
+func reportMount(s *volumeStore) {
+	if s.files == nil || !s.files.Mounted() {
+		return
+	}
+	if key := s.key(false); lookupMount(key, false) == s {
+		var path [len(guest.MountRoot) + fs.MaxLabel]byte
+		printText("  ")
+		printBytes(mountPoint(key, path[:]))
+	} else if len(key) != 0 {
+		printText("  duplicate mount name ")
+		printBytes(key)
+	} else {
+		printText("  missing filesystem ID")
+	}
+	if id := s.key(true); id != nil {
+		if lookupMount(id, true) != s {
+			printText("  duplicate UUID ")
+		} else {
+			printText("  UUID ")
+		}
+		printBytes(id)
+	}
+	put('\n')
+}
+
 func formatDrive(name, confirm []byte) {
-	if n := guest.WholeDisk(name); n != 0 {
-		u := findUnit(n)
+	if u, whole := wholeUnit(name); whole {
 		switch {
 		case u == nil:
-			printText("error: no such disk\n")
+			commandError("error: no such disk\n")
 		case u.user() != nil || u.reserved:
-			printText("error: a guest uses the disk\n")
+			commandError("error: a guest uses the disk\n")
 		default:
 			u.reserved = true // no guest gets it now
 			u.format(name, confirm)
@@ -50,14 +117,14 @@ func formatDrive(name, confirm []byte) {
 		label, d := fixedDrive(i)
 		switch {
 		case label == "":
-			printText("error: no such disk\n")
+			commandError("error: no such disk\n")
 			return
 		case string(name) != label || d.Sectors() == 0:
 			continue
 		case d == drives.Device && volume.Mounted():
-			printText("error: the disk is in use\n")
+			commandError("error: the disk is in use\n")
 		case label == "card":
-			printText("error: a card also has the boot files, so write an image to it on another computer\n")
+			commandError("error: a card also has the boot files, so write an image to it on another computer\n")
 		case mayErase(name, d, confirm) && prepareDrive(d, false):
 			prepared = d
 			printText("This is Capybara's disk from the next start on.\n")
@@ -71,7 +138,7 @@ var prepared block.Device
 
 func (u *unit) format(name, confirm []byte) {
 	if u.ReadOnly() {
-		printText("error: the disk is write-protected\n")
+		commandError("error: the disk is write-protected\n")
 		return
 	}
 	u.disk.Narrow(0)
@@ -90,11 +157,13 @@ func (u *unit) format(name, confirm []byte) {
 		return
 	}
 	u.mount()
-	printText("\nThe names of its files and volumes start with ")
-	printBytes(name)
-	printText(":\n")
+	put('\n')
+	if u.volume.Mounted() {
+		u.reserved = false
+		reportMount(&u.store)
+	}
 	if needsDisk() {
-		printText("From the next start on, it is the main disk and they have their own names.\n")
+		printText("On the next start it will be mounted at /.\n")
 	}
 }
 
@@ -105,13 +174,14 @@ func mayErase(name []byte, d block.Device, confirm []byte) bool {
 		return true
 	}
 	if len(confirm) != 0 {
-		printText("usage: disk format NAME erase\n")
+		commandError("usage: disk format NAME erase\n")
 		return false
 	}
 	buffer := diskBuffer()
 	if block.Blank(d, buffer) {
 		return true
 	}
+	commandShell().Failed = true
 	printBytes(name)
 	printText(" has ")
 	printNumber(d.Sectors() >> 11)
@@ -157,13 +227,20 @@ func prepareDrive(d block.Device, beside bool) bool {
 	var _ [blockSize - unsafe.Sizeof(scratch{})]byte
 	memory := frames.Block()
 	if memory == 0 {
-		printText("error: not enough memory\n")
+		commandError("error: not enough memory\n")
 		return false
 	}
 	b := physicalMemory(memory, blockSize)
 	clear(b)
 	s := (*scratch)(unsafe.Pointer(&b[0]))
 	s.volume.Beside = beside
+	var seed [16]byte
+	if !randomBytes(seed[:]) {
+		commandError("error: cannot generate a filesystem UUID\n")
+		frames.ReleaseBlock(memory)
+		return false
+	}
+	s.volume.UUID = fs.NewUUID(seed)
 	err := s.volume.Format(d)
 	if err == fs.OK {
 		err = s.store.Format(d)
@@ -214,6 +291,9 @@ func listDrives() bool {
 		default:
 			printText(" MiB, not in use\n")
 		}
+		if d == drives.Device && volume.Mounted() {
+			reportMount(&store)
+		}
 		describeDrive(d)
 	}
 	for i := range units {
@@ -256,6 +336,16 @@ func listDrives() bool {
 			}
 		}
 		put('\n')
+		if u.routeSize != 0 {
+			printText("  USB port ")
+			printBytes(u.route[:u.routeSize])
+			put('\n')
+		}
+		if u.main {
+			reportMount(&store)
+		} else if u.usable() && !u.reserved && u.volume.Mounted() {
+			reportMount(&u.store)
+		}
 	}
 	return some
 }

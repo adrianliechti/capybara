@@ -18,6 +18,19 @@ func card(t *testing.T, name, path string) {
 	copyImage(t, filepath.Join(os.Getenv("TEST_CARDS"), "capybara-"+name+".img"), path)
 }
 
+// Management tests that launch Timmy need the default card and its
+// matching kernel, including on the second boot from the same image.
+func defaultDisk(t *testing.T, path string) {
+	t.Helper()
+	if os.Getenv("TEST_BOARD") == "" {
+		image(t, "create", path, "1024")
+		return
+	}
+	card(t, "default", path)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-default/", 1))
+	diskTool(t, "grow", path, "4096")
+}
+
 // copyImage leaves out zeros.
 func copyImage(t *testing.T, from, to string) {
 	t.Helper()
@@ -252,15 +265,19 @@ func TestBoardTimmy(t *testing.T) {
 	usbImage(t, path, "1024")
 	m, _ := bootCard(t, "default", usbStick(path)...)
 	m.appears(mounted + "1014\n")
+	m.ask(prompt, "ls /mnt", "archive/")
+	m.expect("write /mnt/archive/note mounted", "")
+	m.ask(prompt, "cat /mnt/archive/note", "mounted")
+	m.expect("rm /mnt/archive/note", "")
 	m.ask(prompt, "timmy", "timmy run [OPTIONS] IMAGE")
 	m.expect("ps", "ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n")
-	m.send("timmy run -it -v usb:data:/db " + hub.at + "box")
+	m.send("timmy run -it -v /mnt/archive/.volumes/data:/db " + hub.at + "box")
 	m.until(box)
 	m.ask(box, "echo on-usb >/db/marker; sync", "")
 	m.send("exit")
 	m.until("Roomette exited with status 0\n")
 	m.until(prompt)
-	m.send("timmy run --rm -v usb:data:/again:ro " + hub.at + "box cat /again/marker")
+	m.send("timmy run --rm -v /mnt/archive/.volumes/data:/again:ro " + hub.at + "box cat /again/marker")
 	if got := m.until(prompt); !strings.Contains(got, "\non-usb\n") || !strings.Contains(got, "Roomette exited with status 0\n") {
 		t.Fatal(got)
 	}
@@ -268,5 +285,70 @@ func TestBoardTimmy(t *testing.T) {
 	if got := m.until(prompt); strings.Contains(got, ".vm") {
 		t.Fatal(got)
 	}
+	m.stop()
+}
+
+// A project on removable storage can keep both its working files and its
+// database with it. Boot from a fresh card each time to rule out main.
+func TestBoardComposeMount(t *testing.T) {
+	if os.Getenv("TEST_BOARD") == "" {
+		t.Skip("run make test-pi4 or test-pi5")
+	}
+	hub := newRegistry(t)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "project.img"), filepath.Join(dir, "other.img")
+	usbImage(t, a, "1024")
+	usbImage(t, b, "32")
+	diskTool(t, "label", b, "other")
+	id := strings.TrimSpace(diskTool(t, "uuid", a))
+	root := "/mnt/by-uuid/" + id
+	putFile(t, a, "compose.yaml", `services:
+  writer:
+    image: `+hub.at+`box
+    mem_limit: 256m
+    volumes:
+      - state:/data
+      - ./shared:/work
+    command: ["sh","-ec","if test -f /data/token; then cat /data/token; else echo kept > /data/token; echo created; fi; cat /work/input > /work/output"]
+volumes:
+  state:
+    name: `+root+`/.volumes/db
+`)
+	bootPair := func(first, second string) *machine {
+		m, _ := bootCard(t, "default", twoSticks(first, second, "")...)
+		m.appears("USB disk usb2: ")
+		return m
+	}
+	run := func(m *machine, dir, want string) {
+		t.Helper()
+		at := "capybara:" + dir + "> "
+		m.send("cd " + dir)
+		m.until(at)
+		m.ask(at, "timmy compose config", "name: disk-"+id[:8])
+		m.send("timmy compose up")
+		got := m.until(at)
+		if !strings.Contains(got, "writer | "+want) || !strings.Contains(got, "Roomette exited with status 0") {
+			t.Fatal(got)
+		}
+		m.send("cd")
+		m.until(prompt)
+	}
+	m := bootPair(a, b)
+	m.expect("mkdir /mnt/archive/shared", "")
+	m.expect("write /mnt/archive/shared/input first", "")
+	run(m, "/mnt/archive", "created")
+	m.expect("cat "+root+"/shared/output", "first\n")
+	m.expect("ls "+root+"/.volumes", "disk   4294967296  db\n")
+	m.stop()
+
+	diskTool(t, "label", a, "renamed")
+	diskTool(t, "label", b, "archive")
+	m = bootPair(b, a)
+	m.expect("write /mnt/renamed/shared/input second", "")
+	run(m, root, "kept")
+	m.expect("cat /mnt/renamed/shared/output", "second\n")
+	m.expect("ls /mnt/renamed/.volumes", "disk   4294967296  db\n")
+	m.ask(prompt, "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
+	m.expect("ls /mnt/archive", "(empty)\n")
 	m.stop()
 }

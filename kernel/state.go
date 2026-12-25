@@ -11,7 +11,7 @@ import (
 )
 
 // What the shell tells people, the management service gets as JSON. State in
-// internal/web/state.go has the same names. Addresses and times are numbers.
+// internal/status/state.go has the same names. Addresses and times are numbers.
 const (
 	stateMachine = 0 // with its guests
 	stateVolumes = 1
@@ -34,7 +34,10 @@ func (p *process) describe(what, output, size uint64) uint64 {
 		store.describe(&w, nil)
 		for i := range units {
 			if u := &units[i]; u.usable() && u.volume.Mounted() {
-				u.store.describe(&w, u.name())
+				var selector [fs.MaxName]byte
+				if n := u.mountSelector(selector[:]); n > 0 {
+					u.store.describe(&w, selector[:n])
+				}
 			}
 		}
 		w.Close(']')
@@ -120,6 +123,22 @@ func describeAddress(w *facts.Writer, s *netstack.Stack) {
 	w.Flag("conflict", s.Conflict != netstack.MAC{})
 }
 
+func describeMount(w *facts.Writer, s *volumeStore) {
+	if s.unit != nil && s.unit.reserved {
+		return
+	}
+	var path [len(guest.MountRoot) + fs.MaxLabel]byte
+	if key := s.key(false); lookupMount(key, false) == s {
+		w.Bytes("mount", mountPoint(key, path[:]))
+	} else if len(key) != 0 {
+		w.Bytes("mount_conflict", mountPoint(key, path[:]))
+	}
+	if id := s.key(true); id != nil {
+		w.Bytes("uuid", id)
+		w.Flag("duplicate_uuid", lookupMount(id, true) != s)
+	}
+}
+
 func describeDrives(w *facts.Writer) {
 	for i := 0; ; i++ {
 		name, d := fixedDrive(i)
@@ -134,6 +153,9 @@ func describeDrives(w *facts.Writer) {
 		w.Number("bytes", d.Sectors()*512)
 		w.Flag("main", d == drives.Device && volume.Mounted())
 		w.Flag("next", d == prepared)
+		if d == drives.Device && volume.Mounted() {
+			describeMount(w, &store)
+		}
 		w.Close('}')
 	}
 	for i := range units {
@@ -144,6 +166,10 @@ func describeDrives(w *facts.Writer) {
 		w.Open("", '{')
 		w.Bytes("name", u.name())
 		w.Bytes("model", u.disk.Model())
+		if u.routeSize != 0 {
+			w.Bytes("usb_port", u.route[len(guest.USBPath):u.routeSize])
+			w.Bytes("device_path", u.route[:u.routeSize])
+		}
 		switch {
 		case u.disk.Gone():
 			w.Text("problem", "it was pulled out")
@@ -155,6 +181,11 @@ func describeDrives(w *facts.Writer) {
 			w.Number("bytes", u.Sectors()*512)
 			w.Flag("main", u.main)
 			w.Flag("own", u.volume.Mounted())
+			if u.main {
+				describeMount(w, &store)
+			} else if u.volume.Mounted() {
+				describeMount(w, &u.store)
+			}
 		}
 		if p := u.user(); p != nil {
 			w.Bytes("user", nameOf(&p.name))
@@ -183,6 +214,31 @@ func describeGuests(w *facts.Writer) {
 			describeAddress(w, p.network)
 			w.Close('}')
 		}
+		if p.config.ForwardCount > 0 {
+			w.Open("ports", '[')
+			for _, f := range p.config.Forwards[:p.config.ForwardCount] {
+				w.Open("", '{')
+				w.Number("ip", uint64(f.IP))
+				w.Number("host", uint64(f.Host))
+				w.Number("guest", uint64(f.Guest))
+				w.Flag("udp", f.UDP)
+				if f.Service != 0 {
+					w.Bytes("service", p.config.Args[f.Service-1])
+				}
+				w.Close('}')
+			}
+			w.Close(']')
+		}
+		if p.config.Project.Action != nil && string(p.config.Run) == "compose" {
+			w.Open("services", '[')
+			for i, name := range p.config.Args[:p.config.ArgCount] {
+				w.Open("", '{')
+				w.Bytes("name", name)
+				w.Text("state", guest.Stage(p.stage[i]))
+				w.Close('}')
+			}
+			w.Close(']')
+		}
 		p.history.describe(w)
 		w.Close('}')
 	}
@@ -205,7 +261,6 @@ func describeGuests(w *facts.Writer) {
 		}
 	}
 	w.Close(']')
-	// The service reads a file again only if its checksum is another.
 	w.Open("files", '[')
 	_, slots, _ := volume.Usage()
 	for i := range slots {
@@ -216,8 +271,6 @@ func describeGuests(w *facts.Writer) {
 		}
 		w.Open("", '{')
 		w.Bytes("name", f.Name[:n])
-		w.Number("size", f.Size)
-		w.Number("sum", uint64(volume.Sum(i)))
 		w.Close('}')
 	}
 	w.Close(']')
@@ -240,6 +293,7 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 	s.Lock()
 	w.Open("", '{')
 	w.Bytes("disk", disk)
+	describeMount(w, s)
 	w.Flag("volumes_ready", s.Mounted())
 	w.Flag("read_only", s.files.ReadOnly())
 	w.Flag("damaged", s.files.Damaged())
@@ -266,7 +320,11 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 		w.Number("size", size)
 		w.Number("used", used)
 		w.Number("shared", used-alone[i])
-		if p, _ := s.holder(i); p != nil {
+		p, _ := s.holder(i)
+		if p == nil {
+			p = s.reserved(name, nil)
+		}
+		if p != nil {
 			w.Bytes("user", nameOf(&p.name))
 		}
 		w.Close('}')

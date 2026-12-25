@@ -27,6 +27,10 @@ func bundledGuest(name []byte) bool {
 // loadGuest starts the guest that NAME.vm describes. Without such a file, a
 // bundled one can run by its name. It returns nil after a message.
 func loadGuest(name []byte) *process {
+	if string(name) == "sshd" {
+		commandError("The name sshd is reserved for the SSH service.\n")
+		return nil
+	}
 	var file [fs.MaxName]byte
 	var config []byte
 	n := copy(file[:], name)
@@ -97,24 +101,29 @@ func autostart() {
 // awaitDisks gives the USB and SATA disks that a guest needs some time to
 // appear, and more to those that turn.
 func awaitDisks(config *guest.Config, start uint64) {
-	usb, sata := 0, 0 // the last of each kind, which appear in order
-	need := func(name []byte) {
-		n := 0
-		for n < len(name) && name[n] != ':' {
-			n++
+	missing := func(name []byte) bool {
+		if drive, whole := wholeUnit(name); whole {
+			return drive == nil
 		}
-		if n = guest.WholeDisk(name[:n]); n > 10 {
-			sata = max(sata, n)
-		} else {
-			usb = max(usb, n)
+		if guest.BindSource(name) {
+			key, _ := guest.SplitMount(name)
+			return len(key) != 0 && mountedStore(key) == nil
 		}
+		disk, _ := guest.SplitVolume(name)
+		return len(disk) != 0 && mountedStore(disk) == nil
 	}
-	need(config.Image)
-	for _, name := range config.Disks[:config.DiskCount] {
-		need(name)
+	wait := func() bool {
+		if missing(config.Image) {
+			return true
+		}
+		for _, name := range config.Disks[:config.DiskCount] {
+			if missing(name) {
+				return true
+			}
+		}
+		return false
 	}
-	missing := func(n int) bool { return n != 0 && findUnit(n) == nil }
-	for len(units) != 0 && (missing(usb) || missing(sata)) {
+	for len(units) != 0 && wait() {
 		if passed := (counter() - start) / frequency(); passed >= 15 || passed >= 3 && !unitStarts() {
 			break
 		}
@@ -147,6 +156,14 @@ func words3(args []byte) (a, b, c []byte, ok bool) {
 }
 
 func findProcess(arg []byte) *process {
+	p := lookupProcess(arg)
+	if p == nil {
+		commandError("no such process, try ps\n")
+	}
+	return p
+}
+
+func lookupProcess(arg []byte) *process {
 	n := 0
 	for _, ch := range arg {
 		if ch < '0' || ch > '9' || n > maxProcesses {
@@ -163,21 +180,31 @@ func findProcess(arg []byte) *process {
 			return p
 		}
 	}
-	printText("no such process, try ps\n")
 	return nil
 }
 
 // machineCommand runs the shell's commands for guests. It hands the console
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
-	arg, _ := shell.Word(args)
+	arg, more := shell.Word(args)
+	if !capture.active && len(more) == 0 && shell.Report(cmd, arg) {
+		var line [32]byte
+		n := copy(line[:], cmd)
+		if len(arg) > 0 {
+			n += copy(line[n:], " --json")
+		}
+		runTool([]byte("inspect"), line[:n], nil)
+		return shell.Continue
+	}
 	if capture.active && (string(cmd) == "mola" || string(cmd) == "attach" || string(cmd) == "password") {
-		printText("unavailable on this console\n")
+		commandError("unavailable on this console\n")
 		return shell.Continue
 	}
 	switch string(cmd) {
-	case "api":
-		apiCommand(args)
+	case "machine", "guests":
+		commandError("usage: machine [--json] or guests [--json]\n")
+	case "ssh":
+		sshCommand(args)
 	case "password":
 		if len(arg) != 0 {
 			printText("usage: password, which asks for it\n")
@@ -203,7 +230,9 @@ func machineCommand(cmd, args []byte) shell.Action {
 			return shell.Attached
 		}
 	case "start":
-		startGuest(arg, false)
+		if !startGuest(arg, false) {
+			commandShell().Failed = true
+		}
 	case "volume":
 		volumeCommand(args)
 	case "disk":

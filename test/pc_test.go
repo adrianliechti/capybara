@@ -68,10 +68,8 @@ func TestPCDisks(t *testing.T) {
 	m.expect("disk format sata2", "error: no such disk\n") // the CD drive
 	m.expect("disk format sata", "sata has 1024 MiB and is not empty:\n  1023 MiB\n"+
 		"Everything on it would be lost. If that is right: disk format sata erase\n")
-	m.expect("disk format sata3", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
-		"The names of its files and volumes start with sata3:\n"+
-		"From the next start on, it is the main disk and they have their own names.\n")
-	m.expect("write sata3:note kept", "")
+	formatSecondary(t, m, "sata3", "")
+	m.expect("write /mnt/archive/note kept", "")
 	m.send("reboot")
 	if got := m.until(prompt); !strings.Contains(got, "\nSATA disk  /  WFS2 mounted, volumes 1015 MiB, free 1014\n") {
 		t.Fatal(got)
@@ -82,12 +80,11 @@ func TestPCDisks(t *testing.T) {
 	m.expect("disk format sata3 erase", "error: no such disk\n")
 	unchanged()
 
-	m.expect("disk format sata erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
-		"The names of its files and volumes start with sata:\n")
-	m.expect("write sata:other text", "")
-	m.expect("volume create sata:data 10", "")
+	formatSecondary(t, m, "sata", " erase")
+	m.expect("write /mnt/archive/other text", "")
+	m.expect("volume create /mnt/archive/.volumes/data 10", "")
 	m.send("volume")
-	if got := m.until(prompt); !strings.Contains(got, "sata:data") {
+	if got := m.until(prompt); !strings.Contains(got, "/mnt/archive/.volumes/data") {
 		t.Fatal(got)
 	}
 	m.expect("volume create sata 10", "error: there is no such disk of Capybara\n")
@@ -97,7 +94,7 @@ func TestPCDisks(t *testing.T) {
 	}
 	m.appears("SATA disk sata: 1024 MiB, FOREIGN, WFS2 mounted, volumes 1015 MiB, free 1013\n")
 	m.expect("cat note", "kept\n")
-	m.expect("cat sata:other", "text\n")
+	m.expect("cat /mnt/archive/other", "text\n")
 	m.drives(first+"Capybara's", third+"Capybara's disk, in use")
 	m.stop()
 	for path, want := range map[string]string{foreign: "other", blank: "note"} {
@@ -114,6 +111,7 @@ func TestPCDiskErrors(t *testing.T) {
 	main, bad := filepath.Join(dir, "main.img"), filepath.Join(dir, "bad.img")
 	image(t, "create", main, "1024")
 	image(t, "create", bad, "1024")
+	image(t, "label", bad, "archive")
 	// The first file is in the first block behind the superblocks.
 	const sector = 16
 	fail := func(kind, at string) string {
@@ -127,7 +125,7 @@ func TestPCDiskErrors(t *testing.T) {
 		t.Fatal(banner)
 	}
 	m.appears("SATA disk sata2: 1024 MiB, QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free 1014\n")
-	m.expect("write sata2:note text", "error: disk I/O failed\n")
+	m.expect("write /mnt/archive/note text", "error: disk I/O failed\n")
 	m.expect("write note works", "")
 	m.expect("cat note", "works\n")
 	m.drives("sata    1024 MiB, QEMU HARDDISK, Capybara's disk, in use",
@@ -141,17 +139,18 @@ func TestPCDiskHangs(t *testing.T) {
 	main, slow := filepath.Join(dir, "main.img"), filepath.Join(dir, "slow.img")
 	image(t, "create", main, "1024")
 	image(t, "create", slow, "1024")
+	image(t, "label", slow, "archive")
 	socket := controlSocket(t)
 	m, _ := bootPC(t, join(sataDisk(0, main, ""), []string{"-qmp", "unix:" + socket + ",server=on,wait=off",
 		"-object", "throttle-group,id=group",
 		"-blockdev", "driver=throttle,node-name=slow,throttle-group=group,file.driver=raw,file.file.driver=file,file.file.filename=" + slow,
 		"-device", "ide-hd,drive=slow,bus=ide.1"})...)
 	m.appears("SATA disk sata2: 1024 MiB, QEMU HARDDISK, WFS2 mounted, volumes 1015 MiB, free 1014\n")
-	m.expect("write sata2:note text", "")
+	m.expect("write /mnt/archive/note text", "")
 	command := control(t, socket)
 	command("qom-set", map[string]any{"path": "/objects/group", "property": "limits", "value": map[string]any{"bps-total": 1}})
 	start := time.Now()
-	m.send("write sata2:note again")
+	m.send("write /mnt/archive/note again")
 	got := m.until(prompt)
 	if !strings.Contains(got, "error: disk I/O failed\n") {
 		t.Fatal(got)
@@ -163,8 +162,8 @@ func TestPCDiskHangs(t *testing.T) {
 	}
 	m.appears("SATA disk sata2: it does not answer any more.\n")
 	start = time.Now()
-	m.expect("write sata2:note more", "error: filesystem is read-only\n")
-	m.expect("cat sata2:note", "error: disk I/O failed\n")
+	m.expect("write /mnt/archive/note more", "error: filesystem is read-only\n")
+	m.expect("cat /mnt/archive/note", "error: disk I/O failed\n")
 	m.expect("write note works", "")
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatal(took)
@@ -202,11 +201,10 @@ func TestPCUSB(t *testing.T) {
 				t.Fatalf("%d bright pixels before help, %d after", before, after)
 			}
 			unchanged()
-			m.expect("disk format usb erase", "WFS2 mounted, volumes 1015 MiB, free 1014\n"+
-				"The names of its files and volumes start with usb:\n")
-			line := strings.Repeat("0123456789", 100)
-			for range 70 {
-				m.expect("append usb:long "+line, "")
+			formatSecondary(t, m, "usb", " erase")
+			line := strings.Repeat("0123456789", 70)
+			for range 100 {
+				m.expect("append /mnt/archive/long "+line, "")
 			}
 			command("device_del", map[string]any{"id": "stick"})
 			m.appears("USB disk usb: it is gone.\n")
@@ -214,7 +212,7 @@ func TestPCUSB(t *testing.T) {
 			time.Sleep(500 * time.Millisecond)
 			command("device_add", map[string]any{"driver": "usb-storage", "id": "stick", "bus": "one.0", "port": "2", "drive": "stick-data"})
 			m.appears(mounted + "1013\n")
-			m.expect("ls usb:", "70000  long\n")
+			m.expect("ls /mnt/archive/", "70000  long\n")
 			chooseByKeys(m, command)
 			command("device_del", map[string]any{"id": "keys"})
 			m.appears("USB keyboard disconnected.\n")

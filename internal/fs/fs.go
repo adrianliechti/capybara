@@ -63,7 +63,7 @@ func (e Result) String() string {
 	case TooDeep:
 		return "too deep, or a directory inside itself"
 	case Busy:
-		return "another file is being written"
+		return "file in use"
 	case OtherDisk:
 		return "it is on another disk"
 	}
@@ -88,6 +88,8 @@ type Volume struct {
 	// not take its place. Format puts it into the superblocks, where Found and
 	// Mount get it from.
 	Beside bool
+	UUID   UUID
+	label  [MaxLabel]byte
 
 	dev      block.Device
 	readOnly bool
@@ -103,6 +105,7 @@ type Volume struct {
 	nextChunk int
 
 	draft   draft
+	pinned  *File // at most one long read on this mount
 	changes int
 	data    [MaxSize]byte
 	staging [MaxSize]byte
@@ -132,8 +135,8 @@ func (v *Volume) end() {
 	}
 }
 
-// writable returns why nothing can change now.
-func (v *Volume) writable() Result {
+// writable checks an edit of slot, or a new entry if slot is negative.
+func (v *Volume) writable(slot int) Result {
 	switch {
 	case !v.Mounted():
 		return NoVolume
@@ -141,6 +144,15 @@ func (v *Volume) writable() Result {
 		return ReadOnly
 	case v.draft.active:
 		return Busy
+	}
+	// Keep a pinned file and its ancestors in place, leaving unrelated
+	// files available to guests and other sessions.
+	if slot >= 0 && v.pinned != nil {
+		for n := v.pinned.slot + 1; n != 0; n = v.node(n - 1).parent() {
+			if n == slot+1 {
+				return Busy
+			}
+		}
 	}
 	return OK
 }
@@ -173,6 +185,12 @@ func (v *Volume) locate(path []byte) (dir int, name []byte, slot int, err Result
 			return 0, nil, -1, BadName
 		}
 		slot = v.child(dir, name)
+		// Keep a mounted disk's block-volume namespace distinct from
+		// ordinary files. Existing directories on older media can still
+		// be read and moved out of the way.
+		if !v.UnixNames && dir == 0 && slot < 0 && string(name) == VolumeDir {
+			return 0, nil, -1, BadName
+		}
 		if cut == len(path) {
 			return dir, name, slot, OK
 		}
@@ -279,7 +297,7 @@ func (v *Volume) Usage() (count, limit int, bytes uint64) {
 	return count, v.slots(), bytes
 }
 
-// File is an open file. It ends with the next change of any file.
+// File ends with the next change of any file, unless pinned.
 type File struct {
 	Size    uint64
 	slot    int
@@ -295,10 +313,30 @@ func (v *Volume) Open(path []byte) (File, Result) {
 	return File{Size: v.node(slot).size(), slot: slot, changes: v.changes}, OK
 }
 
+// Pin opens one stable file for a multi-step read. Unpin it when done.
+// A remount also releases it and invalidates further reads.
+func (v *Volume) Pin(path []byte, f *File) Result {
+	if v.pinned != nil || v.draft.active {
+		return Busy
+	}
+	file, err := v.Open(path)
+	if err != OK {
+		return err
+	}
+	*f, v.pinned = file, f
+	return OK
+}
+
+func (v *Volume) Unpin(f *File) {
+	if v.pinned == f {
+		v.pinned = nil
+	}
+}
+
 // ReadAt fills a buffer of whole sectors from an offset at one on, and
 // returns how many of the bytes are the file's.
 func (v *Volume) ReadAt(f *File, offset uint64, b []byte) (int, Result) {
-	if f.changes != v.changes || (offset|uint64(len(b)))%block.SectorSize != 0 {
+	if f != v.pinned && f.changes != v.changes || (offset|uint64(len(b)))%block.SectorSize != 0 {
 		return 0, IOError
 	}
 	if offset >= f.Size {
@@ -389,7 +427,7 @@ func (v *Volume) commit(slot int, old *[nodeSize]byte) Result {
 }
 
 func (v *Volume) MakeDirectory(path []byte) Result {
-	if err := v.writable(); err != OK {
+	if err := v.writable(-1); err != OK {
 		return err
 	}
 	dir, name, slot, err := v.locate(path)
@@ -440,7 +478,7 @@ func (v *Volume) Remove(path []byte) Result {
 	if err != OK {
 		return err
 	}
-	if err := v.writable(); err != OK {
+	if err := v.writable(slot); err != OK {
 		return err
 	}
 	n := v.node(slot)
@@ -470,7 +508,7 @@ func (v *Volume) rename(from, to []byte, unlinked bool) Result {
 	if err != OK {
 		return err
 	}
-	if err := v.writable(); err != OK {
+	if err := v.writable(slot); err != OK {
 		return err
 	}
 	dir, name, other, err := v.locate(to)

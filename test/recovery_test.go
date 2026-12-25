@@ -70,8 +70,8 @@ func TestCrash(t *testing.T) {
 		t.Fatal(got)
 	}
 	for i, c := range causes {
-		at := strings.Index(got, "capybara> "+c.cmd+"\n") // the newest is first
-		if at < 0 || !strings.Contains(got[at:], c.want) || i > 0 && at > strings.Index(got, "capybara> "+causes[i-1].cmd+"\n") {
+		at := strings.Index(got, "capybara:/> "+c.cmd+"\n") // the newest is first
+		if at < 0 || !strings.Contains(got[at:], c.want) || i > 0 && at > strings.Index(got, "capybara:/> "+causes[i-1].cmd+"\n") {
 			t.Fatalf("crash %d in %s", i+1, got)
 		}
 	}
@@ -122,7 +122,7 @@ func TestHang(t *testing.T) {
 	start := time.Now()
 	for time.Since(start) < 20*time.Second {
 		time.Sleep(4 * time.Second)
-		m.expect("ls", "(empty)\n")
+		m.expect("ls", "dir  mnt/\n")
 	}
 	m.send("disk test 64")
 	if got := m.until(prompt); !strings.Contains(got, "read  64 MiB") {

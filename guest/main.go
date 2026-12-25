@@ -7,9 +7,13 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +26,9 @@ import (
 // products has the guests that this launcher was built with.
 var products = map[string]func(options, roomette.Config) error{}
 
+var compose func(settings.Project) error
+var login func(settings.Login) error
+
 type options struct {
 	guest            string
 	run              string
@@ -33,7 +40,8 @@ type options struct {
 }
 
 type mount struct {
-	name string
+	name   string
+	source string
 	settings.Mount
 }
 
@@ -47,7 +55,15 @@ func parse(c *settings.Config) options {
 	}
 	for i, name := range c.Disks[:c.DiskCount] {
 		if m := c.Mounts[i]; m.Target != nil {
-			o.mounts = append(o.mounts, mount{string(name), m})
+			root := string(name)
+			if m.Bind && !path.IsAbs(root) {
+				cwd := os.Getenv("CAPYBARA_CWD")
+				if cwd == "" {
+					cwd = "/"
+				}
+				root = path.Join(cwd, root)
+			}
+			o.mounts = append(o.mounts, mount{name: root, Mount: m})
 		} else {
 			o.volumes = append(o.volumes, string(name))
 		}
@@ -66,6 +82,18 @@ func run() error {
 	var c settings.Config
 	if problem := c.ParseLaunch([]byte(os.Getenv(settings.ConfigVariable))); problem != "" {
 		return errors.New(problem)
+	}
+	if c.Login.Action != nil {
+		if login == nil {
+			return errors.New("this image has no Timmy")
+		}
+		return login(c.Login)
+	}
+	if c.Project.Action != nil {
+		if compose == nil {
+			return errors.New("this image has no Timmy")
+		}
+		return compose(c.Project)
 	}
 	o := parse(&c)
 	start := products[o.guest]
@@ -87,7 +115,7 @@ func run() error {
 		defer network.Close()
 		cfg.Network = network
 		for _, p := range c.Forwards[:c.ForwardCount] {
-			if err := network.Publish("tcp", "0.0.0.0:"+strconv.Itoa(int(p.Host)), p.Guest); err != nil {
+			if err := publish(network, p); err != nil {
 				return err
 			}
 		}
@@ -98,6 +126,15 @@ func run() error {
 		}
 	}
 	return start(o, cfg)
+}
+
+func publish(network *roomette.Network, p settings.Forward) error {
+	proto := "tcp"
+	if p.UDP {
+		proto = "udp"
+	}
+	ip := netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, uint32(p.IP))))
+	return network.Publish(proto, net.JoinHostPort(ip.String(), strconv.Itoa(int(p.Host))), p.Guest)
 }
 
 type diskUse int
@@ -185,11 +222,24 @@ func boot(cfg *roomette.Config, image, init string) error {
 	return nil
 }
 
+type containerExit int
+
+func (code containerExit) Error() string {
+	return fmt.Sprintf("the container ended with status %d", code)
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		// See kernel/revive.go. Go's runtime ends with 2 after a panic.
 		status := 1
+		// Unsaved commands do not participate in the supervisor's restart
+		// policy. Forward their exact status to scripts and SSH clients.
+		var code containerExit
+		launch := os.Getenv(settings.ConfigVariable)
+		if errors.As(err, &code) && (strings.HasPrefix(launch, "run ") || strings.HasPrefix(launch, "compose ")) {
+			status = int(code)
+		}
 		var end *roomette.ExitError
 		if errors.As(err, &end) {
 			if status = end.Code; status == roomette.ExitRestart {

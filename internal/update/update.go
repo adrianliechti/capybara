@@ -92,11 +92,17 @@ func (d *Disk) Other() *Header { return &d.Slots[other(d.Running)] }
 // Begin prepares the other slot for a version whose header this is. Nothing
 // starts from there until all has arrived.
 func (d *Disk) Begin(sector []byte) string {
-	d.next = Header{}
 	var h Header
-	switch {
-	case !h.Read(sector):
+	if !h.Read(sector) {
+		d.next = Header{}
 		return "this is no update, or it is damaged"
+	}
+	return d.begin(h)
+}
+
+func (d *Disk) begin(h Header) string {
+	d.next = Header{}
+	switch {
 	case string(h.Machine()) != d.machine:
 		return "this update is for another kind of machine"
 	case d.State.Trial != 0 && !d.Tried():
@@ -133,22 +139,23 @@ func (d *Disk) Write(at uint64, part []byte) string {
 	return ""
 }
 
-// Finish reads back what the disk has and compares the checksum. Only then the
-// slot gets its start with the header, and the next start tries it.
-func (d *Disk) Finish() string {
-	h, slot := d.next, other(d.Running)
-	d.next = Header{}
+// flushImage makes a complete copy durable before starting its readback.
+func (d *Disk) flushImage() string {
 	switch {
-	case h.Size == 0:
+	case d.next.Size == 0:
 		return "no update has arrived"
-	case d.got != h.Size:
+	case d.got != d.next.Size:
 		return "the update is incomplete"
 	case !d.dev.Flush():
 		return ioError
 	}
-	if problem := d.check(&h, slot, d.head); problem != "" {
-		return problem
-	}
+	return ""
+}
+
+// publish is only called after readback. The slot gets its first sectors,
+// then its header and only then a request for a trial boot.
+func (d *Disk) publish(h Header) string {
+	slot := other(d.Running)
 	const at = HeaderSector * block.SectorSize
 	clear(d.head[at:][:block.SectorSize])
 	if !d.dev.Write(start(slot), d.head) || !d.dev.Flush() {
@@ -162,38 +169,31 @@ func (d *Disk) Finish() string {
 	return d.try(slot)
 }
 
-// check compares a slot with its header. Its first sectors can be in memory.
-func (d *Disk) check(h *Header, slot int, head []byte) string {
-	sum := uint32(0)
-	for at := uint64(0); at < h.Size; {
-		part := d.buffer[:min(uint64(len(d.buffer)), h.Size-at)]
-		if at < uint64(len(head)) {
-			part = part[:copy(part, head[at:])]
-		} else if !d.dev.Read(start(slot)+at/block.SectorSize, part) {
-			return ioError
+func (j *Job) run() string {
+	for {
+		if more, problem := j.Step(); !more {
+			return problem
 		}
-		sum = h.add(sum, at, part)
-		at += uint64(len(part))
 	}
-	if sum != h.Sum {
-		return "the checksum is wrong, the version is damaged"
-	}
-	return ""
 }
 
-// Switch has the next start try the other version, once.
-func (d *Disk) Switch() string {
-	h, slot := d.Other(), other(d.Running)
-	switch {
-	case h.Size == 0:
-		return "there is no other version"
-	case d.Tried():
-		return "the version that runs is still on trial. It gives way with the next reboot"
-	}
-	if problem := d.check(h, slot, nil); problem != "" {
+// Finish synchronously verifies and publishes a manually streamed update.
+func (d *Disk) Finish() string {
+	if problem := d.flushImage(); problem != "" {
+		d.next = Header{}
 		return problem
 	}
-	return d.try(slot)
+	j := Job{Op: Install, Header: d.next, disk: d}
+	return j.run()
+}
+
+// Switch checks the other version and requests one trial boot.
+func (d *Disk) Switch() string {
+	var j Job
+	if problem := j.Start(d, nil, Switch); problem != "" {
+		return problem
+	}
+	return j.run()
 }
 
 func (d *Disk) try(slot int) string {

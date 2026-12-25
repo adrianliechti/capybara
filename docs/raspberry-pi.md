@@ -6,8 +6,8 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 | On the physical Pi 5 | |
 | --- | --- |
-| Works | The start from the card, the screen, a wireless keyboard with its USB receiver, Ethernet, the card at 200 MHz, a USB stick with the disk of a Debian guest, management over the network, and an update with `capy` |
-| Not tried yet | An NVMe drive, a fan, the restart after a crash or hang, and the way back from a failed update |
+| Works | The start from the card, the screen, a wireless keyboard with its USB receiver, Ethernet, the card at 200 MHz, a USB stick with the disk of a Debian guest, remote management and a network update on the earlier HTTPS release |
+| Not tried yet | SSH and SFTP on the new release, an NVMe drive, a fan, the restart after a crash or hang, and the way back from a failed update |
 
 ## Choose and build a card
 
@@ -15,7 +15,7 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 | Image | Content |
 | --- | --- |
-| `build/pi/capybara-base.img` | The shell. `capy image` can add guests later |
+| `build/pi/capybara-base.img` | The shell. [Import guest images over SSH](machines.md#back-up-and-restore-volumes) later |
 | `build/pi/capybara-default.img` | Also the commands `mola` for Debian and [`timmy run -it IMAGE`](machines.md#run-a-container) for a container, both started on demand |
 
 `make pi-base` builds only the first and needs none of them.
@@ -41,12 +41,12 @@ SD card  /  WFS2 mounted, first start, volumes 29538 MiB, free 29537
 Ethernet  /  192.168.1.20
 
 Welcome to Capybara OS. This machine has no password yet. Choose one, and you
-can manage the machine from a browser or from another computer.
+can use SSH and SFTP from another computer.
 
 Which keyboard is this?
 ```
 
-Choose the layout of your keyboard and [a password](machines.md#choose-the-password). The Pi then shows its address for a browser and opens the shell.
+Choose the layout of your keyboard and [a password](machines.md#choose-the-password). The Pi then shows its address and the SSH host key fingerprint and opens the shell.
 
 Go through these steps in order. If one fails, the output up to there says the most, so take a photo.
 
@@ -57,7 +57,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
 6. **A guest runs.** Type `mola` with the default card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=mola cpus=4` starts one with four.
-8. **You can manage it from your computer.** Open the address that `api` shows [in a browser](machines.md#use-the-web-interface), or [log in with `capy`](machines.md#use-the-command-line).
+8. **You can manage it from your computer.** Type `ssh` on the Pi to see the address and host key fingerprint for [SSH and SFTP](machines.md#use-ssh-and-sftp). Try `ssh capy@192.168.1.20 guests` with the actual address.
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |
@@ -92,16 +92,16 @@ A Pi 5 can get Capybara from a computer, without a change to its card. This help
 2. Run `go run ./cmd/usbimage build/pi/capybara-base start/boot.img`, then `rpiboot -d start`, which waits for the board.
 3. Disconnect the Pi's power. Hold its power button, connect its USB-C port to the computer, and let go.
 
-The files and volumes on the card are there as usual. `capy update` then [installs a version](machines.md#update-capybara) on the card, next to the one that starts from it.
+The files and volumes on the card are there as usual. [Upload an update over SFTP](machines.md#update-capybara) and type `reboot` to install it in the other slot on the card.
 
 ## Power, heat and the fan
 
 **The button of a Pi 5** switches it off like the command `poweroff`: press it briefly and let go. This also works while a guest or a download has the console. A `disk test` ends first. Guests get no time to shut down, just like with `poweroff`, so end them first if they write to their disks. Another press starts the board again. Capybara ignores the button while it starts and for three seconds after that. If you hold the button for longer than about seven seconds, the board cuts the power without asking Capybara. Use that only if nothing else works.
 
-`temp` shows the temperature, the fan and all warnings since the start. `capy run temp` does the same from another computer.
+`temp` shows the temperature, the fan and all warnings since the start. `ssh capy@192.168.1.20 temp` does the same from another computer.
 
 ```text
-capybara> temp
+capybara:/> temp
 52.3 C
 fan 29 %, 2130 rpm
 too little voltage, last 4 min ago: use the official power supply with 27 W
@@ -144,21 +144,27 @@ Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 an
 USB disk usb: 119276 MiB, SanDisk Ultra, not Capybara's, see disk
 ```
 
-The first disk is called `usb`, the next ones `usb2` to `usb4`. With several disks, the names depend on the ports and the order in which you connect them, so look at `disk` first. **Capybara never changes a disk by itself.** You have two choices.
+`usb` is the first discovery slot. The other slots are `usb2` through `usb4`. Their order can change between boots. Type `disk` to match each slot to a model, capacity and USB port. A path such as `/dev/disk/by-path/usb-1-2.1` identifies a controller and a chain of ports. Use the path shown on your own board. A different stick plugged into the same socket gets the same path.
 
-**Add it to Capybara's own space.** `disk format usb` prepares an empty disk. If there is anything on it, the command only shows what, and `disk format usb erase` goes ahead. **That erases the whole disk.** From then on, its files and volumes have `usb:` before their names:
+**Prepare a disk for host files and volumes.** `disk format usb` prepares an empty disk. If it contains data the command shows what it found. **`disk format usb erase` destroys the contents of the whole disk.** Verify the hardware first. You can substitute the USB port path for `usb` in the format and label commands.
 
 ```text
-volume create usb:backup 4096
-write usb:notes/today hello       after mkdir usb:notes
-ls usb:
-df usb:
-write web.vm guest=mola disk=web disk=usb:backup
+disk
+disk label usb archive
+ls /mnt
+cd /mnt/archive
+mkdir notes
+write notes/today hello
+ls notes
+df .
+cd
+volume create /mnt/archive/.volumes/backup 4096
+write web.vm guest=mola disk=web disk=/mnt/archive/.volumes/backup
 ```
 
-`mv` does not move files from one disk to another. The files that describe guests are on the main disk, but `image=` may name a volume of a USB disk too. `capy import usb:web web.raw` puts a backup there from another computer.
+The name `archive` travels with the disk. To rename it, use `disk label /mnt/archive photos`. The label command also accepts the full path under `/mnt/by-uuid`. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/`. A secondary disk can supply `image=` as well as `disk=`. From another computer, [restore a backup](machines.md#back-up-and-restore-volumes) into a new volume such as `/mnt/archive/.volumes/web`.
 
-**Give all of it to one guest.** With `disk=usb` in its file, a guest sees the disk with its partitions, and Linux can read what another computer wrote. This works for every disk that Capybara has not prepared. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
+**Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
 
 - **Before you pull a disk**, end the guests that use it. Capybara writes its own files at once, but Linux in a guest does so later.
 - A disk that is pulled gives I/O errors to the guests that use it. Everything else goes on. After it is connected again, new guests can use it. A guest from before has to be started again.
@@ -168,7 +174,7 @@ write web.vm guest=mola disk=web disk=usb:backup
 - **A disk without a command to empty its cache is taken to have none**, as Linux does. This is true for most sticks. One that has a cache and does not say so could lose what it confirmed last, if you pull it or the power fails.
 - Of a card reader with several slots, only the first works.
 
-If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files and volumes then have no prefix. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
+If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files then appear under `/` and its volumes accept short names. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
 
 ### Read an exFAT or FAT stick
 
@@ -244,7 +250,7 @@ Both boards load the same `kernel8.img`. [The start code](../kernel/pi_arm64.s) 
 
 | Command | Coverage |
 | --- | --- |
-| `task test:pi4`, `task test:pi5` | Both cards, the first start, files after a reboot and a power loss, network, `capy`, Debian's files after a power loss, a guest with four CPUs, a container, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan. [Updates](#updates) that work, crash, hang, are damaged or lose power |
+| `task test:pi4`, `task test:pi5` | Both cards, the first start, files after a reboot and a power loss, network, SSH, SFTP, Debian's files after a power loss, a guest with four CPUs, a container, USB keyboard and HDMI picture. USB disks: a foreign one, preparing it, files and volumes, a guest with a volume or with the whole disk, power loss, pulling the disk while a guest writes, and starting from one. On the Pi 5 also NVMe: a foreign drive, one that the shell formats, the image of a card, and other devices on the connector, the power button, and the steps of the fan. [Updates](#updates) that work, crash, hang, are damaged or lose power |
 | `make PI_DISK=nvme PI_TESTS=TestStorage test-pi5` | The same test of Debian's files, and others by name, with an NVMe drive instead of the card. `PI_DISK=usb` uses a USB disk, on both boards |
 | `go test ./...` | Image layout, updates with a loss of power at every write, presses and bounces of the button, steps of the fan, warnings, USB descriptors and reports, a USB disk that stalls, sends too little or is pulled in every phase of a command, text screen, network stack |
 | `make test-pi5-shell` | USB and Ethernet drivers on QEMU's own machines, with the earlier shell below |
@@ -281,7 +287,7 @@ QEMU has no firmware. The tests therefore read the card like the [documentation]
 Do this once on a board that you can reach, before you rely on it:
 
 1. **`update` shows the version and `slot A`.** If the disk that the machine started from is not there, the stamp in the kernel does not match the card.
-2. **`capy update` ends with `works and stays`**, and `update` shows slot B. If it says `did not get as far as its kernel`, the firmware has ignored the flag. Update the bootloader. A Pi 4 has been [reported](https://github.com/raspberrypi/firmware/issues/2038) to miss the flag now and then, and then the same update works the next time.
+2. **[Stage an update](machines.md#update-capybara) and reboot.** Reconnect over SSH. After a minute, `update --json` should show slot B and state `kept`. If it says `did not get as far as its kernel`, the firmware has ignored the flag. Update the bootloader. A Pi 4 has been [reported](https://github.com/raspberrypi/firmware/issues/2038) to miss the flag now and then, and then the same update works the next time.
 3. **Disconnect the power during the minute of the trial.** The old version has to come back.
 4. **Type `crash hang` during a trial.** The old version has to come back after about 15 seconds, and `update` says why.
 

@@ -22,7 +22,7 @@ flowchart TD
     subgraph kernel["Capybara kernel · EL1 or ring 0"]
         shadow["Shadow page tables"]
         abi["System calls · virtual memory · threads"]
-        shell["capybara> shell"]
+        shell["capybara:/> shell"]
         fs["WFS2 files"]
         net["IPv4 · TCP · UDP · ICMP"]
         drivers["UART, timer, interrupts and VirtIO drivers"]
@@ -151,16 +151,18 @@ The disk that a machine starts from has four partitions, on a Raspberry Pi and o
 
 **One sector decides which slot starts**, the only one of `autoboot.txt`. A Pi's bootloader reads it as [its documentation](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt) describes. Its first line is for Capybara and the PC's loader. Everything that decides is one write of this sector, so a loss of power leaves the old or the new state. The kernel knows no FAT. It checks that the file is still where the image had it, and refuses updates if another computer has moved it.
 
-**A new version** goes to the slot that does not run:
+An explicit `reboot` checks [the staged file](../internal/update/file.go) at `/update/capybara.update`. Automatic recovery and `update switch` bypass it. A temporary upload with a different name cannot trigger an update.
 
-1. The first sectors of the slot are erased, so nothing starts from there.
-2. The rest arrives in parts of 64 KiB. [A header](../internal/update/layout.go) says for which kind of machine it is, how large it is, and has a CRC-32 of all of it.
-3. The kernel reads everything back from the disk and compares the checksum. Then it writes the first sectors, and the header last.
-4. It writes the sector that decides: the old slot starts, and the new one is on trial. Then the machine restarts.
+The update job pins the package and its path while reading it. Each step handles one chunk, then yields to the scheduler. SSH can answer keepalives and `update --json` reports `busy` while the job runs. Other sessions may write unrelated files. Another update, a reboot or a shutdown command must wait until it finishes.
+
+1. The kernel checks the [header](../internal/update/layout.go), machine type, length and CRC-32 of the whole package without changing either slot. `update check` stops here.
+2. The kernel invalidates the inactive slot's header, holds its first sectors in memory and writes the rest in 64 KiB blocks. The working slot remains bootable.
+3. It flushes the disk and removes the staged file to prevent a failed trial from reinstalling itself. It reads back the new slot, checks the checksum and writes the first sectors, with the header last.
+4. It arms a one-time trial in the boot decision sector and restarts.
 
 **The trial happens once.** On a Pi, the kernel sets the firmware's flag `tryboot` right before the reset. It is gone after the next start or without power. On a PC, the sector says `once`, and [the loader](../kernel/amd64/choose.c) removes that before it starts the new version. If it cannot, it starts the old one. So whatever ends the trial, the next start is the old version.
 
-**The new version keeps itself** after a minute without a gap in which CPU 0 was in its main loop, the files were mounted and writable and, if the management service is on, the network had an address and the service listened. If it does not get there within five minutes, it writes down what was missing and restarts into the old version. During a trial the file `crash.stop` does not count. A version that runs without being on trial, because the firmware found nothing else, keeps itself after a minute too.
+**The new version keeps itself** after a minute without a gap in which CPU 0 was in its main loop, the files were mounted and writable and, if SSH is enabled, the network had an address and the SSH process was listening on TCP port 22. If it does not get there within five minutes, it writes down what was missing and restarts into the old version. During a trial the file `crash.stop` does not count. A version that runs without being on trial, because the firmware found nothing else, keeps itself after a minute too.
 
 **The old version tells why it is back.** The [record](#recovery) of a crash also has the slot of the version that wrote it. So the reason is a crash with its message, a hang, a restart before the minute was over, or that the new version did not get as far as its kernel. Without a record, it says that the power was lost or the kernel did not start. It never takes this for a success.
 
@@ -179,6 +181,8 @@ Roomette runs a WebAssembly Linux kernel in the user process. Linux owns its own
 ### Opt-in shadow page tables
 
 Both modes build the same [launcher](../guest/main.go) from the sibling Go module and leave `cfg.Accelerator` unset. Roomette then looks for the private Capybara syscall itself, with `capybara.Open` from `github.com/adrianliechti/roomette/accel/capybara`. The QEMU loader enables that syscall only for `MMU=shadow`. Without it Roomette translates every program. `ROOMETTE_ACCEL=on` has it report an error instead.
+
+The shadow MMU belongs to one guest per launcher process. Each run identifies the CPU and register frames by offset inside that guest’s RAM. A second open returns `EBUSY` until the launcher unmaps the first guest’s whole RAM reservation. In a Compose project, other services can run at the same time using Roomette’s translators. Separate launcher processes each have their own shadow MMU.
 
 Roomette opens a VM for the guest and creates a vCPU on a locked OS thread. The VM describes the supported CPU features and the shared linear memory. Each call to `VCPU.Run` names the current Linux address space, register frame and instruction budget. The backend returns an exit reason, and Roomette updates Linux's CPU state. VirtIO carries device traffic independently of CPU execution.
 
@@ -206,13 +210,17 @@ The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB,
 
 | Sectors | Content |
 | --- | --- |
-| 0, 8 | Two copies of the superblock, which marks the disk as WFS2, and one that was prepared next to a main disk |
+| 0, 8 | Two copies of the WFS2 superblock with the secondary disk flag, UUID and label |
 | 16–12,287 | Data of files up to 64 KiB |
 | 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
+
+[Filesystem identity](../internal/fs/identity.go) lives in the two superblocks. A writable older filesystem gets a UUID on mount. The [mount lookup](../kernel/hostfiles.go) resolves `/` to the main disk, `/mnt/NAME` to a secondary disk and `/mnt/by-uuid/UUID` to any prepared disk. It rejects missing or ambiguous selectors before looking up a file. The controller and chain of USB ports identify a physical socket separately for raw disk passthrough. Each terminal supplies its [own working directory](../internal/shell/path.go). The shell resolves `.` and `..` before looking up a mount.
 
 A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
 
 **Every change ends with the write of one sector, to the older of its two copies.** [New data](../internal/fs/write.go) goes to free blocks first and is flushed. A second flush completes the commit. An append writes only what is new, and the last sector again if it was not full. After a power loss a file has its old or its new contents, and a new or renamed one is there or not. Nothing on the disk lists the free blocks. [Mount](../internal/fs/mount.go) finds them out from the nodes, which also cleans up after an unfinished change.
+
+[File replacement](../internal/fs/host.go) over SFTP and virtio-fs uses a draft when the destination already exists. The source and destination can occupy different sectors of the file table. WFS2 verifies the copy against the source checksum, publishes the destination, then removes the temporary file in a second commit. A crash between commits can leave both names. An interrupted replacement always leaves a complete destination. This operation is limited to regular files on the same filesystem.
 
 `cat` checks the CRC-32 of a file up to 64 KiB, and `go run ./cmd/disk check` that of all files. If both copies of a sector are damaged, the disk mounts read-only and without the files in it. After an ambiguous write or flush error, Capybara disables further changes until the next mount. The design assumes that a disk writes a sector completely or not at all, and that it honors flush requests. The shell does not expose permissions, timestamps, links or secure erase.
 
@@ -258,27 +266,27 @@ The machine's own clock is read once, at boot. After that the kernel [asks a tim
 
 ## Management service
 
-[The service](../guest/manager.go) is a Go program that runs as a process on CPU 0. HTTP and TLS are its business alone. It reaches the kernel through one private system call, which other processes cannot use: list the processes, run a line of the shell, read and write a console, and describe the machine or the volumes. [The kernel writes these descriptions](../kernel/state.go) as JSON into a static buffer of 64 KiB, without a heap. So nobody has to take apart text that is meant for people.
+[The SSH service](../guest/ssh.go) runs as a Go process on CPU 0. The kernel [supervises it](../kernel/remote.go) when the machine has a password, a network address and SSH enabled. It listens on TCP port 22. The Ed25519 host key persists on the main filesystem. [Authentication](../internal/sshd/auth.go) accepts the machine password or an option-free public key listed in `/.ssh/authorized_keys`. The file is read for each key authentication. The service throttles wrong passwords by source address.
 
-[The package web](../internal/web) has the pages and their requests, and knows the kernel only through four functions, so its tests run on the host. [The pages](../web/src/main.tsx) are in TypeScript with React, Tailwind and Headless UI. `make web` builds and compresses them, and Go embeds the result, 0.3 MB. `task dev:web` shows changes at once in a browser, with invented guests or, with `CAPYBARA=https://ADDRESS:8443`, on a machine. [The terminal](../web/src/screen.ts) is our own. It understands what shells, `vi`, `top` and `less` send to a VT100 or xterm. `go test` runs its tests if the computer has Node.js.
+The [password prompt](../internal/password/ask.go) runs as a separate user process on the physical or serial console. The kernel [starts it](../kernel/setup.go) before the first shell and tells it with Ctrl-L when a keyboard comes or goes. The [USB driver](../internal/usb/hid.go) handles layouts. Resetting the password terminates the SSH process, closing all its sessions. The supervisor starts a new one if enabled.
 
-The page controls the whole machine, and it shows text that comes from guests. These rules keep others out:
+The service uses a [private system call](../guest/manager.go) to submit a command, exchange guest console data and manage disks. Each [terminal session](../internal/console) supplies its own working directory. The [status formatter](../internal/status) converts the kernel's [machine and volume snapshots](../kernel/state.go) into tables and JSON. The local status tool can read inventory and settings through that call. Kernel checks restrict the other operations to each caller's role.
 
-- **The session is in a header, not in a cookie.** A cookie belongs to an address with all its ports, so a browser would also send it to a guest behind a forwarded port. No other site can make a browser send this header, so there are no forged requests. The browser keeps the session for the address with its port, and only until the window closes.
-- **The password goes over the network once for each login**, and nothing keeps it. [The record](../internal/password/password.go) on the disk makes every guess expensive, and the service slows down who guesses over the network. A login needs a kind of contents that other sites cannot send.
-- **Text never becomes HTML.** React and the terminal make elements one by one, and the browser enforces this: the policy requires trusted types and allows none. It also allows no script, style or request from elsewhere, and no script in the HTML. The terminal answers a guest only with the position of its cursor or a constant, so no output can type a command.
-- **No other page can hold these in a frame**, and none under a public name works, which defeats DNS rebinding.
-- **There is no HSTS**, because it would also apply to all guests at the same address, and forbid to go past the warning about the certificate.
+[SFTP](../internal/sshd/sftp.go) uses [checked host paths](../kernel/hostfiles.go), including after UUID resolution. An upload of a saved guest configuration is buffered until close and validated as a whole. Renaming a temporary file to a guest configuration runs the same parser. The kernel protects host credentials from SFTP, and also keeps administrative directories and guest files out of container shares.
 
-[The program that asks for the password](../internal/password/ask.go) at the first start is the network utility too, since hashes and characters are no business of the kernel. It is a process that has the console like a guest, and the private system call like the service. The kernel [starts it](../kernel/setup.go) before the shell or the guest that would have the console, and tells it with Ctrl-L when a keyboard comes or goes. The [layouts](../internal/usb/hid.go) of keyboards are in the USB driver.
+[Volume transfers](../internal/sshd/volumes.go) use SSH exec channels without a terminal. An import reserves a private slot in the [volume table](../internal/fs/store.go). The on-disk name length stays zero until the transfer is complete and flushed. A live export uses a private copy-on-write snapshot. Closing the descriptor or ending the service releases any unpublished slot. After a power loss, mounting the store reclaims such slots.
 
-One process serves everybody. All pages together ask the kernel at most twice a second for each description, unless somebody just changed something, and a page that nobody sees asks for nothing. At most 32 requests can wait for a console. A client that sends or takes nothing for a minute loses its request. A download holds one of the four volumes that a process can have open, so a fifth copy gets an error and not a place in a queue.
+The service admits up to eight connections and sixteen concurrent channels in total. It has four volume descriptors for transfers. Direct TCP channels can connect only to a numeric loopback address. The kernel checks that a guest explicitly published the requested port on loopback.
 
 ## Roomette
 
 The optional build cross-compiles [the launcher](../guest/main.go) as a static Go Linux executable for the selected CPU using the sibling Roomette checkout. QEMU stages the bytes in guest RAM. Capybara validates the ELF and loads its pages, constructs the initial user stack and auxiliary vector, and enters the process at EL0 or ring 3. The process runs its own normal Go runtime. Roomette compiles its embedded WebAssembly Linux kernel and boots the compressed Debian root from Mola, or the Alpine root with `crun` from Timmy.
 
 One launcher holds [Mola](../guest/mola.go) and [Timmy](../guest/timmy.go), which share Roomette and its Linux kernel. The boot parameters say which of them it has, and the kernel passes the choice of a guest on with its settings. Timmy's launcher downloads the layers of an image itself, checks their digests and streams them over vsock into `tar` in its Linux. A file that it writes last marks the container on the volume as complete, so an interrupted download starts over.
+
+[Compose](../guest/compose.go) loads and validates the project in the bundled user process. The kernel checks its complete port and disk request before named volumes are created. One [supervisor](../guest/services.go) starts a Roomette instance per service and waits for dependencies using health and exit notifications on a private control channel. A separate [exec session](../kernel/container_exec.go) names a live process by identity, so a replacement that reuses its slot cannot receive those commands.
+
+The launcher reads a registry credential for the requested host only when the kernel permits it. [Registry sessions](../kernel/registry.go) live in a kernel table in host RAM, independent of the lifetime of each launcher and SSH session. Each [host bind](../kernel/bind.go) is restricted to its source subtree and access mode. The launcher exposes it to Linux with [virtiofs](../guest/share.go). Named block volumes retain their own Linux filesystem.
 
 Capybara implements a small subset of the Linux syscall ABI for its processes. [AMD64 syscall numbers](../kernel/process_amd64.go) map to the [common dispatcher](../kernel/syscall.go). It schedules up to 128 threads for each process, saves general and SIMD registers, and handles anonymous memory mappings, page faults, futexes, timer waits, eventfds and independent epoll sets, serial I/O and entropy. The CPU's own timer preempts user threads. Sparse reservations let Roomette reserve a large address range while backing only the pages in use. Where Roomette asks for huge pages with `madvise`, for Linux's memory and for compiled code, one fault backs 2 MiB and takes one entry of the CPU's translation cache. Releasing or protecting a part of such a block splits it into pages.
 

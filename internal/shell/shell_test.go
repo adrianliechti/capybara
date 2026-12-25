@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 )
 
 func TestTerminal(t *testing.T) {
@@ -25,7 +26,7 @@ func TestTerminal(t *testing.T) {
 		}
 	}
 	exec("help\r\n", "write NAME", Continue)
-	if strings.Count(out.String(), "capybara> ") != 1 {
+	if strings.Count(out.String(), "capybara:/> ") != 1 {
 		t.Fatal("duplicate CRLF prompt")
 	}
 	exec("\x1b[A\n", "write NAME", Continue)
@@ -71,52 +72,94 @@ func TestSeveralDisks(t *testing.T) {
 	}
 	var out bytes.Buffer
 	s := Shell{Put: func(c byte) { out.WriteByte(c) }, Find: func(path []byte) (*fs.Volume, []byte) {
-		if disk, rest, ok := bytes.Cut(path, []byte(":")); !ok {
-			return &disks[0], path
-		} else if string(disk) == "usb" {
+		disk, rest := guest.SplitMount(path)
+		switch string(disk) {
+		case "/":
+			return &disks[0], rest
+		case "archive":
 			return &disks[1], rest
 		}
 		return nil, nil
+	}, Mounts: func(uuid bool) {
+		if !uuid {
+			out.WriteString("by-uuid/\narchive/\n")
+		}
 	}}
 	for _, c := range [][2]string{
+		{"pwd", "/\n"},
 		{"write note here", ""},
-		{"write usb:note there", ""},
-		{"append usb:note  too", ""},
+		{"cat /note", "here\n"},
+		{"ls /mnt", "by-uuid/\narchive/\n"},
+		{"mkdir /mnt", "error: no filesystem mounted\n"},
+		{"mkdir /project", ""},
+		{"cd /project", ""},
+		{"mkdir mnt", ""},
+		{"mv mnt /", "error: invalid filename\n"},
+		{"rm mnt", ""},
+		{"mv . /shop", ""},
+		{"pwd", "/shop\n"},
+		{"cd ..", ""},
+		{"rm shop", ""},
+		{"cd /mnt/archive", ""},
+		{"pwd", "/mnt/archive\n"},
+		{"cat ../.././note", "here\n"},
+		{"cd missing", "error: file not found\n"},
+		{"pwd", "/mnt/archive\n"},
+		{"cd ..", ""},
+		{"pwd", "/mnt\n"},
+		{"cd ../..", ""},
+		{"pwd", "/\n"},
+		{"cd", ""},
+		{"write usb:note wrong", "error: invalid filename\n"},
+		{"write /mnt/archive/note there", ""},
+		{"append /mnt/archive/note  too", ""},
 		{"cat note", "here\n"},
-		{"cat usb:note", "there too\n"},
-		{"cat usb:/note", "there too\n"},
-		{"mkdir usb:dir", ""},
-		{"mv usb:note usb:dir", ""},
-		{"touch usb:empty", ""},
-		{"ls", "4  note\n"},
-		{"ls usb:", "dir  dir/\n0  empty\n"},
-		{"ls usb:dir", "9  note\n"},
-		{"mv note usb:", "error: it is on another disk\n"},
-		{"mv usb:dir/note note", "error: it is on another disk\n"},
-		{"mv usb:dir/note usb:", ""},
-		{"rm usb:note", ""},
-		{"rm usb:dir", ""},
-		{"ls usb:/", "0  empty\n"},
-		{"df usb: x", "usage: df [DISK]\n"},
-		{"ls sd:", "error: no filesystem mounted\n"},
-		{"cat sd:note", "error: no filesystem mounted\n"},
-		{"write sd:note text", "error: no filesystem mounted\n"},
-		{"mv note sd:note", "error: no filesystem mounted\n"},
-		{"df sd:", "error: no filesystem mounted\n"},
+		{"cat /mnt/archive/note", "there too\n"},
+		{"cat /mnt/archive//note", "there too\n"},
+		{"mkdir /mnt/archive/dir", ""},
+		{"mv /mnt/archive/note /mnt/archive/dir", ""},
+		{"touch /mnt/archive/empty", ""},
+		{"ls", "dir  mnt/\n4  note\n"},
+		{"ls /mnt/archive/", "dir  dir/\n0  empty\n"},
+		{"ls /mnt/archive/dir", "9  note\n"},
+		{"mkdir /mnt/archive/dir/child", ""},
+		{"cd /mnt/archive/dir/child", ""},
+		{"mv .. ../../long-haul", ""},
+		{"pwd", "/mnt/archive/long-haul/child\n"},
+		{"cat ../note", "there too\n"},
+		{"mv .. ../../dir", ""},
+		{"pwd", "/mnt/archive/dir/child\n"},
+		{"mv . ../child2", ""},
+		{"pwd", "/mnt/archive/dir/child2\n"},
+		{"rm .", "error: current directory, use cd first\n"},
+		{"cd", ""},
+		{"rm /mnt/archive/dir/child2", ""},
+		{"mv note /mnt/archive/", "error: it is on another disk\n"},
+		{"mv /mnt/archive/dir/note note", "error: it is on another disk\n"},
+		{"mv /mnt/archive/dir/note /mnt/archive/", ""},
+		{"rm /mnt/archive/note", ""},
+		{"rm /mnt/archive/dir", ""},
+		{"ls /mnt/archive//", "0  empty\n"},
+		{"df /mnt/archive/ x", "usage: df [DISK]\n"},
+		{"ls /mnt/sd/", "error: no filesystem mounted\n"},
+		{"cat /mnt/sd/note", "error: no filesystem mounted\n"},
+		{"write /mnt/sd/note text", "error: no filesystem mounted\n"},
+		{"mv note /mnt/sd/note", "error: no filesystem mounted\n"},
+		{"df /mnt/sd/", "error: no filesystem mounted\n"},
 	} {
 		out.Reset()
 		if s.Run([]byte(c[0])); out.String() != c[1] {
 			t.Errorf("%s: %q, want %q", c[0], out.String(), c[1])
 		}
 	}
-	for disk, want := range map[string]string{"": "1/", "usb:": "1/"} {
+	for disk, want := range map[string]string{"": "1/", "/mnt/archive/": "1/"} {
 		out.Reset()
 		if s.Run([]byte("df " + disk)); !strings.Contains(out.String(), "WFS2  "+want) {
 			t.Errorf("df %s: %q", disk, out.String())
 		}
 	}
 	out.Reset()
-	if s.Run([]byte("help")); !strings.Contains(out.String(), "usb:dir/name") {
+	if s.Run([]byte("help")); !strings.Contains(out.String(), "/mnt/by-uuid/UUID") {
 		t.Error("no help about other disks")
 	}
 }
@@ -141,7 +184,7 @@ func TestNetworkCommands(t *testing.T) {
 		{"net", "net||"},
 		{"ping 10.0.2.2", "ping|10.0.2.2|"},
 		{"nslookup  example.com ", "nslookup|example.com|"},
-		{"wget https://example.com/?a=b   hello ", "wget|https://example.com/?a=b|hello"},
+		{"wget https://example.com/?a=b   hello ", "wget|https://example.com/?a=b|/hello"},
 		{"wget https://example.com", "wget|https://example.com|"},
 		{"net x", "usage:"},
 		{"ping", "usage:"},
@@ -203,7 +246,7 @@ func TestStandaloneNetworkAndRedraw(t *testing.T) {
 	for _, c := range []byte("eway\r") {
 		s.Feed(c)
 	}
-	if got := out.String(); got != "capybara> ping gateway\nping/gatewaycapybara> " {
+	if got := out.String(); got != "capybara:/> ping gateway\nping/gatewaycapybara:/> " {
 		t.Fatalf("lost the partial line: %q", got)
 	}
 	out.Reset()
@@ -227,7 +270,7 @@ func TestExec(t *testing.T) {
 	for _, c := range []byte("lx\bs\r\n\x1b[A\nrm all\x15\nmola\n") {
 		s.Feed(c)
 	}
-	if ran.String() != "ls|ls|mola|" || !strings.HasSuffix(out.String(), "capybara> mola\n") {
+	if ran.String() != "ls|ls|mola|" || !strings.HasSuffix(out.String(), "capybara:/> mola\n") {
 		t.Fatalf("%q, %q", ran.String(), out.String())
 	}
 }

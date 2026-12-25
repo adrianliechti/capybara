@@ -194,12 +194,6 @@ func printNetwork() {
 
 // The utility only gets stdout and stderr. What it writes goes to this buffer
 // for the console, or to a file, which only a successful command commits.
-func printError(err fs.Result) {
-	printText("error: ")
-	printText(err.String())
-	put('\n')
-}
-
 func networkCommand(cmd, arg, file []byte) {
 	if string(cmd) == "net" || !network.Up() {
 		printNetwork()
@@ -218,6 +212,13 @@ func networkCommand(cmd, arg, file []byte) {
 		}
 		cmd = []byte("save")
 	}
+	runTool(cmd, arg, volume)
+}
+
+// The physical console runs one foreground utility at a time. Status
+// reports also work when there is no network address.
+func runTool(cmd, arg []byte, volume *fs.Volume) {
+	saving := volume != nil
 	p := launch(nil, nil, cmd, arg)
 	if p == nil {
 		if saving {

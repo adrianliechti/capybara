@@ -58,6 +58,8 @@ type volumeFile struct {
 	chunks   uintptr
 	requests int  // under way without the kernel's lock
 	held     bool // a thread waits until there are none
+	detached bool // a removed disk owns the descriptor until its caller closes it
+	copying  bool // unpublished import or private export snapshot
 }
 
 // mountFiles returns what went wrong, or nothing.
@@ -80,6 +82,13 @@ func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
 	if err := files.Mount(d, memory[:table]); err != fs.OK {
 		s.unmount()
 		return err.String()
+	}
+	if !files.UUID.Valid() && !files.ReadOnly() {
+		// Pre-UUID media receive a persistent ID on their first writable mount.
+		var seed [16]byte
+		if randomBytes(seed[:]) {
+			files.Identify(fs.NewUUID(seed), files.Label())
+		}
 	}
 	return ""
 }
@@ -166,7 +175,7 @@ func (store *volumeStore) holder(index int) (*process, *volumeFile) {
 // openVolume returns noEntry for a path that is no volume's.
 func (p *process) openVolume(path, flags uint64) uint64 {
 	const prefix = uint64(len(guest.VolumePath))
-	var name [fs.MaxVolumeName + 6]byte
+	var name [guest.MaxVolumePath + 1]byte
 	head := p.user(path, prefix, vm.Read)
 	if head == nil || string(head) != guest.VolumePath {
 		return noEntry
@@ -195,11 +204,31 @@ func (p *process) openVolume(path, flags uint64) uint64 {
 	return fd
 }
 
+// A launcher can take time to start Linux and open its disks. Keep each
+// named volume reserved from the moment its configuration is accepted,
+// including between a close and a reopen. Aliases use the same store.
+func (s *volumeStore) reserved(name []byte, except *process) *process {
+	for _, q := range processes {
+		if q == nil || q == except {
+			continue
+		}
+		for i, disk := range q.config.Disks[:q.config.DiskCount] {
+			if q.config.Mounts[i].Bind {
+				continue
+			}
+			if other, vol := storeOf(disk); other == s && string(name) == string(vol) {
+				return q
+			}
+		}
+	}
+	return nil
+}
+
 // findDisk returns what a name of a configuration stands for, or an error: a
 // volume or, without a store, a whole disk. The caller has the lock.
-func findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
-	if n := guest.WholeDisk(name); n != 0 {
-		u = findUnit(n)
+func (p *process) findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
+	if drive, whole := wholeUnit(name); whole {
+		u = drive
 		if u == nil || u.volume.Mounted() {
 			return nil, nil, 0, noEntry
 		}
@@ -216,19 +245,19 @@ func findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint
 	if err != fs.OK {
 		return nil, nil, 0, noEntry
 	}
-	if openFile(store, index) != nil {
+	if openFile(store, index) != nil || store.reserved(name, p) != nil {
 		return nil, nil, 0, busy
 	}
 	return store, store.unit, index, 0
 }
 
 // diskProblem tells whether a guest could have the disk.
-func diskProblem(name []byte) uint64 {
+func (p *process) diskProblem(name []byte) uint64 {
 	store, _ := storeOf(name)
 	if store != nil {
 		store.Lock()
 	}
-	_, _, _, problem := findDisk(name)
+	_, _, _, problem := p.findDisk(name)
 	if store != nil {
 		store.Unlock()
 	}
@@ -236,7 +265,7 @@ func diskProblem(name []byte) uint64 {
 }
 
 func (p *process) open(name []byte, flags uint64) uint64 {
-	store, unit, index, problem := findDisk(name)
+	store, unit, index, problem := p.findDisk(name)
 	if problem != 0 {
 		return problem
 	}
@@ -246,9 +275,13 @@ func (p *process) open(name []byte, flags uint64) uint64 {
 	if store == nil && unit.ReadOnly() && flags&3 != 0 {
 		return readOnlyFS
 	}
+	return p.openSlot(store, unit, index, false)
+}
+
+func (p *process) openSlot(store *volumeStore, unit *unit, index int, copying bool) uint64 {
 	for i := range p.volumes {
 		f := &p.volumes[i]
-		if f.index != 0 {
+		if f.index != 0 || f.detached {
 			continue
 		}
 		if store != nil {
@@ -262,10 +295,92 @@ func (p *process) open(name []byte, flags uint64) uint64 {
 				return inputOutput
 			}
 		}
-		f.store, f.unit, f.index = store, unit, index+1
+		f.store, f.unit, f.index, f.copying = store, unit, index+1, copying
 		return volumeBase + uint64(i)
 	}
 	return ^uint64(23) // EMFILE
+}
+
+// copyVolume opens an unpublished volume for the SSH service, or publishes
+// one it has finished writing. Closing the descriptor without publishing
+// releases all the space, including when the service itself is stopped.
+func (p *process) copyVolume(op, arg, size uint64) uint64 {
+	if op == fs.CopyPublish {
+		f := p.volume(arg)
+		if f == nil || !f.copying || f.lost() {
+			return badFD
+		}
+		f.settle()
+		s := f.store
+		s.Lock()
+		c := thisCPU()
+		c.away = true
+		err := s.Publish(f.index - 1)
+		c.away = false
+		if err == fs.OK {
+			f.copying = false
+		}
+		s.Unlock()
+		f.held = false
+		return fileError(err)
+	}
+	var path [guest.MaxVolumePath + 1]byte
+	n, err := p.userString(arg, path[:])
+	if err != 0 {
+		return err
+	}
+	s, name := storeOf(path[:n])
+	if s == nil || len(name) == 0 || !s.Mounted() {
+		return noEntry
+	}
+	s.Lock()
+	c := thisCPU()
+	c.away = true
+	index, result := -1, fs.BadName
+	switch op {
+	case fs.CopyDisk:
+		if size > 0 && size <= 512<<30 {
+			index, result = s.Stage(name, fs.DiskVolume, (size+fs.ChunkSize-1)&^(fs.ChunkSize-1))
+		}
+	case fs.CopyImage:
+		if size > 0 && size <= elfLimit-elfBase {
+			index, result = s.Stage(name, fs.ImageVolume, size)
+		}
+	case fs.CopySnapshot:
+		var source int
+		if source, result = s.Find(name); result == fs.OK {
+			held := s.settled(source)
+			index, result = s.Snapshot(name)
+			if held != nil {
+				held.held = false
+			}
+		}
+	}
+	fd := fileError(result)
+	if result == fs.OK {
+		fd = p.openSlot(s, s.unit, index, true)
+		if int64(fd) < 0 {
+			s.AbortCopy(index)
+		}
+	}
+	c.away = false
+	s.Unlock()
+	return fd
+}
+
+// The caller has settled the file, so it cannot be detached while we wait.
+func (f *volumeFile) abortCopy() {
+	if f.index == 0 || !f.copying || f.lost() {
+		return
+	}
+	s := f.store
+	s.Lock()
+	c := thisCPU()
+	c.away = true
+	s.AbortCopy(f.index - 1)
+	c.away = false
+	f.copying = false
+	s.Unlock()
 }
 
 // whole tells whether it is a disk and not a volume.
@@ -537,7 +652,7 @@ func volumeCommand(args []byte) {
 func manageVolume(op, name, size []byte) {
 	store, name := storeOf(name)
 	if store == nil {
-		printText("error: there is no such disk of Capybara\n")
+		commandError("error: there is no such disk of Capybara\n")
 		return
 	}
 	store.Lock()
@@ -549,33 +664,33 @@ func manageVolume(op, name, size []byte) {
 }
 
 func (store *volumeStore) manage(op, name, size []byte) {
-	const usage = "usage: volume, volume format, volume create NAME MIB, volume create-image NAME BYTES,\n" +
+	const usage = "usage: volume, volume format, volume create NAME MIB,\n" +
 		"volume clone NAME NEW or volume rm NAME\n"
 	created := name
 	if string(op) == "clone" {
 		if len(name) == 0 || len(size) == 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		var target *volumeStore
 		if target, created = storeOf(size); target != store {
-			printText("error: a clone is on the same disk as the volume\n")
+			commandError("error: a clone is on the same disk as the volume\n")
 			return
 		}
 	}
 	if store.unit == nil && op[0] == 'c' && guest.WholeDisk(created) != 0 {
-		printText("error: a whole disk has this name\n")
+		commandError("error: a whole disk has this name\n")
 		return
 	}
 	err := fs.OK
 	switch string(op) {
 	case "format":
 		if len(name) != 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		if store.Mounted() {
-			printText("error: there already are volumes\n")
+			commandError("error: there already are volumes\n")
 			return
 		}
 		if store.files == nil || !store.files.Mounted() {
@@ -585,17 +700,10 @@ func (store *volumeStore) manage(op, name, size []byte) {
 			store.mount()
 			put('\n')
 		}
-	case "create-image": // the service writes it next
-		bytes := parseNumber(size, elfLimit-elfBase)
-		if bytes == 0 {
-			printText("error: an image has up to 288 MiB\n")
-			return
-		}
-		err = store.Create(name, fs.ImageVolume, bytes)
 	case "create":
 		mib := parseNumber(size, 1<<20)
 		if mib == 0 || mib > blockSize/4 { // see volumeFile.chunks
-			printText("error: size must be 1 to 524288 MiB\n")
+			commandError("error: size must be 1 to 524288 MiB\n")
 			return
 		}
 		err = store.Create(name, fs.DiskVolume, mib<<20)
@@ -603,23 +711,23 @@ func (store *volumeStore) manage(op, name, size []byte) {
 		err = store.clone(name, created)
 	case "rm":
 		if len(name) == 0 || len(size) != 0 {
-			printText(usage)
+			commandError(usage)
 			return
 		}
 		var index int
 		if index, err = store.Find(name); err == fs.OK {
-			if openFile(store, index) != nil {
-				printText("error: volume is in use\n")
+			if openFile(store, index) != nil || store.reserved(name, nil) != nil {
+				commandError("error: volume is in use\n")
 				return
 			}
 			err = store.Remove(name)
 		}
 	default:
-		printText(usage)
+		commandError(usage)
 		return
 	}
 	if err != fs.OK {
-		printText("error: ")
+		commandError("error: ")
 		printText(err.String())
 		put('\n')
 	}

@@ -15,6 +15,7 @@ DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
 DISK_SIZE ?= 65536
 comma := ,
+space := $(subst ,, )
 NETWORK ?= on
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
@@ -111,9 +112,14 @@ endif
 ifeq ($(NETWORK),on)
 NETTOOL := $(BUILD)/nettool.elf
 # Ports of this computer's loopback interface that lead to Capybara.
-API_PORT ?=
+SSH_PORT ?=
 FORWARD ?=
-HOSTFWD := $(if $(API_PORT),$(comma)hostfwd=tcp:127.0.0.1:$(API_PORT)-:8443)$(foreach p,$(FORWARD),$(comma)hostfwd=tcp:127.0.0.1:$(p)-:$(p))
+UDP_FORWARD ?=
+hostfwd = $(comma)hostfwd=$(1):127.0.0.1:$(2)-:$(3)
+HOSTFWD := $(subst $(space),,\
+    $(if $(SSH_PORT),$(call hostfwd,tcp,$(SSH_PORT),22))\
+    $(foreach p,$(FORWARD),$(call hostfwd,tcp,$(p),$(p)))\
+    $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
 QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 ifeq ($(PLATFORM),pc)
 NIC ?= e1000e
@@ -183,7 +189,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestWeb|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestVolumeTransfers|TestComposeRemote|TestTimmyLogin|TestSSH.*|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -194,7 +200,7 @@ test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
-		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=40m -v ./test
+		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
 
 $(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
@@ -308,26 +314,14 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
+NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-# The pages of the web interface. Go embeds what npm builds.
-PAGES := internal/web/dist/index.html.gz
-WEB := $(filter-out %_test.go,$(wildcard internal/web/*.go)) $(PAGES)
-.PHONY: web dev-web
-web: $(PAGES)
-web/node_modules/.package-lock.json: web/package.json web/package-lock.json
-	npm --prefix web ci --no-fund --no-audit --loglevel=error
-	@touch $@
-$(PAGES): web/node_modules/.package-lock.json web/index.html web/tsconfig.json web/vite.config.ts $(wildcard web/src/* web/public/*)
-	npm --prefix web run --silent build -- --logLevel warn
+MANAGEMENT := $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
-# Shows changes of the pages at once, with invented guests or, with CAPYBARA, on a machine.
-dev-web: web
-	@$(if $(CAPYBARA),,WEB_DEMO=127.0.0.1:9443 go test -run TestDemo -timeout 0 -v ./internal/web & trap "kill $$!" EXIT;) npm --prefix web run --silent dev
-
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(WEB) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
 	cat $(BUILD)/nettool/roots.pem >>$@.tmp
@@ -342,8 +336,9 @@ $(DISK): | $(BUILD)/disk
 # Named source files use the sibling checkout's module and Go's build
 # cache. The kernel and the host disk utility have no external modules.
 BUILD_ABS := $(abspath $(BUILD))
+SHADOW_FLAG := -device loader,addr=0x41fff010,data=1,data-len=4
 ifeq ($(MMU),shadow)
-QEMUFLAGS += -device loader,addr=0x41fff010,data=1,data-len=4
+QEMUFLAGS += $(SHADOW_FLAG)
 # Roomette then finds Capybara's shadow MMU and runs matching programs with it.
 else ifneq ($(MMU),software)
 $(error MMU must be software or shadow)
@@ -354,26 +349,35 @@ BUILD_GUEST := $(ROOMETTE_GO) -ldflags="-s -w"
 GUEST_DIR := $(BUILD_ABS)/.guest
 GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/ports.go"
 
-.PHONY: guests guest-mola guest-timmy hello launcher
+# The launcher and the kernel share internal/guest for parsing commands and
+# settings. Timmy supplies the registry client and uses the same Roomette as Mola.
+GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
+
+.PHONY: guests guest-mola guest-timmy hello launcher vet-guests
 
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
 	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
-	$(if $(WITH_TIMMY),cp guest/timmy.go "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
-
-# The launcher and the kernel share internal/guest for parsing commands and
-# settings. Timmy supplies the registry client and uses the same Roomette as Mola.
-GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
-guest-mola guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
-ifneq ($(WITH_TIMMY),)
-guest-timmy guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go"
-endif
-guest-mola $(if $(WITH_TIMMY),guest-timmy) guests: launcher
+	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
 	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
 	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
 	echo ')' >>"$(GUEST_DIR)/go.work"
-	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go build -trimpath -ldflags="-s -w" \
+
+guest-mola guests vet-guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
+ifneq ($(WITH_TIMMY),)
+guest-timmy guests vet-guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go" "$(GUEST_DIR)/login.go" "$(GUEST_DIR)/share.go" "$(GUEST_DIR)/compose.go" "$(GUEST_DIR)/services.go" "$(GUEST_DIR)/exec.go"
+endif
+# The bundled guests and their BSS can exceed the low 128 MiB ELF window.
+# Link in the user range above the devices, with room for both ELF headers.
+guest-mola $(if $(WITH_TIMMY),guest-timmy) guests: launcher
+	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go build -trimpath -ldflags="-s -w -T 0x10001000" \
 		-o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES)
+
+# The launcher and management binaries are built from named files.
+# Their build constraints exclude them from go vet ./...
+vet-guests: launcher $(BUILD)/nettool.elf
+	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go vet $(GUEST_SOURCES)
+	$(TARGET) go vet $(NETTOOL_SOURCES)
 
 hello: | $(BUILD)
 	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
@@ -385,7 +389,7 @@ guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=o
 	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
 	-device loader,addr=0x41fff030,data=$(2),data-len=4
 ifeq ($(PLATFORM),pc)
-run test-timmy test-postgres: $(EFI_DEFAULT)
+run test-timmy test-compose test-ssh test-postgres test-nginx: $(EFI_DEFAULT)
 DEFAULT_FLAGS = $(subst fat:$(BUILD)/efi,fat:$(BUILD)/efi-default,$(QEMUFLAGS))
 else
 DEFAULT_FLAGS = $(QEMUFLAGS) $(call guests_flags,guests,$(GUEST_BITS))
@@ -709,13 +713,36 @@ test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
 		go test -tags=integration -run ^TestTimmy -count=1 -v ./test
 
+.PHONY: test-ssh
+test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run '^TestSSH' -count=1 -v ./test
+
+.PHONY: test-compose
+COMPOSE_ENV = $(TEST_ENV) TEST_GUEST=timmy TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))"
+test-compose: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
+	GOWORK="$(GUEST_DIR)/go.work" go test guest/compose.go guest/compose_test.go
+	$(COMPOSE_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run ^TestCompose -count=1 -v ./test
+ifeq ($(PLATFORM)-$(MMU),qemu-software)
+	# Start two independent guests in one launcher with the shadow MMU enabled.
+	$(COMPOSE_ENV) TEST_MMU=shadow QEMUFLAGS="$(DEFAULT_FLAGS) $(SHADOW_FLAG)" \
+		go test -tags=integration -run '^TestComposeRemote$$' -count=1 -v ./test
+endif
+
 # The official PostgreSQL image, its own server and client, and a named
 # volume that survives a reboot. Requires access to the registry.
 POSTGRES_IMAGE ?= postgres:19
 .PHONY: test-postgres
 test-postgres: guests all $(BUILD)/disk
 	$(TEST_ENV) TEST_POSTGRES="$(POSTGRES_IMAGE)" TEST_LONG=1 TEST_TIMEOUT=15m QEMUFLAGS="$(DEFAULT_FLAGS)" \
-		go test -tags=integration -run '^TestPostgres$$' -count=1 -timeout=32m -v ./test
+		go test -tags=integration -run '^Test(Compose)?Postgres$$' -count=1 -timeout=32m -v ./test
+
+NGINX_IMAGE ?= nginx:alpine
+.PHONY: test-nginx
+test-nginx: guests all $(BUILD)/disk
+	$(TEST_ENV) TEST_NGINX="$(NGINX_IMAGE)" TEST_LONG=1 TEST_TIMEOUT=12m QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run '^TestComposeNginx$$' -count=1 -timeout=15m -v ./test
 
 # The guest is on the disk. The boot loader supplies only the kernel.
 test-storage: guest-mola all $(BUILD)/disk
@@ -724,7 +751,7 @@ test-storage: guest-mola all $(BUILD)/disk
 
 test-management: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestWeb|TestNewPassword)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest-mola all $(BUILD)/disk
@@ -734,14 +761,14 @@ test-addresses: guest-mola all $(BUILD)/disk
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc
 test-pc:
-	$(MAKE) PLATFORM=pc test test-timmy test-storage test-management test-addresses
+	$(MAKE) PLATFORM=pc test test-timmy test-compose test-ssh test-storage test-management test-addresses
 
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.
 .PHONY: test-updates
-test-updates: all pc-base $(BUILD)/disk
+test-updates: all pc-base $(if $(TEST_LONG),pc-default) $(BUILD)/disk
 	$(TEST_ENV) TEST_UPDATE="$(BUILD_ABS)/capybara-pc-base" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" QEMUFLAGS="$(subst $(EFI_STICK),,$(QEMUFLAGS))" \
-		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=60m -v ./test
+		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=$(if $(TEST_LONG),100m,60m) -v ./test
 
 # Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes

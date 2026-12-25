@@ -163,7 +163,7 @@ func checkContainerNetwork(t *testing.T, m *machine) {
 // An image that is larger than the memory ends the guest and says why. It has
 // one line about the files, and not one for each.
 func TestTimmyTooBig(t *testing.T) {
-	hub := buildRegistry(t, true)
+	hub := newRegistry(t, "big")
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	m := boot(t, diskArgs(path)...)
@@ -268,33 +268,33 @@ func TestTimmyConsole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	port := freePort(t)
-	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1))
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
-	r := newRemote(t, port)
+	r := newHost(t, port)
 	r.login(findPrint(m.choose(secret)))
-	run := func(stdin string, args ...string) string {
+	run := func(stdin, line string) string {
 		t.Helper()
-		out, err := r.try("", stdin, args...)
+		out, err := r.command(line, stdin)
 		if err != nil {
-			t.Fatalf("capy %q: %v, %s", args, err, out)
+			t.Fatalf("ssh %q: %v, %s", line, err, out)
 		}
 		return out
 	}
-	empty := run("", "guests")
+	empty := r.run("guests")
 	if len(strings.Split(strings.TrimSpace(empty), "\n")) != 1 || !strings.Contains(empty, "NAME") {
 		t.Fatal(empty)
 	}
 	const announce = "Ctrl-T returns to this shell."
-	out := run("timmy\ntimmy run --name interactive -it -e COLOR='bright red' "+hub.at+"box\n\x14timmy run -dit --name background "+hub.at+"box\nexit\n", "console")
+	out := run("timmy\ntimmy run --name interactive -it -e COLOR='bright red' "+hub.at+"box\n\x14timmy run -dit --name background "+hub.at+"box\nexit\n", "")
 	if !strings.Contains(out, "timmy run [OPTIONS] IMAGE") || strings.Count(out, announce) != 1 || !strings.Contains(out, "Detached process") {
 		t.Fatal(out)
 	}
-	if got := run("", "guests"); !strings.Contains(got, "interactive ") || !strings.Contains(got, "background ") {
+	if got := r.run("guests"); !strings.Contains(got, "interactive ") || !strings.Contains(got, "background ") {
 		t.Fatal(got)
 	}
 	for attempt := 0; ; attempt++ {
-		out = run("echo seen-$COLOR\n", "console", "interactive")
+		out = run("echo seen-$COLOR\n", "attach interactive")
 		if strings.Contains(out, "seen-bright red") {
 			break
 		}
@@ -302,23 +302,23 @@ func TestTimmyConsole(t *testing.T) {
 			t.Fatalf("interactive: %s", out)
 		}
 	}
-	run("", "stop", "interactive")
-	run("", "stop", "background")
-	if got := run("", "guests"); got != empty {
+	r.run("kill interactive")
+	r.run("kill background")
+	if got := r.run("guests"); got != empty {
 		t.Fatalf("after stop: %s", got)
 	}
 	// The run may end between console reads. Its last line must arrive
 	// exactly once, also when the client already reached the end of stdin.
-	out = run("timmy run --name short "+hub.at+"box sh -c 'echo result-$((40+2))'\n", "console")
+	out = run("timmy run --name short "+hub.at+"box sh -c 'echo result-$((40+2))'\n", "")
 	if strings.Count(out, "result-42") != 1 || strings.Contains(out, "does not run") {
 		t.Fatal(out)
 	}
-	out = run("", "run", "timmy", "run", "--name", "oneoff", "-e", "COLOR=blue sky", hub.at+"box", "sh", "-c", "echo \"$COLOR\"; echo \"it's done\"")
+	out = r.run("timmy run --name oneoff -e 'COLOR=blue sky' " + hub.at + "box sh -c 'echo \"$COLOR\"; echo \"it'\\''s done\"'")
 	if !strings.Contains(out, "Started process") {
 		t.Fatal(out)
 	}
 	for attempt := 0; ; attempt++ {
-		out = run("", "logs", "oneoff")
+		out = r.run("log oneoff")
 		if strings.Contains(out, "blue sky\nit's done\n") {
 			break
 		}
@@ -327,5 +327,93 @@ func TestTimmyConsole(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	m.stop()
+}
+
+// The host can publish TCP and UDP on the same number. A second TCP
+// publication must fail before the guest downloads anything.
+func TestTimmyPublish(t *testing.T) {
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	tcp := freePort(t)
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp := socket.LocalAddr().(*net.UDPAddr).Port
+	socket.Close()
+	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=udp:127.0.0.1:%d-:8080", tcp, udp)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.send("timmy run --name echo -p 8080:8888/tcp -p 0.0.0.0:8080:9090/udp " + hub.at + "echo")
+	m.until("echo service ready")
+	m.detach()
+	m.expect("timmy port echo", "8888/tcp -> 0.0.0.0:8080\n9090/udp -> 0.0.0.0:8080\n")
+	m.expect("timmy run -d -p 8080:80 "+hub.at+"web", "A published port is already in use.\n")
+	c, err := net.DialTimeout("tcp4", fmt.Sprint("127.0.0.1:", tcp), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b, err := io.ReadAll(c)
+	c.Close()
+	if err != nil || string(b) != "tcp reply\n" {
+		t.Fatalf("tcp: %q, %v", b, err)
+	}
+	c, err = net.Dial("udp4", fmt.Sprint("127.0.0.1:", udp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var got [100]byte
+	for i := 0; ; i++ {
+		c.SetDeadline(time.Now().Add(time.Second))
+		c.Write([]byte("hello over udp"))
+		if n, err := c.Read(got[:]); err == nil && string(got[:n]) == "hello over udp" {
+			break
+		}
+		if i == 3 {
+			m.send("log echo")
+			t.Fatal(m.until(prompt))
+		}
+	}
+	m.expect("kill echo", "")
+	m.stop()
+}
+
+// A bind presents real WFS2 files. It has no copy-up and does not format
+// anything. Mix a named disk, directory and single file in the same run.
+func TestTimmyBind(t *testing.T) {
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "8192")
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	m.expect("mkdir site", "")
+	m.expect("write site/index public", "")
+	m.expect("write config private", "")
+	m.ask(prompt, "timmy run -v /missing:/data "+hub.at+"box", "existing file")
+	m.ask(prompt, "timmy run -v /password:/data "+hub.at+"box", "existing file")
+	m.send("timmy run -it -v ./site:/www -v data:/srv -v /config:/config:ro " + hub.at + "box")
+	m.until(box)
+	m.ask(box, "cat /www/index; echo; cat /config; echo; cat /srv/note", "\npublic\nprivate\nmine\n")
+	m.ask(box, "echo nope >/config || echo protected", "protected")
+	m.ask(box, "busybox mkdir /www/sub; echo guest >/www/sub/message; sync", "")
+	m.detach()
+	m.expect("cat site/sub/message", "guest\n")
+	m.expect("cat config", "private\n")
+	m.expect("write site/index updated", "")
+	m.attach(1, box)
+	m.ask(box, "cat /www/index; echo", "\nupdated\n")
+	m.ask(box, "echo replaced >/www/temp && busybox mv -f /www/temp /www/index && cat /www/index", "\nreplaced\n")
+	m.detach()
+	m.expect("cat site/index", "replaced\n")
+	m.expect("cat site/temp", "error: file not found\n")
+	m.attach(1, box)
+	m.send("exit")
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
 	m.stop()
 }

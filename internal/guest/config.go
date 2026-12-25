@@ -20,9 +20,6 @@ const (
 	Suffix = ".vm"
 )
 
-// Forward is a TCP port of Capybara that leads to one of the guest.
-type Forward struct{ Host, Guest uint16 }
-
 // Config has slices of the text that it was parsed from. The zero values of
 // Image and Kind stand for what the boot loader supplied.
 type Config struct {
@@ -46,13 +43,22 @@ type Config struct {
 
 	// Console options for an unsaved timmy run. Saved containers have
 	// an interactive terminal and take their name from the file.
+	Login                    Login
+	Project                  Project
 	Name                     []byte
 	Detach, Interactive, TTY bool
 }
 
 // Parse reads words of the form key=value, separated by spaces or newlines.
 // It returns a description of the first mistake, or nothing.
-func (c *Config) Parse(text []byte) string {
+func (c *Config) Parse(text []byte) string { return c.parse(text, false) }
+
+// ParseProject accepts the resource list of a Compose supervisor. Each
+// arg=SERVICE is followed by its forwards, so the kernel can identify
+// the owner even when several services listen on the same guest port.
+func (c *Config) ParseProject(text []byte) string { return c.parse(text, true) }
+
+func (c *Config) parse(text []byte, project bool) string {
 	*c = Config{Memory: 256, CPUs: 1, Interactive: true, TTY: true}
 	if len(text) > MaxConfig {
 		return "configuration too long"
@@ -80,8 +86,15 @@ func (c *Config) Parse(text []byte) string {
 				return "expected ASCII"
 			}
 		}
+		before := c.ForwardCount
 		if problem := c.set(word[:split], value); problem != "" {
 			return problem
+		}
+		if project && c.ForwardCount > before {
+			if c.ArgCount == 0 || c.ArgCount > MaxServices {
+				return "a Compose port needs a service"
+			}
+			c.Forwards[before].Service = byte(c.ArgCount)
 		}
 	}
 	return c.validate()
@@ -90,6 +103,9 @@ func (c *Config) Parse(text []byte) string {
 func (c *Config) set(key, value []byte) string {
 	switch string(key) {
 	case "image":
+		if !VolumeName(value) {
+			return "image must name a volume"
+		}
 		c.Image = value
 	case "files":
 		if c.Files != nil || len(value) > 32 || string(value) == "." || string(value) == ".." || WholeDisk(value) != 0 {
@@ -160,27 +176,14 @@ func (c *Config) set(key, value []byte) string {
 		}
 		c.Restart = len(value) == 2
 	case "disk":
+		if WholeDisk(value) == 0 && USBRoute(value) == nil && !VolumeName(value) {
+			return "disk must name a volume or whole device"
+		}
 		return c.addDisk(value, Mount{})
 	case "mount":
 		return c.volume(value)
 	case "forward":
-		if c.ForwardCount == MaxForwards {
-			return "too many forwards"
-		}
-		colon := 0
-		for colon < len(value) && value[colon] != ':' {
-			colon++
-		}
-		if colon == len(value) {
-			return "forward must be HOST:GUEST"
-		}
-		host, ok1 := number(value[:colon], 1, 65535)
-		to, ok2 := number(value[colon+1:], 1, 65535)
-		if !ok1 || !ok2 {
-			return "forward must be HOST:GUEST"
-		}
-		c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
-		c.ForwardCount++
+		return c.Publish(value)
 	case "network":
 		if string(value) != "own" && string(value) != "shared" {
 			return "network must be own or shared"
@@ -208,6 +211,13 @@ func (c *Config) validate() string {
 	}
 	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
 		return "arg and env require run or guest=native"
+	}
+	if !c.Own {
+		for _, f := range c.Forwards[:c.ForwardCount] {
+			if !f.UDP && f.Host == 22 {
+				return "host TCP port 22 is reserved for SSH"
+			}
+		}
 	}
 	timmy := c.Run != nil || string(c.Kind) == "timmy"
 	disks := 0

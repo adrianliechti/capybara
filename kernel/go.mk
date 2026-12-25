@@ -34,8 +34,9 @@ $(LIB)/block.a: $(BLOCK) go.mod $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 $(LIB)/fs.a: $(FS) $(LIB)/block.a
 	$(COMPILE) -p $(MODULE)/internal/fs -o $@ $(FS)
 
-$(LIB)/shell.a: internal/shell/shell.go $(LIB)/fs.a
-	$(COMPILE) -p $(MODULE)/internal/shell -o $@ $<
+SHELL_GO := $(filter-out %_test.go,$(wildcard internal/shell/*.go))
+$(LIB)/shell.a: $(SHELL_GO) $(LIB)/fs.a
+	$(COMPILE) -p $(MODULE)/internal/shell -o $@ $(SHELL_GO)
 
 NET := $(filter-out %_test.go,$(wildcard internal/netstack/*.go))
 $(LIB)/netstack.a: $(NET) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)

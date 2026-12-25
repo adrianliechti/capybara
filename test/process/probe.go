@@ -62,7 +62,7 @@ func hostile() error {
 			call(syscall.SYS_CLOSE, 100+fd, 0, 0, 0, 0, 0)
 		}
 	}
-	for op := range uintptr(5) { // only for the management service
+	for _, op := range []uintptr{0, 1, 2, 3, 4, 5, 6, 7, 10} { // SSH-only control operations
 		if errno := call(0x4350, op, 1, 2, 3, 4, 5); errno != syscall.ENOSYS {
 			return fmt.Errorf("control call %d: %v", op, errno)
 		}
@@ -489,7 +489,7 @@ func hostileSockets(other string, own bool) error {
 		if err != nil {
 			return err
 		}
-		for _, port := range []int{0, 80, 8443} {
+		for _, port := range []int{0, 80, 22} {
 			if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: foreign}); err != syscall.EADDRNOTAVAIL {
 				return fmt.Errorf("bind to %s, port %d: %v", other, port, err)
 			}
@@ -505,7 +505,7 @@ func hostileSockets(other string, own bool) error {
 			return fmt.Errorf("two sockets have all ports")
 		}
 		if kind == syscall.SOCK_STREAM {
-			if err := syscall.Bind(again, &syscall.SockaddrInet4{Port: 8443}); err != nil && own {
+			if err := syscall.Bind(again, &syscall.SockaddrInet4{Port: 22}); err != nil && own {
 				return fmt.Errorf("a port that is in use at another address: %v", err)
 			}
 			if err := syscall.Listen(again, 1); own != (err == nil) {

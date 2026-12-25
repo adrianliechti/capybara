@@ -11,7 +11,7 @@ func TestParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(c.Image) != "mola" || c.Memory != 512 || c.CPUs != 2 || !c.Autostart || !c.Restart || c.DiskCount != 2 ||
-		!c.HasDisk([]byte("logs")) || c.HasDisk([]byte("log")) || c.ForwardCount != 1 || c.Forwards[0] != (Forward{8080, 80}) {
+		!c.HasDisk([]byte("logs")) || c.HasDisk([]byte("log")) || c.ForwardCount != 1 || c.Forwards[0] != (Forward{Host: 8080, Guest: 80}) {
 		t.Fatalf("%+v", c)
 	}
 	if err := c.Parse([]byte("network=own")); err != "" || c.Network != (Network{Own: true}) {
@@ -62,7 +62,7 @@ func TestParse(t *testing.T) {
 		"env=CAPYBARA_VM=abc":                "reserved",
 		"env=CAPYBARA_NETWORK=on":            "reserved",
 		strings.Repeat("arg=x ", MaxArgs+1):  "too many arguments",
-		"files=usb:data":                     "main disk",
+		"files=/mnt/backup/.volumes/data":    "main disk",
 		"files=../data":                      "main disk",
 		"files=.":                            "one volume",
 		"files=app disk=app":                 "both files and disk",
@@ -102,7 +102,41 @@ func TestWholeDisk(t *testing.T) {
 		}
 	}
 	var c Config
-	if err := c.Parse([]byte("disk=usb disk=usb:data disk=usb2")); err != "" || c.DiskCount != 3 || !c.HasDisk([]byte("usb:data")) {
+	if err := c.Parse([]byte("disk=usb disk=/mnt/backup/.volumes/data disk=usb2")); err != "" || c.DiskCount != 3 || !c.HasDisk([]byte("/mnt/backup/.volumes/data")) {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishedPorts(t *testing.T) {
+	var c Config
+	if err := c.ParseRun([]byte("-p 127.0.0.1:1053:53/tcp -p1053:53/udp -p 192.168.1.5:1053:443 app")); err != "" {
+		t.Fatal(err)
+	}
+	want := []Forward{
+		{Host: 1053, Guest: 53, IP: 0x7f000001},
+		{Host: 1053, Guest: 53, UDP: true},
+		{Host: 1053, Guest: 443, IP: 0xc0a80105},
+	}
+	if c.ForwardCount != len(want) {
+		t.Fatal(c.ForwardCount)
+	}
+	for i, f := range want {
+		if c.Forwards[i] != f {
+			t.Errorf("port %d: %+v, want %+v", i, c.Forwards[i], f)
+		}
+	}
+	for _, bad := range []string{"-p 22:22", "-p 1900:8/udp -p 1900:9/udp", "-p 8080:80 -p 127.0.0.1:8080:1", "-p :8080:80", "-p 0.0.0.1:80:80", "-p 1:2/", "-p 1:2/sctp", "-p 127.1:80:80", "-p 1:2:3:4"} {
+		if err := c.ParseRun([]byte(bad + " image")); err == "" {
+			t.Error("accepted", bad)
+		}
+	}
+	if err := c.ParseRun([]byte("--name api -p 8443:443 image")); err != "" {
+		t.Fatal(err)
+	}
+	if err := c.ParseRun([]byte("--name sshd image")); err == "" {
+		t.Fatal("accepted the name of the SSH server")
+	}
+	if err := c.Parse([]byte("network=own forward=22:22")); err != "" {
 		t.Fatal(err)
 	}
 }

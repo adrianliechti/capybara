@@ -4,11 +4,10 @@ package test
 
 import (
 	"bytes"
-	"crypto/tls"
 	"debug/elf"
+	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ type updated struct {
 	port    int
 	base    []byte // an update with the version that make has built
 	version string // of that
-	remote  *remote
+	remote  *sshHost
 
 	dir     string
 	run     int
@@ -51,7 +50,7 @@ func newUpdated(t *testing.T) *updated {
 	}
 	t.Setenv("TEST_TIMEOUT", "30m") // each version is on trial for a minute
 	u := &updated{t: t, board: os.Getenv("TEST_BOARD"), dir: t.TempDir(), port: freePort(t)}
-	u.path, u.remote = filepath.Join(u.dir, "disk.img"), newRemote(t, u.port)
+	u.path, u.remote = filepath.Join(u.dir, "disk.img"), newHost(t, u.port)
 	var err error
 	if u.base, err = os.ReadFile(name + ".update"); err != nil {
 		t.Fatal(err)
@@ -65,7 +64,7 @@ func newUpdated(t *testing.T) *updated {
 	if err := os.Truncate(u.path, 4<<30); err != nil {
 		t.Fatal(err)
 	}
-	u.flags = strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", u.port), 1)
+	u.flags = strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", u.port), 1)
 	return u
 }
 
@@ -191,47 +190,124 @@ func (u *updated) connect() {
 	u.remote.login(u.print())
 }
 
-func (u *updated) client(args ...string) (string, error) {
-	return u.remote.try(secret, "", args...)
-}
-
-// ready waits for the service, which starts after the shell.
+// A reconnect checks the original host key, even across a rollback.
 func (u *updated) ready() {
 	u.t.Helper()
-	for range 240 {
-		if _, err := u.client("update"); err == nil {
+	u.remote.login(u.print())
+}
+
+const stagedName = "/" + update.Package
+
+func (u *updated) begin(file string) {
+	u.t.Helper()
+	if file == "switch" {
+		u.remote.run("update switch")
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	defer f.Close()
+	u.remote.put(stagedName, f)
+	u.t.Log("staged", filepath.Base(file))
+	if got := u.remote.run("update check"); !strings.Contains(got, "Verified ") {
+		u.t.Fatal(got)
+	}
+	if got := u.remote.run("update --json"); !strings.Contains(got, "\"staged\":true") {
+		u.t.Fatal(got)
+	}
+	u.t.Log("verified, requesting installation")
+	if strings.HasSuffix(file, "-default.update") {
+		u.installWhileConnected()
+	} else if got := u.remote.run("reboot"); !strings.Contains(got, "Installed ") {
+		u.t.Fatal(got)
+	}
+}
+
+// Writing a complete release to a slow disk can take longer than the
+// transport's idle timeout. Exercise a second channel and keepalives on
+// the same connection, then insist on a successful exit before the reset.
+func (u *updated) installWhileConnected() {
+	t, h := u.t, u.remote
+	s, err := h.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var output bytes.Buffer
+	s.Stdout = &output
+	if err = s.Start("reboot"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Wait() }()
+	client := h.Client
+	timer := time.AfterFunc(20*time.Second, func() { client.Close() })
+	defer timer.Stop()
+	for start := time.Now(); ; {
+		if state := h.run("update --json"); strings.Contains(state, `"busy":true`) {
+			break
+		} else if time.Since(start) > 10*time.Second {
+			t.Fatal("install did not start", state)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, command := range []string{"update check", "reboot", "update switch", "poweroff"} {
+		if out, err := h.command(command, ""); err == nil || !strings.Contains(out, "already in progress") {
+			t.Fatalf("concurrent %q: %q %v", command, out, err)
+		}
+	}
+	if out, err := h.command("rm "+stagedName, ""); err == nil || !strings.Contains(out, "in use") {
+		t.Fatalf("removed update during verification: %q %v", out, err)
+	}
+	h.put("/while-installing", strings.NewReader("ok"))
+	u.expect("cat while-installing", "ok\n")
+	t.Log("other sessions can access files, the staged package is locked")
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for replies := 0; ; replies++ {
+		timer.Reset(20 * time.Second)
+		select {
+		case err := <-done:
+			if err != nil || !strings.Contains(output.String(), "Installed ") {
+				t.Fatalf("reboot: %v %q", err, output.String())
+			}
+			t.Logf("SSH answered %d keepalives during the install", replies)
+			return
+		case <-tick.C:
+			if _, _, err := h.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				t.Fatal("lost SSH during install", err)
+			}
+		}
+	}
+}
+
+func (u *updated) wait(version, slot, failed, reason string) {
+	u.t.Helper()
+	u.sync()
+	u.ready()
+	for end := time.Now().Add(6 * time.Minute); ; {
+		out := u.remote.run("update --json")
+		var status struct {
+			Version, Slot, State, Reason string
+			TakenBack                    string `json:"taken_back"`
+			Staged                       bool
+		}
+		if err := json.Unmarshal([]byte(out), &status); err != nil || status.Version != version || status.Slot != slot || status.Staged {
+			u.t.Fatalf("expected %s on %s: %v %s", version, slot, err, out)
+		}
+		if status.State == "kept" {
+			if status.TakenBack != failed || !strings.Contains(status.Reason, reason) {
+				u.t.Fatalf("expected rollback %q %q: %s", failed, reason, out)
+			}
+			u.sync()
 			return
 		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	u.t.Fatal("no answer from the service")
-}
-
-type outcome struct {
-	out string
-	err error
-}
-
-// begin runs capy, which waits until the machine has decided.
-func (u *updated) begin(args ...string) chan outcome {
-	done := make(chan outcome, 1)
-	go func() {
-		out, err := u.client(args...)
-		done <- outcome{out, err}
-	}()
-	return done
-}
-
-func (u *updated) wait(done chan outcome) outcome {
-	u.t.Helper()
-	for {
-		select {
-		case got := <-done:
-			u.sync()
-			return got
-		case <-time.After(5 * time.Second):
-			u.sync() // whoever does not read what QEMU writes makes it wait
+		if status.State != "trial" || time.Now().After(end) {
+			u.t.Fatal(out)
 		}
+		time.Sleep(2 * time.Second)
 	}
 }
 
@@ -343,14 +419,16 @@ func (u *updated) pad(version string) string {
 // it stays.
 func (u *updated) good(file, version, slot string) {
 	u.t.Helper()
-	done := u.begin("update", file)
+	u.begin(file)
+	u.confirm(version, slot)
+}
+
+func (u *updated) confirm(version, slot string) {
+	u.t.Helper()
 	if got := u.next(); strings.Contains(got, "crash") || strings.Contains(got, "stopped") {
 		u.t.Fatal(got)
 	}
-	got := u.wait(done)
-	if got.err != nil || !strings.Contains(got.out, "Version "+version+" works and stays.\n") {
-		u.t.Fatalf("%v: %s", got.err, got.out)
-	}
+	u.wait(version, slot, "", "")
 	u.status("version  " + version + ", in slot " + slot + "\n")
 	u.intact()
 	u.decided(slot)
@@ -360,16 +438,13 @@ func (u *updated) good(file, version, slot string) {
 // The new one can have come as far as the shell.
 func (u *updated) bad(file, version, old, slot, reason string) {
 	u.t.Helper()
-	done := u.begin("update", file)
+	u.begin(file)
 	if u.board == "" {
 		u.until("Version " + version + " was taken back: ")
 	} else {
 		u.nextFlawed()
 	}
-	got := u.wait(done)
-	if got.err == nil || !strings.Contains(got.out, "version "+version+" was taken back: "+reason) || !strings.Contains(got.out, "Version "+old+" runs again") {
-		u.t.Fatalf("%v: %s", got.err, got.out)
-	}
+	u.wait(old, slot, version, reason)
 	u.status("version  "+old+", in slot "+slot+"\n", "Version "+version+" was taken back: "+reason)
 	u.intact()
 	u.decided(slot)
@@ -398,29 +473,6 @@ func (u *updated) decided(slot string) {
 	}
 }
 
-// put sends a part of an update without capy, and returns the answer.
-func (u *updated) put(data io.Reader, size int64) (int, string, error) {
-	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}}
-	url := "https://" + u.remote.address
-	session, err := logIn(c, url, secret, true)
-	if err != nil {
-		return 0, "", err
-	}
-	req, err := http.NewRequest("PUT", url+"/v1/update", data)
-	if err != nil {
-		return 0, "", err
-	}
-	req.ContentLength = size
-	req.Header.Set("Authorization", session)
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, "", err
-	}
-	defer resp.Body.Close()
-	text, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(text), err
-}
-
 // begun returns a machine with some files and volumes and the service.
 func begun(t *testing.T) *updated {
 	u := newUpdated(t)
@@ -438,6 +490,18 @@ func (u *updated) fill() {
 	u.expect("write note kept", "")
 	u.expect("volume create data 100", "")
 	u.connect()
+}
+
+// Include the bundled guest programs, which make the release much larger
+// than the base image used for the fault-injection tests.
+func TestUpdateDefault(t *testing.T) {
+	if os.Getenv("TEST_LONG") == "" {
+		t.Skip("full release, set TEST_LONG")
+	}
+	u := begun(t)
+	prefix := strings.TrimSuffix(os.Getenv("TEST_UPDATE"), "-base")
+	u.good(prefix+"-default.update", u.version, "B")
+	u.expect("cat while-installing", "ok\n")
 }
 
 // Two updates in a row, then back by hand.
@@ -533,32 +597,32 @@ func TestUpdateRefused(t *testing.T) {
 	damaged := bytes.Clone(good)
 	damaged[len(damaged)/2] ^= 1
 	other := map[string]string{"pc": "pi", "pi": "pc"}[u.machineKind()]
-	for _, c := range []struct{ file, want string }{
-		{u.save("damaged", damaged), "the checksum is wrong, the version is damaged"},
-		{u.save("short", good[:len(good)/2]), "is no update, or it is damaged"},
-		{u.save("text", bytes.Repeat([]byte("text"), 1<<18)), "is no update, or it is damaged"},
-		{u.seal(bytes.Clone(good), other, "other"), "this update is for another kind of machine"},
-	} {
-		if out, err := u.client("update", c.file); err == nil || !strings.Contains(out, c.want) {
-			t.Fatalf("%s: %v, %q", c.file, err, out)
-		}
+	wrong, err := os.ReadFile(u.seal(bytes.Clone(good), other, "other"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The same without the checks of capy.
 	for _, c := range []struct {
 		data []byte
 		want string
 	}{
-		{good[:len(good)/2&^511], "409 the update is incomplete"},
-		{append(bytes.Clone(good), make([]byte, 512)...), "409 this part of an update does not belong here"},
-		{make([]byte, 1<<20), "409 this is no update, or it is damaged"},
-		{good[:512], "409 this is no update, it is too short"},
-		{good[:1000], "400 this is no update, or it is incomplete"},
+		{damaged, "checksum is wrong"},
+		{wrong, "another kind of machine"},
+		{good[:len(good)/2&^511], "size does not match"},
+		{append(bytes.Clone(good), make([]byte, 512)...), "size does not match"},
+		{make([]byte, 1<<20), "no update"},
+		{good[:512], "incomplete"},
+		{good[:1000], "incomplete"},
 	} {
-		code, text, err := u.put(bytes.NewReader(c.data), int64(len(c.data)))
-		if got := fmt.Sprintf("%d %s", code, text); err != nil || !strings.HasPrefix(got, c.want) {
-			t.Fatalf("%v, %q instead of %q", err, got, c.want)
+		u.remote.put(stagedName, bytes.NewReader(c.data))
+		for _, cmd := range []string{"update check", "reboot"} {
+			if out, err := u.remote.command(cmd, ""); err == nil || !strings.Contains(out, c.want) {
+				t.Fatalf("%s: %v, %q instead of %q", cmd, err, out, c.want)
+			}
 		}
+		u.remote.run("rm " + stagedName)
 	}
+	// Even a complete file with a temporary name never triggers an update.
+	u.remote.put(stagedName+".part", bytes.NewReader(good))
 	u.sync()
 	u.status("version  "+u.version+", in slot A\n", "other    none\n")
 	u.send("reboot")
@@ -566,22 +630,18 @@ func TestUpdateRefused(t *testing.T) {
 	u.status("version  "+u.version+", in slot A\n", "other    none\n")
 	u.intact()
 	u.ready()
-	u.good(u.release("two", nil), u.pad("two"), "B")
-}
 
-// slowly gives half of the data and then waits.
-type slowly struct {
-	io.Reader
-	half chan bool
-}
-
-func (s *slowly) Read(b []byte) (int, error) {
-	n, err := s.Reader.Read(b)
-	if err == io.EOF {
-		close(s.half)
-		select {} // until the machine has no power
-	}
-	return n, err
+	// Even a finished upload is only a request. A power cycle leaves it
+	// in place. Verify and install it from the physical console this time.
+	u.remote.put(stagedName, bytes.NewReader(good))
+	u.off()
+	u.start()
+	u.status("staged   "+stagedName, "in slot A\n", "other    none\n")
+	target := u.pad("two") + " for " + u.machineKind() + "\n"
+	u.expect("update check", "Verified "+target)
+	u.send("reboot")
+	u.until("Installed " + target)
+	u.confirm(u.pad("two"), "B")
 }
 
 // The power goes in the middle of an upload, right after the switch, and
@@ -590,31 +650,33 @@ func TestUpdatePowerLoss(t *testing.T) {
 	u := begun(t)
 	two := u.pad("two")
 	file := u.release("two", nil)
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
 	u.good(file, two, "B")
 	three, err := os.ReadFile(u.release("three", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	half := &slowly{bytes.NewReader(three[:len(three)/2]), make(chan bool)}
-	go u.put(half, int64(len(three)))
-	<-half.half
-	time.Sleep(2 * time.Second) // for what is under way
+	// Cut the power with an SFTP handle still open. Even the old
+	// fallback remains intact because staging has not written either slot.
+	c := u.remote.transfer()
+	f, err := c.Create(stagedName + ".part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(three[:len(three)/2]); err != nil {
+		t.Fatal(err)
+	}
 	u.off()
+	f.Close()
+	c.Close()
 	u.start()
-	u.status("version  "+two+", in slot B\n", "other    none\n")
+	u.status("version  "+two+", in slot B\n", "other    "+u.version+", update switch")
 	u.intact()
 	u.decided("B")
 	u.ready()
 
-	// The machine has answered, and restarts half a second later.
-	if code, text, err := u.put(bytes.NewReader(data), int64(len(data))); err != nil || code != http.StatusAccepted {
-		t.Fatal(code, text, err)
-	}
+	// Cut power after the acknowledgement, before the scheduled reset.
+	u.begin(file)
 	u.off()
 	got := u.start()
 	if u.board == "" {
@@ -635,14 +697,12 @@ func TestUpdatePowerLoss(t *testing.T) {
 	u.ready()
 
 	// Somebody restarts the machine too early.
-	done := u.begin("update", u.release("three", nil))
+	u.begin(u.release("three", nil))
 	u.next()
 	u.status("version  " + u.pad("three") + ", in slot A, on trial")
 	u.send("reboot")
 	u.next()
-	if got := u.wait(done); got.err == nil || !strings.Contains(got.out, "the machine was restarted or switched off during the trial") {
-		t.Fatalf("%v: %s", got.err, got.out)
-	}
+	u.wait(two, "B", u.pad("three"), "the machine was restarted or switched off during the trial")
 	u.status("version  " + two + ", in slot B\n")
 }
 
@@ -660,4 +720,20 @@ func TestUpdateUnreachable(t *testing.T) {
 	name := "github.com/adrianliechti/capybara/internal/netstack.(*Stack).inputDHCP"
 	u.bad(u.release("mute", map[string][]byte{name: mute}), u.pad("mute"), u.version, "A",
 		"it did not work within five minutes: no network address")
+}
+
+// DHCP alone is insufficient. A release whose SSH listener fails must
+// give a remotely managed machine back to its previous working release.
+func TestUpdateNoSSH(t *testing.T) {
+	if os.Getenv("TEST_LONG") == "" {
+		t.Skip("takes six minutes, set TEST_LONG")
+	}
+	u := begun(t)
+	refuse := []byte{0x31, 0xc0, 0xc3} // XOR EAX, EAX; RET
+	if u.board != "" {
+		refuse = []byte{0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6} // MOV W0, #0; RET
+	}
+	flaws := map[string][]byte{"main.(*process).mayListen": refuse}
+	u.bad(u.release("noss", flaws), u.pad("noss"), u.version, "A",
+		"it did not work within five minutes: SSH is not listening")
 }

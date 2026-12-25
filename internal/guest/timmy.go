@@ -3,8 +3,8 @@ package guest
 // Mount binds a named volume at Target inside a container. The kernel gives
 // the launcher access to just its disks, never a path in the host filesystem.
 type Mount struct {
-	Target           []byte
-	ReadOnly, NoCopy bool
+	Target                 []byte
+	ReadOnly, NoCopy, Bind bool
 }
 
 func nameOK(name []byte, max int) bool {
@@ -19,22 +19,18 @@ func nameOK(name []byte, max int) bool {
 	return true
 }
 
-// VolumeName accepts a named volume on the main disk or a prepared drive.
-// Whole devices, host paths and Capybara's own file storage are excluded.
-func VolumeName(name []byte) bool {
-	if WholeDisk(name) != 0 {
+// InstanceName is shared by one-off containers and saved guest files.
+// Numeric names are ambiguous with a process ID on the console.
+func InstanceName(name []byte) bool {
+	if !nameOK(name, 45) || string(name) == "sshd" {
 		return false
 	}
-	for i, ch := range name {
-		if ch == ':' {
-			if WholeDisk(name[:i]) == 0 {
-				return false
-			}
-			name = name[i+1:]
-			break
+	for _, c := range name {
+		if c < '0' || c > '9' {
+			return true
 		}
 	}
-	return nameOK(name, 32) && string(name) != ".files"
+	return false
 }
 
 func cut(text []byte, ch byte) ([]byte, []byte) {
@@ -46,9 +42,9 @@ func cut(text []byte, ch byte) ([]byte, []byte) {
 	return text, nil
 }
 
-const mountUsage = "a mount needs a named volume and an absolute path, as in data:/app"
+const mountUsage = "a mount needs a named volume or host path and an absolute target, as in data:/app"
 
-// volume accepts NAME:/path and usb:NAME:/path, optionally followed by a mode.
+// volume accepts NAME:/path, optionally followed by a mode.
 func (c *Config) volume(value []byte) string {
 	i := 0
 	for i+1 < len(value) && !(value[i] == ':' && value[i+1] == '/') {
@@ -76,12 +72,12 @@ func (c *Config) volume(value []byte) string {
 			return "volume options are ro, rw and nocopy"
 		}
 	}
-	return c.mount(value[:i], m)
+	return c.AddMount(value[:i], m)
 }
 
 // longMount is the explicit --mount type=volume,src=NAME,dst=/path form.
 func (c *Config) longMount(value []byte) string {
-	var name []byte
+	var name, kind []byte
 	var m Mount
 	for value != nil {
 		var part []byte
@@ -89,9 +85,10 @@ func (c *Config) longMount(value []byte) string {
 		key, v := cut(part, '=')
 		switch string(key) {
 		case "type":
-			if string(v) != "volume" {
-				return "only named volume mounts are available"
+			if kind != nil || string(v) != "volume" && string(v) != "bind" {
+				return mountUsage
 			}
+			kind = v
 		case "source", "src":
 			if name != nil || len(v) == 0 {
 				return mountUsage
@@ -115,11 +112,16 @@ func (c *Config) longMount(value []byte) string {
 			return "expected --mount type=volume,src=NAME,dst=/path"
 		}
 	}
-	return c.mount(name, m)
+	if (string(kind) == "bind") != BindSource(name) {
+		return mountUsage
+	}
+	return c.AddMount(name, m)
 }
 
-func (c *Config) mount(name []byte, m Mount) string {
-	if !VolumeName(name) || len(m.Target) == 0 || m.Target[0] != '/' {
+// AddMount validates the same directory rules for run and Compose.
+func (c *Config) AddMount(name []byte, m Mount) string {
+	m.Bind = BindSource(name)
+	if (!m.Bind && !VolumeName(name)) || m.Bind && m.NoCopy || len(m.Target) == 0 || m.Target[0] != '/' {
 		return mountUsage
 	}
 	for part := m.Target[1:]; part != nil; {
@@ -177,8 +179,34 @@ func next(line []byte) (word, rest []byte, problem string) {
 // ParseLaunch accepts saved settings or a one-shot run from the console.
 // The latter starts with "run " and has no key=value prefix.
 func (c *Config) ParseLaunch(text []byte) string {
+	action, args := cut(text, ' ')
+	if string(action) == "exec" {
+		if len(args) == 0 || len(text) > MaxConfig {
+			return ExecUsage
+		}
+		*c = Config{Memory: MinMemory, CPUs: 1, Project: Project{Action: action, Exec: args}}
+		return ""
+	}
+	if string(action) == "login" || string(action) == "logout" {
+		*c = Config{Memory: 128, CPUs: 1}
+		return c.Login.Parse(action, args)
+	}
 	if len(text) >= 4 && string(text[:4]) == "run " {
 		return c.ParseRun(text[4:])
+	}
+	if len(text) >= 8 && string(text[:8]) == "compose " {
+		*c = Config{Memory: 256, CPUs: 4}
+		if len(text) > MaxConfig {
+			return "command too long"
+		}
+		if reason := c.Project.Parse(text[8:]); reason != "" {
+			return reason
+		}
+		if c.Project.Exec != nil {
+			c.Memory, c.CPUs = MinMemory, 1
+		}
+		c.Detach = c.Project.Detached
+		return ""
 	}
 	return c.Parse(text)
 }
@@ -297,11 +325,7 @@ func (c *Config) ParseRun(args []byte) string {
 			if c.Name != nil {
 				return "name is there twice"
 			}
-			numeric := true
-			for _, b := range value {
-				numeric = numeric && b >= '0' && b <= '9'
-			}
-			if !nameOK(value, 45) || numeric || string(value) == "api" {
+			if !InstanceName(value) {
 				return "invalid container name"
 			}
 			c.Name = value

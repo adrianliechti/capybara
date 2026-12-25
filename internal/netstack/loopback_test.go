@@ -170,3 +170,17 @@ func TestLocalUDPSize(t *testing.T) {
 		t.Fatal("maximum UDP datagram", n, err)
 	}
 }
+
+func TestForwardToLoopback(t *testing.T) {
+	s, w := host(17)
+	l, _ := s.OpenIn(TCP, 5)
+	a, _ := s.OpenIn(TCP, 9)
+	b, _ := s.OpenIn(TCP, 9)
+	remote := Endpoint{Loopback, 5432}
+	if s.Bind(l, remote) != 0 || s.Listen(l, 2) != 0 || s.Connect(a, remote) != Refused || s.ConnectLocalIn(b, 5432, 5) != 0 {
+		t.Fatal("loopback scope")
+	}
+	if s.ConnectLocalIn(b, 5432, 6) != Invalid || s.ConnectLocalIn(l, 5432, 6) != Invalid || len(w.frames) != 0 {
+		t.Fatal("moved an open socket")
+	}
+}

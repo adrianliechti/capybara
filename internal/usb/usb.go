@@ -80,6 +80,24 @@ type Device struct {
 	held                                         bool // by a Disk, which has to let go first
 }
 
+// Route identifies the controller and ports through the hubs to a
+// device. It is useful for locating hardware but not a disk identity.
+func (b *Bus) Route(d *Device, ports []byte) (int, []byte) {
+	if d != nil {
+		for i := range b.roots {
+			if b.roots[i].host == d.Host {
+				n := len(ports)
+				for ; d != nil && n > 0; d = d.Parent {
+					n--
+					ports[n] = d.Port
+				}
+				return i + 1, ports[n:]
+			}
+		}
+	}
+	return 0, nil
+}
+
 // Translator locates the upstream high-speed hub responsible for a
 // full/low-speed device, including one behind another full-speed hub.
 func (d *Device) Translator() (*Device, byte) {

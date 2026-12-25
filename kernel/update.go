@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/recovery"
 	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/update"
@@ -19,8 +20,8 @@ const (
 	bootSum   = bootInfo + 56 // the checksum of what is there
 	bootPlace = bootInfo + 60 // of the disk on a PC, see bootCandidate
 
-	controlUpdate       = 5 // offset, data, size, output, size -> bytes of a message
-	controlUpdateRecord = 6 // record, size -> bytes
+	controlUpdateRecord = 6  // record, size -> bytes
+	controlUpdateStep   = 10 // output, size -> bytes and command status
 )
 
 // version is from git. The linker sets it.
@@ -65,6 +66,8 @@ func (d *bootDisk) Flush() bool {
 
 var updates struct {
 	disk    update.Disk
+	job     update.Job
+	owner   uint64 // PID of the service advancing a remote command, or zero
 	dev     bootDisk
 	alone   sharedDisk // for a disk that has nothing but the boot files
 	memory  []byte
@@ -157,6 +160,8 @@ func openUpdates() string {
 // forgetUpdates is for a USB disk that is gone. The next one is not the same.
 func forgetUpdates(share *sharedDisk) {
 	if updates.dev.share == share {
+		updates.job.Cancel()
+		updates.owner = 0
 		updates.dev, updates.disk = bootDisk{}, update.Disk{}
 	}
 }
@@ -168,7 +173,7 @@ func onTrial() bool { return startedFrom() != 0 && !updates.settled }
 // of CPU 0.
 func superviseUpdate() {
 	u, now := &updates, counter()
-	if !onTrial() || capture.active || now < u.next {
+	if !onTrial() || capture.active || u.job.Op != 0 || now < u.next {
 		return
 	}
 	u.next = now + frequency()
@@ -222,12 +227,12 @@ func notWorking() string {
 		return "no files and volumes"
 	case volume.ReadOnly():
 		return "the files are read-only"
-	case !hasFile(apiOn) || !hasFile(passwordFile):
+	case !sshEnabled():
 		return "" // nobody wants the rest
 	case !network.Up():
 		return "no network address"
-	case apiProcess() == nil || !network.Listens(apiPort):
-		return "the management service does not run"
+	case !sshReady():
+		return "SSH is not listening"
 	}
 	return ""
 }
@@ -261,7 +266,7 @@ func printTakenBack() {
 
 // restartSoon leaves some time for an answer to get out.
 func restartSoon() {
-	powerWanted, powerAt = shell.Reboot, counter()+frequency()/2
+	powerWanted, powerAt = shell.Reboot, counter()+frequency()
 }
 
 // tryNext has a version that is to be tried start next, only once.
@@ -273,26 +278,24 @@ func tryNext() {
 
 func updateCommand(args []byte) {
 	op, extra := shell.Word(args)
-	if len(extra) != 0 || len(op) != 0 && string(op) != "switch" {
-		printText("usage: update or update switch\n")
+	if len(extra) != 0 || len(op) != 0 && string(op) != "switch" && string(op) != "check" {
+		commandError("usage: update [check|switch|--json]\n")
+		return
+	}
+	switch string(op) {
+	case "check":
+		startUpdate(update.Check)
+		return
+	case "switch":
+		startUpdate(update.Switch)
 		return
 	}
 	problem, d := openUpdates(), &updates.disk
-	if len(op) != 0 {
-		if problem == "" {
-			problem = d.Switch()
-		}
-		if problem != "" {
-			printText("error: ")
-			printText(problem)
-			put('\n')
-			return
-		}
-		printText("Capybara starts again with version ")
-		printBytes(d.Other().Version())
-		printText(". It stays if it works for a minute.\n")
-		restartSoon()
-		return
+	if updates.job.Op != 0 {
+		printText("busy     update in progress\n")
+	}
+	if staged() {
+		printText("staged   /" + update.Package + " (update check to verify, reboot to install)\n")
 	}
 	printText("version  ")
 	printText(version)
@@ -338,56 +341,103 @@ func updateCommand(args []byte) {
 
 func slotName(slot int) byte { return 'A' + byte(slot-update.A) }
 
-// receive takes the next part of an update. After the last one, a call without
-// data checks everything and restarts the machine. The answer is a problem.
-func (p *process) receive(offset, addr, size, out, room uint64) uint64 {
-	if size > block.MaxTransfer || size%block.SectorSize != 0 {
-		return invalid
+func staged() bool {
+	f, err := volume.Stat([]byte(update.Package))
+	return err == fs.OK && !f.Directory
+}
+
+// Only an explicit reboot command can install a package. An automatic
+// recovery, a trial reboot and update switch all bypass the inbox.
+func preparePower(action shell.Action) bool {
+	if updates.job.Op != 0 || powerAt != 0 {
+		commandError("error: update or shutdown already in progress\n")
+		return false
 	}
-	c, d := thisCPU(), &updates.disk
+	if action == shell.Reboot && staged() && !onTrial() {
+		if legacyAccess() {
+			updateError(update.Install, "review the pre-existing management files first. See ssh")
+			return false
+		}
+		startUpdate(update.Install)
+		return false // only a successful installation schedules the reboot
+	}
+	return true
+}
+
+func startUpdate(op update.Operation) {
+	u := &updates
+	if u.job.Op != 0 || powerAt != 0 {
+		commandError("error: update or shutdown already in progress\n")
+		return
+	}
 	problem := openUpdates()
-	if problem == "" && size != 0 {
-		src := p.user(addr, size, vm.Read)
-		if src == nil {
-			return badAddress
-		}
-		part := diskBuffer()[:size]
-		copy(part, src)
-		// Others go on meanwhile. Only CPU 0 has to do with updates.
-		c.away = true
-		if offset == 0 {
-			if problem = "this is no update, it is too short"; size >= update.HeadSectors*block.SectorSize {
-				problem = d.Begin(part[update.HeaderSector*block.SectorSize:][:block.SectorSize])
-			}
-		}
-		if problem == "" {
-			problem = d.Write(offset, part)
-		}
-		c.away = false
-	} else if problem == "" {
-		c.away = true
-		problem = d.Finish()
-		c.away = false
-		if problem == "" {
-			restartSoon()
-		}
+	if problem == "" {
+		problem = u.job.Start(&u.disk, volume, op)
 	}
-	n := min(uint64(len(problem)), room)
-	if n == 0 {
-		return 0
+	if problem != "" {
+		updateError(op, problem)
+		return
 	}
-	dst := p.user(out, n, vm.Write)
-	if dst == nil {
-		return badAddress
+	if caller != nil {
+		u.owner = caller.pid
+		return // sshd continues the command between turns of the scheduler
 	}
-	return uint64(copy(dst, problem))
+	for advanceUpdate() {
+		step()
+	}
+}
+
+func updateError(op update.Operation, problem string) {
+	commandError("error: ")
+	printText(problem)
+	put('\n')
+	if op == update.Install {
+		printText("Reboot cancelled. Replace or remove /" + update.Package + " and try again.\n")
+	}
+}
+
+// advanceUpdate does at most one chunk. Only the original command drives
+// this job, even when another shell asks for status or issues a reboot.
+func advanceUpdate() bool {
+	j := &updates.job
+	op := j.Op
+	c := thisCPU()
+	c.away = true
+	more, problem := j.Step()
+	c.away = false
+	if more {
+		return true
+	}
+	updates.owner = 0
+	if problem != "" {
+		updateError(op, problem)
+		return false
+	}
+	if op == update.Switch {
+		printText("Capybara starts again with version ")
+		printBytes(j.Header.Version())
+		printText(". It stays if it works for a minute.\n")
+		restartSoon()
+		return false
+	}
+	if op == update.Install {
+		printText("Installed ")
+		restartSoon()
+	} else {
+		printText("Verified ")
+	}
+	printBytes(j.Header.Version())
+	printText(" for ")
+	printBytes(j.Header.Machine())
+	put('\n')
+	return false
 }
 
 // updateRecord is for the management service. Texts end with zeros.
 type updateRecord struct {
 	slot, trial uint32
 	left        uint32 // seconds that this version still has to work
-	size        uint32 // of the other one, or zero
+	flags       uint32 // 1: staged file, 2: ongoing update
 	machine     [8]byte
 	version     [update.MaxVersion]byte
 	other       [update.MaxVersion]byte
@@ -411,6 +461,12 @@ func (p *process) describeUpdate(addr, size uint64) uint64 {
 	if problem == "" {
 		r.slot = uint32(d.Running)
 	}
+	if staged() {
+		r.flags |= 1
+	}
+	if updates.job.Op != 0 {
+		r.flags |= 2
+	}
 	copy(r.version[:], version)
 	copy(r.problem[:], problem)
 	if problem != "" {
@@ -422,7 +478,6 @@ func (p *process) describeUpdate(addr, size uint64) uint64 {
 		r.trial, r.left = r.slot, uint32(updates.trial.Left())
 		copy(r.problem[:], updates.missing)
 	}
-	r.size = uint32(d.Other().Size)
 	copy(r.other[:], d.Other().Version())
 	copy(r.failed[:], d.State.Failed.Bytes())
 	copy(r.reason[:], d.State.Reason.Bytes())

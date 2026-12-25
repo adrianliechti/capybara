@@ -30,6 +30,7 @@ const (
 	lockWait
 	reading
 	descriptorWait
+	controlWait
 )
 
 type thread struct {
@@ -76,13 +77,18 @@ type process struct {
 	text         [guest.MaxConfig]byte // what config refers to
 	textSize     int
 	truncated    bool
-	temporary    bool // an unsaved timmy run
+	temporary    bool                  // an unsaved Timmy run or project
+	plan         [guest.MaxConfig]byte // a Compose project's resource requests
+	stage        [guest.MaxServices]byte
+	session      execSession
+	binds        [guest.MaxDisks]binding
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
 	threadEnd    int // bound scheduler scans by the highest occupied slot
 	current      int // thread that ran last
 	exited       bool
 	tool         bool // the shell waits for it
+	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
 	asks         bool // the password on the console
 	silent       bool // ends without a message
@@ -174,6 +180,7 @@ func launch(name, config, cmd, arg []byte) *process {
 	}
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
+	p.inspect = string(cmd) == "inspect"
 	p.asks = string(cmd) == "password"
 	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
@@ -217,6 +224,11 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 		if msg := p.config.ParseLaunch(p.text[:p.textSize]); msg != "" {
 			return msg
 		}
+		if p.config.Project.Exec != nil {
+			if problem := p.linkExec(); problem != "" {
+				return problem
+			}
+		}
 		if !p.nameContainer() {
 			return "That name is already in use. Choose another with --name."
 		}
@@ -249,17 +261,8 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
 		return "This image has no guest of that name. See help."
 	}
-	for i, name := range p.config.Disks[:p.config.DiskCount] {
-		if p.config.Mounts[i].Target != nil {
-			if problem := containerVolume(name, p.temporary); problem != "" {
-				return problem
-			}
-		}
-		if problem := diskProblem(name); problem == busy {
-			return "A disk of the configuration is in use."
-		} else if problem != 0 {
-			return "A disk of the configuration does not exist. See volume and disk."
-		}
+	if problem := p.resources(&p.config, 0); problem != "" {
+		return problem
 	}
 	p.memory.account = p.app
 	if size > limit || p.load(physicalMemory(base, size), p.slot, uint64(p.config.Memory)<<20+guestOverhead) != 0 {
@@ -298,8 +301,80 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	return ""
 }
 
+func (p *process) resources(config *guest.Config, external uint64) string {
+	if problem := p.checkPorts(config); problem != "" {
+		return problem
+	}
+	// Validate ordinary shares first, before allocating any named disks.
+	for i, name := range config.Disks[:config.DiskCount] {
+		if m := config.Mounts[i]; m.Bind {
+			if config.Image != nil || !p.binds[i].prepare(name, p.temporary) {
+				return "A bind source must be an existing file or directory below a mounted disk."
+			}
+		}
+	}
+	// The same volume can be named by label, UUID, or a short name.
+	// Resolve and check the entire plan before creating its first volume.
+	var disks [guest.MaxDisks]diskRequest
+	for i, name := range config.Disks[:config.DiskCount] {
+		m := config.Mounts[i]
+		if m.Bind {
+			continue
+		}
+		d := &disks[i]
+		whole := false
+		d.unit, whole = wholeUnit(name)
+		if !whole {
+			d.store, d.name = storeOf(name)
+		}
+		count := 1
+		for j := range i {
+			prev := &disks[j]
+			if d.unit != nil && d.unit == prev.unit ||
+				d.store != nil && d.store == prev.store && string(d.name) == string(prev.name) {
+				return "A disk of the configuration is there twice."
+			}
+			if prev.create && prev.store == d.store {
+				count++
+			}
+		}
+		if m.Target != nil {
+			auto := p.temporary && external&(1<<i) == 0
+			if problem := d.checkVolume(auto, count); problem != "" {
+				return problem
+			}
+			if d.create {
+				continue
+			}
+		}
+		if problem := p.diskProblem(name); problem == busy {
+			return "A disk of the configuration is in use."
+		} else if problem != 0 {
+			return "A disk of the configuration does not exist. See volume and disk."
+		}
+	}
+	for i := range disks {
+		if d := &disks[i]; d.create {
+			d.store.Lock()
+			c := thisCPU()
+			c.away = true
+			err := d.store.Create(d.name, fs.DiskVolume, defaultVolumeMiB<<20)
+			c.away = false
+			d.store.Unlock()
+			if err != fs.OK {
+				return err.String()
+			}
+		}
+	}
+	return ""
+}
+
 // remove releases everything that a process has.
 func (p *process) remove() {
+	if p.admin && updates.owner == p.pid {
+		updates.job.Cancel()
+		updates.owner = 0
+	}
 	if !p.tool && !p.asks && p.parent == 0 {
 		p.bury()
 	}
@@ -313,6 +388,7 @@ func (p *process) remove() {
 	for i := range p.volumes {
 		f := &p.volumes[i]
 		f.settle() // the shell may be cloning it
+		f.abortCopy()
 		if f.chunks != 0 {
 			p.freeBlock(f.chunks)
 			f.chunks = 0
@@ -342,8 +418,11 @@ func step() {
 		provoke(c.provoked)
 	}
 	if c.index == 0 {
+		if pendingControl {
+			serveControl()
+		}
 		superviseMachine()
-		superviseAPI()
+		superviseSSH()
 		superviseGuests()
 		superviseTime()
 		superviseUpdate()
@@ -411,7 +490,7 @@ func (p *process) ready(now uint64, deadline *uint64) {
 	woken := 0
 	for i := range p.threads[:p.threadEnd] {
 		t := &p.threads[i]
-		if t.running || t.status == unused || t.status == runnable || t.status == forkWait {
+		if t.running || t.status == unused || t.status == runnable || t.status == forkWait || t.status == controlWait {
 			continue
 		}
 		if t.status == signalWait {
@@ -595,7 +674,7 @@ func (p *process) finish() {
 		printText(": ")
 	}
 	if p.admin {
-		printText("api")
+		printText("sshd")
 	} else if p.native() {
 		printBytes(nameOf(&p.name))
 	} else {

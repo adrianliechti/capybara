@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -100,12 +103,7 @@ const (
 // newRegistry has the image box, with a shell, and web, with a server that is
 // not root. Both have BusyBox in two layers. Only what the CPU of the test needs
 // is there, and the index of box names the other one first.
-func newRegistry(t *testing.T) *registry {
-	t.Helper()
-	return buildRegistry(t, false)
-}
-
-func buildRegistry(t *testing.T, withLargeImage bool) *registry {
+func newRegistry(t *testing.T, extra ...string) *registry {
 	t.Helper()
 	path := os.Getenv("TEST_BUSYBOX")
 	if path == "" {
@@ -157,7 +155,26 @@ func buildRegistry(t *testing.T, withLargeImage bool) *registry {
 	web := build(arch, object{"User": "www", "Entrypoint": []string{"/bin/sh", "-c"}, "Env": []string{"PATH=/bin"},
 		"Cmd": []string{"id; " + fmt.Sprintf(serve, "lk") + " 2>/dev/null || " + fmt.Sprintf(serve, "ll")}}, layers)
 	r.content["web"], r.types["web"] = r.content[web["digest"].(string)], manifestType
-	if !withLargeImage {
+	if slices.Contains(extra, "echo") {
+		// Some BusyBox builds have no UDP netcat. Use the same test
+		// service on both architectures.
+		path := filepath.Join(t.TempDir(), "echo")
+		cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", path, "./echo")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build echo: %v: %s", err, out)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, id := layer(t, []tar.Header{{Name: "bin/serve"}}, map[string][]byte{"bin/serve": b})
+		ids = append(ids, id)
+		echo := build(arch, object{"Cmd": []string{"/bin/serve"}, "Env": []string{"PATH=/bin"}}, append(layers, r.put(layerType, data)))
+		r.content["echo"], r.types["echo"] = r.content[echo["digest"].(string)], manifestType
+		ids = ids[:len(layers)]
+	}
+	if !slices.Contains(extra, "big") {
 		return r
 	}
 	// The files of big have 400 MiB, which is more than a guest's memory.

@@ -1,0 +1,259 @@
+package fs
+
+// File operations of the management service, on the ordinary WFS2 files
+// of a prepared disk. Block volumes have a separate interface.
+const (
+	HostStat = iota
+	HostList
+	HostRead
+	HostPut
+	HostCreate
+	HostWrite
+	HostResize
+	HostMkdir
+	HostUnlink
+	HostRmdir
+	HostRename
+	HostAttrs
+	HostSpace
+	HostAppend
+	HostReplace
+	HostConfig // does this path name a saved guest on the main disk?
+)
+
+// The SSH service can open a private transfer descriptor. An import
+// becomes a named volume only after it has called CopyPublish.
+const (
+	CopyDisk = iota
+	CopyImage
+	CopySnapshot
+	CopyPublish
+)
+
+// HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
+const HostPath = (MaxName+1)*(MaxDepth+1) + 64
+const HostPutLimit = 16 << 20 // one atomic upload
+const HostDir = 040000
+const HostBlock = 1 << 16
+const HostImage = 1 << 17
+
+const VolumeDir = ".volumes"
+
+// HostEntry has the same layout in the kernel and the management service.
+type HostEntry struct {
+	Size, Modified, Mode uint64
+	Name                 [MaxName]byte
+}
+
+func (e *HostEntry) Directory(name []byte) {
+	// A stat may supply a full mount path, which can exceed MaxName.
+	// Store just the component a listing of the parent would return.
+	if len(name) > 1 && name[0] == '/' {
+		i := len(name)
+		for name[i-1] != '/' {
+			i--
+		}
+		name = name[i:]
+	}
+	*e = HostEntry{Mode: HostDir | 0755}
+	copy(e.Name[:], name)
+}
+
+// BlockPath recognizes the read-only view of the volume table. An
+// ordinary directory on an older disk takes precedence until renamed.
+func (v *Volume) BlockPath(path []byte) ([]byte, bool) {
+	if len(path) < len(VolumeDir) || string(path[:len(VolumeDir)]) != VolumeDir ||
+		len(path) > len(VolumeDir) && path[len(VolumeDir)] != '/' ||
+		v.UnixNames || !v.Mounted() || v.store == nil || !v.store.Mounted() ||
+		v.child(0, path[:len(VolumeDir)]) >= 0 {
+		return nil, false
+	}
+	return path[min(len(path), len(VolumeDir)+1):], true
+}
+
+// NextBlock copies a record and returns the next slot and the name
+// length. A zero length marks the end. Never expose the internal file
+// area, raw blocks or a pointer to a mutable volume map.
+func (v *Volume) NextBlock(at int, name []byte, e *HostEntry) (int, int) {
+	if v.Guard != nil {
+		v.Guard.Lock()
+	}
+	n := 0
+	for at < MaxVolumes && v.store != nil {
+		title, kind, size, _ := v.store.Volume(at)
+		at++
+		if title == nil || kind == FilesVolume || len(name) != 0 && string(title) != string(name) {
+			continue
+		}
+		*e = HostEntry{Size: size, Mode: HostBlock}
+		if kind == ImageVolume {
+			e.Mode |= HostImage
+		}
+		n = copy(e.Name[:], title)
+		break
+	}
+	if v.Guard != nil {
+		v.Guard.Unlock()
+	}
+	return at, n
+}
+
+func (v *Volume) Describe(e *HostEntry, f Info) {
+	*e = HostEntry{Size: f.Size}
+	e.Mode, e.Modified = v.Attributes(f.Number)
+	if f.Directory {
+		e.Mode |= HostDir
+	}
+	copy(e.Name[:], f.Name)
+}
+
+// AdminTree reserves two main-disk subtrees for local and SSH administrators.
+// Check the path after resolving the disk, including its UUID alias.
+func AdminTree(path []byte) bool {
+	for i, ch := range path {
+		if ch == '/' {
+			path = path[:i]
+			break
+		}
+	}
+	return string(path) == ".ssh" || string(path) == "update"
+}
+
+// ManagementFile keeps the host's own credentials and settings out of file
+// transfers and Compose. These names are reserved only at the root.
+func ManagementFile(path []byte) bool {
+	switch string(path) {
+	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode",
+		"keyboard", "crash.log", "crash.stop", ".files":
+		return true
+	}
+	return false
+}
+
+// HostIO acts on one path during a single kernel call. File transfers
+// never leave a draft open while waiting for a client.
+func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now uint64) (int, Result) {
+	switch op {
+	case HostSpace:
+		if len(data) != 32 {
+			return 0, BadData
+		}
+		if len(path) != 0 {
+			if _, err := v.Stat(path); err != OK {
+				return 0, err
+			}
+		}
+		free := v.FreeBytes() / BlockSize
+		var used, files uint64
+		for i := range v.slots() {
+			if n := v.node(i); n.named() {
+				used += uint64(n.blocks())
+				files++
+			}
+		}
+		put64(data, free+used)
+		put64(data[8:], free)
+		put64(data[16:], uint64(v.slots()))
+		put64(data[24:], uint64(v.slots())-files)
+		return len(data), OK
+	case HostPut, HostCreate:
+		if err := v.CreateFile(path, 0644, now, op == HostCreate); err != OK {
+			return 0, err
+		}
+		if err := v.Append(data); err != OK {
+			v.Abort()
+			return 0, err
+		}
+		return len(data), v.Commit()
+	case HostMkdir:
+		return 0, v.MakeDirectory(path)
+	}
+	f, err := v.Stat(path)
+	if err != OK {
+		return 0, err
+	}
+	if op == HostUnlink || op == HostRmdir {
+		if op == HostUnlink && f.Directory {
+			return 0, IsDirectory
+		}
+		if op == HostRmdir && !f.Directory {
+			return 0, NotDirectory
+		}
+		return 0, v.Remove(path)
+	}
+	switch op {
+	case HostRead:
+		return v.ReadBytes(f.Number, offset, data)
+	case HostWrite, HostAppend:
+		if op == HostAppend {
+			offset = f.Size
+		}
+		if offset > ^uint64(0)-uint64(len(data)) || offset > f.Size+HostPutLimit {
+			return 0, TooLarge
+		}
+		end := max(f.Size, offset+uint64(len(data)))
+		return len(data), v.Rewrite(f.Number, offset, data, end, now)
+	case HostResize:
+		if offset > f.Size+HostPutLimit {
+			return 0, TooLarge
+		}
+		return 0, v.Rewrite(f.Number, 0, nil, offset, now)
+	case HostAttrs:
+		if len(data) != 8 {
+			return 0, BadData
+		}
+		return 0, v.SetAttributes(f.Number, offset&0777, u64(data))
+	}
+	return 0, BadData
+}
+
+// ReplaceFile is the save-via-temporary-file operation used by SFTP
+// editors and host shares. A WFS2 commit covers only one table sector.
+// Write the new destination before removing the temporary name so that
+// even a power loss between the commits leaves a complete destination.
+// This requires enough free blocks for a copy when the target exists.
+func (v *Volume) ReplaceFile(from, to []byte) Result {
+	if err := v.Rename(from, to); err != Exists {
+		return err
+	}
+	source, err := v.Stat(from)
+	if err != OK {
+		return err
+	}
+	dest, err := v.Stat(to)
+	if err != OK || dest.Number == source.Number {
+		return err
+	}
+	if dest.Directory {
+		return IsDirectory
+	}
+	if source.Directory {
+		return NotDirectory
+	}
+	mode, modified := v.Attributes(source.Number)
+	if err := v.CreateFile(to, mode, modified, false); err != OK {
+		return err
+	}
+	// Append advances the volume revision. The source node itself is
+	// stable because an active draft excludes other changes.
+	src := v.node(source.Number - 1)
+	var at cursor
+	for offset := uint64(0); offset < source.Size; offset += MaxSize {
+		n := int(min(source.Size-offset, MaxSize))
+		if err = v.load(src, &at, offset, v.data[:round(n)]); err == OK {
+			err = v.Append(v.data[:n])
+		}
+		if err != OK {
+			v.Abort()
+			return err
+		}
+	}
+	if v.draft.sum != src.sum() {
+		v.Abort()
+		return BadData
+	}
+	if err := v.Commit(); err != OK {
+		return err
+	}
+	return v.Remove(from)
+}

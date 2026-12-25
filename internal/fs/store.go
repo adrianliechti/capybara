@@ -54,10 +54,11 @@ type Store struct {
 	dev      block.Device
 	tables   [2]page
 	active   int
-	chunks   int             // that the disk has
-	users    []byte          // two for each chunk, see hold
-	buffer   []byte          // for one transfer
-	used     [MaxVolumes]int // chunks with data
+	chunks   int              // that the disk has
+	users    []byte           // two for each chunk, see hold
+	buffer   []byte           // for one transfer
+	used     [MaxVolumes]int  // chunks with data
+	copying  [MaxVolumes]byte // private transfer slots, see Stage
 	free     int
 	next     int // where to look for a free chunk
 	readOnly bool
@@ -240,6 +241,7 @@ func (s *Store) Mount(d block.Device, memory []byte) Result {
 	}
 	s.buffer, s.users = memory[:block.MaxTransfer], memory[block.MaxTransfer:StoreMemory(n)]
 	clear(s.users)
+	clear(s.copying[:])
 	s.chunks, s.free, s.next = n, n, 0
 	s.readOnly, s.changed, s.open.chunk = d.ReadOnly(), 0, 0
 	for i := range MaxVolumes {
@@ -395,7 +397,7 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 		}
 	}
 	if index < 0 {
-		if err := s.add([]byte(filesName), FilesVolume, s.Total(), nil); err != OK {
+		if err := s.add([]byte(filesName), FilesVolume, s.Total(), nil, nil); err != OK {
 			return err
 		}
 		return s.openFiles(h, chunks)
@@ -413,6 +415,35 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 	return s.Open(h, index, chunks)
 }
 
+// CanCreate checks the table and map space needed for a batch of empty
+// volumes. Like Create, it does not reserve chunks for future data writes.
+func (s *Store) CanCreate(count int, size uint64) Result {
+	if !s.Mounted() {
+		return NoVolume
+	}
+	if s.readOnly {
+		return ReadOnly
+	}
+	if size == 0 || size > MaxChunks*ChunkSize {
+		return TooLarge
+	}
+	if count < 1 || count > MaxVolumes || uint32(count) > ^uint32(0)-u32(s.table()[16:]) {
+		return Full
+	}
+	if s.free < count*((TableSize(size)+mapPlaces-1)/mapPlaces) {
+		return NoSpace
+	}
+	for i := range MaxVolumes {
+		if s.table().entry(i)[0] == 0 && s.copying[i] == 0 {
+			count--
+			if count == 0 {
+				return OK
+			}
+		}
+	}
+	return Full
+}
+
 // Create adds a volume that reads as zeros.
 func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
 	if !s.Mounted() {
@@ -421,7 +452,7 @@ func (s *Store) Create(name []byte, kind VolumeKind, size uint64) Result {
 	if kind == FilesVolume {
 		return BadName
 	}
-	return s.add(name, kind, size, nil)
+	return s.add(name, kind, size, nil, nil)
 }
 
 // Clone adds a volume with the contents of another, also of one that is open.
@@ -433,12 +464,50 @@ func (s *Store) Clone(source, name []byte) Result {
 		return err
 	}
 	r := s.table().entry(i)
-	return s.add(name, VolumeKind(r[1]), r.length(), r)
+	return s.add(name, VolumeKind(r[1]), r.length(), r, nil)
 }
 
-func (s *Store) add(name []byte, kind VolumeKind, size uint64, source record) Result {
-	if _, err := s.Find(name); err == OK {
-		return Exists
+// Stage reserves an unpublished volume for an incoming transfer. The name
+// length stays zero on disk, even when another operation commits the table.
+// A power loss thus frees the draft and all its chunks on the next mount,
+// with no new disk format or cleanup of temporary names.
+func (s *Store) Stage(name []byte, kind VolumeKind, size uint64) (int, Result) {
+	if !s.Mounted() {
+		return -1, NoVolume
+	}
+	if kind != DiskVolume && kind != ImageVolume {
+		return -1, BadName
+	}
+	i := -1
+	err := s.add(name, kind, size, nil, &i)
+	return i, err
+}
+
+const snapshot = 255 // no name to publish
+
+// Snapshot takes a private copy-on-write clone. The source is quiescent
+// for this call, as with Clone. The returned slot is released by AbortCopy.
+func (s *Store) Snapshot(name []byte) (int, Result) {
+	i, err := s.Find(name)
+	if err != OK {
+		return -1, err
+	}
+	r := s.table().entry(i)
+	slot := -1
+	err = s.add(name, VolumeKind(r[1]), r.length(), r, &slot)
+	return slot, err
+}
+
+func (s *Store) add(name []byte, kind VolumeKind, size uint64, source record, draft *int) Result {
+	if draft == nil || source == nil {
+		if _, err := s.Find(name); err == OK {
+			return Exists
+		}
+		for i, n := range s.copying {
+			if n != 0 && n != snapshot && same(s.table().entry(i)[32:32+int(n)], name) {
+				return Exists
+			}
+		}
 	}
 	if !validName(name) || len(name) > MaxVolumeName || kind != FilesVolume && string(name) == filesName {
 		return BadName
@@ -450,7 +519,7 @@ func (s *Store) add(name []byte, kind VolumeKind, size uint64, source record) Re
 		return err
 	}
 	for i := range MaxVolumes {
-		if s.table().entry(i)[0] != 0 {
+		if s.table().entry(i)[0] != 0 || s.copying[i] != 0 {
 			continue
 		}
 		p := s.edit()
@@ -471,9 +540,50 @@ func (s *Store) add(name []byte, kind VolumeKind, size uint64, source record) Re
 		if source != nil && !s.copyMap(r, source, i) {
 			return IOError
 		}
+		if draft != nil {
+			s.copying[i], r[0] = r[0], 0
+			if source != nil {
+				s.copying[i] = snapshot
+			}
+			*s.table() = *p
+			*draft = i
+			return OK
+		}
 		return s.commitTable()
 	}
 	return Full
+}
+
+// Publish makes all bytes and maps durable before exposing a single name.
+func (s *Store) Publish(i int) Result {
+	if !s.Mounted() || i < 0 || i >= MaxVolumes || s.copying[i] == 0 || s.copying[i] == snapshot {
+		return NotFound
+	}
+	if err := s.Flush(); err != OK {
+		return err
+	}
+	s.edit().entry(i)[0] = s.copying[i]
+	if err := s.commitTable(); err != OK {
+		return err
+	}
+	s.copying[i] = 0
+	return OK
+}
+
+// AbortCopy releases an unpublished import or an export snapshot. A slot
+// that has been published already can never be removed by this operation.
+func (s *Store) AbortCopy(i int) Result {
+	if !s.Mounted() || i < 0 || i >= MaxVolumes || s.copying[i] == 0 {
+		return NotFound
+	}
+	if err := s.Flush(); err != OK {
+		return err
+	}
+	r := s.table().entry(i)
+	s.releaseMap(i, r)
+	clear(r)
+	s.copying[i] = 0
+	return OK
 }
 
 // reserve gives a volume what is missing of its map, with zeros. What an
@@ -527,12 +637,15 @@ func (s *Store) Remove(name []byte) Result {
 	}
 	// The older table still has the volume. If its map cannot be read, the
 	// next mount frees the chunks.
-	r := s.tables[1-s.active].entry(i)
+	s.releaseMap(i, s.tables[1-s.active].entry(i))
+	return OK
+}
+
+func (s *Store) releaseMap(i int, r record) {
 	s.tally(s.dev, r, i, false)
 	for at := 0; at < TableSize(r.length()); at += mapPlaces {
 		s.release(u32(r.mapped(at)), mapUser)
 	}
-	return OK
 }
 
 // TableSize is the memory that Open needs for a volume, in uint32.
@@ -544,7 +657,7 @@ func (s *Store) Open(h *Handle, i int, memory []uint32) Result {
 		return NoVolume
 	}
 	r := s.table().entry(i)
-	if r[0] == 0 {
+	if r[0] == 0 && s.copying[i] == 0 {
 		return NotFound
 	}
 	n := TableSize(r.length())

@@ -120,6 +120,17 @@ func (s *shadowMMU) guestASID(slot int) uintptr {
 	return s.asid + processASID(0)*uintptr(1+slot)
 }
 
+// Each process has one shadow MMU. shadowRun names offsets within its
+// current RAM, so a second open must never replace a live guest's RAM.
+// Roomette unmaps the entire reservation at the end of Run. Discarding
+// pages with madvise while the guest is running does not end ownership.
+func (s *shadowMMU) unmap(start, end uint64) {
+	if s.guest.RAMSize != 0 && start <= s.ramBase && end >= s.ramBase+s.guest.RAMSize {
+		s.clearAll()
+		s.guest = vm.GuestAddressSpace{}
+	}
+}
+
 // openShadow starts with empty address spaces for a new VMM.
 func (m *memory) openShadow(ramBase, ramSize uint64) bool {
 	s := &m.shadow
@@ -432,8 +443,11 @@ func (p *process) shadowCall(t *thread) uint64 {
 	case shadowProbe:
 		return shadowVersion
 	case shadowOpen:
-		if p.shadow.running || !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
+		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid
+		}
+		if p.shadow.running || p.shadow.guest.RAMSize != 0 {
+			return busy // concurrent guests in this process use translation
 		}
 		if !p.openShadow(x[1], x[2]) {
 			return noMemory

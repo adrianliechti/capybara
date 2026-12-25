@@ -13,7 +13,7 @@ import (
 
 var (
 	disk    block.Device // nil without one
-	volume  fs.Volume
+	volume  *fs.Volume
 	console shell.Shell
 )
 
@@ -53,6 +53,7 @@ func main() {
 			printText(", first start")
 		}
 		store.mount()
+		migrateAccess()
 	}
 	put('\n')
 	saveCrash()
@@ -77,10 +78,8 @@ func main() {
 	} else {
 		printHint() // before guests that take long to start
 	}
-	console.FS, console.Put, console.Network, console.Machine = &volume, put, networkCommand, machineCommand
-	if len(units) != 0 {
-		console.Find = volumeOf
-	}
+	console.FS, console.Put, console.Network, console.Machine = volume, put, networkCommand, machineCommand
+	console.Find, console.Mounts, console.Busy = volumeOf, listMounts, activeSettings
 	for i, name := range guestNames {
 		if load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0 {
 			console.Guests[i] = name
@@ -98,6 +97,10 @@ func main() {
 	greeted = true
 	for {
 		if action := console.Feed(get()); action == shell.PowerOff || action == shell.Reboot {
+			if !preparePower(action) {
+				console.Prompt()
+				continue
+			}
 			powerAction(action)
 		}
 	}
@@ -109,7 +112,7 @@ var greeted bool
 func mountVolume(d block.Device) string {
 	drives.Device = d
 	disk = &drives
-	return store.mountFiles(disk, &volume)
+	return store.mountFiles(disk, volume)
 }
 
 func powerAction(action shell.Action) {

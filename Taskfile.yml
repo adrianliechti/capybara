@@ -38,18 +38,7 @@ tasks:
     cmds:
       - make -s PLATFORM=pc pc
 
-  build:capy:
-    desc: Build capy, which manages Capybara from another computer, as build/capy
-    cmds:
-      - go build -trimpath -o build/capy ./cmd/capy
-
   # Run
-
-  dev:web:
-    desc: Work on the web interface with invented guests, or on a machine with CAPYBARA=https://ADDRESS:8443
-    interactive: true
-    cmds:
-      - make -s dev-web
 
   run:arm64:
     desc: Boot Capybara with Mola and Timmy on ARM64, with a persistent disk
@@ -122,12 +111,12 @@ tasks:
   test:arm64:
     desc: Run all test suites on ARM64
     cmds:
-      - make -s ARCH=arm64 test test-native test-mola test-timmy test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=arm64 vet-guests test test-native test-mola test-timmy test-compose test-ssh test-storage test-management test-addresses test-processes test-mmu
 
   test:amd64:
     desc: Run all test suites on AMD64
     cmds:
-      - make -s ARCH=amd64 test test-native test-mola test-timmy test-storage test-management test-addresses test-processes test-mmu
+      - make -s ARCH=amd64 vet-guests test test-native test-mola test-timmy test-compose test-ssh test-storage test-management test-addresses test-processes test-mmu
 
   test:pc:
     desc: Run the kernel, storage and management tests on an emulated PC
