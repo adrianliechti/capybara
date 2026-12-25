@@ -182,6 +182,9 @@ func (s *Service) Handler(right func(password string) (bool, error), api *http.S
 			if r.Method == "POST" && r.URL.Path == "/v1/session" {
 				serve(func(w http.ResponseWriter, r *http.Request) error { return s.logIn(w, r, right) })(w, r)
 			} else if s.allow(w, r) {
+				if r.Method == "GET" && freshState(r.Header) {
+					s.changed()
+				}
 				api.ServeHTTP(w, r)
 			}
 			return
@@ -196,6 +199,19 @@ func (s *Service) Handler(right func(password string) (bool, error), api *http.S
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// Status polls share a recent answer. An interactive client can also
+// request the kernel's latest view after a change outside the API.
+func freshState(h http.Header) bool {
+	for _, line := range h.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-cache") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // patience is how long a client may take nothing of an answer, or send nothing

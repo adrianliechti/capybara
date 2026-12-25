@@ -562,6 +562,21 @@ func TestManyClients(t *testing.T) {
 	}
 }
 
+func TestFreshState(t *testing.T) {
+	f := newFake()
+	s := start(t, f)
+	if code, _ := s.do("GET", "/v1/guests", ""); code != 200 {
+		t.Fatal(code)
+	}
+	// A local launch did not issue any HTTP command.
+	f.mu.Lock()
+	f.running["local"] = 2
+	f.mu.Unlock()
+	if code, got := s.as(s.session, "GET", "/v1/guests", "", "Cache-Control", "max-age=0, No-Cache"); code != 200 || !strings.Contains(got, `"name":"local"`) {
+		t.Fatal(code, got)
+	}
+}
+
 func TestConsoles(t *testing.T) {
 	s := New(newFake().system())
 	begun, end := make(chan bool), make(chan bool)

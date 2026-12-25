@@ -254,8 +254,8 @@ func TestShell(t *testing.T) {
 
 func TestDisks(t *testing.T) {
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/machine" {
-			t.Error(r.URL)
+		if r.URL.Path != "/v1/machine" || r.Header.Get("Cache-Control") != "no-cache" {
+			t.Error(r.URL, r.Header.Get("Cache-Control"))
 		}
 		io.WriteString(w, `{"drives":[
 			{"name":"usb","bytes":1073741824,"mount":"archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true},

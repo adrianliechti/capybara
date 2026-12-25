@@ -459,6 +459,8 @@ capy get shop/compose.yaml downloaded.yaml
 
 Your own programs can use the same API as `capy`. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
 
+Status requests can share a kernel snapshot for up to 500 ms. Send `Cache-Control: no-cache` to see a change made at the physical console immediately. `capy disks` and `capy guests` do this automatically.
+
 | Request | Effect |
 | --- | --- |
 | `GET /v1/guests` | List running and saved guests, restart delays and published ports. Compose supervisors include `services` with the name and state of each service |

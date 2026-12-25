@@ -78,6 +78,14 @@ func (c *client) send(req *http.Request) (*http.Response, error) {
 	if c.session != "" {
 		req.Header.Set("Authorization", "Session "+c.session)
 	}
+	// Someone may just have plugged in a disk or changed a setting
+	// on the physical console, outside the management service.
+	if req.Method == "GET" {
+		switch req.URL.Path {
+		case "/v1/machine", "/v1/guests", "/v1/volumes":
+			req.Header.Set("Cache-Control", "no-cache")
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
