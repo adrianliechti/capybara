@@ -617,7 +617,11 @@ func TestSlowClient(t *testing.T) {
 		if b, err := io.ReadAll(conn); err != nil || !strings.Contains(string(b), "400 Bad Request") {
 			t.Errorf("unfinished upload %s: %v %q", name, err, b)
 		}
-		if f.volume(name) != nil {
+		// The other unfinished request may still be removing its volume.
+		f.mu.Lock()
+		left := f.volume(name) != nil
+		f.mu.Unlock()
+		if left {
 			t.Error("half an upload stays", name)
 		}
 	}
