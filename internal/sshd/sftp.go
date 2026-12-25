@@ -71,6 +71,10 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	return f, nil
 }
 
+func (h transfer) PosixRename(r *sftp.Request) error {
+	return h.Replace(r.Filepath, r.Target)
+}
+
 func (h transfer) Filecmd(r *sftp.Request) error {
 	name := r.Filepath
 	var op uintptr

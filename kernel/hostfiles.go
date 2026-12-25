@@ -166,7 +166,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 	if len(path) == 0 && op != fs.HostSpace {
 		return accessDenied
 	}
-	if op == fs.HostRename {
+	if op == fs.HostRename || op == fs.HostReplace {
 		var target [fs.HostPath]byte
 		n, err := p.userString(x[4], target[:])
 		if err != 0 {
@@ -184,6 +184,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 		} // EXDEV
 		if len(to) == 0 {
 			return accessDenied
+		}
+		if op == fs.HostReplace {
+			return fileError(d.ReplaceFile(path, to))
 		}
 		return fileError(d.Rename(path, to))
 	}

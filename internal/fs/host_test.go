@@ -64,3 +64,82 @@ func TestInterruptedHostUpload(t *testing.T) {
 		}
 	}
 }
+
+func TestHostReplace(t *testing.T) {
+	v, d := large(t, 12)
+	from, to := []byte("tmp"), []byte("site/config")
+	data := noise(2*MaxSize+27, 134)
+	want(t, v.MakeDirectory([]byte("site")), OK)
+	want(t, v.CreateFile(from, 0600, 1234, true), OK)
+	want(t, v.Append(data), OK)
+	want(t, v.Commit(), OK)
+	want(t, v.Write(to, []byte("old"), false), OK)
+	want(t, v.ReplaceFile(from, from), OK)
+	want(t, v.ReplaceFile(from, []byte("site")), IsDirectory)
+	want(t, v.ReplaceFile([]byte("site"), from), NotDirectory)
+	want(t, v.Rename(from, to), Exists)
+	want(t, v.ReplaceFile(from, to), OK)
+	v = new(Volume)
+	want(t, mount(v, d), OK)
+	content(t, v, string(to), data)
+	_, err := v.Stat(from)
+	want(t, err, NotFound)
+	f, err := v.Stat(to)
+	want(t, err, OK)
+	if mode, modified := v.Attributes(f.Number); mode != 0600 || modified != 1234 {
+		t.Fatalf("after replacement: %o at %d", mode, modified)
+	}
+	want(t, v.ReplaceFile(to, from), OK)
+	content(t, v, string(from), data)
+	want(t, v.Write(to, nil, false), OK)
+	want(t, v.ReplaceFile(to, from), OK)
+	content(t, v, string(from), nil)
+}
+
+func TestHostReplaceFull(t *testing.T) {
+	v, _ := small(t)
+	from, to := []byte("tmp"), []byte("config")
+	want(t, v.Write(to, []byte("old"), false), OK)
+	data := noise(int(v.FreeBytes()), 19)
+	want(t, v.Write(from, data, false), OK)
+	want(t, v.ReplaceFile(from, to), NoSpace)
+	content(t, v, string(to), []byte("old"))
+	content(t, v, string(from), data)
+	want(t, v.Remove(from), OK)
+}
+
+// Interrupt every transfer in order, including the flush after publishing
+// the new destination and the removal of the temporary file.
+func TestInterruptedHostReplace(t *testing.T) {
+	from, to := []byte("tmp"), []byte("config")
+	data := noise(MaxSize+1, 57)
+	for step := 1; ; step++ {
+		v, d := small(t)
+		want(t, v.Write(to, []byte("old"), false), OK)
+		want(t, v.Write(from, data, false), OK)
+		d.failAt = d.steps + step
+		result := v.ReplaceFile(from, to)
+		complete := d.steps < d.failAt
+		d.failAt = 0
+		v = new(Volume)
+		want(t, mount(v, d), OK)
+		got, err := read(v, string(to))
+		want(t, err, OK)
+		want(t, v.Verify(to), OK)
+		if string(got) != "old" && !bytes.Equal(got, data) || v.Damaged() {
+			t.Fatalf("torn destination at step %d", step)
+		}
+		if _, err = v.Stat(from); err == OK {
+			content(t, v, string(from), data)
+			if result == OK {
+				t.Fatalf("temporary survived a successful rename at %d", step)
+			}
+		} else if err != NotFound || !bytes.Equal(got, data) {
+			t.Fatalf("lost data at step %d: %s", step, err)
+		}
+		if complete {
+			want(t, result, OK)
+			break
+		}
+	}
+}

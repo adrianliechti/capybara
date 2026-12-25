@@ -135,12 +135,16 @@ func (o File) WriteAt(b []byte, off int64) (int, error) {
 	return n, err
 }
 
-func (f FS) Rename(from, to string) error {
+func (f FS) Rename(from, to string) error { return f.rename(disk.HostRename, from, to) }
+
+func (f FS) Replace(from, to string) error { return f.rename(disk.HostReplace, from, to) }
+
+func (f FS) rename(op uintptr, from, to string) error {
 	dest, err := Path(to)
 	if err != nil {
 		return err
 	}
-	_, err = f(disk.HostRename, from, 0, append([]byte(dest), 0))
+	_, err = f(op, from, 0, append([]byte(dest), 0))
 	return err
 }
 

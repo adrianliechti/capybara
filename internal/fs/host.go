@@ -17,6 +17,7 @@ const (
 	HostAttrs
 	HostSpace
 	HostAppend
+	HostReplace
 )
 
 // HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
@@ -130,4 +131,55 @@ func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now 
 		return 0, v.SetAttributes(f.Number, offset&0777, u64(data))
 	}
 	return 0, BadData
+}
+
+// ReplaceFile is the save-via-temporary-file operation used by SFTP
+// editors and host shares. A WFS2 commit covers only one table sector.
+// Write the new destination before removing the temporary name so that
+// even a power loss between the commits leaves a complete destination.
+// This requires enough free blocks for a copy when the target exists.
+func (v *Volume) ReplaceFile(from, to []byte) Result {
+	if err := v.Rename(from, to); err != Exists {
+		return err
+	}
+	source, err := v.Stat(from)
+	if err != OK {
+		return err
+	}
+	dest, err := v.Stat(to)
+	if err != OK || dest.Number == source.Number {
+		return err
+	}
+	if dest.Directory {
+		return IsDirectory
+	}
+	if source.Directory {
+		return NotDirectory
+	}
+	mode, modified := v.Attributes(source.Number)
+	if err := v.CreateFile(to, mode, modified, false); err != OK {
+		return err
+	}
+	// Append advances the volume revision. The source node itself is
+	// stable because an active draft excludes other changes.
+	src := v.node(source.Number - 1)
+	var at cursor
+	for offset := uint64(0); offset < source.Size; offset += MaxSize {
+		n := int(min(source.Size-offset, MaxSize))
+		if err = v.load(src, &at, offset, v.data[:round(n)]); err == OK {
+			err = v.Append(v.data[:n])
+		}
+		if err != OK {
+			v.Abort()
+			return err
+		}
+	}
+	if v.draft.sum != src.sum() {
+		v.Abort()
+		return BadData
+	}
+	if err := v.Commit(); err != OK {
+		return err
+	}
+	return v.Remove(from)
 }

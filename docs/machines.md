@@ -418,6 +418,8 @@ sftp capy@192.168.1.20
 
 The only username is `capy`. Use the same password as `capy login`. Both services share the failed-login limit. The interactive shell starts at `/mnt/main`. `ssh -t capy@192.168.1.20 'timmy exec -it web sh'` connects to a running container. SFTP uses the same mount names and UUIDs as the shell. Use `put compose.yaml shop/compose.yaml` to upload a project file.
 
+SFTP supports editing an existing file by saving a temporary file on the same disk and renaming it over the original. OpenSSH uses `posix-rename@openssh.com` for this. A live directory bind also supports this pattern. Leave room for an extra copy of the new data. If the disk fills up before the replacement is ready, the original file stays intact. An ordinary SFTP rename requires an unused destination.
+
 Use a local SSH tunnel to reach a TCP port published on loopback. With the PostgreSQL example running, this makes the database available on port 15432 on your computer.
 
 ```sh

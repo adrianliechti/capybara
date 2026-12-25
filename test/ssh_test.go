@@ -287,6 +287,36 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	if !bytes.Equal(data, append(want, "end"...)) {
 		t.Fatalf("read %d bytes", len(data))
 	}
+	temp := file + ".tmp"
+	f, err = fs.Create(temp)
+	check(err)
+	_, err = f.Write(want)
+	check(err)
+	check(f.Close())
+	check(fs.Chmod(temp, 0640))
+	if err := fs.Rename(temp, file+".bin"); err == nil {
+		t.Fatal("plain SFTP rename replaced an existing file")
+	}
+	check(fs.PosixRename(temp, alias+"/"+file+".bin"))
+	if _, err := fs.Stat(temp); !os.IsNotExist(err) {
+		t.Fatal("temporary file survived", err)
+	}
+	stat, err = fs.Stat(file + ".bin")
+	check(err)
+	if stat.Mode().Perm() != 0640 || stat.Size() != int64(len(want)) {
+		t.Fatalf("replaced file: %v", stat)
+	}
+	f, err = fs.Open(file + ".bin")
+	check(err)
+	data, err = io.ReadAll(f)
+	check(err)
+	check(f.Close())
+	if !bytes.Equal(data, want) {
+		t.Fatal("SFTP rename changed the data")
+	}
+	if err := fs.PosixRename(file+".bin", alias+"/ssh.key"); err == nil {
+		t.Fatal("replaced a protected management key")
+	}
 	check(fs.Truncate(file+".bin", 7))
 	if err := fs.RemoveDirectory("site/assets"); err == nil {
 		t.Fatal("removed nonempty directory")
@@ -342,7 +372,8 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 	}
 	data := bytes.Repeat([]byte("file from OpenSSH\x00\n"), 6000)
 	save("source", data)
-	out := run("sftp", "pwd\nput source uploaded\nget uploaded copy\nrm uploaded\nbye\n", "capy@127.0.0.1")
+	save("previous", []byte("previous"))
+	out := run("sftp", "pwd\nput previous uploaded\nput source work\nrename work uploaded\nget uploaded copy\nrm uploaded\nbye\n", "capy@127.0.0.1")
 	got, err := os.ReadFile(filepath.Join(dir, "copy"))
 	if err != nil || !bytes.Equal(got, data) || !strings.Contains(out, "/mnt/main") {
 		t.Fatalf("sftp round trip: %v: %s", err, out)

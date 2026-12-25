@@ -191,7 +191,10 @@ func (s *hostShare) Rename(name, to string, flags uint32) error {
 	if err != nil {
 		return err
 	}
-	return s.store.Rename(src, dst)
+	if flags&virtiofs.RenameNoReplace != 0 {
+		return s.store.Rename(src, dst)
+	}
+	return s.store.Replace(src, dst)
 }
 func (s *hostShare) remove(name string, op uintptr) error {
 	src, err := s.resolve(name, true)
