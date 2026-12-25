@@ -124,14 +124,20 @@ func describeAddress(w *facts.Writer, s *netstack.Stack) {
 }
 
 func describeMount(w *facts.Writer, s *volumeStore) {
+	if s.unit != nil && s.unit.reserved {
+		return
+	}
 	if key := s.key(false); lookupMount(key, false) == s {
 		w.Bytes("mount", key)
+	} else if len(key) != 0 {
+		w.Bytes("mount_conflict", key)
 	}
 	if id := s.key(true); id != nil {
 		w.Bytes("uuid", id)
 		w.Flag("duplicate_uuid", lookupMount(id, true) != s)
 	}
 }
+
 func describeDrives(w *facts.Writer) {
 	for i := 0; ; i++ {
 		name, d := fixedDrive(i)

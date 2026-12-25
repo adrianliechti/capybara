@@ -107,6 +107,7 @@ func (c *client) disks(out io.Writer) error {
 		Drives []struct {
 			Name, Mount, UUID, Model, Problem, User string
 			Bytes                                   uint64
+			MountConflict                           string `json:"mount_conflict"`
 			DuplicateUUID                           bool   `json:"duplicate_uuid"`
 			Path                                    string `json:"device_path"`
 		}
@@ -119,6 +120,8 @@ func (c *client) disks(out io.Writer) error {
 	for _, d := range machine.Drives {
 		if d.Mount != "" {
 			d.Mount = "/mnt/" + d.Mount
+		} else if d.MountConflict != "" {
+			d.Mount = "/mnt/" + d.MountConflict + " (duplicate)"
 		}
 		if d.DuplicateUUID {
 			d.UUID += " (duplicate)"

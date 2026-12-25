@@ -257,13 +257,16 @@ func TestDisks(t *testing.T) {
 		if r.URL.Path != "/v1/machine" {
 			t.Error(r.URL)
 		}
-		io.WriteString(w, `{"drives":[{"name":"usb","bytes":1073741824,"mount":"archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true}]}`)
+		io.WriteString(w, `{"drives":[
+			{"name":"usb","bytes":1073741824,"mount":"archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true},
+			{"name":"usb2","mount_conflict":"logs","uuid":"other"}
+		]}`)
 	})
 	var b bytes.Buffer
 	if err := c.disks(&b); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1024 MiB", "/mnt/archive", "id (duplicate)", "/dev/disk/by-path/usb-2-4.3"} {
+	for _, want := range []string{"1024 MiB", "/mnt/archive", "id (duplicate)", "/dev/disk/by-path/usb-2-4.3", "/mnt/logs (duplicate)"} {
 		if !strings.Contains(b.String(), want) {
 			t.Error(want, b.String())
 		}

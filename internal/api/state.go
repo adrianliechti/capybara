@@ -116,6 +116,7 @@ type Drive struct {
 	DevicePath    string `json:"device_path,omitempty"`
 	USBPort       string `json:"usb_port,omitempty"`
 	Mount         string `json:"mount,omitempty"`
+	MountConflict string `json:"mount_conflict,omitempty"`
 	UUID          string `json:"uuid,omitempty"`
 	DuplicateUUID bool   `json:"duplicate_uuid,omitempty"`
 	Name          string `json:"name"`
@@ -135,6 +136,7 @@ type volumesState struct {
 // DiskVolumes is a disk of Capybara with its volumes.
 type DiskVolumes struct {
 	Mount         string   `json:"mount,omitempty"`
+	MountConflict string   `json:"mount_conflict,omitempty"`
 	UUID          string   `json:"uuid,omitempty"`
 	DuplicateUUID bool     `json:"duplicate_uuid,omitempty"`
 	Disk          string   `json:"disk"` // mount selector, empty for the main disk

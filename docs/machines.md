@@ -33,7 +33,11 @@ As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation
 
 **Check the model, size and port before formatting.** `disk format usb` prepares an empty USB disk. If it already holds data, the command reports that and stops. **Adding `erase` destroys the contents.** Leave a drive with existing partitions unformatted to [pass it through to Linux](raspberry-pi.md#use-usb-disks).
 
-On a prepared secondary disk, `disk label usb archive` sets its name. To change it, specify a mount root such as `disk label /mnt/archive photos` or use the full UUID path. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved. Duplicate selectors are unavailable until the conflict is resolved. A disk image copied byte for byte carries its UUID with it. With the image offline, use `go run ./cmd/disk uuid copy.img new` on the copy and give it a distinct label before attaching both.
+On a prepared secondary disk, `disk label usb archive` sets its name. To change it, specify a mount root such as `disk label /mnt/archive photos` or use the full UUID path. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved.
+
+`capy disks` marks duplicate names and UUIDs with `(duplicate)`. Each ambiguous path is unavailable until you resolve the conflict. If only the names collide, use the UUID path to rename one disk with `disk label /mnt/by-uuid/<uuid> backup`. If only the UUIDs collide, the distinct names still work.
+
+A disk image copied byte for byte carries its UUID with it. With the copy offline, use `go run ./cmd/disk uuid copy.img new` to give it a new UUID and `go run ./cmd/disk label copy.img backup` to give it a distinct name.
 
 ```text
 disk
@@ -472,7 +476,7 @@ Your own programs can use the same API as `capy`. Start a session with `POST /v1
 | `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
 | `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without a session, as a link needs it, or the state of these downloads |
-| `GET /v1/machine` | Describe the machine, including drive UUIDs, mount names and USB device paths |
+| `GET /v1/machine` | Describe drives, UUIDs, mount names and USB paths. A name collision sets `mount_conflict` in place of `mount`. A UUID collision sets `duplicate_uuid` |
 | `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
 | `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
 | `GET /v1/update` | The versions of Capybara, and whether one was taken back |
