@@ -2,7 +2,10 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/usb"
+import (
+	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/usb"
+)
 
 // The USB ports, with a keyboard and disks. The drivers are in internal/usb and
 // kernel/pi.
@@ -119,7 +122,8 @@ func takeSticks() {
 			}
 			var hops [8]byte
 			bus, ports := devices.Route(d, hops[:])
-			n := decimal(u.route[:], uint64(bus))
+			n := copy(u.route[:], guest.USBPath)
+			n += decimal(u.route[n:], uint64(bus))
 			for i, port := range ports {
 				u.route[n] = '.'
 				if i == 0 {
@@ -128,7 +132,9 @@ func takeSticks() {
 				n++
 				n += decimal(u.route[n:], uint64(port))
 			}
-			u.routeSize = n
+			if guest.USBRoute(u.route[:n]) != nil {
+				u.routeSize = n
+			}
 			u.stick.Open(d)
 			u.disk, u.Device, u.slow = &u.stick, &u.stick, true
 		}

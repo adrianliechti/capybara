@@ -160,7 +160,8 @@ func describeDrives(w *facts.Writer) {
 		w.Bytes("name", u.name())
 		w.Bytes("model", u.disk.Model())
 		if u.routeSize != 0 {
-			w.Bytes("usb_port", u.route[:u.routeSize])
+			w.Bytes("usb_port", u.route[len(guest.USBPath):u.routeSize])
+			w.Bytes("device_path", u.route[:u.routeSize])
 		}
 		switch {
 		case u.disk.Gone():

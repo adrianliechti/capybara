@@ -14,7 +14,7 @@ import (
 // USB and SATA slots are temporary handles for discovery and formatting.
 // Only prepared filesystems appear under /mnt, by name and by UUID.
 type unit struct {
-	route      [32]byte
+	route      [len(guest.USBPath) + 35]byte
 	routeSize  int
 	sharedDisk          // without a device if there is no disk
 	disk       unitDisk // the same one
@@ -74,6 +74,28 @@ func findUnit(n int) *unit {
 		return u
 	}
 	return nil
+}
+
+// A whole device can be selected by its temporary discovery slot or
+// the location printed by disk. Never treat a missing port as a volume.
+func wholeUnit(name []byte) (*unit, bool) {
+	if n := guest.WholeDisk(name); n != 0 {
+		return findUnit(n), true
+	}
+	if guest.USBRoute(name) == nil {
+		return nil, false
+	}
+	var found *unit
+	for i := range units {
+		u := &units[i]
+		if u.usable() && string(u.route[:u.routeSize]) == string(name) {
+			if found != nil {
+				return nil, true
+			}
+			found = u
+		}
+	}
+	return found, true
 }
 
 // usable is false for the main disk, which has its own names.
@@ -169,7 +191,11 @@ func storeOf(name []byte) (*volumeStore, []byte) {
 	if len(disk) == 0 {
 		return &store, vol
 	}
-	return mountedStore(disk), vol
+	s := mountedStore(disk)
+	if s == &store && guest.WholeDisk(vol) != 0 {
+		return nil, nil
+	}
+	return s, vol
 }
 
 func volumeOf(path []byte) (*fs.Volume, []byte) {

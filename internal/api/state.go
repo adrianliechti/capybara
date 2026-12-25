@@ -111,6 +111,7 @@ type fileState struct {
 }
 
 type Drive struct {
+	DevicePath    string `json:"device_path,omitempty"`
 	USBPort       string `json:"usb_port,omitempty"`
 	Mount         string `json:"mount,omitempty"`
 	UUID          string `json:"uuid,omitempty"`

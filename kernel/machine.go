@@ -98,8 +98,12 @@ func autostart() {
 // appear, and more to those that turn.
 func awaitDisks(config *guest.Config, start uint64) {
 	missing := func(name []byte) bool {
-		if n := guest.WholeDisk(name); n != 0 {
-			return findUnit(n) == nil
+		if drive, whole := wholeUnit(name); whole {
+			return drive == nil
+		}
+		if guest.BindSource(name) {
+			key, _ := guest.SplitMount(name)
+			return len(key) != 0 && mountedStore(key) == nil
 		}
 		disk, _ := guest.SplitVolume(name)
 		return len(disk) != 0 && mountedStore(disk) == nil

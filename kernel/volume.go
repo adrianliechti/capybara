@@ -205,8 +205,8 @@ func (p *process) openVolume(path, flags uint64) uint64 {
 // findDisk returns what a name of a configuration stands for, or an error: a
 // volume or, without a store, a whole disk. The caller has the lock.
 func findDisk(name []byte) (store *volumeStore, u *unit, index int, problem uint64) {
-	if n := guest.WholeDisk(name); n != 0 {
-		u = findUnit(n)
+	if drive, whole := wholeUnit(name); whole {
+		u = drive
 		if u == nil || u.volume.Mounted() {
 			return nil, nil, 0, noEntry
 		}

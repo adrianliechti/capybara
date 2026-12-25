@@ -162,7 +162,7 @@ func (c *Config) set(key, value []byte) string {
 		}
 		c.Restart = len(value) == 2
 	case "disk":
-		if WholeDisk(value) == 0 && !VolumeName(value) {
+		if WholeDisk(value) == 0 && USBRoute(value) == nil && !VolumeName(value) {
 			return "disk must name a volume or whole device"
 		}
 		return c.addDisk(value, Mount{})

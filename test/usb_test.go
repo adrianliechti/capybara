@@ -144,6 +144,9 @@ func TestBoardUSBDisk(t *testing.T) {
 	m.expect("write /mnt/archive/note text", "error: no filesystem mounted\n")
 	m.expect("volume create /mnt/archive/.volumes/data 10", "error: there is no such disk of Capybara\n")
 	m.expect("volume create usb 10", "error: there is no such disk of Capybara\n")
+	m.send("disk")
+	port := usbPath(t, m.until(prompt), "usb")
+	m.expect("disk format /dev/disk/by-path/usb-255-255", "error: no such disk\n")
 	m.expect("disk format usb2", "error: no such disk\n")
 	m.expect("disk format usb yes", "usage: disk format NAME erase\n")
 	m.expect("disk format usb", "usb has 1024 MiB and is not empty:\n  1023 MiB\n"+
@@ -154,7 +157,7 @@ func TestBoardUSBDisk(t *testing.T) {
 	unchanged()
 	m.expect("write note card", "")
 	m.expect("volume create data 20", "")
-	formatSecondary(t, m, "usb", " erase")
+	formatSecondary(t, m, port, " erase")
 	m.drives(fromCard, "usb     1024 MiB, QEMU QEMU HARDDISK, Capybara's")
 	m.expect("write /mnt/archive/note stick", "")
 	m.expect("mkdir /mnt/archive/etc", "")
@@ -268,6 +271,20 @@ func TestBoardUSBVolume(t *testing.T) {
 	}
 }
 
+func usbPath(t *testing.T, list, slot string) string {
+	t.Helper()
+	lines := strings.Split(list, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, slot+" ") && i+1 < len(lines) {
+			if path, ok := strings.CutPrefix(lines[i+1], "  USB port "); ok && strings.HasPrefix(path, "/dev/disk/by-path/usb-") {
+				return path
+			}
+		}
+	}
+	t.Fatalf("no port for %s in %q", slot, list)
+	return ""
+}
+
 // One guest gets a whole disk, and sees its partitions.
 func TestBoardUSBWhole(t *testing.T) {
 	path, locked := filepath.Join(t.TempDir(), "stick.img"), filepath.Join(t.TempDir(), "locked.img")
@@ -286,7 +303,12 @@ func TestBoardUSBWhole(t *testing.T) {
 	if strings.Contains(list, "usb     64 MiB") {
 		first, second = second, first
 	}
-	m.expect("write whole.vm guest=mola disk="+first+" disk="+second, "")
+	port := usbPath(t, list, first)
+	other := usbPath(t, list, second)
+	if port == other {
+		t.Fatal(list)
+	}
+	m.expect("write whole.vm guest=mola disk="+port+" disk="+other, "")
 	m.expect("write thief.vm guest=mola disk="+first, "")
 	m.expect("write volume.vm guest=mola disk=/mnt/"+first+"/.volumes/data", "")
 	m.send("start whole")
@@ -299,6 +321,7 @@ func TestBoardUSBWhole(t *testing.T) {
 	m.expect("start thief", "A disk of the configuration is in use.\n")
 	m.expect("start volume", "A disk of the configuration does not exist. See volume and disk.\n")
 	m.expect("disk format "+first+" erase", "error: a guest uses the disk\n")
+	m.expect("disk format "+port+" erase", "error: a guest uses the disk\n")
 	m.send("disk")
 	if got := m.until(prompt); strings.Count(got, "not Capybara's, used by whole\n") != 2 {
 		t.Fatal(got)
@@ -308,7 +331,7 @@ func TestBoardUSBWhole(t *testing.T) {
 	m.ask(linux, "echo changed 2>/dev/null >/dev/vdc1 || echo refused", "refused")
 	m.send("exit")
 	m.until(prompt)
-	m.expect("disk format "+second+" erase", "error: the disk is write-protected\n")
+	m.expect("disk format "+other+" erase", "error: the disk is write-protected\n")
 	m.send("start thief")
 	m.until("Started process 1.\n" + prompt)
 	m.stop()
@@ -509,7 +532,7 @@ func TestBoardMountIdentity(t *testing.T) {
 		device = "usb2"
 	}
 	m.expect("disk label "+device+" logs", "error: mount name already in use\n")
-	m.ask(prompt, "disk label "+device+" renamed", "/mnt/renamed  UUID "+id)
+	m.ask(prompt, "disk label "+usbPath(t, list, device)+" renamed", "/mnt/renamed  UUID "+id)
 	m.expect("cat /mnt/archive/hello", "error: no filesystem mounted\n")
 	m.expect("cat /mnt/renamed/hello", "from-a\n")
 	m.expect("cat "+root+"/hello", "from-a\n")

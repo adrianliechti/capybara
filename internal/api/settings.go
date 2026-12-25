@@ -191,7 +191,7 @@ func splitVolume(name string) (disk, volume string) {
 }
 
 func validVolume(name string) error {
-	if guest.WholeDisk([]byte(name)) != 0 {
+	if guest.WholeDisk([]byte(name)) != 0 || guest.USBRoute([]byte(name)) != nil {
 		return refuse(http.StatusBadRequest, "%s is a whole disk.", name)
 	}
 	_, volume := splitVolume(name)

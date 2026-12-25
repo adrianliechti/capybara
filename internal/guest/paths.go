@@ -73,3 +73,36 @@ func BindSource(src []byte) bool {
 	}
 	return true
 }
+
+// USBPath identifies the physical controller and chain of ports, even on
+// unformatted media. The device in that socket can change. Prepared disks
+// are identified independently by their filesystem UUID.
+const USBPath = "/dev/disk/by-path/usb-"
+
+func USBRoute(name []byte) []byte {
+	if len(name) <= len(USBPath) || string(name[:len(USBPath)]) != USBPath {
+		return nil
+	}
+	route := name[len(USBPath):]
+	start, part, number := 0, 0, 0
+	for i, ch := range route {
+		if ch >= '0' && ch <= '9' {
+			if ch == '0' && start == i {
+				return nil
+			}
+			number = number*10 + int(ch-'0')
+			if number > 255 {
+				return nil
+			}
+			continue
+		}
+		if number == 0 || part >= 8 || part == 0 && ch != '-' || part != 0 && ch != '.' {
+			return nil
+		}
+		start, part, number = i+1, part+1, 0
+	}
+	if part == 0 || number == 0 {
+		return nil
+	}
+	return route
+}

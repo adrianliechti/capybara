@@ -14,3 +14,19 @@ func TestVolumePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestUSBRoute(t *testing.T) {
+	for _, route := range []string{"1-1", "2-3.4", "1-12.30.10.2", "2-255.255.255.255.255.255.255.255"} {
+		full := USBPath + route
+		var c Config
+		if string(USBRoute([]byte(full))) != route || c.Parse([]byte("disk="+full)) != "" || VolumeName([]byte(full)) || BindSource([]byte(full)) {
+			t.Fatal(full)
+		}
+	}
+	for _, route := range []string{"", "1", "0-1", "01-2", "1-01", "1-0", "1-2.", "1--3", "1-3-2", "1-256", "1-2..3", "1-1/2", "1-1.2.3.4.5.6.7.8.9", "../usb"} {
+		var c Config
+		if c.Parse([]byte("disk="+USBPath+route)) == "" {
+			t.Fatal(route)
+		}
+	}
+}
