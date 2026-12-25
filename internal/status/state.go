@@ -1,14 +1,13 @@
-package api
+// Package status formats a fresh view of the machine for SSH and the physical console.
+package status
 
 import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/netip"
-	"strings"
-	"time"
 
-	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/files"
 )
 
 // What the kernel describes, see kernel/state.go.
@@ -25,8 +24,6 @@ func (a address) String() string {
 	}
 	return netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, uint32(a)))).String()
 }
-
-func (a address) MarshalText() ([]byte, error) { return []byte(a.String()), nil }
 
 type interfaceState struct {
 	Name                    string
@@ -108,8 +105,6 @@ type machineState struct {
 
 type fileState struct {
 	Name string
-	Size int
-	Sum  uint32
 }
 
 type Drive struct {
@@ -160,75 +155,65 @@ type Volume struct {
 	Needed []string `json:"needed_by"` // guests whose settings name it
 }
 
-// recent keeps an answer of the kernel for a moment, so that many clients ask it
-// no more often than one.
-type recent[T any] struct {
-	at    time.Time
-	value *T
+type Source struct {
+	State  func(int) ([]byte, error)
+	Files  files.FS
+	Update func() (any, error)
 }
 
-const freshFor = 500 * time.Millisecond
-
-func ask[T any](s *Service, what int, r *recent[T]) (*T, error) {
-	if r.value != nil && time.Since(r.at) < freshFor {
-		return r.value, nil
-	}
-	b, err := s.sys.State(what)
+func (s Source) read(what int, v any) error {
+	b, err := s.State(what)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	v := new(T)
 	if err := json.Unmarshal(b, v); err != nil {
-		return nil, fmt.Errorf("the kernel's answer is not valid: %w", err)
+		return fmt.Errorf("cannot read machine status: %w", err)
 	}
-	r.at, r.value = time.Now(), v
-	return v, nil
+	return nil
 }
 
-func (s *Service) machine() (*machineState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return ask(s, stateMachine, &s.machineNow)
-}
-
-func (s *Service) volumes() (*volumesState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return ask(s, stateVolumes, &s.volumesNow)
-}
-
-// changed has the next request see what this one did.
-func (s *Service) changed() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.machineNow.value, s.volumesNow.value = nil, nil
-}
-
-// settings returns the text of NAME.vm. It reads the file only if it changed.
-func (s *Service) settings(f fileState) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if old, ok := s.files[f.Name]; ok && old.fileState == f {
-		return old.text, nil
+// Report handles the inventory commands. The kernel supplies the raw
+// snapshot, and only this user program needs a JSON decoder.
+func (s Source) Report(cmd string, jsonOutput bool) (string, error) {
+	var output any
+	if cmd == "update" {
+		v, err := s.Update()
+		if err != nil {
+			return "", err
+		}
+		output = v
+	} else {
+		var m machineState
+		if err := s.read(stateMachine, &m); err != nil {
+			return "", err
+		}
+		switch cmd {
+		case "machine":
+			if !jsonOutput {
+				return m.host().String(), nil
+			}
+			output = m.host()
+		case "guests":
+			list := s.guests(&m)
+			if !jsonOutput {
+				return table(list), nil
+			}
+			output = list
+		case "disk":
+			output = m.Drives
+		case "volume":
+			disks, err := s.disks(&m)
+			if err != nil {
+				return "", err
+			}
+			output = disks
+		default:
+			return "", fmt.Errorf("unknown command %s", cmd)
+		}
 	}
-	if f.Size > guest.MaxConfig {
-		return "", fmt.Errorf("the file %s%s is too long", f.Name, guest.Suffix)
-	}
-	text, err := s.sys.Run("cat " + f.Name + guest.Suffix)
+	b, err := json.Marshal(output)
 	if err != nil {
 		return "", err
 	}
-	if len(text) < f.Size || strings.HasPrefix(text, "error: ") {
-		return "", fmt.Errorf("cannot read %s%s: %s", f.Name, guest.Suffix, strings.TrimSpace(text))
-	}
-	if len(s.files) > 200 {
-		clear(s.files)
-	}
-	s.files[f.Name] = configFile{f, text[:f.Size]}
-	return text[:f.Size], nil
-}
-
-type configFile struct {
-	fileState
-	text string
+	return string(b) + "\n", nil
 }

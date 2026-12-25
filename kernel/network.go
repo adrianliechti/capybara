@@ -212,6 +212,13 @@ func networkCommand(cmd, arg, file []byte) {
 		}
 		cmd = []byte("save")
 	}
+	runTool(cmd, arg, volume)
+}
+
+// The physical console runs one foreground utility at a time. Status
+// reports also work when there is no network address.
+func runTool(cmd, arg []byte, volume *fs.Volume) {
+	saving := volume != nil
 	p := launch(nil, nil, cmd, arg)
 	if p == nil {
 		if saving {

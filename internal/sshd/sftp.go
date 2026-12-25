@@ -1,20 +1,25 @@
 package sshd
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
+	"path"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/files"
 	disk "github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/pkg/sftp"
 )
 
-// transfer handles ordinary files through the same checked paths as the
-// management API. Never use the server process's own filesystem.
+// transfer handles ordinary host files through the kernel's checked paths.
+// Never use the server process's own filesystem.
 type transfer struct{ files.FS }
 
 func (h transfer) serve(channel io.ReadWriteCloser) error {
@@ -49,6 +54,29 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	}
 	name := r.Filepath
 	e, err := h.Stat(name)
+	if flags.Write && strings.HasSuffix(name, guest.Suffix) {
+		config, problem := h.FS(disk.HostConfig, name, 0, nil)
+		if problem != nil {
+			return nil, problem
+		}
+		if config == 1 {
+			switch {
+			case errors.Is(err, os.ErrNotExist) && flags.Creat:
+				return &settingsFile{fs: h.FS, name: name, exclusive: flags.Excl, appendOnly: flags.Append}, nil
+			case err != nil:
+				return nil, err
+			case e.IsDir():
+				return nil, syscall.EISDIR
+			case flags.Creat && flags.Excl:
+				return nil, os.ErrExist
+			}
+			f := &settingsFile{fs: h.FS, name: name, appendOnly: flags.Append}
+			if !flags.Trunc {
+				f.data, err = h.FS.ReadFile(name, guest.MaxConfig)
+			}
+			return f, err
+		}
+	}
 	switch {
 	case errors.Is(err, os.ErrNotExist) && flags.Creat:
 		err = h.Update(name, nil, true)
@@ -71,6 +99,63 @@ func (h transfer) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 		return appendFile{f}, nil
 	}
 	return f, nil
+}
+
+// A guest file fits in a single host write. Validate the complete file
+// at CLOSE, and discard interrupted uploads without changing the old file.
+type settingsFile struct {
+	mu                    sync.Mutex
+	fs                    files.FS
+	name                  string
+	exclusive, appendOnly bool
+	data                  []byte
+	err                   error
+}
+
+func (f *settingsFile) TransferError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *settingsFile) ReadAt(p []byte, off int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return bytes.NewReader(f.data).ReadAt(p, off)
+}
+
+func (f *settingsFile) WriteAt(p []byte, off int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.appendOnly {
+		off = int64(len(f.data))
+	}
+	if off < 0 || off > guest.MaxConfig-int64(len(p)) {
+		f.err = syscall.EFBIG
+	}
+	if f.err != nil {
+		return 0, f.err
+	}
+	if end := int(off) + len(p); end > len(f.data) {
+		f.data = append(f.data, make([]byte, end-len(f.data))...)
+	}
+	return copy(f.data[off:], p), nil
+}
+
+func (f *settingsFile) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	if !guest.InstanceName([]byte(strings.TrimSuffix(path.Base(f.name), guest.Suffix))) {
+		return os.ErrInvalid
+	}
+	var c guest.Config
+	if why := c.Parse(f.data); why != "" {
+		return errors.New(why)
+	}
+	return f.fs.Update(f.name, f.data, f.exclusive)
 }
 
 func (h transfer) PosixRename(r *sftp.Request) error {

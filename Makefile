@@ -112,13 +112,11 @@ endif
 ifeq ($(NETWORK),on)
 NETTOOL := $(BUILD)/nettool.elf
 # Ports of this computer's loopback interface that lead to Capybara.
-API_PORT ?=
 SSH_PORT ?=
 FORWARD ?=
 UDP_FORWARD ?=
 hostfwd = $(comma)hostfwd=$(1):127.0.0.1:$(2)-:$(3)
 HOSTFWD := $(subst $(space),,\
-    $(if $(API_PORT),$(call hostfwd,tcp,$(API_PORT),8443))\
     $(if $(SSH_PORT),$(call hostfwd,tcp,$(SSH_PORT),22))\
     $(foreach p,$(FORWARD),$(call hostfwd,tcp,$(p),$(p)))\
     $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
@@ -191,7 +189,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestAPI|TestComposeRemote|TestSSH|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestVolumeTransfers|TestComposeRemote|TestTimmyLogin|TestSSH.*|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -202,7 +200,7 @@ test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
-		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=40m -v ./test
+		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
 
 $(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
@@ -319,9 +317,9 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
+MANAGEMENT := $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
@@ -718,7 +716,7 @@ test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 .PHONY: test-ssh
 test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
-		go test -tags=integration -run '^TestSSH$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestSSH' -count=1 -v ./test
 
 .PHONY: test-compose
 COMPOSE_ENV = $(TEST_ENV) TEST_GUEST=timmy TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))"
@@ -753,7 +751,7 @@ test-storage: guest-mola all $(BUILD)/disk
 
 test-management: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestAPI|TestNewPassword)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest-mola all $(BUILD)/disk
@@ -768,9 +766,9 @@ test-pc:
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.
 .PHONY: test-updates
-test-updates: all pc-base $(BUILD)/disk
+test-updates: all pc-base $(if $(TEST_LONG),pc-default) $(BUILD)/disk
 	$(TEST_ENV) TEST_UPDATE="$(BUILD_ABS)/capybara-pc-base" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" QEMUFLAGS="$(subst $(EFI_STICK),,$(QEMUFLAGS))" \
-		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=60m -v ./test
+		go test -tags=integration -run '$(or $(UPDATE_TESTS),^TestUpdate)' -count=1 -timeout=$(if $(TEST_LONG),100m,60m) -v ./test
 
 # Several guests at once, and a program that attacks the kernel.
 .PHONY: test-processes

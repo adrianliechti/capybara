@@ -31,23 +31,17 @@ func TestComposeNginx(t *testing.T) {
     volumes:
       - ./site:/usr/share/nginx/html:ro
 `)
-	web, api := freePort(t), freePort(t)
-	forwards := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=tcp:127.0.0.1:%d-:8443", web, api)
+	web, sshPort := freePort(t), freePort(t)
+	forwards := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=tcp:127.0.0.1:%d-:22", web, sshPort)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forwards, 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
-	r := newRemote(t, api)
+	r := newHost(t, sshPort)
 	r.login(findPrint(m.choose(secret)))
 	m.expect("mkdir site", "")
 	put := func(text string) {
 		t.Helper()
-		source := filepath.Join(dir, "index.html")
-		if err := os.WriteFile(source, []byte(text), 0644); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := r.try("", "", "put", source, "site/index.html"); err != nil {
-			t.Fatalf("capy put: %s %v", out, err)
-		}
+		r.put("site/index.html", strings.NewReader(text))
 	}
 	client := http.Client{Timeout: 4 * time.Second}
 	defer client.CloseIdleConnections()
@@ -67,9 +61,9 @@ func TestComposeNginx(t *testing.T) {
 			} else {
 				last = err.Error()
 			}
-			out, err := r.try("", "", "timmy", "compose", "ps")
+			out, err := r.command("timmy compose ps", "")
 			if err != nil || !strings.Contains(out, "compose-default") || time.Now().After(end) {
-				log, _ := r.try("", "", "timmy", "compose", "logs")
+				log, _ := r.command("timmy compose logs", "")
 				t.Fatalf("waiting for %q, last HTTP result %s\nps: %s %v\n%s", want, last, out, err, log)
 			}
 			time.Sleep(250 * time.Millisecond)
@@ -79,8 +73,8 @@ func TestComposeNginx(t *testing.T) {
 	m.ask(prompt, "timmy compose up -d", "Detached process")
 	page("one", 8*time.Minute)
 	m.ask(prompt, "timmy compose exec -T web nginx -t", "test is successful")
-	put("updated from capy")
-	page("updated from capy", 20*time.Second)
+	put("updated over SFTP")
+	page("updated over SFTP", 20*time.Second)
 	m.expect("timmy compose down", "Stopping compose-default.\n")
 	m.until("Roomette exited with status 0")
 	m.until(prompt)

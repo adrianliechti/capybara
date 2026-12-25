@@ -84,7 +84,7 @@ func mountName(i int, uuid bool) []byte {
 	return nil
 }
 
-// Use the same absolute mount paths in disk and in the management API.
+// Use the same absolute mount paths in disk and in structured status.
 func mountPoint(key, buf []byte) []byte {
 	if string(key) == "/" {
 		return key
@@ -128,7 +128,7 @@ func listMounts(uuid bool) {
 
 // Require a canonical path here even if the client has checked it already.
 // In particular no alternate spelling may expose a management credential.
-func hostPath(name []byte) (*fs.Volume, []byte, uint64) {
+func hostPath(name []byte, admin bool) (*fs.Volume, []byte, uint64) {
 	d, path := mountedPath(name)
 	if d == nil {
 		return nil, nil, noEntry
@@ -138,10 +138,42 @@ func hostPath(name []byte) (*fs.Volume, []byte, uint64) {
 			return nil, nil, invalid
 		}
 	}
-	if fs.ManagementFile(path) {
+	if fs.ManagementFile(path) || !admin && d == volume && (fs.AdminTree(path) || savedGuest(path) != nil) {
 		return nil, nil, accessDenied
 	}
 	return d, path, 0
+}
+
+// Resolve the target disk first, so the UUID alias has the same rules.
+func savedGuest(path []byte) []byte {
+	n := len(path) - len(guest.Suffix)
+	if n > 0 && string(path[n:]) == guest.Suffix && !isPath(path) {
+		return path[:n]
+	}
+	return nil
+}
+
+func activeSettings(path []byte) bool {
+	name := savedGuest(path)
+	if name == nil {
+		return false
+	}
+	for _, q := range processes {
+		if q != nil && string(nameOf(&q.name)) == string(name) {
+			return true
+		}
+	}
+	for i := range revivals {
+		if string(nameOf(&revivals[i].name)) == string(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func validSettings(name, data []byte) bool {
+	var config guest.Config
+	return guest.InstanceName(name) && config.Parse(data) == ""
 }
 
 func (p *process) hostFiles(t *thread) uint64 {
@@ -153,7 +185,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 		return err
 	}
 	name := file[:n]
-	if !p.admin {
+	if !p.admin && !p.inspect {
 		if p.config.Run == nil {
 			if !p.config.Project.AllowsInput(name) {
 				return accessDenied
@@ -169,11 +201,33 @@ func (p *process) hostFiles(t *thread) uint64 {
 			return badAddress
 		}
 		list := unsafe.Slice((*fs.HostEntry)(unsafe.Pointer(&b[0])), x[5]/stride)
-		return hostList(name, list, op == fs.HostStat)
+		return hostList(name, list, op == fs.HostStat, p.admin)
 	}
-	d, path, err := hostPath(name)
+	// The kernel limits the local status tool to reads. It needs the
+	// same saved guest files that the SSH inventory can see.
+	d, path, err := hostPath(name, p.admin || p.inspect)
 	if err != 0 {
 		return err
+	}
+	var saved []byte
+	if d == volume {
+		saved = savedGuest(path)
+	}
+	if op == fs.HostConfig {
+		if saved != nil {
+			return 1
+		}
+		return 0
+	}
+	if saved != nil {
+		switch op {
+		case fs.HostUnlink, fs.HostRename, fs.HostReplace:
+			if activeSettings(path) {
+				return busy
+			}
+		case fs.HostWrite, fs.HostAppend, fs.HostResize, fs.HostMkdir:
+			return accessDenied // the server commits the whole file on close
+		}
 	}
 	if _, blocks := d.BlockPath(path); blocks {
 		if op != fs.HostSpace {
@@ -193,7 +247,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 		if !p.admin && p.binding(name, op) != p.binding(target[:n], op) {
 			return accessDenied
 		}
-		dest, to, err := hostPath(target[:n])
+		dest, to, err := hostPath(target[:n], p.admin)
 		if err != 0 {
 			return err
 		}
@@ -202,6 +256,17 @@ func (p *process) hostFiles(t *thread) uint64 {
 		} // EXDEV
 		if _, blocks := dest.BlockPath(to); blocks || len(to) == 0 {
 			return accessDenied
+		}
+		// Editors normally save a temporary file and rename it into
+		// place. Check the actual source while host operations serialize.
+		if saved := savedGuest(to); d == volume && saved != nil {
+			text, result := d.Read(path)
+			if result != fs.OK {
+				return fileError(result)
+			}
+			if !validSettings(saved, text) {
+				return invalid
+			}
 		}
 		if op == fs.HostReplace {
 			return fileError(d.ReplaceFile(path, to))
@@ -219,6 +284,9 @@ func (p *process) hostFiles(t *thread) uint64 {
 	if data == nil && x[5] != 0 {
 		return badAddress
 	}
+	if saved != nil && (op == fs.HostPut || op == fs.HostCreate) && !validSettings(saved, data) {
+		return invalid
+	}
 	n, why := d.HostIO(op, path, x[3], data, fileTime())
 	if why != fs.OK {
 		return fileError(why)
@@ -226,7 +294,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 	return uint64(n)
 }
 
-func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
+func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 	root := string(name) == "/"
 	uuid := string(name) == "/mnt/by-uuid"
 	if string(name) == "/mnt" || uuid {
@@ -249,7 +317,7 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 		}
 		return uint64(n)
 	}
-	d, path, err := hostPath(name)
+	d, path, err := hostPath(name, admin)
 	if err != 0 {
 		return err
 	}
@@ -309,7 +377,7 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 	}
 	for i := 1; i <= fs.MaxFiles && n < len(list); i++ {
 		f, ok := d.In(dir, i)
-		if !ok || dir == 0 && fs.ManagementFile(f.Name) || root && string(f.Name) == "mnt" {
+		if !ok || dir == 0 && (fs.ManagementFile(f.Name) || !admin && d == volume && (fs.AdminTree(f.Name) || savedGuest(f.Name) != nil)) || root && string(f.Name) == "mnt" {
 			continue
 		}
 		d.Describe(&list[n], f)

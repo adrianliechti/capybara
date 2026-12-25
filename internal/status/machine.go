@@ -1,13 +1,8 @@
-package api
+package status
 
-import (
-	"io"
-	"net/http"
-	"strings"
-)
+import "fmt"
 
-// Machine describes the host. The version is the time of
-// the build, until updates bring more.
+// Machine describes the host independently of the running workloads.
 type Machine struct {
 	Name       string   `json:"name"`
 	Arch       string   `json:"arch"`
@@ -58,22 +53,18 @@ type Clock struct {
 }
 
 type Network struct {
-	Name     string  `json:"name"` // of the controller, empty without one
-	MAC      string  `json:"mac"`
-	Address  address `json:"address"`
-	Bits     int     `json:"bits"`
-	Gateway  address `json:"gateway"`
-	DNS      address `json:"dns"`
-	Received uint64  `json:"received"` // frames
-	Sent     uint64  `json:"sent"`
-	Dropped  uint64  `json:"dropped"`
+	Name     string `json:"name"` // of the controller, empty without one
+	MAC      string `json:"mac"`
+	Address  string `json:"address"`
+	Bits     int    `json:"bits"`
+	Gateway  string `json:"gateway"`
+	DNS      string `json:"dns"`
+	Received uint64 `json:"received"` // frames
+	Sent     uint64 `json:"sent"`
+	Dropped  uint64 `json:"dropped"`
 }
 
-func (s *Service) describeMachine(w http.ResponseWriter, r *http.Request) error {
-	m, err := s.machine()
-	if err != nil {
-		return err
-	}
+func (m *machineState) host() Machine {
 	out := Machine{
 		Name: m.Name, Arch: m.Arch, Built: m.Built, Uptime: m.Uptime, CPUs: m.CPUs,
 		Memory: m.Memory, MemoryFree: m.MemoryFree, Bundled: m.Bundled, Health: m.Health, Drives: m.Drives,
@@ -91,34 +82,13 @@ func (s *Service) describeMachine(w http.ResponseWriter, r *http.Request) error 
 		out.Clock.Source = "build"
 	}
 	out.Network = Network{
-		Name: n.Name, MAC: n.mac(), Address: address(n.Address), Bits: n.bits(), Gateway: address(n.Gateway), DNS: address(n.DNS),
+		Name: n.Name, MAC: n.mac(), Address: address(n.Address).String(), Bits: n.bits(), Gateway: address(n.Gateway).String(), DNS: address(n.DNS).String(),
 		Received: n.Received, Sent: n.Sent, Dropped: n.Dropped,
 	}
-	return reply(w, out)
+	return out
 }
 
-func (s *Service) crashLog(w http.ResponseWriter, r *http.Request) error {
-	m, err := s.machine()
-	if err != nil {
-		return err
-	}
-	if m.Recovery.Log == 0 {
-		return refuse(http.StatusNotFound, "There is no log of a crash.")
-	}
-	text, err := s.sys.Run("cat crash.log")
-	if err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, err = io.WriteString(w, strings.ToValidUTF8(text, "?"))
-	return err
-}
-
-func (s *Service) removeCrashLog(w http.ResponseWriter, r *http.Request) error {
-	return s.do("rm crash.log")
-}
-
-// power answers before the machine goes, half a second later.
-func (s *Service) power(command string) func(w http.ResponseWriter, r *http.Request) error {
-	return func(w http.ResponseWriter, r *http.Request) error { return s.do("%s", command) }
+func (m Machine) String() string {
+	return fmt.Sprintf("%s (%s), %d CPUs, %d MiB free of %d MiB, up %d s\n%s  %s  %s\n",
+		m.Name, m.Arch, m.CPUs, m.MemoryFree>>20, m.Memory>>20, m.Uptime, m.Network.Name, m.Network.MAC, m.Network.Address)
 }

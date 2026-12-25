@@ -56,7 +56,7 @@ func TestBadRun(t *testing.T) {
 		"--mount src=v,dst=relative box":           "absolute",
 		"":                                         "image", "-it": "image", "--rm -d --": "image", "''": "image",
 		"--bogus box": "unknown option", "-ix box": "combined", "-e": "value", "-e A box": "NAME=value", "-e X=1 --env=X=2 box": "twice",
-		"-e CAPYBARA_VM=bad box": "reserved", "-e 1X=bad box": "NAME=value", "--name api box": "name", "--name /a box": "name", "--name 123 box": "name",
+		"-e CAPYBARA_VM=bad box": "reserved", "-e 1X=bad box": "NAME=value", "--name sshd box": "name", "--name /a box": "name", "--name 123 box": "name",
 		"--name a --name b box": "twice", "-m63m box": "memory", "--memory 100g box": "memory", "--cpus 17 box": "cpus",
 		"-p 80 box": "HOST:GUEST", "-p 0:8000 box": "HOST:GUEST", "-v /mnt:/dir box": "named", "-v usb:/dir box": "named", "-v d:relative box": "named",
 		"-v .files:/dir box": "named", "-v /:/dir box": "named", "-v sata0:d:/dir box": "named", "-v d:/a/../b box": "directory", "-v d:/ box": "directory", "-v d:/srv//b box": "directory",

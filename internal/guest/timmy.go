@@ -19,6 +19,20 @@ func nameOK(name []byte, max int) bool {
 	return true
 }
 
+// InstanceName is shared by one-off containers and saved guest files.
+// Numeric names are ambiguous with a process ID on the console.
+func InstanceName(name []byte) bool {
+	if !nameOK(name, 45) || string(name) == "sshd" {
+		return false
+	}
+	for _, c := range name {
+		if c < '0' || c > '9' {
+			return true
+		}
+	}
+	return false
+}
+
 func cut(text []byte, ch byte) ([]byte, []byte) {
 	for i, b := range text {
 		if b == ch {
@@ -311,11 +325,7 @@ func (c *Config) ParseRun(args []byte) string {
 			if c.Name != nil {
 				return "name is there twice"
 			}
-			numeric := true
-			for _, b := range value {
-				numeric = numeric && b >= '0' && b <= '9'
-			}
-			if !nameOK(value, 45) || numeric || string(value) == "api" {
+			if !InstanceName(value) {
 				return "invalid container name"
 			}
 			c.Name = value

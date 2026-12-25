@@ -62,7 +62,7 @@ func Ask(in io.Reader, out io.Writer, m Machine, first bool) error {
 		t.ask = askPassword
 	}
 	if first {
-		t.say("Welcome to Capybara OS. This machine has no password yet. Choose one, and you\ncan manage the machine from another computer.\n")
+		t.say("Welcome to Capybara OS. This machine has no password yet. Choose one, and you\ncan use SSH and SFTP from another computer.\n")
 	}
 	for {
 		text, err := t.choose()
@@ -214,26 +214,22 @@ func (t *talk) keep(text string, fresh bool) error {
 		return errors.New(strings.TrimPrefix(strings.TrimSpace(out), "error: "))
 	}
 	if !fresh {
-		out, err := t.m.Run("api")
-		if err != nil {
+		// Drop sessions authenticated with the old password. The kernel
+		// keeps the existing SSH setting, even if the disk is now full.
+		if _, err := t.m.Run("ssh reload"); err != nil {
 			return err
 		}
 		t.say("The new password is set.\n")
-		if !strings.Contains(out, " is off") {
-			// This ends the sessions that began with the old one.
-			t.m.Run("api off")
-			_, err = t.m.Run("api on")
-		}
-		return err
+		return nil
 	}
 	t.say("The password is set. The command password changes it.\n\n")
-	out, err := t.m.Run("api on")
-	for end := time.Now().Add(20 * time.Second); err == nil && !strings.Contains(out, "https://"); {
+	out, err := t.m.Run("ssh on")
+	for end := time.Now().Add(20 * time.Second); err == nil && !strings.Contains(out, "ssh capy@"); {
 		if time.Now().After(end) {
 			break // without a cable, for example
 		}
 		time.Sleep(200 * time.Millisecond)
-		out, err = t.m.Run("api")
+		out, err = t.m.Run("ssh")
 	}
 	t.say("%s", out)
 	return err

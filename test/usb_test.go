@@ -580,28 +580,28 @@ func TestBoardMountIdentity(t *testing.T) {
 	// filesystems, including for writes and resolving the name conflict.
 	clone := "/mnt/by-uuid/" + next
 	port := freePort(t)
-	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port)
+	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
 	m = bootPair(b, a)
 	m.ask(prompt, "disk", "duplicate mount name renamed")
-	r := newRemote(t, port)
+	r := newHost(t, port)
 	r.login(findPrint(m.choose(secret)))
 	disks := func() string {
 		t.Helper()
-		got, err := r.try("", "", "disks")
+		got, err := r.command("disk --json", "")
 		if err != nil || !strings.Contains(got, id) || !strings.Contains(got, next) || strings.Count(got, "/dev/disk/by-path/usb-") != 2 {
-			t.Fatalf("capy disks: %v: %s", err, got)
+			t.Fatalf("disk --json: %v: %s", err, got)
 		}
 		return got
 	}
-	if got := disks(); strings.Count(got, "/mnt/renamed (duplicate)") != 2 {
+	if got := disks(); strings.Count(got, "\"mount_conflict\":\"/mnt/renamed\"") != 2 {
 		t.Fatal(got)
 	}
 	m.expect("cat /mnt/renamed/hello", "error: no filesystem mounted\n")
 	m.expect("write "+clone+"/hello from-copy", "")
 	m.expect("cat "+root+"/hello", "from-a\n")
 	m.ask(prompt, "disk label "+clone+" copy", "/mnt/copy  UUID "+next)
-	if got := disks(); strings.Contains(got, "(duplicate)") || !strings.Contains(got, "/mnt/copy") || !strings.Contains(got, "/mnt/renamed") {
+	if got := disks(); strings.Contains(got, "mount_conflict") || !strings.Contains(got, "/mnt/copy") || !strings.Contains(got, "/mnt/renamed") {
 		t.Fatal(got)
 	}
 	m.expect("cat /mnt/copy/hello", "from-copy\n")

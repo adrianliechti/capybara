@@ -19,6 +19,8 @@ type Shell struct {
 	Expanded     [MaxLine + 1]byte // working space for the command callback
 	FS           *fs.Volume
 	Mounts       func(uuid bool)                        // show the prepared disks under /mnt
+	Busy         func(path []byte) bool                 // protects active guest files from deletion or rename
+	Remote       bool                                   // remote commands cannot edit system credentials
 	Find         func(path []byte) (*fs.Volume, []byte) // for several disks, instead of FS
 	Put          func(byte)
 	Network      func(cmd, arg, file []byte)
@@ -28,7 +30,7 @@ type Shell struct {
 	Internal     bool                     // management tasks can access the machine keys
 	Failed       bool                     // the last command printed a diagnostic
 	Standalone   bool                     // devices with a local filesystem and no machine actions
-	Exec         func(line []byte) Action // runs lines elsewhere, see cmd/capy
+	Exec         func(line []byte) Action // run a line in the SSH session
 	cwd          [fs.HostPath]byte
 	cwdLen       int
 	paths        [2][fs.HostPath]byte
@@ -204,18 +206,23 @@ const networkHelp = `  net                 show network configuration and counte
 const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   start NAME          start the guest that the file NAME.vm describes
   ps, mem             list processes, show memory
+  machine, guests     show this host or its running and saved guests
+  --json              add to machine, guests, disk, volume or update
   temp                show the temperature, the fan and warnings about power
   attach ID, kill ID  use the console of a process, end it
   log NAME            show the last output of a guest, also after its end
   volume              list, create, clone and remove disks of guests
+  volume import NAME BYTES, image import NAME BYTES  read SSH stdin
+  volume export NAME [--clone] [--gzip]             write SSH stdout
   disk                list the disks, test the speed, format one for Capybara
-  api [on|off]        show, start or stop remote management over HTTPS
   ssh [on|off]        show, start or stop SSH and SFTP on port 22
   password            choose the management password
   keyboard [LAYOUT]   show or choose what is on the keys: us, uk, de or ch
   date [sync]         show the time (UTC) and its source, ask the server now
-  update [switch]     show the versions of Capybara, start the other one
-  clear, help, reboot, poweroff
+  update [check]      show versions or verify /update/capybara.update
+  update switch       restart with the other version
+  reboot              install a staged update if present, then restart
+  clear, help, poweroff
 `
 
 const diskHelp = `
@@ -232,11 +239,24 @@ like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
+func (s *Shell) protected(path []byte) bool {
+	if s.Internal {
+		return false
+	}
+	switch string(path) {
+	case "api.key", "ssh.key":
+		return true
+	case "crash.log", "crash.stop", "keyboard":
+		return false
+	}
+	return s.Remote && fs.ManagementFile(path)
+}
+
 // at returns the disk of a path, or nil, and the path there.
 func (s *Shell) at(path []byte) (*fs.Volume, []byte) {
 	if s.Find != nil {
 		d, rest := s.Find(path)
-		if !s.Internal && (string(rest) == "api.key" || string(rest) == "ssh.key") {
+		if s.protected(rest) {
 			return nil, nil
 		}
 		return d, rest
@@ -367,9 +387,12 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		if s.Mounts != nil && string(to) == "/" && string(name) == "mnt" {
 			return fs.BadName
 		}
-		if !s.Internal && (string(name) == "api.key" || string(name) == "ssh.key") {
+		if s.protected(name) {
 			return fs.BadName
 		}
+	}
+	if s.Busy != nil && volume == s.FS && s.Busy(old) {
+		return fs.Busy
 	}
 	if err := volume.Rename(old, name); err != fs.OK {
 		return err
@@ -378,6 +401,18 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		s.moved(s.cwdLen-len(dir), old, name)
 	}
 	return fs.OK
+}
+
+// Report identifies commands formatted by the management utility.
+// Keep the same vocabulary on a physical terminal and over SSH.
+func Report(cmd, arg []byte) bool {
+	switch string(cmd) {
+	case "machine", "guests":
+		return len(arg) == 0 || string(arg) == "--json"
+	case "disk", "volume", "update":
+		return string(arg) == "--json"
+	}
+	return false
 }
 
 // Run executes one command. The caller has checked that it is a line.
@@ -393,7 +428,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "temp", "attach", "kill", "volume", "disk", "log", "api", "ssh", "date", "update", "password", "keyboard":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "ssh", "date", "update", "password", "keyboard":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -456,8 +491,8 @@ func (s *Shell) execute(line []byte) Action {
 			}
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "temp", "volume", "disk", "api", "ssh", "date", "update", "password", "keyboard":
-		free := string(cmd) == "timmy" || string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "ssh" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
+	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "machine", "guests", "temp", "volume", "disk", "ssh", "date", "update", "password", "keyboard":
+		free := string(cmd) == "timmy" || string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "machine" || string(cmd) == "guests" || string(cmd) == "ssh" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
 		case s.Machine == nil:
@@ -590,6 +625,10 @@ func (s *Shell) execute(line []byte) Action {
 			if d, dir := s.at(s.Directory()); d == volume && len(dir) > 0 && string(dir) == string(name) {
 				s.fail("error: current directory, use cd first\n")
 				return Continue
+			}
+			if s.Busy != nil && volume == s.FS && s.Busy(name) {
+				result = fs.Busy
+				break
 			}
 			result = volume.Remove(name)
 		case 't':

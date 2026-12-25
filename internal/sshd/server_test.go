@@ -5,12 +5,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/capybara/internal/api"
 	"github.com/adrianliechti/capybara/internal/console"
 	"golang.org/x/crypto/ssh"
 )
@@ -24,14 +22,9 @@ func TestSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := api.New(api.System{})
-	check := func(text string) (bool, error) { return text == "right", nil }
 	srv := Server{
-		HostKey: signer,
-		Authenticate: func(addr netip.Addr, text string) bool {
-			ok, _, _ := service.Authenticate(addr, text, check)
-			return ok
-		},
+		HostKey:  signer,
+		Password: func(text string) bool { return text == "right" },
 		Console: console.Remote{Run: func(_ context.Context, line, cwd string) (string, string, error) {
 			switch line {
 			case "cd site":
@@ -97,17 +90,15 @@ func TestSessions(t *testing.T) {
 		conn.Close()
 		t.Fatal("forwarded to LAN")
 	}
-	// Failed attempts count together, even if an IPv4 address appears
-	// in mapped form in one of the protocols.
-	for range 9 {
-		service.Authenticate(netip.MustParseAddr("::ffff:127.0.0.1"), "wrong", check)
+	for range freeGuesses {
+		if c, err := dial("wrong"); err == nil {
+			c.Close()
+			t.Fatal("accepted incorrect password")
+		}
 	}
-	if c, err := dial("wrong"); err == nil {
+	if c, err := dial("right"); err == nil {
 		c.Close()
-		t.Fatal("accepted incorrect password")
-	}
-	if ok, wait, _ := service.Authenticate(netip.MustParseAddr("127.0.0.1"), "right", check); ok || wait == 0 {
-		t.Fatal("separate password budgets")
+		t.Fatal("accepted password during the retry pause")
 	}
 	// An idle channel, open shells and an unfinished handshake cannot
 	// prevent ssh off. Keep stdin open so the shells wait for input.

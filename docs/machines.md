@@ -1,6 +1,6 @@
 # Run and manage virtual machines
 
-Capybara is the host. It can run up to 12 processes side by side. The default boot image includes two launchers that use [Roomette](https://github.com/adrianliechti/roomette). `mola` starts a Debian guest. `timmy run` gives one container its own Linux guest. Neither starts a workload on a fresh machine. `capy guests` lists running, waiting and saved instances. The host's `ps` also shows services such as `api`.
+Capybara is the host. It can run up to 12 processes side by side. The default boot image includes two launchers that use [Roomette](https://github.com/adrianliechti/roomette). `mola` starts a Debian guest. `timmy run` gives one container its own Linux guest. Neither starts a workload on a fresh machine. `guests` lists running, waiting and saved instances. The host's `ps` also shows services such as `sshd`.
 
 **Run trusted guests only.** The shadow MMU and Roomette's generated code are not hardened against a hostile guest.
 
@@ -19,7 +19,7 @@ Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its
 
 ### Choose a stable disk path
 
-Capybara mounts the main filesystem at `/`. At the initial `capybara:/>` prompt, `write note hello` and `write /note hello` address the same file. Use `ls /` for the main disk, `ls /mnt` for secondary disks and `ls /mnt/by-uuid` for all available filesystem UUIDs, including the main disk's. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
+Capybara mounts the main filesystem at `/`. At the initial `capybara:/>` prompt, `write note hello` and `write /note hello` address the same file. Use `ls /` for the main disk, `ls /mnt` for secondary disks and `ls /mnt/by-uuid` for all available filesystem UUIDs, including the main disk's. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `ssh capy@192.168.1.20 'disk --json'` with your machine’s address.
 
 Each console remembers its own working directory. If you rename that directory, one of its parents or its disk label in the same shell, the prompt follows the change. Use `pwd` to see the path, `cd ..` to move up and `cd` to return to `/`.
 
@@ -39,7 +39,7 @@ As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation
 
 On a prepared secondary disk, `disk label usb archive` sets its name. To change it, specify a mount root such as `disk label /mnt/archive photos` or use the full UUID path. Without a label the name is `disk-` followed by the first eight UUID digits. Choose a unique label of 1–32 letters, digits, dots, dashes or underscores. `main` and `by-uuid` are reserved.
 
-`capy disks` marks duplicate names and UUIDs with `(duplicate)`. Each ambiguous path is unavailable until you resolve the conflict. If only the names collide, use the UUID path to rename one disk with `disk label /mnt/by-uuid/<uuid> backup`. If only the UUIDs collide, the distinct names still work.
+`disk --json` reports duplicate names in `mount_conflict` and duplicate UUIDs in `duplicate_uuid`. Each ambiguous path is unavailable until you resolve the conflict. If only the names collide, use the UUID path to rename one disk with `disk label /mnt/by-uuid/<uuid> backup`. If only the UUIDs collide, the distinct names still work.
 
 A disk image copied byte for byte carries its UUID with it. With the copy offline, use `go run ./cmd/disk uuid copy.img new` to give it a new UUID and `go run ./cmd/disk label copy.img backup` to give it a distinct name.
 
@@ -57,7 +57,7 @@ ls /mnt/archive/.volumes
 
 Ordinary files live under the mount. `.volumes/NAME` selects a thin block volume for commands that take a volume. For example, `pgdata` always means `/.volumes/pgdata`, even after `cd`. Substitute the UUID path for `/mnt/archive` in a saved configuration to keep using a disk after a rename. `disk test` measures the main disk with a temporary volume.
 
-Use `ls .volumes` at a disk root, `capy files /mnt/archive/.volumes` or SFTP to see the disk and image names and their sizes in bytes. This directory is read-only. To create, clone or remove volumes, use `volume`. Use `capy import` and `capy export` for raw content. If an older disk already contains an ordinary file or directory named `.volumes`, move it aside to see the volume list.
+Use `ls .volumes` at a disk root, `ls /mnt/archive/.volumes` or SFTP to see the disk and image names and their sizes in bytes. This directory is read-only. To create, clone or remove volumes, use `volume`. Use [volume import and export over SSH](#back-up-and-restore-volumes) to transfer the contents. If an older disk already contains an ordinary file or directory named `.volumes`, move it aside to see the volume list.
 
 With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 
@@ -104,7 +104,7 @@ write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart
 start web
 ```
 
-The default image has Mola and Timmy, so no guest needs an `image`. With the base image, add one with `capy image` or `import-image` and name it, as in `image=mola`.
+The default image has Mola and Timmy, so no guest needs an `image`. With the base image, add one with [`image import`](#back-up-and-restore-volumes) or `import-image` and name it, as in `image=mola`.
 
 | Key | Meaning |
 | --- | --- |
@@ -128,7 +128,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 
 ## Run a container
 
-At the local prompt or in `capy console`, type `timmy` for help. Each `timmy run` pulls an image from Docker Hub or another registry and starts it in a fresh guest. The boot image supplies the launcher and its Linux runtime. No container image is selected ahead of time.
+At the local prompt or over SSH, type `timmy` for help. Each `timmy run` pulls an image from Docker Hub or another registry and starts it in a fresh guest. The boot image supplies the launcher and its Linux runtime. No container image is selected ahead of time.
 
 ```text
 timmy run -it alpine
@@ -155,13 +155,13 @@ Options go before the image. Arguments after it replace the image's command and 
 
 ### Publish ports
 
-`-p 8080:80` publishes TCP port 80 on port 8080 of every host interface. Use `-p 127.0.0.1:8080:80` for loopback only. Specify `-p 1053:53/udp -p 1053:53/tcp` for both protocols on the same number. The host reserves TCP ports 22 and 8443 for management. Use `timmy port web` to inspect the mappings for a running guest named `web`. Under QEMU the virtual host has a separate network. A connection from the computer running QEMU also needs a corresponding QEMU host forward.
+`-p 8080:80` publishes TCP port 80 on port 8080 of every host interface. Use `-p 127.0.0.1:8080:80` for loopback only. Specify `-p 1053:53/udp -p 1053:53/tcp` for both protocols on the same number. The host reserves TCP port 22 for management. Use `timmy port web` to inspect the mappings for a running guest named `web`. Under QEMU the virtual host has a separate network. A connection from the computer running QEMU also needs a corresponding QEMU host forward.
 
 For example, `FORWARD="8080 8081" UDP_FORWARD=1053 make run` connects the same ports on your computer's loopback interface to Capybara. On a physical machine publish only the ports you want other computers to reach. Use [SSH forwarding](#use-ssh-and-sftp) for a private TCP service.
 
 ### Share files with a container
 
-Use a bind mount for a project directory, configuration file or output you want to edit from Capybara, SFTP or `capy`. Source files and directories must already exist. Paths starting with `./` use the current directory. Use an absolute path such as `/shop/assets` on the main disk or `/mnt/archive/assets` on a secondary disk. A bind must select an existing file or directory below a disk root.
+Use a bind mount for a project directory, configuration file or output you want to edit from Capybara or over SFTP. Source files and directories must already exist. Paths starting with `./` use the current directory. Use an absolute path such as `/shop/assets` on the main disk or `/mnt/archive/assets` on a secondary disk. A bind must select an existing file or directory below a disk root.
 
 ```text
 mkdir site
@@ -171,7 +171,7 @@ write site/index.html Updated
 timmy exec site cat /usr/share/nginx/html/index.html
 ```
 
-Timmy shares just that subtree over virtiofs. Changes are visible on both sides. Disk roots, management credentials and the block-volume namespace are excluded. A read-only bind still sees updates made on the host. Use a [named volume](#keep-a-database-on-a-named-volume) when Linux ownership, links or other filesystem features matter.
+Timmy shares just that subtree over virtiofs. Changes are visible on both sides. Disk roots, management credentials and `.volumes` are excluded. The main disk also protects `/.ssh`, `/update` and `/NAME.vm` through both the root and its UUID alias. A read-only bind still sees updates made on the host. Use a [named volume](#keep-a-database-on-a-named-volume) when Linux ownership, links or other filesystem features matter.
 
 ### Sign in to a registry
 
@@ -183,10 +183,10 @@ timmy run ghcr.io/alice/app:latest
 timmy logout ghcr.io
 ```
 
-Authenticated pulls require HTTPS. The host keeps credentials for up to 16 registries in memory, available to bundled Timmy launches until logout or reboot. A registry login is separate from the password for the machine. After `capy login` you can also send a token from your computer without putting it in the command line.
+Authenticated pulls require HTTPS. The Capybara kernel keeps up to 16 registry logins in host RAM. After the login command exits, a new bundled Timmy or Compose launcher asks the kernel for the matching credential. The login works from any session on that machine, even after disconnecting SSH. Logging out clears that registry. Rebooting clears all of them. A registry login is separate from the password for the machine. You can pipe a token from your computer over SSH without putting it in the command line.
 
 ```sh
-printf '%s' "$REGISTRY_TOKEN" | capy timmy compose login -u alice --password-stdin ghcr.io
+printf '%s' "$REGISTRY_TOKEN" | ssh -T capy@192.168.1.20 'timmy compose login -u alice --password-stdin ghcr.io'
 ```
 
 ### Keep a database on a named volume
@@ -243,13 +243,15 @@ volumes:
   pgdata: {}
 ```
 
-Create `.env` next to it with a line `PASSWORD=your-own-random-password`. The file and the output of `config` contain the password in plain text. Use `config -q` to validate without printing values. Upload both files after [logging in with capy](#use-the-command-line).
+Create `.env` next to it with a line `PASSWORD=your-own-random-password`. The file and the output of `config` contain the password in plain text. Use `config -q` to validate without printing values. Upload both files with [SFTP](#work-with-files) and open an SSH session.
 
 ```sh
-capy run mkdir shop
-capy put compose.yaml shop/compose.yaml
-capy put .env shop/.env
-capy console
+sftp capy@192.168.1.20 <<'EOF'
+mkdir /shop
+put compose.yaml /shop/compose.yaml
+put .env /shop/.env
+EOF
+ssh capy@192.168.1.20
 ```
 
 At the Capybara prompt, run the following. Wait for `db  healthy` before using `exec`.
@@ -265,7 +267,7 @@ timmy compose exec -T db psql -U postgres -c 'SELECT version()'
 timmy compose down
 ```
 
-`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. Specify service names after `ps` or `logs` to narrow the output. `capy guests` also lists each service under its project. `port db 5432` prints the published address and port for the database. For UDP use `port --protocol udp dns 53`. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `capy timmy compose -f shop/compose.yaml ps` addresses the same project.
+`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. Specify service names after `ps` or `logs` to narrow the output. `guests` also lists each service under its project. `port db 5432` prints the published address and port for the database. For UDP use `port --protocol udp dns 53`. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `ssh capy@192.168.1.20 'timmy compose -f shop/compose.yaml ps'` addresses the same project.
 
 - Timmy searches the current directory for `compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml` and picks up the first corresponding override file such as `compose.override.yaml`. With explicit `-f` options, it [merges only those files in order](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/).
 - `.env` beside the base file supplies variables. Repeated `--env-file` options replace that default. Later files can use and override earlier values. Command-line paths start in the shell's current directory. All input files must be under the directory of the first Compose file. It also sets the base for `env_file` and relative binds. Each file can be up to 256 KiB.
@@ -302,7 +304,7 @@ The settings in a `.vm` file use plain `key=value` words. Without `disk=` the co
 
 With `restart=on`, a guest starts again if its Linux panics or halts, if Roomette fails, or if Capybara ends it because it used too much memory. The first time this takes a second, then two, four and so on, up to a minute. After ten minutes without an error it is a second again. `ps` shows how often this happened and why, and the guests that are about to start. Their `log` goes on.
 
-`poweroff` in the guest, `kill`, `capy stop` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. A container ends with its program, and an exit status other than 0 counts as an error.
+`poweroff` in the guest, `kill` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. A container ends with its program, and an exit status other than 0 counts as an error.
 
 If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, but never the password, which the console does not show. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
 
@@ -318,7 +320,7 @@ start web
 net
 ```
 
-The router gives the address by DHCP and learns the guest's name. `net` shows the address and the MAC of each guest, and `ps` and `capy guests` show the address. The MAC comes from the machine's MAC and the guest's name. It stays the same, so a router can always give the guest the same address. Two guests with one name cannot run with their own addresses at the same time. When a guest ends, Capybara returns its address to the router.
+The router gives the address by DHCP and learns the guest's name. `net` shows the address and the MAC of each guest, and `ps` and `guests` show the address. The MAC comes from the machine's MAC and the guest's name. It stays the same, so a router can always give the guest the same address. Two guests with one name cannot run with their own addresses at the same time. When a guest ends, Capybara returns its address to the router.
 
 To choose the address yourself, write `address=192.168.1.50/24,192.168.1.1` in place of `network=own`. Take one that the router does not give to others. Capybara first asks the network if somebody has it. In that case `net` shows the MAC of the other device, and Capybara asks again every 10 seconds.
 
@@ -347,184 +349,172 @@ The answers are not signed, so whoever controls the network controls the time. A
 
 ## Manage from another computer
 
-The `capy` command-line client uses the [management API](#requests) over HTTPS. Log in with the machine password.
+Use an SSH client for commands and an SFTP client for files. Both use TCP port 22. The examples use `192.168.1.20`. Substitute the address shown by `ssh` on your machine.
 
 ### Choose the password
 
-A machine asks for its password at the first start:
+At first boot, choose a keyboard layout if asked, then enter a password of at least eight characters twice. This starts SSH and SFTP. Pressing Enter skips setup and leaves remote access off. Run `password` on the physical or serial console to set or reset the password later. Anyone with access to that console controls the machine.
 
-```text
-Welcome to Capybara OS. This machine has no password yet. Choose one, and you
-can manage the machine from another computer.
-
-Which keyboard is this?
-  1  US
-  2  UK
-  3  German
-  4  Swiss
-Its number, or Enter for US: 4
-The USB keyboard has the layout Swiss.
-
-New password, or Enter to do this later: *************
-The same once more: *************
-The password is set. The command password changes it.
-
-Management API:  https://192.168.1.20:8443
-On a computer:   capy login 192.168.1.20
-Before you type the password, compare the
-SHA-256 fingerprint of the certificate:
-16:DB:17:2B:B8:F5:6D:E0:4D:07:77:5D:AD:17:9B:76:
-57:5B:B7:9C:E2:CE:72:99:45:4C:4C:5D:93:F4:FB:5F
-```
-
-- The question about the keyboard comes only if there is a USB keyboard, also if you connect it later. Without the right layout, the keys would give another password here than on your computer. `keyboard ch` changes the layout, with `us`, `uk`, `de` or `ch`.
-- The password has 8 characters or more. It stays on the disk, but only as a salted hash (PBKDF2 with 600,000 rounds of HMAC-SHA-256), from which nobody can read it.
-- With Enter you get to the shell without a password. Nobody can manage the machine over the network then, and it asks again at the next start. Guests with `autostart=on` do not wait for the answer.
-- `password` in the shell changes it and ends all sessions. **This is also the way back if you forgot it.** The console of the machine itself asks for no password, so whoever is at its keyboard or serial line controls it.
-- A machine without a disk does not ask, because it could not keep the password.
-
-`api` shows the address and the fingerprint again. `api off` ends the management service and `api on` starts it, also after each reboot.
-
-### Use the command line
-
-`capy login` asks for the password once and keeps a session, not the password. In QEMU, forward the port first and use `127.0.0.1` as the address.
-
-```sh
-API_PORT=8443 FORWARD=8080 make run
-task build:capy # in another terminal
-build/capy login 127.0.0.1
-build/capy run volume create web 8192
-build/capy run write web.vm guest=mola disk=web forward=8080:80
-build/capy start web
-build/capy console web
-build/capy console
-```
-
-`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy run -it IMAGE` and `attach ID` open a guest console. Ctrl-T returns to the shell. `capy timmy run -d --name web -p 8080:80 nginx` starts a container directly from the managing computer. `capy timmy exec -it web sh` opens a shell in it. `capy timmy` preserves command arguments and forwards the guest exit status. `wget` shows a page but saves no file there.
-
-`import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. For a backup of a guest that runs, export a clone:
-
-```sh
-build/capy run volume clone web backup
-build/capy export backup web.raw
-build/capy run volume rm backup
-```
-
-`guests`, `stop`, `logs`, `run` and `api` complete the list. `image NAME FILE` stores a program that starts guests, for `image=NAME`. `make guest-mola` and `make guest-timmy` build `build/mola.elf` and `build/timmy.elf`.
-
-`update` replaces [Capybara itself](#update-capybara).
-
-The first login shows the fingerprint of the machine's certificate. Compare it with the one that `api` shows on the machine, and type `yes` if it is the same. From then on `capy` talks only to the machine with this certificate, and checks that before it sends anything. In a script, give the fingerprint as well: `capy login 192.168.1.20 16:DB:17:...`, with the password in the variable `CAPYBARA_PASSWORD`.
-
-A session ends after 12 hours, when the machine starts again, with `capy logout` and with a new password. Then `capy` asks for the password again. Before `capy update` it always does, because it has to log in again after the restart. With several machines, commands go to the one of the last login, or to the one whose address is in `CAPYBARA`. The certificates and sessions are in `capybara/machines.json`, in the folder of your user account for settings, and only you can read the file.
-
-The service is an ordinary process. It speaks TLS 1.3 and answers only requests with a session, except for login and one-use download links. Whoever has the password controls the whole machine. After ten wrong passwords from one address, that address can try one more every five seconds.
+- `ssh` shows the address and Ed25519 host key fingerprint. Compare it with the fingerprint your SSH client shows **before entering the password**.
+- `ssh off` disconnects every session and disables remote access across restarts. Use `ssh on` locally to enable it again. Changing the password disconnects existing sessions and preserves this setting.
+- `keyboard us`, `keyboard uk`, `keyboard de` and `keyboard ch` change the USB layout. The machine keeps a salted password hash on the main disk. Without a writable disk it skips setup.
 
 ### Use SSH and SFTP
 
-SSH and SFTP start disabled. Choose a [management password](#choose-the-password), make sure the management API is running, then enter `ssh on` at the Capybara prompt. Type `ssh` again to see the address and the Ed25519 host key fingerprint. Compare it with the one your client shows before entering the password. The SSH fingerprint differs from the HTTPS certificate fingerprint.
+The only account is `capy`. It has full administrative access, including guest consoles, updates and power controls. Use a trusted management network.
 
 ```sh
 ssh capy@192.168.1.20
-ssh capy@192.168.1.20 'timmy compose -f shop/compose.yaml ps'
+ssh capy@192.168.1.20 'guests'
+ssh capy@192.168.1.20 'timmy run -d --name web -p 8080:80 nginx'
+ssh -t capy@192.168.1.20 'timmy exec -it web sh'
 sftp capy@192.168.1.20
 ```
 
-The only username is `capy`. Use the same password as `capy login`. Both services share the failed-login limit. The interactive shell and SFTP start at `/`. `ssh -t capy@192.168.1.20 'timmy exec -it web sh'` connects to a running container. SFTP uses the same mount names and UUIDs as the shell. Use `put compose.yaml shop/compose.yaml` to upload a project file.
+For QEMU, start with `SSH_PORT=2222 make run`. Connect with `ssh -p 2222 capy@127.0.0.1` or `sftp -P 2222 capy@127.0.0.1`. QEMU binds this port to your computer's loopback interface.
 
-SFTP supports editing an existing file by saving a temporary file on the same disk and renaming it over the original. OpenSSH uses `posix-rename@openssh.com` for this. A live directory bind also supports this pattern. Leave room for an extra copy of the new data. If the disk fills up before the replacement is ready, the original file stays intact. An ordinary SFTP rename requires an unused destination.
+Each session starts at `/`. An SSH command runs one Capybara command. Use single quotes around the entire remote command to preserve options and quoting for Timmy. An interactive SSH session has the same current-directory prompt as the local shell. `exit` or Ctrl-D leaves the shell. Use Ctrl-T to detach from a guest. Foreground Timmy commands report the guest's exit status to the SSH client.
 
-Use a local SSH tunnel to reach a TCP port published on loopback. With the PostgreSQL example running, this makes the database available on port 15432 on your computer.
+For key login, create `/.ssh` once and upload your **public** key. The following SFTP commands install the first key. To give several administrators access, put one public key per line in a local `authorized_keys` file and upload that file instead. A replacement affects subsequent logins. Keep an existing session open until you have verified the new key.
+
+```text
+mkdir /.ssh
+put ~/.ssh/id_ed25519.pub /.ssh/keys.new
+rename /.ssh/keys.new /.ssh/authorized_keys
+```
+
+The file may be up to 64 KiB. Blank lines and comments are fine. The server skips certificates and lines with key options such as `command=` or `from=`. Password login remains available. Removing the file revokes key login. The host's private key and password record are inaccessible through SFTP.
+
+Use a local tunnel to reach a TCP service published on loopback. For example, after `-p 127.0.0.1:5432:5432`, run the following on your computer.
 
 ```sh
 ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 capy@192.168.1.20
 ```
 
-The server accepts local forwards to published TCP ports on the host's loopback interface. Other destinations, remote forwarding and UDP tunnels are unavailable. `ssh off` disconnects SSH and SFTP while leaving HTTPS running. The setting and host key persist across reboots. `api off` stops all three services.
+Connect your database client to `127.0.0.1:15432`. SSH forwards only to TCP ports explicitly published on the host's loopback interface. Remote forwards and UDP tunnels are unavailable.
 
-For QEMU, use `API_PORT=8443 SSH_PORT=2222 make run`. Connect with `ssh -p 2222 capy@127.0.0.1` or `sftp -P 2222 capy@127.0.0.1`.
+### Commands and automation
+
+Use SSH exec for scripts. For example, `ssh capy@192.168.1.20 'guests --json'` prints a JSON array, including `[]` on a fresh installation. Check the SSH exit status before using the result.
+
+| Task | Command inside Capybara |
+| --- | --- |
+| Inspect CPU, memory, network and hardware | `machine` or `machine --json` |
+| List guests, restart state, ports and Compose services | `guests` or `guests --json` |
+| List devices, mounts, UUIDs and USB paths | `disk` or `disk --json` |
+| List block volumes, their sizes, owners and dependants | `volume` or `volume --json` |
+| Start, inspect, attach or stop a saved guest | `start web`, `log web`, `attach web`, `kill web` |
+| Read or clear the last crash log | `cat /crash.log`, `rm /crash.log` |
+| Inspect running and fallback versions | `update` or `update --json` |
+| Restart or shut down the machine | `reboot`, `poweroff` |
+
+The guest summary omits command arguments and environment values. Administrators can still read guest files and logs. Treat these as sensitive.
 
 ### Work with files
 
-Use the host filesystem for project files, scripts and configuration. Relative paths in `capy` start at `/` on the main disk. Prepared USB and SATA disks are available under `/mnt` by [name and UUID](#choose-a-stable-disk-path).
+Use SFTP to transfer project files, scripts, [guest configurations](#describe-a-guest) and updates. The paths are the same as in the shell. For example, to save and start a Debian guest on the default image, create `web.vm` on your computer, then transfer it.
 
 ```sh
-capy disks
-capy files /
-capy files /mnt
-capy run mkdir /shop
-capy put compose.yaml /shop/compose.yaml
-capy files shop
-capy get shop/compose.yaml
-capy get shop/compose.yaml downloaded.yaml
+printf '%s\n' 'guest=mola disk=web memory=512 forward=8080:80' > web.vm
+ssh capy@192.168.1.20 'volume create web 8192'
+sftp capy@192.168.1.20
 ```
 
-`capy put` replaces a file in one commit. It takes at most 16 MiB per upload. `capy get` writes to standard output or creates a new local file. The file service excludes management credentials and settings. It never mounts a guest filesystem. A Timmy named volume is a separate disk with its own filesystem, which keeps ownership and database files across container replacements. Mount that disk inside a guest with `-v`. Cloning a volume is independent of copying a host folder.
+At the SFTP prompt, enter the following.
 
-### Requests
+```text
+ls /mnt
+put web.vm /web.vm
+get /web.vm downloaded.vm
+bye
+```
 
-Your own programs can use the same API as `capy`. Start a session with `POST /v1/session` and the body `{"password": "...", "program": true}`, and send the header `Authorization: Session ID` with its number from then on. Errors are a sentence of text with a status from 400 on.
+Then run `ssh capy@192.168.1.20 'start web'` and `ssh -t capy@192.168.1.20 'attach web'`. To remove the guest, stop it and remove `/web.vm`. The disk remains until you run `volume rm web`.
 
-Status requests can share a kernel snapshot for up to 500 ms. Send `Cache-Control: no-cache` to see a change made at the physical console immediately. `capy disks` and `capy guests` do this automatically.
+SFTP checks a root-level `NAME.vm` file when you close it or rename it into place. Invalid settings leave the old file intact. Settings are limited to 1024 bytes. Changes apply on the next start. Stop a guest before deleting or moving its file.
 
-| Request | Effect |
-| --- | --- |
-| `GET /v1/guests` | List running and saved guests, restart delays and published ports. Compose supervisors include `services` with the name and state of each service |
-| `POST /v1/guests` | Create a guest: `name`, `settings`, `start`, and for a new disk `new_disk` with a `name` and `size_mib`, or `from` to clone |
-| `PUT /v1/guests/NAME`, `DELETE` | Change the settings, or delete them but not the disks |
-| `GET /v1/guests/NAME/log` | The last output, also of a guest that ended |
-| `POST /v1/guests/NAME/start`, `/stop` | Start or end a guest |
-| `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N. `id=ID` tells guests of one name apart |
-| `POST /v1/guests/NAME/console` | Type the body |
-| `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
-| `GET /v1/files?path=PATH` | List a directory as JSON or download a file. An omitted path lists `/`. The header `Capybara-Type` is `directory` or `file`. Requires a program session |
-| `PUT /v1/files?path=PATH`, `POST` | Upload a file or make a directory. Requires a program session |
-| `GET /v1/volumes` | List the volumes of all disks with their sizes, and the guests that need them |
-| `POST /v1/volumes` | Create a volume: `name`, and `size_mib` or `from` to clone |
-| `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
-| `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
-| `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without a session, as a link needs it, or the state of these downloads |
-| `GET /v1/machine` | Describe drives, UUIDs, absolute mount paths (`/` or `/mnt/NAME`) and USB paths. A name collision sets `mount_conflict` in place of `mount`. A UUID collision sets `duplicate_uuid` |
-| `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
-| `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
-| `GET /v1/update` | The versions of Capybara, and whether one was taken back |
-| `PUT /v1/update` | Store another version and restart with it, only for programs |
-| `POST /v1/update/switch` | Restart with the version that does not run |
-| `POST /v1/session`, `DELETE` | Start a session with `password`, or end it. Without `program`, the session cannot run shell commands or install updates and expires after an hour of inactivity |
-| `POST /v1/command?cwd=PATH` | Run a shell line in a program session. Supply an absolute working directory. The response returns `X-Capybara-Cwd` for the next call and `X-Capybara-Status: 1` on command failure |
+For ordinary files, upload to a temporary name on the same disk and rename after a successful transfer. OpenSSH's `posix-rename@openssh.com` supports replacing a file in one operation. Ordinary SFTP rename needs an unused destination. Leave enough free space for both copies. `.volumes` is a read-only directory of block device names and sizes.
 
-Encode paths in query parameters and encode slashes within a volume name when it is part of a URL. To follow a running console until it exits, use `follow=1` and its `id`. The final reply returns `Next: end` and `X-Capybara-Status` with the exit status.
+### Back up and restore volumes
+
+Use an SSH command without a terminal (`-T`) for binary transfers. Redirect the stream on your computer. Import creates a new volume. It refuses to overwrite an existing one. An interrupted or invalid upload discards the private copy.
+
+```sh
+ssh -T capy@192.168.1.20 'volume export web --clone --gzip' > web.gz.part &&
+  mv web.gz.part web.gz
+ssh -T capy@192.168.1.20 'volume import restored --gzip' < web.gz
+```
+
+`--clone` takes a temporary copy-on-write snapshot, including for a running guest. The snapshot reflects a single point in time, like a disk after a sudden loss of power. For an application-consistent backup, quiesce the application or shut down the guest cleanly first. Without `--clone` a disk in use is refused. The temporary snapshot is released at the end of the transfer.
+
+For a raw file, supply the exact byte count. A disk is padded with zeros to a whole MiB. An image keeps its original byte length. Capybara gzip backups include the size. For other gzip files, specify the uncompressed byte count as well as `--gzip`.
+
+```sh
+ssh -T capy@192.168.1.20 'volume export web' > web.raw
+ssh -T capy@192.168.1.20 "volume import /mnt/archive/.volumes/web $(wc -c < web.raw)" < web.raw
+make guest-mola
+ssh -T capy@192.168.1.20 "image import mola $(wc -c < build/mola.elf)" < build/mola.elf
+```
+
+Use `image=mola` in a guest file to run that launcher. The limit is 288 MiB per program image and 512 GiB per disk.
 
 ## Update Capybara
 
-A Raspberry Pi and a PC that starts from its own drive have room for two versions of Capybara. An update replaces the one that does not run. If the new version does not work, the machine goes back to the old one by itself, so nobody has to be there.
+A Raspberry Pi or a PC started from its own drive has two boot slots. To update it, upload the matching `.update` package to the main disk. Use a temporary name until the upload has finished. A full `.img` is for creating a new card or drive.
 
 ```sh
-make pi-default                                  # or: make PLATFORM=pc pc-default
-build/capy update build/pi/capybara-default.update
+make pi-default
+sftp capy@192.168.1.20
 ```
 
-`capy` waits, and says how it ended:
+At the SFTP prompt, check that `put` succeeds before renaming.
 
 ```text
-Sending version 2026-12-24-1a2b3c4d5, 73 MiB.
-The machine starts again with version 2026-12-24-1a2b3c4d5.
-Version 2026-12-24-1a2b3c4d5 runs. It stays if it works for a minute.
-Version 2026-12-24-1a2b3c4d5 works and stays.
+put build/pi/capybara-default.update /update/capybara.part
+rename /update/capybara.part /update/capybara.update
+bye
 ```
 
-- The machine checks the whole update on its disk before it starts from it. One for another kind of machine, or a damaged one, changes nothing.
-- A new version starts once. It stays after it has worked for a minute, with its files, and with the network and the management service if that is on. After a crash, a hang, a loss of power or a restart before that, the old version starts again. It also does if the new one does not work within five minutes.
-- `capy update` and the shell's `update` show both versions, and which one was taken back last and why.
-- `capy update switch`, or `update switch` in the shell, goes back by hand. The other version has to work for a minute too.
-- Files, volumes and guests stay as they are. **A version that changes the format of the disk cannot be taken back**, because the old one does not read it. Its notes have to say so.
-- The guests end when the machine restarts, like after a loss of power. Those with `autostart=on` start again.
-- An update has no signature, since whoever has the password controls the machine anyway.
-- On QEMU's `virt` and `microvm`, and on a PC that starts from a USB stick, there is nothing to update. Start the new kernel instead.
+On a PC use `make PLATFORM=pc pc-default` and upload `build/amd64/capybara-pc-default.update` to the same destination. The folder is created when SSH starts. Use `mkdir /update` if you have removed it.
 
-The version is the date and name of the commit, with `-changed` if files differ from it. `make VERSION=NAME` sets another one.
+```sh
+ssh capy@192.168.1.20 'update check' &&
+  ssh capy@192.168.1.20 'reboot'
+```
 
-If neither version starts, connect the card or drive to a computer. This puts a version there and keeps files and volumes. **Check the name of the device first**, since the command writes to it:
+- `update check` verifies the target machine, length and checksum without writing either boot slot. The checksum detects damage. Packages are unsigned, so use a trusted build.
+- Only an explicit `reboot` from SSH or the local console installs `/update/capybara.update`. A power cycle or crash recovery skips the inbox. A bad file cancels the reboot. Replace it or remove it to restart normally.
+- The kernel checks the package again, writes the inactive slot, consumes the file and verifies the slot before trying it. This can take several minutes. While it works, `update --json` reports `"busy":true`. Other SSH channels can still work with unrelated files. Wait for `Installed` before reconnecting.
+- A reboot ends running guests abruptly. Shut them down first if needed. Guests with `autostart=on` start at boot.
+- Reconnect and run `update` or `update --json`. Check the version and wait for `state` to become `kept`. The new version must stay healthy for a minute, including networking and the SSH listener when enabled. A crash, premature restart, power failure during the trial or five minutes without readiness triggers a return to the old slot. `taken_back` and `reason` explain a rollback.
+- `update switch` tries the other installed version without processing the inbox. It also has to pass the trial. Keep a backup before any change that would make a disk incompatible with the previous version.
+
+QEMU's `virt` and `microvm` machines and PCs started from the removable EFI loader have no update slots. Start a new kernel there. A build version contains the date and Git commit, with `-changed` for a modified checkout. `make VERSION=NAME` overrides it.
+
+### Moving from HTTPS management
+
+An older disk with management enabled starts SSH after the upgrade. A disk with management off stays local. The existing password and any SSH host key carry over. The new version has no HTTPS management listener or separate `capy` client. Port 8443 is available to workloads.
+
+If an upgraded disk already has `/.ssh/authorized_keys` or `/update/capybara.update`, those files may have belonged to another application. The first boot keeps password access and ignores pre-existing keys. Review both paths, move aside anything unintended, then run `ssh on`. A pending package blocks a normal reboot until reviewed or removed.
+
+The following table maps the old client and HTTP routes to the new interfaces. Run Capybara commands over SSH. Run file operations in an SFTP client.
+
+| Previous client or route | Replacement | What changes |
+| --- | --- | --- |
+| `capy login`, `logout`, `api`, `/v1/session` | `ssh capy@HOST`, `exit`, local `ssh` | Verify the SSH host key. Each connection authenticates independently. |
+| `capy console`, `run`, `timmy`, `/v1/command` | `ssh capy@HOST` or `ssh capy@HOST 'COMMAND'` | Use `-t` for a terminal and `-T` for redirected input or output. |
+| `capy guests`, `disks`, `/v1/machine` | `guests --json`, `disk --json`, `machine --json` | Omit `--json` for a human-readable view. |
+| Guest creation and settings at `/v1/guests` | SFTP `put`, `rename`, `rm` on `/NAME.vm` | Creating a file saves the settings. Starting the guest is a separate command. |
+| `capy start`, `stop`, `console NAME`, `logs` | `start NAME`, `kill NAME`, `attach NAME`, `log NAME` | Use Ctrl-T to detach. `kill` ends the guest immediately. |
+| `capy files`, `put`, `get`, `/v1/files` | SFTP `ls`, `put`, `get` | Directories, rename and file removal use the same session. |
+| `/v1/volumes`, `/v1/images`, `capy import`, `export`, `image` | `volume --json`, `volume create`, `volume clone`, `volume rm`, [SSH transfers](#back-up-and-restore-volumes) | Disk and program data stream over a separate SSH channel. |
+| `/v1/downloads` | Authenticated `volume export` or SFTP `get` | One-use browser links are retired. |
+| Crash log and power controls under `/v1/machine` | `cat /crash.log`, `rm /crash.log`, `reboot`, `poweroff` | Read the crash log from the shell. |
+| `capy update`, `/v1/update` | [SFTP staging](#update-capybara), `update check`, `reboot`, `update switch` | Reconnect to check `update --json` after a reboot. |
+
+If the old version still runs, use its own `capy update build/pi/capybara-default.update` once. After it announces that the machine is restarting, check the host key on the console with `ssh` and confirm the new version with `ssh capy@192.168.1.20 update`. The old client waits for HTTPS and cannot confirm this release. Stop that wait with Ctrl-C after the upload has been acknowledged.
+
+For offline installation or recovery, shut down the machine and connect the card or drive to a computer. **Verify the device name and unmount its filesystems first.** This command writes a boot slot while keeping files and volumes.
 
 ```sh
 go build -o build/disk ./cmd/disk

@@ -54,7 +54,7 @@ func (v *Volume) Identify(id UUID, label []byte) Result {
 	if !id.Valid() || len(label) != 0 && !ValidLabel(label) {
 		return BadName
 	}
-	if err := v.writable(); err != OK {
+	if err := v.writable(-1); err != OK {
 		return err
 	}
 	v.begin()

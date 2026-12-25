@@ -4,6 +4,7 @@ package test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"os"
@@ -28,19 +29,39 @@ func (m *machine) space() int {
 	return n
 }
 
-// service starts the management service, whose port is forwarded, and returns
-// a function that runs capy.
-func service(t *testing.T, m *machine, port int) func(args ...string) string {
-	t.Helper()
-	r := newRemote(t, port)
-	r.login(findPrint(m.choose(secret)))
-	return func(args ...string) string {
-		t.Helper()
-		out, err := r.try(secret, "", args...)
-		if err != nil {
-			t.Fatalf("capy %v: %v, %s", args, err, out)
+// export writes a sparse local copy and checks the stream through its checksum.
+func (h *sshHost) export(name, path string, size int64) {
+	h.t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer f.Close()
+	var packed bytes.Buffer
+	if err := h.exec("volume export "+name+" --gzip", nil, &packed); err != nil {
+		h.t.Fatal(err)
+	}
+	z, err := gzip.NewReader(&packed)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer z.Close()
+	var b, zero [256 << 10]byte
+	for at := int64(0); at < size; at += int64(len(b)) {
+		if _, err := io.ReadFull(z, b[:]); err != nil {
+			h.t.Fatal(err)
 		}
-		return out
+		if b != zero {
+			if _, err := f.WriteAt(b[:], at); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+	}
+	if n, err := z.Read(b[:]); n != 0 || err != io.EOF {
+		h.t.Fatalf("extra or corrupt data: %d bytes, %v", n, err)
+	}
+	if err := f.Truncate(size); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
@@ -81,11 +102,12 @@ func TestClones(t *testing.T) {
 	image(t, "create", path, "16384")
 	image(t, "import-image", path, "mola", elf)
 	port := freePort(t)
-	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1))
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	free, space := m.free(), m.space()
-	do := service(t, m, port)
+	r := newHost(t, port)
+	r.login(findPrint(m.choose(secret)))
 	start := func(name string) int {
 		t.Helper()
 		m.send("start " + name)
@@ -137,9 +159,9 @@ func TestClones(t *testing.T) {
 	m.detach()
 
 	begin := time.Now()
-	do("run", "volume clone web backup")
+	r.run("volume clone web backup")
 	t.Logf("the clone took %v", time.Since(begin))
-	do("run", "volume clone backup still")
+	r.run("volume clone backup still")
 	m.send("volume")
 	if got := m.until(prompt); strings.Count(got, " of it shared\n") != 3 {
 		t.Fatal(got)
@@ -148,7 +170,7 @@ func TestClones(t *testing.T) {
 	}
 	exported := filepath.Join(dir, "exported")
 	begin = time.Now()
-	do("export", "backup", exported)
+	r.export("backup", exported, 4<<30)
 	t.Logf("the export of 4 GiB took %v", time.Since(begin))
 	m.attach(web, linux)
 	after := lines()
@@ -179,7 +201,7 @@ func TestClones(t *testing.T) {
 	m.detach()
 
 	// Another generation, while both run. The one between goes away.
-	do("run", "volume clone backup second")
+	r.run("volume clone backup second")
 	m.attach(web, linux)
 	if got := ask("ls /srv"); strings.Contains(got, "who") {
 		t.Fatal(got)
@@ -217,7 +239,7 @@ func TestClones(t *testing.T) {
 	if got := m.space(); got != space {
 		t.Errorf("%d MiB are free, %d before", got, space)
 	}
-	m.expect("api off", "The management service is off. Start it with api on.\n")
+	m.expect("ssh off", "SSH and SFTP are off. Start them with ssh on.\n")
 	if got := m.free(); got != free {
 		t.Errorf("%d KiB are free, %d before", got, free)
 	}

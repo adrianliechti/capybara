@@ -172,7 +172,13 @@ func main() {
 	}
 	var err error
 	if os.Args[1] == "serve" {
-		err = serve(os.Args[2])
+		err = serve()
+	} else if os.Args[1] == "inspect" {
+		var out string
+		out, _, err = inspect(os.Args[2])
+		if err == nil {
+			_, err = io.WriteString(os.Stdout, out)
+		}
 	} else if os.Args[1] == "password" {
 		err = password.Ask(os.Stdin, os.Stdout, password.Machine{Run: shell, Keyboard: keyboard}, os.Args[2] == "first")
 	} else {

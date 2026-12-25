@@ -88,8 +88,8 @@ type process struct {
 	current      int // thread that ran last
 	exited       bool
 	tool         bool // the shell waits for it
+	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
-	sshReady     bool // management service is listening for SSH and SFTP
 	asks         bool // the password on the console
 	silent       bool // ends without a message
 	output       int
@@ -180,6 +180,7 @@ func launch(name, config, cmd, arg []byte) *process {
 	}
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
+	p.inspect = string(cmd) == "inspect"
 	p.asks = string(cmd) == "password"
 	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
@@ -346,7 +347,7 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 				continue
 			}
 		}
-		if problem := diskProblem(name); problem == busy {
+		if problem := p.diskProblem(name); problem == busy {
 			return "A disk of the configuration is in use."
 		} else if problem != 0 {
 			return "A disk of the configuration does not exist. See volume and disk."
@@ -370,6 +371,10 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
+	if p.admin && updates.owner == p.pid {
+		updates.job.Cancel()
+		updates.owner = 0
+	}
 	if !p.tool && !p.asks && p.parent == 0 {
 		p.bury()
 	}
@@ -383,6 +388,7 @@ func (p *process) remove() {
 	for i := range p.volumes {
 		f := &p.volumes[i]
 		f.settle() // the shell may be cloning it
+		f.abortCopy()
 		if f.chunks != 0 {
 			p.freeBlock(f.chunks)
 			f.chunks = 0
@@ -416,7 +422,7 @@ func step() {
 			serveControl()
 		}
 		superviseMachine()
-		superviseAPI()
+		superviseSSH()
 		superviseGuests()
 		superviseTime()
 		superviseUpdate()
@@ -668,7 +674,7 @@ func (p *process) finish() {
 		printText(": ")
 	}
 	if p.admin {
-		printText("api")
+		printText("sshd")
 	} else if p.native() {
 		printBytes(nameOf(&p.name))
 	} else {

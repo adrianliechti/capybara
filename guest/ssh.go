@@ -8,16 +8,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net"
-	"net/netip"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/adrianliechti/capybara/internal/api"
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
 	"github.com/adrianliechti/capybara/internal/sshd"
@@ -57,121 +53,75 @@ func hostKey() (ssh.Signer, error) {
 	return signer, err
 }
 
-// sshState reports 0 for off, 1 for listening, 2 for enabled but not
-// listening. An off/on pair between polls must also revoke old connections.
-func sshState(report uintptr) uintptr {
-	const controlSSH = 10
-	state, _, errno := syscall.RawSyscall(sysControl, controlSSH, report, 0)
-	if errno != 0 {
-		return 0
+// An older installation without an explicit SSH setting may use its
+// existing password. Only adopt key files after the migration is complete.
+func loginKeys() []byte {
+	mode, err := shell("cat ssh.mode")
+	if err != nil || strings.TrimSpace(mode) != "on" {
+		return nil
 	}
-	return state
+	data, err := files.FS(files.Control).ReadFile("/.ssh/authorized_keys", 64<<10)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
-// Give each listener its own lifetime. On a failed Accept or an ordinary
-// shutdown, release the child context before announcing that it stopped.
-func startSSH(ctx context.Context, server sshd.Server, ln net.Listener) (<-chan error, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		err := server.Serve(ctx, ln)
-		cancel()
-		done <- err
-	}()
-	return done, cancel
-}
-
-func serveSSH(ctx context.Context, site *api.Service) {
+// The kernel owns the service lifetime. It starts this process only when
+// SSH is enabled and ends it (including every session) on ssh off.
+func serve() error {
+	key, err := hostKey()
+	if err != nil {
+		return err
+	}
 	srv := sshd.Server{
-		Files:   files.Control,
-		Console: console.Remote{Run: runSSH, Resolve: resolveSSH, Show: showSSH, Send: sendSSH, Recover: func(err error) bool { return errors.Is(err, syscall.ESRCH) }},
-		Authenticate: func(from netip.Addr, text string) bool {
-			ok, _, _ := site.Authenticate(from, text, right)
-			return ok
-		},
+		HostKey:        key,
+		Password:       right,
+		AuthorizedKeys: loginKeys,
+		Files:          files.Control,
+		Volumes:        &sshd.Volumes{Stage: stageVolume, Publish: publishVolume, Open: openVolume},
+		Console: console.Remote{Run: runSSH, Resolve: resolveSSH, Show: showSSH, Send: sendSSH,
+			Recover: func(err error) bool { return errors.Is(err, syscall.ESRCH) }},
 	}
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	var stop context.CancelFunc
-	var done <-chan error
-	var retry time.Time
-	for {
-		state := sshState(0)
-		if done != nil && state != 1 {
-			stop()
-			<-done
-			done, stop = nil, nil
-			sshState(2)
-		}
-		if state != 0 && done == nil && time.Now().After(retry) {
-			var err error
-			srv.HostKey, err = hostKey()
-			var ln net.Listener
-			if err == nil {
-				ln, err = net.Listen("tcp4", ":22")
-			}
-			if err != nil {
-				fmt.Println("SSH:", err)
-				retry = time.Now().Add(5 * time.Second)
-			} else if sshState(1) == 0 {
-				ln.Close()
-				sshState(2)
-			} else {
-				done, stop = startSSH(ctx, srv, ln)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			if done != nil {
-				<-done
-			}
-			return
-		case err := <-done:
-			done, stop = nil, nil
-			sshState(2)
-			if err != nil {
-				fmt.Println("SSH:", err)
-				retry = time.Now().Add(time.Second)
-			}
-		case <-tick.C:
-		}
+	ln, err := net.Listen("tcp4", ":22")
+	if err != nil {
+		return err
 	}
+	return srv.Serve(context.Background(), ln)
 }
 
 func runSSH(ctx context.Context, line, dir string) (string, string, error) {
-	if out, ok := networkCommand(ctx, line); ok {
-		return string(out), dir, nil
+	if out, ok, err := inspect(line); ok {
+		return out, dir, err
+	}
+	if out, ok, err := networkCommand(ctx, line); ok {
+		return out, dir, err
 	}
 	return shellAt(line, dir)
 }
 
 func resolveSSH(id string) (console.Target, error) {
-	list, err := guests()
-	for _, g := range list {
-		if strconv.Itoa(g.ID) == id || g.Name == id {
-			return console.Target{ID: g.ID, Name: g.Name}, nil
-		}
-	}
-	return console.Target{}, err
+	slot, pid, err := control(controlResolve, 0, []byte(id), 0, nil)
+	return console.Target{ID: slot, PID: pid}, err
 }
 
-func consoleKey(t console.Target) []byte {
+func consoleKey(t console.Target) (uintptr, []byte) {
 	if !t.Follow {
-		return nil
+		return uintptr(t.PID), nil
 	}
 	key := make([]byte, 48)
 	copy(key, t.Name)
-	return key
+	return uintptr(t.ID), key
 }
 
 func showSSH(ctx context.Context, t console.Target, out io.Writer) error {
-	key := consoleKey(t)
+	id, key := consoleKey(t)
 	b := make([]byte, 16<<10)
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	var from uint64
 	for {
-		n, at, err := control(controlRead, uintptr(t.ID), key, uintptr(from), b)
+		n, at, err := control(controlRead, id, key, uintptr(from), b)
 		if err != nil {
 			return err
 		}
@@ -196,9 +146,9 @@ func showSSH(ctx context.Context, t console.Target, out io.Writer) error {
 }
 
 func sendSSH(ctx context.Context, t console.Target, b []byte) error {
-	key := consoleKey(t)
+	id, key := consoleKey(t)
 	for len(b) > 0 {
-		n, _, err := control(controlWrite, uintptr(t.ID), b, 0, key)
+		n, _, err := control(controlWrite, id, b, 0, key)
 		if errors.Is(err, syscall.EAGAIN) {
 			select {
 			case <-ctx.Done():

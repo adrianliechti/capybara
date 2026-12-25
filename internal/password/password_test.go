@@ -62,7 +62,7 @@ func (k *kernel) run(line string) (string, error) {
 		k.files[name] = text
 	case "keyboard":
 		k.board.Layout = rest
-	case "api":
+	case "ssh":
 		switch rest {
 		case "on":
 			k.files["on"] = ""
@@ -71,9 +71,9 @@ func (k *kernel) run(line string) (string, error) {
 			delete(k.files, "on")
 		}
 		if _, ok := k.files["on"]; !ok {
-			return "The management service is off.\n", nil
+			return "SSH and SFTP are off.\n", nil
 		}
-		return "https://10.0.2.15:8443\n", nil
+		return "ssh capy@10.0.2.15\n", nil
 	}
 	return "", nil
 }
@@ -92,17 +92,17 @@ func TestAsk(t *testing.T) {
 		{name: "later", typed: "\r\n", says: []string{"Welcome", "Without a password"}},
 		{name: "nobody", typed: "", says: []string{"Welcome"}},
 		{name: "left", typed: good + "\x03"},
-		{name: "set", typed: good + "\r\n" + good + "\r\n", want: good, lines: "write, api on, api", says: []string{"The password is set", "https://10.0.2.15:8443"}},
-		{name: "corrected", typed: "x\x15correkt\x7f\x7fct\x1b[A horse\n" + good + "\n", want: good, lines: "write, api on, api"},
-		{name: "short", typed: "short\n" + good + "\n" + good + "\n", want: good, lines: "write, api on, api", says: []string{"8 characters"}},
-		{name: "different", typed: good + "\nwrong horse\n" + good + "\n" + good + "\n", want: good, lines: "write, api on, api", says: []string{"not the same"}},
-		{name: "letters with dots", typed: "zürichsee\n" + "zürichseeü\x7f\n", want: "zürichsee", lines: "write, api on, api"},
-		{name: "swiss", board: Keyboard{Ports: true, Found: true}, typed: "9\n4\n" + good + "\n" + good + "\n", want: good, lines: "keyboard ch, write, api on, api", says: []string{"4  Swiss", "from 1 to 4"}},
+		{name: "set", typed: good + "\r\n" + good + "\r\n", want: good, lines: "write, ssh on, ssh", says: []string{"The password is set", "ssh capy@10.0.2.15"}},
+		{name: "corrected", typed: "x\x15correkt\x7f\x7fct\x1b[A horse\n" + good + "\n", want: good, lines: "write, ssh on, ssh"},
+		{name: "short", typed: "short\n" + good + "\n" + good + "\n", want: good, lines: "write, ssh on, ssh", says: []string{"8 characters"}},
+		{name: "different", typed: good + "\nwrong horse\n" + good + "\n" + good + "\n", want: good, lines: "write, ssh on, ssh", says: []string{"not the same"}},
+		{name: "letters with dots", typed: "zürichsee\n" + "zürichseeü\x7f\n", want: "zürichsee", lines: "write, ssh on, ssh"},
+		{name: "swiss", board: Keyboard{Ports: true, Found: true}, typed: "9\n4\n" + good + "\n" + good + "\n", want: good, lines: "keyboard ch, write, ssh on, ssh", says: []string{"4  Swiss", "from 1 to 4"}},
 		{name: "us", board: Keyboard{Ports: true, Found: true}, typed: "\n\n", lines: "keyboard us"},
 		{name: "known", board: Keyboard{Ports: true, Found: true, Layout: "de"}, typed: "\n"},
 		{name: "none", board: Keyboard{Ports: true}, typed: good + "\x0c\n", says: []string{"no USB keyboard"}},
-		{name: "changed", old: "old password", on: true, typed: good + "\n" + good + "\n", want: good, lines: "write, api, api off, api on", says: []string{"new password is set"}},
-		{name: "changed, off", old: "old password", typed: good + "\n" + good + "\n", want: good, lines: "write, api"},
+		{name: "changed", old: "old password", on: true, typed: good + "\n" + good + "\n", want: good, lines: "write, ssh reload", says: []string{"new password is set"}},
+		{name: "changed, off", old: "old password", typed: good + "\n" + good + "\n", want: good, lines: "write, ssh reload"},
 		{name: "kept", old: "old password", on: true, typed: "\n", want: "old password"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

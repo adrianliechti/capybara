@@ -89,7 +89,7 @@ func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.dev = nil
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
-	v.draft.active = false
+	v.draft.active, v.pinned = false, nil
 	v.changes++
 	if d.Sectors() < Sectors {
 		return TooSmall
@@ -163,7 +163,7 @@ func (v *Volume) readTable(d block.Device) bool {
 // written is lost.
 func (v *Volume) Unmount() {
 	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
-	v.draft.active = false
+	v.draft.active, v.pinned = false, nil
 	v.changes++
 }
 
@@ -250,7 +250,7 @@ func (v *Volume) Extend(s *Store, used []uint64, chunks []uint32) Result {
 	if !v.Mounted() || !s.Mounted() {
 		return NoVolume
 	}
-	if v.draft.active {
+	if v.draft.active || v.pinned != nil {
 		return Busy
 	}
 	if err := s.openFiles(&v.handle, chunks); err != OK {

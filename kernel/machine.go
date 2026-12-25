@@ -27,6 +27,10 @@ func bundledGuest(name []byte) bool {
 // loadGuest starts the guest that NAME.vm describes. Without such a file, a
 // bundled one can run by its name. It returns nil after a message.
 func loadGuest(name []byte) *process {
+	if string(name) == "sshd" {
+		commandError("The name sshd is reserved for the SSH service.\n")
+		return nil
+	}
 	var file [fs.MaxName]byte
 	var config []byte
 	n := copy(file[:], name)
@@ -152,6 +156,14 @@ func words3(args []byte) (a, b, c []byte, ok bool) {
 }
 
 func findProcess(arg []byte) *process {
+	p := lookupProcess(arg)
+	if p == nil {
+		commandError("no such process, try ps\n")
+	}
+	return p
+}
+
+func lookupProcess(arg []byte) *process {
 	n := 0
 	for _, ch := range arg {
 		if ch < '0' || ch > '9' || n > maxProcesses {
@@ -168,21 +180,29 @@ func findProcess(arg []byte) *process {
 			return p
 		}
 	}
-	printText("no such process, try ps\n")
 	return nil
 }
 
 // machineCommand runs the shell's commands for guests. It hands the console
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
-	arg, _ := shell.Word(args)
+	arg, more := shell.Word(args)
+	if !capture.active && len(more) == 0 && shell.Report(cmd, arg) {
+		var line [32]byte
+		n := copy(line[:], cmd)
+		if len(arg) > 0 {
+			n += copy(line[n:], " --json")
+		}
+		runTool([]byte("inspect"), line[:n], nil)
+		return shell.Continue
+	}
 	if capture.active && (string(cmd) == "mola" || string(cmd) == "attach" || string(cmd) == "password") {
-		printText("unavailable on this console\n")
+		commandError("unavailable on this console\n")
 		return shell.Continue
 	}
 	switch string(cmd) {
-	case "api":
-		apiCommand(args)
+	case "machine", "guests":
+		commandError("usage: machine [--json] or guests [--json]\n")
 	case "ssh":
 		sshCommand(args)
 	case "password":
@@ -210,7 +230,9 @@ func machineCommand(cmd, args []byte) shell.Action {
 			return shell.Attached
 		}
 	case "start":
-		startGuest(arg, false)
+		if !startGuest(arg, false) {
+			commandShell().Failed = true
+		}
 	case "volume":
 		volumeCommand(args)
 	case "disk":

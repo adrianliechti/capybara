@@ -11,7 +11,7 @@ import (
 )
 
 // What the shell tells people, the management service gets as JSON. State in
-// internal/api/state.go has the same names. Addresses and times are numbers.
+// internal/status/state.go has the same names. Addresses and times are numbers.
 const (
 	stateMachine = 0 // with its guests
 	stateVolumes = 1
@@ -261,7 +261,6 @@ func describeGuests(w *facts.Writer) {
 		}
 	}
 	w.Close(']')
-	// The service reads a file again only if its checksum is another.
 	w.Open("files", '[')
 	_, slots, _ := volume.Usage()
 	for i := range slots {
@@ -272,8 +271,6 @@ func describeGuests(w *facts.Writer) {
 		}
 		w.Open("", '{')
 		w.Bytes("name", f.Name[:n])
-		w.Number("size", f.Size)
-		w.Number("sum", uint64(volume.Sum(i)))
 		w.Close('}')
 	}
 	w.Close(']')
@@ -323,7 +320,11 @@ func (s *volumeStore) describe(w *facts.Writer, disk []byte) {
 		w.Number("size", size)
 		w.Number("used", used)
 		w.Number("shared", used-alone[i])
-		if p, _ := s.holder(i); p != nil {
+		p, _ := s.holder(i)
+		if p == nil {
+			p = s.reserved(name, nil)
+		}
+		if p != nil {
 			w.Bytes("user", nameOf(&p.name))
 		}
 		w.Close('}')

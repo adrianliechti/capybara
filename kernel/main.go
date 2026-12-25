@@ -53,6 +53,7 @@ func main() {
 			printText(", first start")
 		}
 		store.mount()
+		migrateAccess()
 	}
 	put('\n')
 	saveCrash()
@@ -78,7 +79,7 @@ func main() {
 		printHint() // before guests that take long to start
 	}
 	console.FS, console.Put, console.Network, console.Machine = volume, put, networkCommand, machineCommand
-	console.Find, console.Mounts = volumeOf, listMounts
+	console.Find, console.Mounts, console.Busy = volumeOf, listMounts, activeSettings
 	for i, name := range guestNames {
 		if load32(bootGuestSize) != 0 && load32(bootGuests)>>i&1 != 0 {
 			console.Guests[i] = name
@@ -96,6 +97,10 @@ func main() {
 	greeted = true
 	for {
 		if action := console.Feed(get()); action == shell.PowerOff || action == shell.Reboot {
+			if !preparePower(action) {
+				console.Prompt()
+				continue
+			}
 			powerAction(action)
 		}
 	}

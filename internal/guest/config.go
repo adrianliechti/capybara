@@ -214,8 +214,8 @@ func (c *Config) validate() string {
 	}
 	if !c.Own {
 		for _, f := range c.Forwards[:c.ForwardCount] {
-			if !f.UDP && (f.Host == 22 || f.Host == 8443) {
-				return "host TCP ports 22 and 8443 are reserved for management"
+			if !f.UDP && f.Host == 22 {
+				return "host TCP port 22 is reserved for SSH"
 			}
 		}
 	}

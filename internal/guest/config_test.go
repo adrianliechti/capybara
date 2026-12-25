@@ -125,10 +125,16 @@ func TestPublishedPorts(t *testing.T) {
 			t.Errorf("port %d: %+v, want %+v", i, c.Forwards[i], f)
 		}
 	}
-	for _, bad := range []string{"-p 22:22", "-p 8443:80", "-p 1900:8/udp -p 1900:9/udp", "-p 8080:80 -p 127.0.0.1:8080:1", "-p :8080:80", "-p 0.0.0.1:80:80", "-p 1:2/", "-p 1:2/sctp", "-p 127.1:80:80", "-p 1:2:3:4"} {
+	for _, bad := range []string{"-p 22:22", "-p 1900:8/udp -p 1900:9/udp", "-p 8080:80 -p 127.0.0.1:8080:1", "-p :8080:80", "-p 0.0.0.1:80:80", "-p 1:2/", "-p 1:2/sctp", "-p 127.1:80:80", "-p 1:2:3:4"} {
 		if err := c.ParseRun([]byte(bad + " image")); err == "" {
 			t.Error("accepted", bad)
 		}
+	}
+	if err := c.ParseRun([]byte("--name api -p 8443:443 image")); err != "" {
+		t.Fatal(err)
+	}
+	if err := c.ParseRun([]byte("--name sshd image")); err == "" {
+		t.Fatal("accepted the name of the SSH server")
 	}
 	if err := c.Parse([]byte("network=own forward=22:22")); err != "" {
 		t.Fatal(err)

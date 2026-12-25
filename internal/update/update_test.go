@@ -9,6 +9,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/recovery"
 	. "github.com/adrianliechti/capybara/internal/update"
 	"github.com/adrianliechti/capybara/test/firmware"
@@ -240,6 +241,22 @@ func (m *machine) loader() (int, []byte) {
 	}
 	m.t.Fatal("no version starts")
 	return 0, nil
+}
+
+func fromFile(d *Disk, v *fs.Volume, install bool) (Header, string) {
+	op := Check
+	if install {
+		op = Install
+	}
+	var j Job
+	if problem := j.Start(d, v, op); problem != "" {
+		return Header{}, problem
+	}
+	for {
+		if more, problem := j.Step(); !more {
+			return j.Header, problem
+		}
+	}
 }
 
 // send uploads a file and returns the first problem.
@@ -643,4 +660,117 @@ func TestTrial(t *testing.T) {
 			t.Errorf("%s instead of %s", got, test.want)
 		}
 	}
+}
+
+// Staging is independent of the boot disk. A bad upload must leave both
+// slots untouched, including the previous known-good version.
+func TestFileUpdate(t *testing.T) {
+	kinds(t, func(t *testing.T, kind string) {
+		m := newMachine(t, kind)
+		m.install(version(t, kind, "two"))
+		m.start(B, "two")
+		m.ok(m.disk.Keep())
+
+		device := &disk{t: t, base: make([]byte, fs.Sectors*block.SectorSize), written: map[uint64]sector{}}
+		v := new(fs.Volume)
+		check := func(err fs.Result) {
+			t.Helper()
+			if err != fs.OK {
+				t.Fatal(err)
+			}
+		}
+		check(fs.Format(device))
+		check(v.Mount(device, make([]byte, fs.Memory)))
+		check(v.MakeDirectory([]byte("update")))
+		path := []byte(Package)
+		part := []byte(Package + ".part")
+		good := version(t, kind, "three")
+		check(v.Write(part, good, false))
+		if _, reason := fromFile(&m.disk, v, true); !strings.Contains(reason, "no update at") {
+			t.Fatal(reason)
+		}
+		other := "pi"
+		if kind == "pi" {
+			other = "pc"
+		}
+		bad := bytes.Clone(good)
+		bad[len(bad)-1] ^= 1
+		// A read-only check or an invalid file cannot write even one sector.
+		m.dev.allowed = func(uint64) bool { return false }
+		for _, c := range []struct {
+			b    []byte
+			want string
+		}{
+			{nil, "incomplete"},
+			{good[:len(good)-1], "incomplete"},
+			{good[:len(good)-512], "size"},
+			{append(bytes.Clone(good), make([]byte, 512)...), "size"},
+			{make([]byte, 16384), "damaged"},
+			{bad, "checksum"},
+			{version(t, other, "three"), "another kind"},
+		} {
+			check(v.Write(path, c.b, false))
+			if _, problem := fromFile(&m.disk, v, true); !strings.Contains(problem, c.want) {
+				t.Fatalf("got %q, wanted %q", problem, c.want)
+			}
+			check(v.Remove(path))
+		}
+		check(v.Rename(part, path))
+
+		// The service can disappear between any two reads. Another
+		// session can use unrelated paths, but cannot swap in a new file.
+		var job Job
+		m.ok(job.Start(&m.disk, v, Install))
+		if more, problem := job.Step(); !more || problem != "" {
+			t.Fatalf("expected an incremental read: %v %q", more, problem)
+		}
+		if job.Start(&m.disk, v, Switch) == "" || v.Rename(path, part) != fs.Busy {
+			t.Fatal("concurrent change during verification")
+		}
+		check(v.Write([]byte("note"), []byte("live"), false))
+		job.Cancel()
+		check(v.Rename(path, part))
+		check(v.Rename(part, path))
+		h, problem := fromFile(&m.disk, v, false)
+		m.ok(problem)
+		if string(h.Version()) != "three" || string(m.disk.Other().Version()) != "one" || m.disk.State.Trial != 0 {
+			t.Fatal("check changed the trial or boot slots")
+		}
+		m.dev.allowed = nil
+		m.ok(job.Start(&m.disk, v, Install))
+		// Losing the service during the copy also leaves the running
+		// version alone. The file remains and can be retried.
+		for m.disk.Other().Size != 0 {
+			if more, problem := job.Step(); !more || problem != "" {
+				t.Fatalf("expected to reach the copy: %v %q", more, problem)
+			}
+		}
+		job.Cancel()
+		if m.disk.State.Trial != 0 {
+			t.Fatal("a partial copy requested a trial boot")
+		}
+		check(v.Rename(path, part))
+		check(v.Rename(part, path))
+		m.ok(job.Start(&m.disk, v, Install))
+		for {
+			more, problem := job.Step()
+			m.ok(problem)
+			if !more {
+				break
+			}
+			check(v.Write([]byte("note"), []byte("live"), false))
+		}
+		if _, err := v.Stat(path); err != fs.NotFound {
+			t.Fatal("the package could be applied twice", err)
+		}
+		m.tryboot = true
+		m.start(A, "three")
+		check(v.Write(path, good, false))
+		if _, problem := fromFile(&m.disk, v, true); !strings.Contains(problem, "still on trial") {
+			t.Fatal("overwrote the way back", problem)
+		}
+		if string(m.disk.Other().Version()) != "two" {
+			t.Fatal("lost fallback")
+		}
+	})
 }

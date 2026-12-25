@@ -19,10 +19,12 @@ import (
 )
 
 type Server struct {
-	HostKey      ssh.Signer
-	Authenticate func(netip.Addr, string) bool
-	Console      console.Remote
-	Files        files.FS
+	HostKey        ssh.Signer
+	Password       func(string) bool
+	AuthorizedKeys func() []byte
+	Console        console.Remote
+	Files          files.FS
+	Volumes        *Volumes
 }
 
 const (
@@ -34,16 +36,25 @@ const (
 // Serve owns the listener and closes every channel on shutdown, including
 // idle sessions, unfinished handshakes and forwarded connections.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	var attempts guesses
 	config := &ssh.ServerConfig{
 		MaxAuthTries:  3,
 		ServerVersion: "SSH-2.0-Capybara",
 		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			from, err := netip.ParseAddrPort(c.RemoteAddr().String())
-			if err != nil || c.User() != "capy" || !s.Authenticate(from.Addr().Unmap(), string(password)) {
+			if err != nil || c.User() != "capy" || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
 				return nil, errors.New("login failed")
 			}
 			return nil, nil
 		},
+	}
+	if s.AuthorizedKeys != nil {
+		config.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() == "capy" && authorized(s.AuthorizedKeys(), key) {
+				return nil, nil
+			}
+			return nil, errors.New("login failed")
+		}
 	}
 	config.AddHostKey(s.HostKey)
 	ctx, cancel := context.WithCancel(ctx)
@@ -140,10 +151,17 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 			}
 		case "exec":
 			if ssh.Unmarshal(r.Payload, &arg) == nil {
-				run = func(ctx context.Context) error { return s.Console.Exec(ctx, arg.Text, ch, ch, tty) }
+				run = func(ctx context.Context) error {
+					if s.Volumes != nil && console.ValidLine(arg.Text) {
+						if handled, err := s.Volumes.stream(ctx, arg.Text, tty, ch, ch); handled {
+							return err
+						}
+					}
+					return s.Console.Exec(ctx, arg.Text, ch, ch, tty)
+				}
 			}
 		case "subsystem":
-			if !tty && ssh.Unmarshal(r.Payload, &arg) == nil && arg.Text == "sftp" {
+			if s.Files != nil && !tty && ssh.Unmarshal(r.Payload, &arg) == nil && arg.Text == "sftp" {
 				run = func(context.Context) error { return (transfer{s.Files}).serve(ch) }
 			}
 		}

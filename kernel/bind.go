@@ -26,7 +26,7 @@ func (b *binding) prepare(name []byte, temporary bool) bool {
 	if len(root) == 0 || !guest.BindSource(root) {
 		return false
 	}
-	d, path, err := hostPath(root)
+	d, path, err := hostPath(root, false)
 	if err != 0 || !d.UUID.Valid() || len(path) == 0 {
 		return false
 	}
@@ -39,7 +39,7 @@ func (b *binding) prepare(name []byte, temporary bool) bool {
 }
 
 func (p *process) binding(name []byte, op uint64) *binding {
-	d, _, err := hostPath(name)
+	d, _, err := hostPath(name, false)
 	if err != 0 {
 		return nil
 	}

@@ -257,28 +257,16 @@ func TestComposeRemote(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	defaultDisk(t, path)
 	port := freePort(t)
-	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port)
+	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", flags, 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
-	r := newRemote(t, port)
+	r := newHost(t, port)
 	r.login(findPrint(m.choose(secret)))
-	capy := func(args ...string) string {
-		t.Helper()
-		out, err := r.try("", "", args...)
-		if err != nil {
-			t.Fatalf("capy %s: %v: %s", strings.Join(args, " "), err, out)
-		}
-		return out
-	}
-	capy("run", "mkdir", "shop")
+	r.run("mkdir shop")
 	upload := func(name, text string) {
 		t.Helper()
-		file := filepath.Join(t.TempDir(), name)
-		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-		capy("put", file, "shop/"+name)
+		r.put("shop/"+name, strings.NewReader(text))
 	}
 	upload(".env", "REGISTRY="+hub.at+"\nLABEL=ready\n")
 	upload("compose.yaml", `services:
@@ -291,10 +279,10 @@ func TestComposeRemote(t *testing.T) {
     mem_limit: 256m
     ports: ["8822:8888"]
 `)
-	project := []string{"timmy", "compose", "-f", "shop/compose.yaml"}
+	project := "timmy compose -f shop/compose.yaml "
 	compose := func(args ...string) string {
 		t.Helper()
-		return capy(append(project, args...)...)
+		return r.run(project + strings.Join(args, " "))
 	}
 	compose("config", "-q")
 	upload("test.env", "MODE=ci-${LABEL}\n")
@@ -310,7 +298,7 @@ func TestComposeRemote(t *testing.T) {
     command: ["sh", "-ec", "echo ${MODE:-local}"]
 `)
 	for _, opt := range []string{"-f", "--env-file"} {
-		out, err := r.try("", "", "timmy", "compose", "-f", "shop/compose.yaml", opt, ".env", "config", "-q")
+		out, err := r.command(project+opt+" .env config -q", "")
 		if err == nil || !strings.Contains(out, "inside the project directory") {
 			t.Fatalf("outside file accepted: %s, %v %q", opt, err, out)
 		}
@@ -332,8 +320,8 @@ func TestComposeRemote(t *testing.T) {
 	}
 	until := time.Now().Add(2 * time.Minute)
 	for {
-		out := capy("guests")
-		if strings.Count(out, "running") == 2 && strings.Contains(out, "compose-shop") {
+		out := r.run("guests --json")
+		if strings.Count(out, "\"state\":\"running\"") == 3 && strings.Contains(out, "compose-shop") {
 			break
 		}
 		if !strings.Contains(out, "compose-shop") || time.Now().After(until) {
@@ -350,10 +338,10 @@ func TestComposeRemote(t *testing.T) {
 	if out := compose("port", "--protocol", "udp", "a", "9090"); strings.TrimSpace(out) != "127.0.0.1:9911" {
 		t.Fatal(out)
 	}
-	if out, err := r.try("", "", append(project, "port", "b", "9090")...); err == nil || !strings.Contains(out, "does not publish") {
+	if out, err := r.command(project+"port b 9090", ""); err == nil || !strings.Contains(out, "does not publish") {
 		t.Fatalf("missing port: %v: %s", err, out)
 	}
-	if out := compose("exec", "-T", "b", "sh", "-c", "echo 'through capy'"); !strings.Contains(out, "through capy") {
+	if out := compose("exec", "-T", "b", "sh", "-c", "\"echo 'through SSH'\""); !strings.Contains(out, "through SSH") {
 		t.Fatal(out)
 	}
 	checkLog := func() {

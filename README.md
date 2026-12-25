@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management using `capy`, the HTTPS API or [SSH and SFTP](docs/machines.md#use-ssh-and-sftp). See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management over [SSH and SFTP](docs/machines.md#use-ssh-and-sftp). See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
@@ -30,7 +30,7 @@ ps
 
 Mola and Timmy are launchers. A fresh machine has no configured guests. A command starts one on demand. Ctrl-T detaches from its console, `attach web` connects to it, and Ctrl-] stops a stuck guest. Type `poweroff` at the Capybara prompt to close QEMU.
 
-**With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
+**With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)**. Choosing one starts SSH and SFTP on port 22. Press Enter to stay local and answer at a later boot. Type `ssh` on the machine to see its address and host key fingerprint.
 
 **The main filesystem is mounted at `/`.** The shell starts there and shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
 
@@ -121,7 +121,7 @@ cat index.html
 
 `wget URL` prints a text response of up to 64 KiB. Adding a filename saves the original bytes, up to the size of the disk. A failed request, invalid certificate or interruption leaves the existing file unchanged. Ctrl-C cancels a running network command. The build uses the host's PEM root certificate bundle. Set `CA_BUNDLE` to select another file.
 
-QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`, and the next addresses to [guests with their own](docs/machines.md#give-a-guest-its-own-address). Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. To forward ports to your computer, use `API_PORT=8443 SSH_PORT=2222 FORWARD="8080 8444" UDP_FORWARD=1053 make run`. These optional listeners bind to `127.0.0.1`. Enable SSH inside Capybara with `ssh on`. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
+QEMU provides outbound IPv4 through NAT. Its DHCP server gives Capybara `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`, and the next addresses to [guests with their own](docs/machines.md#give-a-guest-its-own-address). Roomette gives Linux `192.168.127.2` and forwards connections through Capybara. From either shell, `10.0.2.2` reaches services on the host's loopback interface. To forward ports to your computer, use `SSH_PORT=2222 FORWARD="8080 8444" UDP_FORWARD=1053 make run`. These optional listeners bind to `127.0.0.1`. After setting the password in Capybara, connect with `ssh -p 2222 capy@127.0.0.1` or `sftp -P 2222 capy@127.0.0.1`. Try `ssh -p 2222 capy@127.0.0.1 guests --json` for the workload list. Public ICMP echo may be unavailable, so try HTTPS to check Internet access.
 
 Capybara [sets its clock](docs/machines.md#set-the-clock) from a time server. `date` shows the time and where it is from.
 
@@ -129,7 +129,7 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
-Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
+Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) using SFTP. Use [SSH volume transfers](docs/machines.md#back-up-and-restore-volumes) for a guest disk.
 
 Run `task run` and enter these commands at `capybara:/>`.
 
@@ -178,8 +178,8 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | The standard suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |
-| `task test:updates` | Update an emulated PC over the network, with versions that crash or hang, damaged ones and losses of power. `TEST_LONG=1` adds one that nobody can reach, which takes six minutes |
-| `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and use their storage, network, keyboard, display and guests |
+| `task test:updates` | Exercise staged updates and rollback on an emulated PC, including crashes, hangs, corrupt uploads and power loss. `TEST_LONG=1` adds a full default package and separate network and SSH failures |
+| `task test:pi4`, `test:pi5` | Boot the SD cards on emulated boards and test storage, networking, keyboard, display, guests and upgrades. `TEST_LONG=1` adds the extended update cases |
 | `task test:all` | All of these, except for the Pi 5 |
 
 The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
@@ -200,11 +200,11 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
 | `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
 | `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm the default run also starts concurrent services with the shadow MMU |
-| `make test-ssh` | Use real SSH and SFTP clients, interact with guests, forward a local port, transfer files, and verify shutdown and host key persistence |
+| `make test-ssh` | Use OpenSSH and SFTP, verify password and public-key access, attach to guests, forward a local port and upgrade an older management disk |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
-| `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents via `capy` while the published port stays live |
+| `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents over SFTP while the published port stays live |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
-| `make test-management` | Install and use a guest over the network only, with `capy` and the management API |
+| `make test-management` | Import a guest image, back up a live disk, interrupt transfers and verify autostart and crash logs over SSH |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |
 | `make test-processes` | Run hostile programs, parallel work, two guests at once and 100 guest starts and stops, look for lost memory, correct the clock under running programs, and start guests again after errors |
 | `make test-mmu` | Run ARM64 → AMD64 → ARM64 Linux programs in both execution modes on the selected target |

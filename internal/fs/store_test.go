@@ -755,3 +755,93 @@ func BenchmarkStoreWrite(b *testing.B) {
 		})
 	}
 }
+
+func TestPrivateCopies(t *testing.T) {
+	d := newFlaky(12)
+	want(t, new(Store).Format(d), OK)
+	s := mountStore(t, d)
+	name := []byte("database")
+	stage := func() (int, *Handle) {
+		t.Helper()
+		i, err := s.Stage(name, DiskVolume, ChunkSize)
+		want(t, err, OK)
+		h := new(Handle)
+		want(t, s.Open(h, i, make([]uint32, 1)), OK)
+		return i, h
+	}
+	checkHidden := func(s *Store, i int) {
+		t.Helper()
+		if title, _, _, _ := s.Volume(i); title != nil {
+			t.Fatal("listed an unfinished volume")
+		}
+		_, err := s.Find(name)
+		want(t, err, NotFound)
+	}
+	free := s.Free()
+	i, h := stage()
+	data := bytes.Repeat([]byte{1}, 512)
+	want(t, s.Write(h, 0, data), OK)
+	want(t, s.Create(name, ImageVolume, 512), Exists)
+	// An unrelated table commit must not publish the incoming data.
+	want(t, s.Create([]byte("other"), DiskVolume, ChunkSize), OK)
+	checkHidden(s, i)
+	reopened := mountStore(t, d)
+	checkHidden(reopened, i)
+	if reopened.Free() != free-ChunkSize {
+		t.Fatal("abandoned copy survived remount")
+	}
+	want(t, s.AbortCopy(i), OK)
+	if s.Free() != free-ChunkSize {
+		t.Fatal("abandoning a copy leaked space")
+	}
+
+	i, h = stage()
+	want(t, s.Write(h, 0, data), OK)
+	want(t, s.Publish(i), OK)
+	want(t, s.AbortCopy(i), NotFound)
+	s = mountStore(t, d)
+	live := openStore(t, s, string(name))
+	j, err := s.Snapshot(name)
+	want(t, err, OK)
+	var snapshot Handle
+	want(t, s.Open(&snapshot, j, make([]uint32, 1)), OK)
+	want(t, s.Publish(j), NotFound)
+	want(t, s.Write(live, 0, make([]byte, 512)), OK)
+	buf := make([]byte, 512)
+	want(t, s.Read(&snapshot, 0, buf), OK)
+	if !bytes.Equal(data, buf) {
+		t.Fatal("snapshot changed during export")
+	}
+	want(t, s.AbortCopy(j), OK)
+	if s.Free() != free-3*ChunkSize {
+		t.Fatal("snapshot leaked space", s.Free())
+	}
+}
+
+func TestPublishPowerLoss(t *testing.T) {
+	for fail := 1; fail <= 12; fail++ {
+		d := newFlaky(6)
+		want(t, new(Store).Format(d), OK)
+		s := mountStore(t, d)
+		name := []byte("image")
+		i, err := s.Stage(name, ImageVolume, 513)
+		want(t, err, OK)
+		var h Handle
+		want(t, s.Open(&h, i, make([]uint32, 1)), OK)
+		data := bytes.Repeat([]byte{2}, 1024)
+		want(t, s.Write(&h, 0, data), OK)
+		d.budget = fail
+		s.Publish(i)
+		d.powerCycle(rand.New(rand.NewPCG(uint64(fail), 42)))
+		s = mountStore(t, d)
+		if _, e := s.Find(name); e == OK {
+			buf := make([]byte, len(data))
+			want(t, s.Read(openStore(t, s, "image"), 0, buf), OK)
+			if !bytes.Equal(buf, data) {
+				t.Fatalf("published incomplete data after %d requests", fail)
+			}
+		} else if s.Free() != s.Total() {
+			t.Fatalf("lost space after %d requests", fail)
+		}
+	}
+}

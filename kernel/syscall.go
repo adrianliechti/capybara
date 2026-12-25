@@ -284,8 +284,13 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		}
 		return p.fileOp(n, a, b, c, d, x[4])
 	case 57:
+		if i := a - volumeBase; i < uint64(len(p.volumes)) && p.volumes[i].detached {
+			p.volumes[i].detached = false
+			return 0
+		}
 		if f := p.volume(a); f != nil {
 			f.settle()
+			f.abortCopy()
 			f.index, f.held = 0, false
 			return 0
 		}

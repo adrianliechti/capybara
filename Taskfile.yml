@@ -38,11 +38,6 @@ tasks:
     cmds:
       - make -s PLATFORM=pc pc
 
-  build:capy:
-    desc: Build capy, which manages Capybara from another computer, as build/capy
-    cmds:
-      - go build -trimpath -o build/capy ./cmd/capy
-
   # Run
 
   run:arm64:

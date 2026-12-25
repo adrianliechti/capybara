@@ -268,33 +268,33 @@ func TestTimmyConsole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	port := freePort(t)
-	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1))
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
-	r := newRemote(t, port)
+	r := newHost(t, port)
 	r.login(findPrint(m.choose(secret)))
-	run := func(stdin string, args ...string) string {
+	run := func(stdin, line string) string {
 		t.Helper()
-		out, err := r.try("", stdin, args...)
+		out, err := r.command(line, stdin)
 		if err != nil {
-			t.Fatalf("capy %q: %v, %s", args, err, out)
+			t.Fatalf("ssh %q: %v, %s", line, err, out)
 		}
 		return out
 	}
-	empty := run("", "guests")
+	empty := r.run("guests")
 	if len(strings.Split(strings.TrimSpace(empty), "\n")) != 1 || !strings.Contains(empty, "NAME") {
 		t.Fatal(empty)
 	}
 	const announce = "Ctrl-T returns to this shell."
-	out := run("timmy\ntimmy run --name interactive -it -e COLOR='bright red' "+hub.at+"box\n\x14timmy run -dit --name background "+hub.at+"box\nexit\n", "console")
+	out := run("timmy\ntimmy run --name interactive -it -e COLOR='bright red' "+hub.at+"box\n\x14timmy run -dit --name background "+hub.at+"box\nexit\n", "")
 	if !strings.Contains(out, "timmy run [OPTIONS] IMAGE") || strings.Count(out, announce) != 1 || !strings.Contains(out, "Detached process") {
 		t.Fatal(out)
 	}
-	if got := run("", "guests"); !strings.Contains(got, "interactive ") || !strings.Contains(got, "background ") {
+	if got := r.run("guests"); !strings.Contains(got, "interactive ") || !strings.Contains(got, "background ") {
 		t.Fatal(got)
 	}
 	for attempt := 0; ; attempt++ {
-		out = run("echo seen-$COLOR\n", "console", "interactive")
+		out = run("echo seen-$COLOR\n", "attach interactive")
 		if strings.Contains(out, "seen-bright red") {
 			break
 		}
@@ -302,23 +302,23 @@ func TestTimmyConsole(t *testing.T) {
 			t.Fatalf("interactive: %s", out)
 		}
 	}
-	run("", "stop", "interactive")
-	run("", "stop", "background")
-	if got := run("", "guests"); got != empty {
+	r.run("kill interactive")
+	r.run("kill background")
+	if got := r.run("guests"); got != empty {
 		t.Fatalf("after stop: %s", got)
 	}
 	// The run may end between console reads. Its last line must arrive
 	// exactly once, also when the client already reached the end of stdin.
-	out = run("timmy run --name short "+hub.at+"box sh -c 'echo result-$((40+2))'\n", "console")
+	out = run("timmy run --name short "+hub.at+"box sh -c 'echo result-$((40+2))'\n", "")
 	if strings.Count(out, "result-42") != 1 || strings.Contains(out, "does not run") {
 		t.Fatal(out)
 	}
-	out = run("", "run", "timmy", "run", "--name", "oneoff", "-e", "COLOR=blue sky", hub.at+"box", "sh", "-c", "echo \"$COLOR\"; echo \"it's done\"")
+	out = r.run("timmy run --name oneoff -e 'COLOR=blue sky' " + hub.at + "box sh -c 'echo \"$COLOR\"; echo \"it'\\''s done\"'")
 	if !strings.Contains(out, "Started process") {
 		t.Fatal(out)
 	}
 	for attempt := 0; ; attempt++ {
-		out = run("", "logs", "oneoff")
+		out = r.run("log oneoff")
 		if strings.Contains(out, "blue sky\nit's done\n") {
 			break
 		}

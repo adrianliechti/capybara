@@ -1,5 +1,4 @@
-// Package console shares Capybara's terminal and guest attach behaviour
-// between the capy client and the machine's SSH server.
+// Package console handles interactive SSH sessions, remote commands and guest consoles.
 package console
 
 import (
@@ -17,8 +16,9 @@ import (
 
 type Target struct {
 	Name   string
-	ID     int
-	Follow bool // drain a temporary guest's saved output after it exits
+	ID     int    // slot shown in ps
+	PID    uint64 // identity of an attached process, even if its slot is reused
+	Follow bool   // drain a temporary guest's saved output after it exits
 }
 
 // Remote is the transport of a terminal. Directory and input belong to
@@ -98,12 +98,6 @@ type ExitStatus uint8
 
 func (e ExitStatus) Error() string { return fmt.Sprintf("process exited with status %d", e) }
 
-func (c Remote) Attach(ctx context.Context, target Target, in io.Reader, out io.Writer) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	return c.attach(ctx, target, newKeyboard(ctx, in), out)
-}
-
 func (c Remote) attach(ctx context.Context, target Target, keys *keyboard, out io.Writer) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	shown := make(chan bool)
@@ -150,9 +144,14 @@ func (c Remote) attach(ctx context.Context, target Target, keys *keyboard, out i
 	}
 }
 
+// ValidLine is the common limit for an SSH exec request, including transfers.
+func ValidLine(line string) bool {
+	return len(line) <= shell.MaxLine && strings.IndexFunc(line, func(r rune) bool { return r < 32 || r >= 127 }) < 0
+}
+
 // Exec runs one command, including a foreground Timmy run and its stdin.
 func (c Remote) Exec(ctx context.Context, line string, in io.Reader, out io.Writer, tty bool) error {
-	if len(line) > shell.MaxLine || strings.IndexFunc(line, func(r rune) bool { return r < 32 || r >= 127 }) >= 0 {
+	if !ValidLine(line) {
 		return errors.New("expected one line of printable ASCII")
 	}
 	// The guest console is a terminal. End a piped password line even
@@ -307,7 +306,7 @@ func (s *session) command(line string) error {
 			name, closed := strings.CutSuffix(tail, ").\n")
 			if ok && closed {
 				say("Ctrl-T returns to this shell.\n")
-				err := s.attach(s.ctx, Target{name, id, true}, s.keys, s.out)
+				err := s.attach(s.ctx, Target{Name: name, ID: id, Follow: true}, s.keys, s.out)
 				var status ExitStatus
 				if errors.As(err, &status) {
 					say("\n")

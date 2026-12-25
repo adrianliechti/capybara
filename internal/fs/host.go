@@ -18,6 +18,16 @@ const (
 	HostSpace
 	HostAppend
 	HostReplace
+	HostConfig // does this path name a saved guest on the main disk?
+)
+
+// The SSH service can open a private transfer descriptor. An import
+// becomes a named volume only after it has called CopyPublish.
+const (
+	CopyDisk = iota
+	CopyImage
+	CopySnapshot
+	CopyPublish
 )
 
 // HostPath includes the /mnt/DEVICE/ prefix and room for the final NUL.
@@ -97,11 +107,23 @@ func (v *Volume) Describe(e *HostEntry, f Info) {
 	copy(e.Name[:], f.Name)
 }
 
+// AdminTree reserves two main-disk subtrees for local and SSH administrators.
+// Check the path after resolving the disk, including its UUID alias.
+func AdminTree(path []byte) bool {
+	for i, ch := range path {
+		if ch == '/' {
+			path = path[:i]
+			break
+		}
+	}
+	return string(path) == ".ssh" || string(path) == "update"
+}
+
 // ManagementFile keeps the host's own credentials and settings out of file
 // transfers and Compose. These names are reserved only at the root.
 func ManagementFile(path []byte) bool {
 	switch string(path) {
-	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on",
+	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode",
 		"keyboard", "crash.log", "crash.stop", ".files":
 		return true
 	}

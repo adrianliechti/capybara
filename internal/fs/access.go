@@ -198,7 +198,7 @@ func (v *Volume) SetMetadata(number int, mode, accessed, modified, changed uint6
 	if _, ok := v.Entry(number); !ok {
 		return NotFound
 	}
-	if err := v.writable(); err != OK {
+	if err := v.writable(number - 1); err != OK {
 		return err
 	}
 	n := v.node(number - 1)

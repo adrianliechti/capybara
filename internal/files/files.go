@@ -1,4 +1,4 @@
-// Package files gives the management protocols a common view of ordinary
+// Package files gives SFTP and the launchers a common view of ordinary
 // host files. The kernel owns all disk access and path validation.
 package files
 
@@ -101,7 +101,7 @@ func (f FS) List(name string) ([]Entry, error) {
 }
 
 // ReadFile is deliberately bounded, including when a file grows during
-// the read. SFTP and the download API use positioned reads for large files.
+// the read. SFTP uses positioned reads for large files.
 func (f FS) ReadFile(name string, limit int) ([]byte, error) {
 	b := make([]byte, limit+1)
 	n, err := f(disk.HostRead, name, 0, b)

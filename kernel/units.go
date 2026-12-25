@@ -332,7 +332,9 @@ func (u *unit) leave() bool {
 					return false
 				}
 				if closing {
-					f.index = 0
+					// This descriptor can still be in a Go file object. Never
+					// reuse it for another transfer before the matching close.
+					f.index, f.detached, f.copying = 0, true, false
 				}
 			}
 		}
