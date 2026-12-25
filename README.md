@@ -198,7 +198,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-go-dynamic-stdlib`, `make test-rust-dynamic-stdlib`, `make test-python-dynamic-stdlib` (optional) | Run the corresponding upstream tests with a Linux dynamic linker |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
 | `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
-| `make test-compose` | Check Compose files and launch multiple guests with DNS aliases, health checks, dependencies, exec, shared files and persistent data |
+| `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm the default run also starts concurrent services with the shadow MMU |
 | `make test-ssh` | Use real SSH and SFTP clients, interact with guests, forward a local port, transfer files, and verify shutdown and host key persistence |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
 | `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents via `capy` while the published port stays live |

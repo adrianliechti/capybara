@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"unsafe"
 
 	"github.com/adrianliechti/roomette"
 )
@@ -44,9 +45,40 @@ done
 exec /bin/busybox poweroff -f
 `
 
+const sysShadow = 0x4342
+
+// Several Roomette guests can live in a single process. A second open
+// must leave the first guest's RAM alone until its reservation is gone.
+func checkShadowOwner() error {
+	const page = 4096
+	mem, err := syscall.Mmap(-1, 0, 3*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	if err != nil {
+		return err
+	}
+	open := func(offset int) syscall.Errno {
+		_, _, errno := syscall.RawSyscall(sysShadow, 1, uintptr(unsafe.Pointer(&mem[offset])), page)
+		return errno
+	}
+	if errno := open(0); errno != 0 {
+		return fmt.Errorf("first shadow open: %v", errno)
+	}
+	if err := syscall.Madvise(mem[:page], syscall.MADV_DONTNEED); err != nil {
+		return err
+	}
+	if errno := open(page); errno != syscall.EBUSY {
+		return fmt.Errorf("simultaneous shadow open: %v, want EBUSY", errno)
+	}
+	// Roomette's reservation extends past its RAM. Its next guest must
+	// be able to open the accelerator again after this munmap.
+	return syscall.Munmap(mem)
+}
+
 func main() {
-	const sysShadow = 0x4342
 	if version, _, errno := syscall.RawSyscall(sysShadow, 0, 0, 0); errno == 0 && version != 0 {
+		if err := checkShadowOwner(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		boot(newCodeScript)
 		boot(initScript)
 		os.Setenv("ROOMETTE_ACCEL", "on")

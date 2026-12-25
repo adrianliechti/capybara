@@ -337,8 +337,9 @@ $(DISK): | $(BUILD)/disk
 # Named source files use the sibling checkout's module and Go's build
 # cache. The kernel and the host disk utility have no external modules.
 BUILD_ABS := $(abspath $(BUILD))
+SHADOW_FLAG := -device loader,addr=0x41fff010,data=1,data-len=4
 ifeq ($(MMU),shadow)
-QEMUFLAGS += -device loader,addr=0x41fff010,data=1,data-len=4
+QEMUFLAGS += $(SHADOW_FLAG)
 # Roomette then finds Capybara's shadow MMU and runs matching programs with it.
 else ifneq ($(MMU),software)
 $(error MMU must be software or shadow)
@@ -712,10 +713,16 @@ test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 		go test -tags=integration -run '^TestSSH$$' -count=1 -v ./test
 
 .PHONY: test-compose
+COMPOSE_ENV = $(TEST_ENV) TEST_GUEST=timmy TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))"
 test-compose: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	GOWORK="$(GUEST_DIR)/go.work" go test guest/compose.go guest/compose_test.go
-	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
+	$(COMPOSE_ENV) TEST_MMU=$(MMU) QEMUFLAGS="$(DEFAULT_FLAGS)" \
 		go test -tags=integration -run ^TestCompose -count=1 -v ./test
+ifeq ($(PLATFORM)-$(MMU),qemu-software)
+	# Start two independent guests in one launcher with the shadow MMU enabled.
+	$(COMPOSE_ENV) TEST_MMU=shadow QEMUFLAGS="$(DEFAULT_FLAGS) $(SHADOW_FLAG)" \
+		go test -tags=integration -run '^TestComposeRemote$$' -count=1 -v ./test
+endif
 
 # The official PostgreSQL image, its own server and client, and a named
 # volume that survives a reboot. Requires access to the registry.

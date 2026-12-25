@@ -77,6 +77,7 @@ func (p *process) vmCall(n, a, b, c uint64) uint64 {
 		if !p.canRemove(a, a+size) || !p.space.Set(a, size, 0, true) || !p.change(a, size, 0, true) {
 			return noMemory
 		}
+		p.shadow.unmap(a, a+size)
 		p.forget(a, a+size)
 	case 226: // mprotect
 		if c > 7 {

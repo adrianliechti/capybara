@@ -331,7 +331,7 @@ func TestComposeRemote(t *testing.T) {
 		if strings.Count(out, "running") == 2 && strings.Contains(out, "compose-shop") {
 			break
 		}
-		if time.Now().After(until) {
+		if !strings.Contains(out, "compose-shop") || time.Now().After(until) {
 			t.Fatalf("guests: %s\nlog: %s", out, compose("logs"))
 		}
 		time.Sleep(350 * time.Millisecond)
