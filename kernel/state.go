@@ -127,10 +127,11 @@ func describeMount(w *facts.Writer, s *volumeStore) {
 	if s.unit != nil && s.unit.reserved {
 		return
 	}
+	var path [len(guest.MountRoot) + fs.MaxLabel]byte
 	if key := s.key(false); lookupMount(key, false) == s {
-		w.Bytes("mount", key)
+		w.Bytes("mount", mountPoint(key, path[:]))
 	} else if len(key) != 0 {
-		w.Bytes("mount_conflict", key)
+		w.Bytes("mount_conflict", mountPoint(key, path[:]))
 	}
 	if id := s.key(true); id != nil {
 		w.Bytes("uuid", id)

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	prompt = "capybara:/mnt/main> "
+	prompt = "capybara:/> "
 
 	// The questions of a machine that has no password. See until.
 	question = "New password, or Enter to do this later: "
@@ -159,6 +159,19 @@ func (m *machine) drives(want ...string) {
 	}
 }
 
+// On an image for a board the main disk receives its UUID at first boot.
+func (m *machine) rootAlias() string {
+	m.t.Helper()
+	m.send("disk")
+	got := m.until(prompt)
+	_, line, ok := strings.Cut(got, "\n  /  UUID ")
+	id, _, _ := strings.Cut(line, "\n")
+	if !ok || len(id) != 36 {
+		m.t.Fatalf("missing main disk or UUID in %q", got)
+	}
+	return "/mnt/by-uuid/" + id
+}
+
 func (m *machine) stop() {
 	m.t.Helper()
 	m.send("poweroff")
@@ -248,9 +261,9 @@ func TestCRUD(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.img")
 	image(t, "create", path)
 	m := withDisk(t, path)
-	m.expect("ls", "(empty)\n")
+	m.expect("ls", "dir  mnt/\n")
 	m.expect("touch note", "")
-	m.expect("ls", "0  note\n")
+	m.expect("ls", "dir  mnt/\n0  note\n")
 	m.expect("write note hello", "")
 	m.expect("append note  Go", "")
 	m.expect("cat note", "hello Go\n")
@@ -305,7 +318,16 @@ func TestDirectories(t *testing.T) {
 				t.Fatal(err)
 			}
 			image(t, "put", path, source, "long")
+			// Old disks could have ordinary files under mnt. The virtual
+			// mount table hides those entries only at the host root.
+			image(t, "mkdir", path, "mnt")
+			image(t, "mkdir", path, "mnt/main")
+			putFile(t, path, "mnt/main/old", "saved")
 			m := withDisk(t, path)
+			alias := m.rootAlias()
+			m.expect("ls /mnt/by-uuid", filepath.Base(alias)+"/\n")
+			m.expect("write /mnt/main/old lost", "error: no filesystem mounted\n")
+			m.expect("cat "+alias+"/mnt/main/old", "saved\n")
 			m.expect("touch empty", "")
 			m.expect("write note before", "")
 			m.expect("append note  and after", "")
@@ -313,7 +335,7 @@ func TestDirectories(t *testing.T) {
 			m.expect("mkdir etc/net", "")
 			m.expect("write etc/net/dns 9.9.9.9", "")
 			m.expect("mv note etc", "")
-			m.expect("ls", "0  empty\ndir  etc/\n65536  long\n")
+			m.expect("ls", "dir  mnt/\n0  empty\ndir  etc/\n65536  long\n")
 			m.expect("ls etc", "dir  net/\n16  note\n")
 			m.expect("rm etc", "error: directory not empty\n")
 			m.expect("write etc text", "error: is a directory\n")
@@ -327,14 +349,16 @@ func TestDirectories(t *testing.T) {
 			m.expect("cat etc/net/dns", "9.9.9.9\n")
 			m.expect("append long !", "")
 			m.expect("mv etc/net net", "")
-			m.expect("pwd", "/mnt/main\n")
-			m.expect("ls /", "mnt/\n")
-			m.expect("ls /mnt", "by-uuid/\nmain/\n")
-			m.expect("ls /mnt/main", "0  empty\ndir  etc/\n65537  long\ndir  net/\n")
+			m.expect("pwd", "/\n")
+			m.expect("ls /mnt", "by-uuid/\n")
+			m.expect("ls /", "dir  mnt/\n0  empty\ndir  etc/\n65537  long\ndir  net/\n")
+			m.expect("cat "+alias+"/etc/note", "before and after\n")
+			m.expect("mv "+alias+"/mnt /recovered", "")
+			m.expect("cat /recovered/main/old", "saved\n")
 			m.send("cd etc")
-			const here = "capybara:/mnt/main/etc> "
+			const here = "capybara:/etc> "
 			m.until(here)
-			m.ask(here, "pwd", "\n/mnt/main/etc\n")
+			m.ask(here, "pwd", "\n/etc\n")
 			m.ask(here, "cat ../net/./dns", "\n9.9.9.9\n")
 			m.send("cd")
 			m.until(prompt)
@@ -345,7 +369,7 @@ func TestDirectories(t *testing.T) {
 			if got := image(t, "ls", path); !strings.Contains(got, "   dir  net/\n     7  net/dns\n") {
 				t.Fatal(got)
 			}
-			if got := image(t, "check", path); got != "WFS2 OK, 4 files verified\n" {
+			if got := image(t, "check", path); got != "WFS2 OK, 5 files verified\n" {
 				t.Fatal(got)
 			}
 		})
@@ -398,7 +422,7 @@ func TestLongFileAfterPowerLoss(t *testing.T) {
 	}
 	m.expect("append max "+line[:536], "")
 	m.expect("append max "+line, "")
-	m.expect("ls", "66536  max\n")
+	m.expect("ls", "dir  mnt/\n66536  max\n")
 	// Stop the emulator without a guest shutdown after the last prompt.
 	if err := m.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)

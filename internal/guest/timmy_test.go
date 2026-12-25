@@ -58,8 +58,8 @@ func TestBadRun(t *testing.T) {
 		"--bogus box": "unknown option", "-ix box": "combined", "-e": "value", "-e A box": "NAME=value", "-e X=1 --env=X=2 box": "twice",
 		"-e CAPYBARA_VM=bad box": "reserved", "-e 1X=bad box": "NAME=value", "--name api box": "name", "--name /a box": "name", "--name 123 box": "name",
 		"--name a --name b box": "twice", "-m63m box": "memory", "--memory 100g box": "memory", "--cpus 17 box": "cpus",
-		"-p 80 box": "HOST:GUEST", "-p 0:8000 box": "HOST:GUEST", "-v /host:/dir box": "named", "-v usb:/dir box": "named", "-v d:relative box": "named",
-		"-v .files:/dir box": "named", "-v /mnt/main:/dir box": "named", "-v sata0:d:/dir box": "named", "-v d:/a/../b box": "directory", "-v d:/ box": "directory", "-v d:/srv//b box": "directory",
+		"-p 80 box": "HOST:GUEST", "-p 0:8000 box": "HOST:GUEST", "-v /mnt:/dir box": "named", "-v usb:/dir box": "named", "-v d:relative box": "named",
+		"-v .files:/dir box": "named", "-v /:/dir box": "named", "-v sata0:d:/dir box": "named", "-v d:/a/../b box": "directory", "-v d:/ box": "directory", "-v d:/srv//b box": "directory",
 		"-v d:/a:ro,rw box": "twice", "-v d:/a:bad box": "options", "-v d:/a -v d:/b box": "twice", "-v d:/a -v e:/a box": "twice",
 		"-v a:/a -v b:/b -v c:/c -v d:/d -v e:/e box": "too many", "box 'oops": "quote", "box \\": "escape", "box \x00": "ASCII",
 		strings.Repeat("A", MaxConfig+1): "long",
@@ -99,12 +99,12 @@ func FuzzRun(f *testing.F) {
 
 func TestBind(t *testing.T) {
 	var c Config
-	for _, cmd := range []string{"-v ./site:/srv:ro box", "-v /mnt/photos/site:/srv:ro box", "--mount type=bind,src=/mnt/main/file,dst=/srv,readonly box"} {
+	for _, cmd := range []string{"-v /host:/dir:ro box", "-v ./site:/srv:ro box", "-v /mnt/photos/site:/srv:ro box", "--mount type=bind,src=/file,dst=/srv,readonly box"} {
 		if err := c.ParseRun([]byte(cmd)); err != "" || !c.Mounts[0].Bind || !c.Mounts[0].ReadOnly {
 			t.Error(cmd, err)
 		}
 	}
-	for _, cmd := range []string{"-v /mnt/main:/srv box", "-v ./../other:/srv box", "-v /mnt/main/.volumes:/srv box", "-v /mnt/main/file:/srv:nocopy box", "--mount type=bind,src=db,dst=/srv box", "--mount type=volume,src=/mnt/main/file,dst=/srv box", "-v usb:site:/srv box"} {
+	for _, cmd := range []string{"-v /:/srv box", "-v ./../other:/srv box", "-v /.volumes:/srv box", "-v /file:/srv:nocopy box", "--mount type=bind,src=db,dst=/srv box", "--mount type=volume,src=/file,dst=/srv box", "-v usb:site:/srv box"} {
 		if err := c.ParseRun([]byte(cmd)); err == "" {
 			t.Errorf("accepted %q", cmd)
 		}

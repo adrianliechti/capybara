@@ -118,10 +118,8 @@ func (c *client) disks(out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "DEVICE\tSIZE\tMOUNT\tUUID\tPORT\tDETAILS")
 	for _, d := range machine.Drives {
-		if d.Mount != "" {
-			d.Mount = "/mnt/" + d.Mount
-		} else if d.MountConflict != "" {
-			d.Mount = "/mnt/" + d.MountConflict + " (duplicate)"
+		if d.MountConflict != "" {
+			d.Mount = d.MountConflict + " (duplicate)"
 		}
 		if d.DuplicateUUID {
 			d.UUID += " (duplicate)"

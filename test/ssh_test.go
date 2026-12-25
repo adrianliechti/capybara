@@ -102,11 +102,11 @@ func TestSSH(t *testing.T) {
 		}
 		return strings.ReplaceAll(string(b), "\r", "")
 	}
-	if out := run("pwd", true); out != "/mnt/main\n" {
+	if out := run("pwd", true); out != "/\n" {
 		t.Fatal(out)
 	}
 	run("cat missing", false)
-	run("disk label /mnt/main wrong", false)
+	run("disk label / wrong", false)
 	run("disk test 0", false)
 	run("ssh bogus", false)
 	run("cat ssh.key", false)
@@ -125,18 +125,18 @@ func TestSSH(t *testing.T) {
 	if err := s.Shell(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Wait(); err != nil || !strings.Contains(terminal.String(), "capybara:/mnt/main/site> pwd\r\n/mnt/main/site\r\n") {
+	if err := s.Wait(); err != nil || !strings.Contains(terminal.String(), "capybara:/site> pwd\r\n/site\r\n") {
 		t.Fatalf("shell: %q, %v", terminal.String(), err)
 	}
 	m.expect("cat site/greeting", "hello\n")
-	if out := run("pwd", true); out != "/mnt/main\n" {
+	if out := run("pwd", true); out != "/\n" {
 		t.Fatal("shared directory", out)
 	}
 	run("volume create state 16", true)
 	m.expect("ls .volumes", "disk   16777216  state\n")
 	m.send("cd .volumes")
-	m.until("capybara:/mnt/main/.volumes> ")
-	m.ask("capybara:/mnt/main/.volumes> ", "ls state", "disk   16777216  state")
+	m.until("capybara:/.volumes> ")
+	m.ask("capybara:/.volumes> ", "ls state", "disk   16777216  state")
 	m.send("cd ..")
 	m.until(prompt)
 	t.Log("transferring ordinary files")
@@ -187,7 +187,7 @@ func TestSSH(t *testing.T) {
 	}
 	admin := newRemote(t, api)
 	admin.login(https)
-	if out, err := admin.try("", "", "disks"); err != nil || !strings.Contains(out, "/mnt/main") || !strings.Contains(out, "UUID") {
+	if out, err := admin.try("", "", "disks"); err != nil || !strings.Contains(out, "  /  ") || !strings.Contains(out, "UUID") {
 		t.Fatalf("disks: %q %v", out, err)
 	}
 	if out, err := admin.try("", "", "timmy", "exec", "echo", "sh", "-c", "echo 'through capy'"); err != nil || !strings.Contains(out, "through capy") {
@@ -207,7 +207,7 @@ func TestSSH(t *testing.T) {
 	m.send("ssh off")
 	m.until("ssh off\n" + off + prompt)
 	waitClosed(c, "ssh off")
-	if out, err := admin.try("", "", "run", "pwd"); err != nil || out != "/mnt/main\n" {
+	if out, err := admin.try("", "", "run", "pwd"); err != nil || out != "/\n" {
 		t.Fatalf("api after ssh off: %v %q", err, out)
 	}
 	m.ask(prompt, "ssh on", "SSH and SFTP")
@@ -269,8 +269,20 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	}
 	dir, err := fs.Getwd()
 	check(err)
-	if dir != "/mnt/main" {
+	if dir != "/" {
 		t.Fatal(dir)
+	}
+	root, err := fs.ReadDir(dir)
+	check(err)
+	dirs := make(map[string]bool)
+	for _, entry := range root {
+		if entry.Name() == "password" || entry.Name() == "ssh.key" || entry.Name() == "api.key" {
+			t.Fatalf("SFTP listed %s", entry.Name())
+		}
+		dirs[entry.Name()] = entry.IsDir()
+	}
+	if !dirs["site"] || !dirs["mnt"] || !dirs[".volumes"] {
+		t.Fatalf("missing root entries: %v", dirs)
 	}
 	list, err := fs.ReadDir("/mnt/by-uuid")
 	check(err)
@@ -300,7 +312,7 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	if stat.Size() != 16<<20 {
 		t.Fatal("disk changed")
 	}
-	for _, name := range []string{"api.key", "password", "/mnt/main/../main/ssh.key", alias + "/ssh.key", "/etc/passwd"} {
+	for _, name := range []string{"api.key", "password", "/site/../ssh.key", alias + "/ssh.key", "/mnt/main/ssh.key", "/mnt/missing/file"} {
 		if _, err := fs.Open(name); err == nil {
 			t.Fatalf("read %s", name)
 		}
@@ -429,7 +441,7 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 		}
 		return strings.ReplaceAll(string(b), "\r", "")
 	}
-	if got := run("ssh", "", "-T", "capy@127.0.0.1", "pwd"); !strings.Contains(got, "/mnt/main\n") {
+	if got := run("ssh", "", "-T", "capy@127.0.0.1", "pwd"); !strings.Contains(got, "/\n") {
 		t.Fatal(got)
 	}
 	data := bytes.Repeat([]byte("file from OpenSSH\x00\n"), 6000)
@@ -437,7 +449,7 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 	save("previous", []byte("previous"))
 	out := run("sftp", "pwd\nput previous uploaded\nput source work\nrename work uploaded\nget uploaded copy\nrm uploaded\nbye\n", "capy@127.0.0.1")
 	got, err := os.ReadFile(filepath.Join(dir, "copy"))
-	if err != nil || !bytes.Equal(got, data) || !strings.Contains(out, "/mnt/main") {
+	if err != nil || !bytes.Equal(got, data) || !strings.Contains(out, "Remote working directory: /\n") {
 		t.Fatalf("sftp round trip: %v: %s", err, out)
 	}
 }

@@ -7,11 +7,15 @@ const (
 	MaxVolumePath = len(MountRoot) + len(ByUUID) + 36 + 1 + len(VolumeDir) + 32
 )
 
-// SplitMount separates a path into a disk selector (a mount name or
-// by-uuid/UUID) and a path on that disk. It never consults discovery slots.
+// SplitMount separates an absolute path into a disk selector (/, a label
+// or by-uuid/UUID) and a path relative to that disk. Reserve the entire
+// /mnt subtree even when a disk is absent. A nil selector is never a disk.
 func SplitMount(path []byte) (disk, rest []byte) {
-	if len(path) <= len(MountRoot) || string(path[:len(MountRoot)]) != MountRoot {
+	if len(path) == 0 || path[0] != '/' || len(path) > 1 && path[1] == '/' || string(path) == "/mnt" {
 		return nil, nil
+	}
+	if len(path) < len(MountRoot) || string(path[:len(MountRoot)]) != MountRoot {
+		return path[:1], path[1:]
 	}
 	path = path[len(MountRoot):]
 	disk, rest = cut(path, '/')
@@ -22,7 +26,7 @@ func SplitMount(path []byte) (disk, rest []byte) {
 		}
 		return path[:len(ByUUID)+len(id)], left
 	}
-	if !nameOK(disk, 32) {
+	if !nameOK(disk, 32) || string(disk) == "main" {
 		return nil, nil
 	}
 	return disk, rest
@@ -37,8 +41,11 @@ func SplitVolume(path []byte) (disk, name []byte) {
 			return nil, nil
 		}
 		path = path[len(VolumeDir):]
+		if string(disk) == "/" {
+			disk = nil // /.volumes/db and db select the same volume
+		}
 	}
-	if !nameOK(path, 32) || string(path) == ".files" || (len(disk) == 0 || string(disk) == "main") && WholeDisk(path) != 0 {
+	if !nameOK(path, 32) || string(path) == ".files" || len(disk) == 0 && WholeDisk(path) != 0 {
 		return nil, nil
 	}
 	return disk, path
@@ -58,6 +65,8 @@ func BindSource(src []byte) bool {
 		return true // the launcher must be inside a project directory
 	case len(src) > 2 && string(src[:2]) == "./":
 		path = src[2:]
+	case USBRoute(src) != nil:
+		return false
 	default:
 		_, path = SplitMount(src)
 	}

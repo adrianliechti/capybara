@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestHostDirectoryEntry(t *testing.T) {
+	const id = "842422f2-6813-4f41-9ffb-d0297db0a305"
+	var entry HostEntry
+	for path, want := range map[string]string{
+		"/": "/", "/mnt": "mnt", "/mnt/by-uuid": "by-uuid",
+		"/mnt/by-uuid/" + id: id, "/mnt/archive": "archive", "archive": "archive",
+	} {
+		entry.Directory([]byte(path))
+		if got := string(bytes.TrimRight(entry.Name[:], "\x00")); got != want {
+			t.Errorf("directory %q returned %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestHostFiles(t *testing.T) {
 	v, _ := large(t, 8)
 	name := []byte("dir/data")

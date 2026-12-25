@@ -31,7 +31,7 @@ func (d *volumeStore) key(uuid bool) []byte {
 		return nil
 	}
 	if d.unit == nil {
-		return unsafe.Slice(unsafe.StringData("main"), 4)
+		return unsafe.Slice(unsafe.StringData("/"), 1)
 	}
 	return d.unit.mountName()
 }
@@ -41,6 +41,9 @@ func (d *volumeStore) key(uuid bool) []byte {
 func lookupMount(key []byte, uuid bool) *volumeStore {
 	if len(key) == 0 {
 		return nil
+	}
+	if !uuid && string(key) == "/" {
+		return mountStore(0)
 	}
 	var found *volumeStore
 	for i := 0; i <= len(units); i++ {
@@ -70,12 +73,24 @@ func mountedPath(path []byte) (*fs.Volume, []byte) {
 }
 
 func mountName(i int, uuid bool) []byte {
+	if i == 0 && !uuid {
+		return nil // /mnt contains secondary mounts and the UUID index
+	}
 	if d := mountStore(i); d != nil {
 		if name := d.key(uuid); lookupMount(name, uuid) == d {
 			return name
 		}
 	}
 	return nil
+}
+
+// Use the same absolute mount paths in disk and in the management API.
+func mountPoint(key, buf []byte) []byte {
+	if string(key) == "/" {
+		return key
+	}
+	n := copy(buf, guest.MountRoot)
+	return buf[:n+copy(buf[n:], key)]
 }
 
 func (u *unit) mountSelector(buf []byte) int {
@@ -114,9 +129,6 @@ func listMounts(uuid bool) {
 // Require a canonical path here even if the client has checked it already.
 // In particular no alternate spelling may expose a management credential.
 func hostPath(name []byte) (*fs.Volume, []byte, uint64) {
-	if len(name) < 6 || string(name[:5]) != "/mnt/" {
-		return nil, nil, noEntry
-	}
 	d, path := mountedPath(name)
 	if d == nil {
 		return nil, nil, noEntry
@@ -215,15 +227,18 @@ func (p *process) hostFiles(t *thread) uint64 {
 }
 
 func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
+	root := string(name) == "/"
 	uuid := string(name) == "/mnt/by-uuid"
-	if string(name) == "/" || string(name) == "/mnt" || uuid {
-		if stat || string(name) == "/" {
-			list[0].Directory([]byte("mnt"))
+	if string(name) == "/mnt" || uuid {
+		if stat {
+			list[0].Directory(name)
+			list[0].Mode = fs.HostDir | 0555
 			return 1
 		}
 		n := 0
 		if !uuid {
 			list[0].Directory([]byte("by-uuid"))
+			list[0].Mode = fs.HostDir | 0555
 			n++
 		}
 		for i := 0; i <= len(units); i++ {
@@ -265,7 +280,7 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 	}
 	if stat {
 		if len(path) == 0 {
-			list[0].Directory(name[5:])
+			list[0].Directory(name)
 		} else {
 			f, why := d.Stat(path)
 			if why != fs.OK {
@@ -280,18 +295,25 @@ func hostList(name []byte, list []fs.HostEntry, stat bool) uint64 {
 		return fileError(why)
 	}
 	n := 0
-	if dir == 0 {
+	if root {
+		list[n].Directory([]byte("mnt"))
+		list[n].Mode = fs.HostDir | 0555
+		n++
+	}
+	if dir == 0 && n < len(list) {
 		if _, ok := d.BlockPath([]byte(fs.VolumeDir)); ok {
-			list[0].Directory([]byte(fs.VolumeDir))
-			list[0].Mode = fs.HostDir | 0555
+			list[n].Directory([]byte(fs.VolumeDir))
+			list[n].Mode = fs.HostDir | 0555
 			n++
 		}
 	}
 	for i := 1; i <= fs.MaxFiles && n < len(list); i++ {
-		if f, ok := d.In(dir, i); ok && !(dir == 0 && fs.ManagementFile(f.Name)) {
-			d.Describe(&list[n], f)
-			n++
+		f, ok := d.In(dir, i)
+		if !ok || dir == 0 && fs.ManagementFile(f.Name) || root && string(f.Name) == "mnt" {
+			continue
 		}
+		d.Describe(&list[n], f)
+		n++
 	}
 	return uint64(n)
 }

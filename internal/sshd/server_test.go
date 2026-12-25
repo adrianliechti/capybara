@@ -35,7 +35,7 @@ func TestSessions(t *testing.T) {
 		Console: console.Remote{Run: func(_ context.Context, line, cwd string) (string, string, error) {
 			switch line {
 			case "cd site":
-				return "", cwd + "/site", nil
+				return "", "/site", nil
 			case "pwd":
 				return cwd + "\n", cwd, nil
 			default:
@@ -84,10 +84,10 @@ func TestSessions(t *testing.T) {
 	if err := sh.Shell(); err != nil {
 		t.Fatal(err)
 	}
-	if err := sh.Wait(); err != nil || out.String() != "/mnt/main/site\n" {
+	if err := sh.Wait(); err != nil || out.String() != "/site\n" {
 		t.Fatalf("%q, %v", out.String(), err)
 	}
-	if b, err := session().CombinedOutput("pwd"); err != nil || string(b) != "/mnt/main\n" {
+	if b, err := session().CombinedOutput("pwd"); err != nil || string(b) != "/\n" {
 		t.Fatalf("%q, %v", b, err)
 	}
 	if err := session().RequestSubsystem("unrecognized"); err == nil {

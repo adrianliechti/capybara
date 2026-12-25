@@ -483,7 +483,7 @@ func prepareService(p *types.Project, c types.ServiceConfig) (*servicePlan, erro
 			}
 			src = path.Clean(src)
 			if !settings.BindSource([]byte(src)) {
-				return nil, fmt.Errorf("use a named volume or a path below /mnt for %q", src)
+				return nil, fmt.Errorf("use a named volume or a host file or directory for %q", src)
 			}
 			m := settings.Mount{Target: []byte(strings.TrimSuffix(v.Target, "/")), ReadOnly: v.ReadOnly, Bind: true}
 			if problem := config.AddMount([]byte(src), m); problem != "" {

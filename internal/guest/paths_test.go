@@ -2,12 +2,35 @@ package guest
 
 import "testing"
 
+func TestSplitMount(t *testing.T) {
+	const id = "by-uuid/d7e126ab-6fb0-4742-abe7-e6d4a351a31b"
+	for _, tt := range []struct{ path, disk, rest string }{
+		{"/", "/", ""},
+		{"/etc/hosts", "/", "etc/hosts"},
+		{"/mnt-backup/log", "/", "mnt-backup/log"},
+		{"/mnt/logs", "logs", ""},
+		{"/mnt/logs/old", "logs", "old"},
+		{"/mnt/" + id + "/note", id, "note"},
+	} {
+		disk, rest := SplitMount([]byte(tt.path))
+		if string(disk) != tt.disk || string(rest) != tt.rest {
+			t.Errorf("SplitMount(%q) = %q, %q", tt.path, disk, rest)
+		}
+	}
+	for _, path := range []string{"", "relative", "//mnt/data", "/mnt", "/mnt/", "/mnt//file", "/mnt/../note", "/mnt/main/file", "/mnt/by-uuid", "/mnt/by-uuid/bad/note"} {
+		if disk, rest := SplitMount([]byte(path)); disk != nil || rest != nil {
+			t.Errorf("invalid or virtual path %q resolved to %q, %q", path, disk, rest)
+		}
+	}
+}
+
 func TestVolumePaths(t *testing.T) {
 	for key, want := range map[string]string{
-		"db": "db", "/mnt/archive/.volumes/db": "db",
+		"db": "db", "/.volumes/db": "db", "/mnt/archive/.volumes/db": "db",
+		"/.volumes/usb": "", "/mnt/main/.volumes/db": "",
 		"/mnt/by-uuid/d7e126ab-6fb0-4742-abe7-e6d4a351a31b/.volumes/logs": "logs",
 		"usb:db": "", "sata2:backup": "", "/mnt/db": "", "/mnt/list/.volumes/..": "", "/mnt/a/.volumes/sub/name": "",
-		"/mnt/by-uuid/a/.volumes/pg": "", "/mnt/../.volumes/pg": "", "/mnt/main/.volumes/.files": "",
+		"/mnt/by-uuid/a/.volumes/pg": "", "/mnt/../.volumes/pg": "", "/.volumes/.files": "",
 	} {
 		if _, v := SplitVolume([]byte(key)); string(v) != want {
 			t.Errorf("volume %q got %q", key, v)

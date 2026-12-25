@@ -247,7 +247,7 @@ func TestShell(t *testing.T) {
 	}
 	out.Reset()
 	if err := c.remote().Shell(t.Context(), strings.NewReader("lx\bs\r\x1b[A\r\x04rm all\r"), &out, true); err != nil ||
-		out.String() != "capybara:/mnt/main> lx\b \bs\r\nran ls\r\ncapybara:/mnt/main> ls\r\nran ls\r\ncapybara:/mnt/main> " {
+		out.String() != "capybara:/> lx\b \bs\r\nran ls\r\ncapybara:/> ls\r\nran ls\r\ncapybara:/> " {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 }
@@ -258,15 +258,16 @@ func TestDisks(t *testing.T) {
 			t.Error(r.URL, r.Header.Get("Cache-Control"))
 		}
 		io.WriteString(w, `{"drives":[
-			{"name":"usb","bytes":1073741824,"mount":"archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true},
-			{"name":"usb2","mount_conflict":"logs","uuid":"other"}
+			{"name":"card","mount":"/","uuid":"root-id"},
+			{"name":"usb","bytes":1073741824,"mount":"/mnt/archive","uuid":"id","device_path":"/dev/disk/by-path/usb-2-4.3","duplicate_uuid":true},
+			{"name":"usb2","mount_conflict":"/mnt/logs","uuid":"other"}
 		]}`)
 	})
 	var b bytes.Buffer
 	if err := c.disks(&b); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1024 MiB", "/mnt/archive", "id (duplicate)", "/dev/disk/by-path/usb-2-4.3", "/mnt/logs (duplicate)"} {
+	for _, want := range []string{"  /  ", "1024 MiB", "/mnt/archive", "id (duplicate)", "/dev/disk/by-path/usb-2-4.3", "/mnt/logs (duplicate)"} {
 		if !strings.Contains(b.String(), want) {
 			t.Error(want, b.String())
 		}

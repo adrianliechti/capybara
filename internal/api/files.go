@@ -21,7 +21,7 @@ func fileProblem(err error) error {
 	case errors.Is(err, fs.ErrPermission):
 		return refuse(http.StatusForbidden, "Protected machine file.")
 	case errors.Is(err, fs.ErrInvalid), errors.Is(err, syscall.ENAMETOOLONG):
-		return refuse(http.StatusBadRequest, "Invalid path under /mnt.")
+		return refuse(http.StatusBadRequest, "Invalid host path.")
 	case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.EISDIR):
 		return refuse(http.StatusConflict, "%s", err)
 	}

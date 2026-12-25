@@ -219,7 +219,8 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
 `
 
 const diskHelp = `
-ls /mnt lists prepared disks. Use disk label DEVICE NAME to name one.
+The main disk is mounted at /. Use ls /.volumes for its block volumes.
+ls /mnt lists other disks. Use disk label DEVICE NAME to name one.
 cd /mnt/archive or cd /mnt/by-uuid/UUID selects the same disk.
 ls /mnt/archive/.volumes lists block volumes. For a new one try
 volume create /mnt/archive/.volumes/data 4096.
@@ -240,16 +241,14 @@ func (s *Shell) at(path []byte) (*fs.Volume, []byte) {
 		}
 		return d, rest
 	}
-	if string(path) == Home {
-		return s.FS, nil
-	}
-	if len(path) > len(Home) && string(path[:len(Home)+1]) == Home+"/" {
-		return s.FS, path[len(Home)+1:]
+	if len(path) > 0 && path[0] == '/' {
+		return s.FS, path[1:]
 	}
 	return nil, nil
 }
 
 func (s *Shell) list(dir []byte) fs.Result {
+	root := s.Mounts != nil && string(dir) == "/"
 	volume, dir := s.at(dir)
 	if volume == nil {
 		return fs.NoVolume
@@ -289,10 +288,15 @@ func (s *Shell) list(dir []byte) fs.Result {
 		return err
 	}
 	entry, ok := volume.Next(number, nil)
-	if !ok {
+	if root {
+		s.text("dir  mnt/\n")
+	} else if !ok {
 		s.text("(empty)\n")
 	}
 	for ; ok; entry, ok = volume.Next(number, entry.Name) {
+		if root && string(entry.Name) == "mnt" {
+			continue // accessible on the disk through its UUID
+		}
 		s.entry(entry)
 	}
 	return fs.OK
@@ -360,6 +364,9 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		}
 		n += copy(path[n:], old[base:])
 		name = path[:n]
+		if s.Mounts != nil && string(to) == "/" && string(name) == "mnt" {
+			return fs.BadName
+		}
 		if !s.Internal && (string(name) == "api.key" || string(name) == "ssh.key") {
 			return fs.BadName
 		}
@@ -471,16 +478,9 @@ func (s *Shell) execute(line []byte) Action {
 			s.fail("usage: ls [DIR]\n")
 			return Continue
 		}
-		switch string(name) {
-		case "/":
-			s.text("mnt/\n")
-		case "/mnt", "/mnt/by-uuid":
-			if s.Mounts != nil {
-				s.Mounts(string(name) == "/mnt/by-uuid")
-			} else if string(name) == "/mnt" {
-				s.text("main/\n")
-			}
-		default:
+		if s.mountDirectory(name) {
+			s.Mounts(string(name) == "/mnt/by-uuid")
+		} else {
 			result = s.list(name)
 		}
 	case "df":

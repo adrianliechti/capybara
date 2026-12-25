@@ -176,12 +176,12 @@ func projectName(s []byte) bool {
 	return true
 }
 
-// Directory returns the parent as written on the command line, without
-// a trailing slash. Relative names start on the main disk.
+// Directory returns the parent as written on the command line. Only the
+// root keeps its trailing slash. Relative names start on the main disk.
 func (p *Project) Directory() []byte {
 	for i := len(p.File) - 1; i >= 0; i-- {
 		if p.File[i] == '/' {
-			return p.File[:i]
+			return p.File[:max(1, i)]
 		}
 	}
 	return nil
@@ -196,7 +196,7 @@ func (p *Project) ID(buf []byte) int {
 		return n + copy(buf[n:], p.Name)
 	}
 	dir := p.Directory()
-	if len(dir) == 0 || string(dir) == "/mnt/main" {
+	if len(dir) == 0 || string(dir) == "/" {
 		return n + copy(buf[n:], "default")
 	}
 	// A full UUID plus "_data" would exceed the block-volume name limit.
@@ -265,22 +265,22 @@ func Stage(n byte) string {
 	return "waiting"
 }
 
-// AllowsInput is also checked by the kernel for the launcher's read-only
-// access during project setup. All file names are canonical under /mnt.
+// AllowsInput limits the launcher's read-only access during project setup.
+// A project in / must not gain access to files on other mounts.
 func (p *Project) AllowsInput(path []byte) bool {
+	disk, file := SplitMount(path)
+	if len(file) == 0 {
+		return false
+	}
 	dir := p.Directory()
-	if len(dir) == 0 || dir[0] != '/' {
-		const root = "/mnt/main/"
-		if len(path) < len(root) || string(path[:len(root)]) != root {
+	if len(dir) != 0 && dir[0] == '/' {
+		key, root := SplitMount(dir)
+		if string(key) != string(disk) {
 			return false
 		}
-		path = path[len(root):]
+		dir = root
+	} else if string(disk) != "/" {
+		return false
 	}
-	if len(dir) > 0 {
-		if len(path) <= len(dir) || string(path[:len(dir)]) != string(dir) || path[len(dir)] != '/' {
-			return false
-		}
-		path = path[len(dir)+1:]
-	}
-	return len(path) > 0
+	return len(dir) == 0 || len(file) > len(dir)+1 && string(file[:len(dir)]) == string(dir) && file[len(dir)] == '/'
 }

@@ -16,30 +16,31 @@ import (
 func composeRoot(project *guest.Project) bool {
 	dir := project.Directory()
 	key, rest := guest.SplitMount(dir)
-	if len(key) == 0 || len(rest) != 0 {
+	if len(key) == 0 || string(key) == "/" || len(rest) != 0 {
 		return true
 	}
 	d := mountedStore(key)
 	if d == nil {
 		return true // logs and down can still work without the disk
 	}
-	prefix := shell.Home
-	var id []byte
-	if d != &store {
-		id = d.key(true)
-		if lookupMount(id, true) != d {
-			return project.Name != nil
-		}
-		if project.Name == nil {
-			for i := 1; i <= len(units); i++ {
-				if other := mountStore(i); other != nil && other != d && string(other.files.UUID[:8]) == string(id[:8]) {
-					return false
-				}
+	if d == &store {
+		// The suffix is either / for discovery or /FILE for an explicit file.
+		project.File = project.File[len(dir):]
+		return true
+	}
+	id := d.key(true)
+	if lookupMount(id, true) != d {
+		return project.Name != nil
+	}
+	if project.Name == nil {
+		for i := 1; i <= len(units); i++ {
+			if other := mountStore(i); other != nil && other != d && string(other.files.UUID[:8]) == string(id[:8]) {
+				return false
 			}
 		}
-		prefix = guest.MountRoot + guest.ByUUID
 	}
 	// The path buffer has room for a mount plus one file component.
+	const prefix = guest.MountRoot + guest.ByUUID
 	n := len(prefix) + len(id)
 	file := project.File[len(dir):]
 	project.File = project.File[:n+len(file)]
@@ -81,15 +82,15 @@ func composeCommand(args, dst []byte) []byte {
 	}
 	var path [fs.HostPath + 1]byte
 	resolved := shell.Resolve(commandShell().Directory(), project.File, path[:fs.HostPath])
-	if len(resolved) < 6 || string(resolved[:5]) != "/mnt/" {
-		commandError("Select a project under /mnt.\n")
-		return nil
-	}
-	if len(project.File) == 0 || project.File[len(project.File)-1] == '/' {
+	if len(resolved) > 1 && (len(project.File) == 0 || project.File[len(project.File)-1] == '/') {
 		resolved = resolved[:len(resolved)+1]
 		resolved[len(resolved)-1] = '/'
 	}
 	project.File = resolved
+	if key, _ := guest.SplitMount(project.Directory()); key == nil {
+		commandError("Select a project on a mounted filesystem.\n")
+		return nil
+	}
 	if !composeRoot(&project) {
 		commandError("Ambiguous disk identity, choose a project name with -p.\n")
 		return nil

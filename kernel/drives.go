@@ -79,8 +79,9 @@ func reportMount(s *volumeStore) {
 		return
 	}
 	if key := s.key(false); lookupMount(key, false) == s {
-		printText("  /mnt/")
-		printBytes(key)
+		var path [len(guest.MountRoot) + fs.MaxLabel]byte
+		printText("  ")
+		printBytes(mountPoint(key, path[:]))
 	} else if len(key) != 0 {
 		printText("  duplicate mount name ")
 		printBytes(key)
@@ -162,7 +163,7 @@ func (u *unit) format(name, confirm []byte) {
 		reportMount(&u.store)
 	}
 	if needsDisk() {
-		printText("On the next start it will be mounted at /mnt/main.\n")
+		printText("On the next start it will be mounted at /.\n")
 	}
 }
 

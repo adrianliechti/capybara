@@ -101,7 +101,7 @@ The files and volumes on the card are there as usual. `capy update` then [instal
 `temp` shows the temperature, the fan and all warnings since the start. `capy run temp` does the same from another computer.
 
 ```text
-capybara:/mnt/main> temp
+capybara:/> temp
 52.3 C
 fan 29 %, 2130 rpm
 too little voltage, last 4 min ago: use the official power supply with 27 W
@@ -162,7 +162,7 @@ volume create /mnt/archive/.volumes/backup 4096
 write web.vm guest=mola disk=web disk=/mnt/archive/.volumes/backup
 ```
 
-The name `archive` travels with the disk. To rename it, use `disk label /mnt/archive photos`. The label command also accepts the full path under `/mnt/by-uuid`. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/mnt/main`. A secondary disk can supply `image=` as well as `disk=`. From another computer, `capy import /mnt/archive/.volumes/web web.raw` restores a backup into a new volume.
+The name `archive` travels with the disk. To rename it, use `disk label /mnt/archive photos`. The label command also accepts the full path under `/mnt/by-uuid`. For a saved configuration that must survive a label change, use the [filesystem UUID](machines.md#choose-a-stable-disk-path). `mv` works within one disk. Keep `.vm` files in `/`. A secondary disk can supply `image=` as well as `disk=`. From another computer, `capy import /mnt/archive/.volumes/web web.raw` restores a backup into a new volume.
 
 **Give a guest the whole disk.** For an unprepared disk, `disk=/dev/disk/by-path/usb-1-2.1` in a guest configuration passes the disk in that socket, with all its partitions, to one guest. `disk=usb` also works for the current slot. See [below](#read-an-exfat-or-fat-stick) for sticks from Windows, a Mac or a camera.
 
@@ -174,7 +174,7 @@ The name `archive` travels with the disk. To rename it, use `disk label /mnt/arc
 - **A disk without a command to empty its cache is taken to have none**, as Linux does. This is true for most sticks. One that has a cache and does not say so could lose what it confirmed last, if you pull it or the power fails.
 - Of a card reader with several slots, only the first works.
 
-If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files then appear under `/mnt/main` and its volumes accept short names. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
+If there is no partition of Capybara on the SD card, and no NVMe drive of Capybara, a USB disk of Capybara becomes the main disk. Its files then appear under `/` and its volumes accept short names. So the image of a card also works on a stick, if the [bootloader](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER) starts from USB. The emulator cannot show that. The main disk has to stay connected. If it was pulled, connect it again and restart.
 
 ### Read an exFAT or FAT stick
 

@@ -2,9 +2,32 @@ package guest
 
 import "testing"
 
+func TestComposeRoot(t *testing.T) {
+	for _, file := range []string{"/", "/compose.yaml", "compose.yaml", ""} {
+		p := Project{File: []byte(file)}
+		if len(file) != 0 && file[0] == '/' && string(p.Directory()) != "/" {
+			t.Errorf("wrong directory for %q: %q", file, p.Directory())
+		}
+		var id [48]byte
+		if got := string(id[:p.ID(id[:])]); got != "compose-default" {
+			t.Errorf("project %q got %q", file, got)
+		}
+		for _, name := range []string{"/compose.yaml", "/.env", "/config/worker.env", "/mnt-local/file"} {
+			if !p.AllowsInput([]byte(name)) {
+				t.Errorf("%q cannot read %q", file, name)
+			}
+		}
+		for _, name := range []string{"/", "/mnt", "/mnt/archive/app.env", "/mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/.env", "relative"} {
+			if p.AllowsInput([]byte(name)) {
+				t.Errorf("%q allowed %q", file, name)
+			}
+		}
+	}
+}
+
 func TestComposeCommand(t *testing.T) {
 	var c Config
-	if err := c.ParseLaunch([]byte("compose --file=/mnt/main/app/compose.yml -p shop up -d api worker")); err != "" {
+	if err := c.ParseLaunch([]byte("compose --file=/app/compose.yml -p shop up -d api worker")); err != "" {
 		t.Fatal(err)
 	}
 	p := &c.Project
@@ -12,16 +35,16 @@ func TestComposeCommand(t *testing.T) {
 	if !c.Detach || string(p.Action) != "up" || string(p.Services[1]) != "worker" || p.Count != 2 || string(id[:p.ID(id[:])]) != "compose-shop" {
 		t.Fatalf("%+v", p)
 	}
-	if !p.AllowsInput([]byte("/mnt/main/app/.env")) || p.AllowsInput([]byte("/mnt/main/other/.env")) || p.AllowsInput([]byte("/mnt/main/app2/.env")) {
+	if !p.AllowsInput([]byte("/app/.env")) || p.AllowsInput([]byte("/other/.env")) || p.AllowsInput([]byte("/app2/.env")) {
 		t.Fatal("project directory must be an exact prefix")
 	}
 	for input, want := range map[string]string{
-		"ps -f /mnt/main/._Foo.Test-2/compose.yaml":                          "compose-footest-2",
-		"ps -f /mnt/main/___/compose.yaml":                                   "",
-		"ps -f /mnt/main/abcdefghijklmnopqrstuvwxyz0123456789x/compose.yaml": "",
-		"ps -p shop -f /mnt/main/___/compose.yaml":                           "compose-shop",
-		"config -q": "compose-default", "ps -f dev/compose.yml": "compose-dev",
-		"down -f /mnt/main/compose.yaml": "compose-default", "logs -p test": "compose-test",
+		"ps -f /._Foo.Test-2/compose.yaml":                          "compose-footest-2",
+		"ps -f /___/compose.yaml":                                   "",
+		"ps -f /abcdefghijklmnopqrstuvwxyz0123456789x/compose.yaml": "",
+		"ps -p shop -f /___/compose.yaml":                           "compose-shop",
+		"config -q":                                                 "compose-default", "ps -f dev/compose.yml": "compose-dev",
+		"down -f /compose.yaml": "compose-default", "logs -p test": "compose-test",
 		"ps -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/":                  "compose-disk-842422f2",
 		"up -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/compose.yml":       "compose-disk-842422f2",
 		"ps -f /mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305/shop/compose.yaml": "compose-shop",

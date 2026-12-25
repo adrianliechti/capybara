@@ -59,7 +59,7 @@ func parse(c *settings.Config) options {
 			if m.Bind && !path.IsAbs(root) {
 				cwd := os.Getenv("CAPYBARA_CWD")
 				if cwd == "" {
-					cwd = "/mnt/main"
+					cwd = "/"
 				}
 				root = path.Join(cwd, root)
 			}

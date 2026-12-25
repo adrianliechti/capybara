@@ -2,7 +2,7 @@ package shell
 
 import "github.com/adrianliechti/capybara/internal/fs"
 
-const Home = "/mnt/main"
+const Home = "/"
 
 // Resolve resolves a shell path without needing a Go heap in the kernel.
 // Dot and dot-dot are handled here, before looking up a mount. In particular
@@ -108,14 +108,16 @@ func (s *Shell) moved(offset int, old, name []byte) {
 	s.cwdLen = n
 }
 
+func (s *Shell) mountDirectory(name []byte) bool {
+	return s.Mounts != nil && (string(name) == "/mnt" || string(name) == "/mnt/by-uuid")
+}
+
 func (s *Shell) cd(name []byte) fs.Result {
 	if len(name) == 0 {
 		s.cwdLen = 0
 		return fs.OK
 	}
-	switch string(name) {
-	case "/", "/mnt", "/mnt/by-uuid":
-	default:
+	if string(name) != "/" && !s.mountDirectory(name) {
 		d, path := s.at(name)
 		if d == nil {
 			return fs.NoVolume
@@ -124,9 +126,7 @@ func (s *Shell) cd(name []byte) fs.Result {
 			if len(child) != 0 {
 				return fs.NotDirectory
 			}
-			break
-		}
-		if _, err := d.Directory(path); err != fs.OK {
+		} else if _, err := d.Directory(path); err != fs.OK {
 			return err
 		}
 	}

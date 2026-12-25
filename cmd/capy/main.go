@@ -25,7 +25,7 @@ import (
 const usage = `usage: capy login ADDRESS         log in, with the password of the machine
        capy logout                 end this session
        capy guests                 list running and saved guests
-       capy disks                  show mount names, UUIDs and USB ports
+       capy disks                  show mount paths, UUIDs and USB ports
        capy timmy [ARG...]         run Timmy on the machine, including Compose
        capy start NAME             start the guest of NAME.vm
        capy stop NAME              end a guest at once, like a power loss
@@ -36,8 +36,8 @@ const usage = `usage: capy login ADDRESS         log in, with the password of th
        capy import NAME FILE       copy a raw disk to a new volume
        capy export NAME FILE       copy a volume that no guest uses to a new file
        capy api                    show the API address and certificate fingerprint
-       capy files [DIR]            list files on a prepared disk
-       capy put FILE [REMOTE]      upload a file to /mnt/main or another disk
+       capy files [DIR]            list a directory (default /)
+       capy put FILE [REMOTE]      upload a file to the host filesystem
        capy get REMOTE [FILE]      copy to a new local file or standard output
        capy run COMMAND...         run a command of Capybara's shell, such as
                                    volume create web 8192

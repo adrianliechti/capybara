@@ -36,6 +36,15 @@ type HostEntry struct {
 }
 
 func (e *HostEntry) Directory(name []byte) {
+	// A stat may supply a full mount path, which can exceed MaxName.
+	// Store just the component a listing of the parent would return.
+	if len(name) > 1 && name[0] == '/' {
+		i := len(name)
+		for name[i-1] != '/' {
+			i--
+		}
+		name = name[i:]
+	}
 	*e = HostEntry{Mode: HostDir | 0755}
 	copy(e.Name[:], name)
 }

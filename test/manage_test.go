@@ -66,38 +66,38 @@ func TestManagement(t *testing.T) {
 	}
 	// Files use the same names on the physical and remote consoles. Test
 	// a binary larger than the shell can print and a real multiline file.
-	if got := do("files", "/mnt"); !strings.Contains(got, "main/") {
+	if got := do("files", "/mnt"); !strings.Contains(got, "by-uuid/") || strings.Contains(got, "main/") {
 		t.Fatal(got)
 	}
-	if got := do("files"); strings.Contains(got, "api.key") || strings.Contains(got, "password") {
+	if got := do("files"); !strings.Contains(got, "mnt/") || strings.Contains(got, "api.key") || strings.Contains(got, "password") {
 		t.Fatal(got)
 	}
-	for _, name := range []string{"password", "api.key", "/mnt/main/./api.key", "/mnt/main/../main/password", "/mnt/gone/file"} {
+	for _, name := range []string{"password", "api.key", "/./api.key", "/site/../password", "/mnt/gone/file"} {
 		if out, err := try("", "", "get", name); err == nil {
 			t.Fatalf("%s was readable (%d bytes)", name, len(out))
 		}
 	}
-	if out, err := try("", "", "run", "disk", "label", "/mnt/main", "wrong"); err == nil || !strings.Contains(out, "prepared secondary disk") {
+	if out, err := try("", "", "run", "disk", "label", "/", "wrong"); err == nil || !strings.Contains(out, "prepared secondary disk") {
 		t.Fatalf("invalid label command: %v %q", err, out)
 	}
-	do("run", "mkdir /mnt/main/project")
+	do("run", "mkdir /project")
 	file := filepath.Join(dir, "compose.yaml")
 	const project = "services:\n  web:\n    image: nginx\n"
 	if err := os.WriteFile(file, []byte(project), 0600); err != nil {
 		t.Fatal(err)
 	}
-	do("put", file, "/mnt/main/project/compose.yaml")
-	if out, err := try("", "cd project\npwd\ncat compose.yaml\ncd ..\npwd\nexit\n", "console"); err != nil || !strings.Contains(out, "/mnt/main/project\n"+project+"/mnt/main\n") {
+	do("put", file, "/project/compose.yaml")
+	if out, err := try("", "cd project\npwd\ncat compose.yaml\ncd ..\npwd\nexit\n", "console"); err != nil || !strings.Contains(out, "/project\n"+project+"/\n") {
 		t.Fatalf("console directory: %q, %v", out, err)
 	}
-	if got := do("run", "pwd"); got != "/mnt/main\n" {
+	if got := do("run", "pwd"); got != "/\n" {
 		t.Fatalf("shared current directory %q", got)
 	}
-	m.expect("pwd", "/mnt/main\n")
+	m.expect("pwd", "/\n")
 	if got := do("get", "project/compose.yaml"); got != project {
 		t.Fatal(got)
 	}
-	m.ask(prompt, "cat /mnt/main/project/compose.yaml", project)
+	m.ask(prompt, "cat /project/compose.yaml", project)
 	data := bytes.Repeat([]byte{0, 1, 2, 3, 10, 13, 27, 255, 0}, 32051)
 	if err := os.WriteFile(file, data, 0600); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestManagement(t *testing.T) {
 	if _, err := try("", "", "get", "project/compose.yaml", copyPath); err == nil {
 		t.Fatal("overwrote a local file")
 	}
-	if _, err := try("", "", "put", file, "/mnt/main/api.key"); err == nil {
+	if _, err := try("", "", "put", file, "/api.key"); err == nil {
 		t.Fatal("overwrote api.key")
 	}
 	do("run", "rm project/binary")

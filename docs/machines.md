@@ -19,17 +19,21 @@ Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its
 
 ### Choose a stable disk path
 
-The shell starts at `capybara:/mnt/main>`. Each console remembers its own working directory. If you rename that directory, one of its parents or its disk label in the same shell, the prompt follows the change. Use `pwd` to see it, `cd ..` to move up, `cd` to return home and `ls /mnt` to see mounted filesystems. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
+Capybara mounts the main filesystem at `/`. At the initial `capybara:/>` prompt, `write note hello` and `write /note hello` address the same file. Use `ls /` for the main disk, `ls /mnt` for secondary disks and `ls /mnt/by-uuid` for all available filesystem UUIDs, including the main disk's. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `capy disks`.
+
+Each console remembers its own working directory. If you rename that directory, one of its parents or its disk label in the same shell, the prompt follows the change. Use `pwd` to see the path, `cd ..` to move up and `cd` to return to `/`.
 
 | What you want to identify | Example | When it changes |
 | --- | --- | --- |
-| The host's main filesystem | `/mnt/main` | When you choose a different main disk |
-| A prepared disk by name | `/mnt/archive` | When you change its label |
+| The host's main filesystem | `/` | When you choose a different main disk |
+| A secondary disk by name | `/mnt/archive` | When you change its label |
 | The same filesystem across renames and cable moves | `/mnt/by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305` | When reformatted or given a new UUID |
 | Whatever is in a particular USB socket | `/dev/disk/by-path/usb-1-2.1` | When the controller, port or hub path changes |
 | A temporary discovery slot | `usb`, `usb2`, `sata` | Can change at boot or when drives are reconnected |
 
 As in [Linux persistent storage naming](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/managing_file_systems/overview-of-persistent-naming-attributes), a filesystem UUID identifies the data, and a path through the hardware identifies a location. Capybara mounts prepared WFS2 filesystems directly. The UUID and label paths access the same files. Use a USB device path in a whole-disk configuration or a disk command.
+
+**Upgrading from the `/mnt/main` layout** requires no disk changes. Update saved paths such as `/mnt/main/shop` to `/shop`. Capybara reserves `/mnt` for the mount table even when a disk is missing. If the main disk already contains a file or directory named `mnt`, access it through `/mnt/by-uuid/<uuid>/mnt` and use `mv` to give it another name.
 
 **Check the model, size and port before formatting.** `disk format usb` prepares an empty USB disk. If it already holds data, the command reports that and stops. **Adding `erase` destroys the contents.** Leave a drive with existing partitions unformatted to [pass it through to Linux](raspberry-pi.md#use-usb-disks).
 
@@ -51,7 +55,7 @@ volume create /mnt/archive/.volumes/data 8192
 ls /mnt/archive/.volumes
 ```
 
-Ordinary files live under the mount. `.volumes/NAME` selects a thin block volume for commands that take a volume. For example, `pgdata` always means `/mnt/main/.volumes/pgdata`, even after `cd`. Substitute the UUID path for `/mnt/archive` in a saved configuration to keep using a disk after a rename. `disk test` measures the main disk with a temporary volume.
+Ordinary files live under the mount. `.volumes/NAME` selects a thin block volume for commands that take a volume. For example, `pgdata` always means `/.volumes/pgdata`, even after `cd`. Substitute the UUID path for `/mnt/archive` in a saved configuration to keep using a disk after a rename. `disk test` measures the main disk with a temporary volume.
 
 Use `ls .volumes` at a disk root, `capy files /mnt/archive/.volumes` or SFTP to see the disk and image names and their sizes in bytes. This directory is read-only. To create, clone or remove volumes, use `volume`. Use `capy import` and `capy export` for raw content. If an older disk already contains an ordinary file or directory named `.volumes`, move it aside to see the volume list.
 
@@ -93,7 +97,7 @@ start web
 
 ## Describe a guest
 
-To keep a guest configuration, write a file `/mnt/main/NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
+To keep a guest configuration, write a file `/NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
 
 ```text
 write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart=on
@@ -157,7 +161,7 @@ For example, `FORWARD="8080 8081" UDP_FORWARD=1053 make run` connects the same p
 
 ### Share files with a container
 
-Use a bind mount for a project directory, configuration file or output you want to edit from Capybara, SFTP or `capy`. Source files and directories must already exist. Paths starting with `./` use the current directory. Absolute paths start at `/mnt`.
+Use a bind mount for a project directory, configuration file or output you want to edit from Capybara, SFTP or `capy`. Source files and directories must already exist. Paths starting with `./` use the current directory. Use an absolute path such as `/shop/assets` on the main disk or `/mnt/archive/assets` on a secondary disk. A bind must select an existing file or directory below a disk root.
 
 ```text
 mkdir site
@@ -426,7 +430,7 @@ ssh capy@192.168.1.20 'timmy compose -f shop/compose.yaml ps'
 sftp capy@192.168.1.20
 ```
 
-The only username is `capy`. Use the same password as `capy login`. Both services share the failed-login limit. The interactive shell starts at `/mnt/main`. `ssh -t capy@192.168.1.20 'timmy exec -it web sh'` connects to a running container. SFTP uses the same mount names and UUIDs as the shell. Use `put compose.yaml shop/compose.yaml` to upload a project file.
+The only username is `capy`. Use the same password as `capy login`. Both services share the failed-login limit. The interactive shell and SFTP start at `/`. `ssh -t capy@192.168.1.20 'timmy exec -it web sh'` connects to a running container. SFTP uses the same mount names and UUIDs as the shell. Use `put compose.yaml shop/compose.yaml` to upload a project file.
 
 SFTP supports editing an existing file by saving a temporary file on the same disk and renaming it over the original. OpenSSH uses `posix-rename@openssh.com` for this. A live directory bind also supports this pattern. Leave room for an extra copy of the new data. If the disk fills up before the replacement is ready, the original file stays intact. An ordinary SFTP rename requires an unused destination.
 
@@ -442,13 +446,14 @@ For QEMU, use `API_PORT=8443 SSH_PORT=2222 make run`. Connect with `ssh -p 2222 
 
 ### Work with files
 
-Use the host filesystem for project files, scripts and configuration. The boot disk's files are under `/mnt/main`. Prepared USB and SATA disks appear alongside it by [name and UUID](#choose-a-stable-disk-path). Paths in `capy` are relative to `/mnt/main` unless you give an absolute path.
+Use the host filesystem for project files, scripts and configuration. Relative paths in `capy` start at `/` on the main disk. Prepared USB and SATA disks are available under `/mnt` by [name and UUID](#choose-a-stable-disk-path).
 
 ```sh
 capy disks
+capy files /
 capy files /mnt
-capy run mkdir /mnt/main/shop
-capy put compose.yaml /mnt/main/shop/compose.yaml
+capy run mkdir /shop
+capy put compose.yaml /shop/compose.yaml
 capy files shop
 capy get shop/compose.yaml
 capy get shop/compose.yaml downloaded.yaml
@@ -472,14 +477,14 @@ Status requests can share a kernel snapshot for up to 500 ms. Send `Cache-Contro
 | `GET /v1/guests/NAME/console?from=N` | Output from byte N on, waits up to 15 s. The header `Next` has the next N. `id=ID` tells guests of one name apart |
 | `POST /v1/guests/NAME/console` | Type the body |
 | `PUT /v1/images/NAME` | Store a guest image of up to 288 MiB |
-| `GET /v1/files?path=PATH` | List a directory as JSON or download a file. The header `Capybara-Type` is `directory` or `file`. Requires a program session |
+| `GET /v1/files?path=PATH` | List a directory as JSON or download a file. An omitted path lists `/`. The header `Capybara-Type` is `directory` or `file`. Requires a program session |
 | `PUT /v1/files?path=PATH`, `POST` | Upload a file or make a directory. Requires a program session |
 | `GET /v1/volumes` | List the volumes of all disks with their sizes, and the guests that need them |
 | `POST /v1/volumes` | Create a volume: `name`, and `size_mib` or `from` to clone |
 | `PUT /v1/volumes/NAME` | Store a raw disk, or one with `Content-Encoding: gzip`, whose size is in the header `Volume-Size` |
 | `GET /v1/volumes/NAME`, `DELETE` | Return a volume compressed with gzip, or delete it |
 | `POST /v1/downloads`, `GET` | Get an address that returns a volume once and without a session, as a link needs it, or the state of these downloads |
-| `GET /v1/machine` | Describe drives, UUIDs, mount names and USB paths. A name collision sets `mount_conflict` in place of `mount`. A UUID collision sets `duplicate_uuid` |
+| `GET /v1/machine` | Describe drives, UUIDs, absolute mount paths (`/` or `/mnt/NAME`) and USB paths. A name collision sets `mount_conflict` in place of `mount`. A UUID collision sets `duplicate_uuid` |
 | `GET /v1/machine/crash-log`, `DELETE` | Read or delete the crash log |
 | `POST /v1/machine/reboot`, `/poweroff` | End everything at once |
 | `GET /v1/update` | The versions of Capybara, and whether one was taken back |

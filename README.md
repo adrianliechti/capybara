@@ -10,12 +10,12 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 
 | Command | Shell | Required checkout |
 | --- | --- | --- |
-| `task run:arm64` | `capybara:/mnt/main>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
-| `task run:arm64:base` | `capybara:/mnt/main>` alone | Capybara only |
+| `task run:arm64` | `capybara:/>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
+| `task run:arm64:base` | `capybara:/>` alone | Capybara only |
 
 `run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
 
-At `capybara:/mnt/main>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
+At `capybara:/>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
 
 ```text
 timmy run -it alpine
@@ -32,7 +32,7 @@ Mola and Timmy are launchers. A fresh machine has no configured guests. A comman
 
 **With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)** for its management over the network. Enter puts that off until the next start.
 
-**The shell starts in `/mnt/main`.** It shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
+**The main filesystem is mounted at `/`.** The shell starts there and shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
 
 For a [Compose project](docs/machines.md#run-a-compose-project), upload `compose.yaml`, change to its directory and run `timmy compose up -d`. Use `timmy compose ps` and `timmy compose logs` to check on it. `timmy login` and `timmy compose login` share registry credentials until logout or reboot.
 
@@ -53,7 +53,7 @@ go run ./cmd/disk import-image apps.img program /tmp/app.elf
 make run-base ARCH=arm64 DISK=apps.img
 ```
 
-At `capybara:/mnt/main>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
+At `capybara:/>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
 
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers executable formats, cgo, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
 
@@ -93,7 +93,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 p
 ## How it fits together
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
-2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/mnt/main>` shell.
+2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/>` shell.
 3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
 4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
 
@@ -109,7 +109,7 @@ The bare kernel and disk utility use only local packages and the Go toolchain. T
 
 ## Try the network
 
-At `capybara:/mnt/main>`, run the following commands.
+At `capybara:/>`, run the following commands.
 
 ```text
 net
@@ -129,9 +129,9 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
-Use `disk` for the devices and `ls /mnt` for [mount names and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
+Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) from a computer with `capy put` and `capy get`.
 
-Run `task run` and enter these commands at `capybara:/mnt/main>`.
+Run `task run` and enter these commands at `capybara:/>`.
 
 ```text
 touch todo
@@ -150,7 +150,7 @@ After the prompt returns, `cat lists/done.txt` prints `build a kernel`. Try `wri
 
 - `write` and `append` take the literal text after one space following the filename. The two spaces after `todo` above preserve one leading space in the appended text. Neither command adds a newline.
 - A line holds 1,024 printable ASCII bytes. Use Backspace to edit, Up to recall the last command, Ctrl-U to clear, or Ctrl-C to cancel.
-- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. Use `.` for the current directory, `..` for its parent, and `cd` alone to return to `/mnt/main`. A leading slash starts at the root. Each disk supports paths up to 16 directories deep.
+- Names are case-sensitive and use 1–48 ASCII letters, digits, dots, dashes or underscores. Use `.` for the current directory, `..` for its parent, and `cd` alone to return to `/`. A leading slash starts at the root. Each disk supports paths up to 16 directories deep.
 - A disk has at least 8 MiB and holds up to 4,096 files and directories. A file can be as large as the free space, which volumes share. `cat` shows the first 64 KiB.
 
 ### Inspect a disk on the host

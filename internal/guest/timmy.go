@@ -28,7 +28,7 @@ func cut(text []byte, ch byte) ([]byte, []byte) {
 	return text, nil
 }
 
-const mountUsage = "a mount needs a named volume or a path under /mnt and an absolute target, as in data:/app"
+const mountUsage = "a mount needs a named volume or host path and an absolute target, as in data:/app"
 
 // volume accepts NAME:/path, optionally followed by a mode.
 func (c *Config) volume(value []byte) string {

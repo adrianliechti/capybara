@@ -29,9 +29,9 @@ func projectInputs(t *testing.T, inputs map[string]string) files.FS {
 
 func TestComposeLoad(t *testing.T) {
 	inputs := map[string]string{
-		"/mnt/main/demo/.env":   "TAG=19\n",
-		"/mnt/main/demo/db.env": "USER=db\nTAG=old\n",
-		"/mnt/main/demo/compose.yml": `name: team
+		"/demo/.env":   "TAG=19\n",
+		"/demo/db.env": "USER=db\nTAG=old\n",
+		"/demo/compose.yml": `name: team
 services:
   app:
     image: busybox
@@ -91,7 +91,7 @@ func TestComposeReject(t *testing.T) {
 	for _, tc := range []struct{ yaml, problem string }{
 		{"a: {image: busybox, privileged: true}", "privileges"},
 		{"a: {image: busybox, network_mode: host}", "network"},
-		{"a: {image: busybox, volumes: ['/etc:/etc']}", "named volume"},
+		{"a: {image: busybox, volumes: ['/:/etc']}", "named volume"},
 		{"a: {image: busybox, env_file: ../secret}", "inside"},
 		{"a: {image: busybox, sysctls: {net.core.somaxconn: 1}}", "sysctls"},
 		{"a: {image: busybox}\ninclude: [ignored.yml]", "include"},
@@ -101,7 +101,7 @@ func TestComposeReject(t *testing.T) {
 		{"a: {image: busybox, volumes: ['data:/a']}\n  b: {image: busybox, volumes: ['data:/b']}\nvolumes: {data: {}}", "already mounted"},
 		{"a: {image: busybox, ports: ['9090:80']}\n  b: {image: busybox, ports: ['9090:81']}", "port"},
 	} {
-		_, err := loadProject(t.Context(), projectInputs(t, map[string]string{"/mnt/main/docker-compose.yaml": "services:\n  " + tc.yaml + "\n"}), settings.Project{})
+		_, err := loadProject(t.Context(), projectInputs(t, map[string]string{"/docker-compose.yaml": "services:\n  " + tc.yaml + "\n"}), settings.Project{})
 		if err == nil || !strings.Contains(err.Error(), tc.problem) {
 			t.Errorf("%s\nwanted %s, got %v", tc.yaml, tc.problem, err)
 		}
@@ -110,8 +110,7 @@ func TestComposeReject(t *testing.T) {
 
 func TestComposeDiskPaths(t *testing.T) {
 	const id = "by-uuid/842422f2-6813-4f41-9ffb-d0297db0a305"
-	for _, key := range []string{"archive", id} {
-		root := "/mnt/" + key
+	for _, root := range []string{"", "/mnt/archive", "/mnt/" + id} {
 		inputs := map[string]string{
 			root + "/shop/.env": "DATA=" + root + "/.volumes/db\n",
 			root + "/shop/compose.yaml": `services:
@@ -157,7 +156,7 @@ volumes:
 }
 
 func TestComposeSources(t *testing.T) {
-	const root = "/mnt/main/shop/"
+	const root = "/shop/"
 	inputs := map[string]string{
 		root + "compose.yaml": `services:
   app:
@@ -207,7 +206,7 @@ func TestComposeSources(t *testing.T) {
 			t.Fatalf("%s: image %s, environment %v, services %v, ports %v", test.args, app.Image, app.Environment.ToMapping(), p.project.ServiceNames(), app.Ports)
 		}
 	}
-	for _, bad := range []string{"--env-file ../bad", "-f /mnt/main/other.yaml", "-f missing.yaml", "--env-file missing.env"} {
+	for _, bad := range []string{"--env-file ../bad", "-f /other.yaml", "-f missing.yaml", "--env-file missing.env"} {
 		var cmd settings.Project
 		if problem := cmd.Parse([]byte("-f " + root + "compose.yaml " + bad + " up")); problem != "" {
 			t.Fatal(problem)
@@ -220,7 +219,7 @@ func TestComposeSources(t *testing.T) {
 
 func TestComposeProfileSelection(t *testing.T) {
 	inputs := map[string]string{
-		"/mnt/main/compose.yaml": `services:
+		"/compose.yaml": `services:
   migrate:
     image: busybox
     volumes: [state:/state]

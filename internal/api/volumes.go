@@ -23,7 +23,7 @@ func (d *DiskVolumes) selectedBy(key string) bool {
 	if strings.HasPrefix(key, "by-uuid/") {
 		return d.UUID != "" && !d.DuplicateUUID && key == "by-uuid/"+d.UUID
 	}
-	return key == d.Disk || key == "main" && d.Disk == ""
+	return key == d.Disk
 }
 
 func (d *DiskVolumes) matches(input, full string) bool {

@@ -46,7 +46,7 @@ func TestShellDirectory(t *testing.T) {
 			if dir != shell.Home {
 				t.Fatalf("starting directory %q", dir)
 			}
-			return "", dir + "/projects", nil
+			return "", "/projects", nil
 		case "cd missing":
 			return "missing directory\n", "", ErrCommand
 		case "pwd":
@@ -59,12 +59,12 @@ func TestShellDirectory(t *testing.T) {
 	if err := c.Shell(t.Context(), strings.NewReader("cd projects\rcd missing\rpwd\rexit\r"), &out, true); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out.String(), "capybara:/mnt/main> ") ||
-		!strings.Contains(out.String(), "capybara:/mnt/main/projects> pwd\r\n/mnt/main/projects\r\n") {
+	if !strings.HasPrefix(out.String(), "capybara:/> ") ||
+		!strings.Contains(out.String(), "capybara:/projects> pwd\r\n/projects\r\n") {
 		t.Fatal(out.String())
 	}
 	out.Reset()
-	if err := c.Shell(t.Context(), strings.NewReader("pwd"), &out, false); err != nil || out.String() != "/mnt/main\n" {
+	if err := c.Shell(t.Context(), strings.NewReader("pwd"), &out, false); err != nil || out.String() != "/\n" {
 		t.Fatalf("next session: %q %v", out.String(), err)
 	}
 }
@@ -94,7 +94,7 @@ func TestShellDetach(t *testing.T) {
 	if err := c.Shell(t.Context(), strings.NewReader("attach app\nls\n\x14pwd\nexit\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
-	if sent.String() != "ls\n" || !strings.HasSuffix(out.String(), "/mnt/main\n") {
+	if sent.String() != "ls\n" || !strings.HasSuffix(out.String(), "/\n") {
 		t.Fatalf("sent %q, output %q", sent.String(), out.String())
 	}
 }

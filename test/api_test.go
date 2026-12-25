@@ -260,7 +260,7 @@ func TestAPI(t *testing.T) {
 	b.get("/v1/machine", &machine)
 	root := ""
 	for _, d := range machine.Drives {
-		if d.Main && d.Bytes >= 16<<30 && d.Mount == "main" && len(d.UUID) == 36 {
+		if d.Main && d.Bytes >= 16<<30 && d.Mount == "/" && len(d.UUID) == 36 {
 			root = "/mnt/by-uuid/" + d.UUID + "/.volumes/"
 		}
 	}
@@ -306,7 +306,7 @@ func TestAPI(t *testing.T) {
 			t.Fatalf("DELETE %s: %d %s", path, code, out)
 		}
 	}
-	b.do("POST", "/v1/volumes", `{"name":"`+root+`twin","size_mib":0,"from":"/mnt/main/.volumes/shop"}`)
+	b.do("POST", "/v1/volumes", `{"name":"`+root+`twin","size_mib":0,"from":"/.volumes/shop"}`)
 	if v := b.volumes()["twin"]; v.Shared == 0 || v.Shared > v.Used {
 		t.Fatalf("%+v", v)
 	}

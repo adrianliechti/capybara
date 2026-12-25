@@ -63,7 +63,7 @@ func formatSecondary(t *testing.T, m *machine, device, erase string) {
 	if !strings.Contains(got, "WFS2 mounted, volumes 1015 MiB, free 1014\n") || !strings.Contains(got, "/mnt/disk-") || !strings.Contains(got, "  UUID ") {
 		t.Fatal(got)
 	}
-	if device == "sata3" && !strings.Contains(got, "mounted at /mnt/main") {
+	if device == "sata3" && !strings.Contains(got, "mounted at /.") {
 		t.Fatal(got)
 	}
 	m.ask(prompt, "disk label "+device+" archive", "/mnt/archive  UUID ")
@@ -442,7 +442,8 @@ func TestBoardUSBMain(t *testing.T) {
 		t.Fatal(got)
 	}
 	m.appears("64 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n")
-	m.expect("write note kept", "")
+	alias := m.rootAlias()
+	m.expect("write /note kept", "")
 	m.expect("volume create data 20", "")
 	m.send("reboot")
 	if got := m.until(prompt); !strings.Contains(got, "USB disk  /  WFS2 mounted, volumes 3830 MiB, free 3828") {
@@ -450,6 +451,7 @@ func TestBoardUSBMain(t *testing.T) {
 	}
 	m.appears("not Capybara's, see disk\n")
 	m.expect("cat note", "kept\n")
+	m.expect("cat "+alias+"/note", "kept\n")
 	m.send("disk")
 	if got := m.until(prompt); !strings.Contains(got, "3839 MiB, QEMU QEMU HARDDISK, Capybara's disk, in use\n") {
 		t.Fatal(got)
@@ -540,7 +542,7 @@ func TestBoardMountIdentity(t *testing.T) {
 	m.expect("cat /mnt/renamed/hello", "from-a\n")
 	m.expect("cat "+root+"/hello", "from-a\n")
 	const invalid = "error: select a prepared secondary disk with disk\n"
-	m.expect("disk label /mnt/main wrong", invalid)
+	m.expect("disk label / wrong", invalid)
 	m.expect("disk label "+root+"/hello wrong", invalid)
 	m.send("cd /mnt/renamed")
 	m.until("capybara:/mnt/renamed> ")

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
 )
 
 func TestTerminal(t *testing.T) {
@@ -25,7 +26,7 @@ func TestTerminal(t *testing.T) {
 		}
 	}
 	exec("help\r\n", "write NAME", Continue)
-	if strings.Count(out.String(), "capybara:/mnt/main> ") != 1 {
+	if strings.Count(out.String(), "capybara:/> ") != 1 {
 		t.Fatal("duplicate CRLF prompt")
 	}
 	exec("\x1b[A\n", "write NAME", Continue)
@@ -71,22 +72,37 @@ func TestSeveralDisks(t *testing.T) {
 	}
 	var out bytes.Buffer
 	s := Shell{Put: func(c byte) { out.WriteByte(c) }, Find: func(path []byte) (*fs.Volume, []byte) {
-		path = bytes.TrimPrefix(path, []byte("/mnt/"))
-		disk, rest, _ := bytes.Cut(path, []byte("/"))
+		disk, rest := guest.SplitMount(path)
 		switch string(disk) {
-		case "main":
+		case "/":
 			return &disks[0], rest
 		case "archive":
 			return &disks[1], rest
 		}
 		return nil, nil
+	}, Mounts: func(uuid bool) {
+		if !uuid {
+			out.WriteString("by-uuid/\narchive/\n")
+		}
 	}}
 	for _, c := range [][2]string{
-		{"pwd", "/mnt/main\n"},
+		{"pwd", "/\n"},
 		{"write note here", ""},
+		{"cat /note", "here\n"},
+		{"ls /mnt", "by-uuid/\narchive/\n"},
+		{"mkdir /mnt", "error: no filesystem mounted\n"},
+		{"mkdir /project", ""},
+		{"cd /project", ""},
+		{"mkdir mnt", ""},
+		{"mv mnt /", "error: invalid filename\n"},
+		{"rm mnt", ""},
+		{"mv . /shop", ""},
+		{"pwd", "/shop\n"},
+		{"cd ..", ""},
+		{"rm shop", ""},
 		{"cd /mnt/archive", ""},
 		{"pwd", "/mnt/archive\n"},
-		{"cat ../main/./note", "here\n"},
+		{"cat ../.././note", "here\n"},
 		{"cd missing", "error: file not found\n"},
 		{"pwd", "/mnt/archive\n"},
 		{"cd ..", ""},
@@ -103,7 +119,7 @@ func TestSeveralDisks(t *testing.T) {
 		{"mkdir /mnt/archive/dir", ""},
 		{"mv /mnt/archive/note /mnt/archive/dir", ""},
 		{"touch /mnt/archive/empty", ""},
-		{"ls", "4  note\n"},
+		{"ls", "dir  mnt/\n4  note\n"},
 		{"ls /mnt/archive/", "dir  dir/\n0  empty\n"},
 		{"ls /mnt/archive/dir", "9  note\n"},
 		{"mkdir /mnt/archive/dir/child", ""},
@@ -168,7 +184,7 @@ func TestNetworkCommands(t *testing.T) {
 		{"net", "net||"},
 		{"ping 10.0.2.2", "ping|10.0.2.2|"},
 		{"nslookup  example.com ", "nslookup|example.com|"},
-		{"wget https://example.com/?a=b   hello ", "wget|https://example.com/?a=b|/mnt/main/hello"},
+		{"wget https://example.com/?a=b   hello ", "wget|https://example.com/?a=b|/hello"},
 		{"wget https://example.com", "wget|https://example.com|"},
 		{"net x", "usage:"},
 		{"ping", "usage:"},
@@ -230,7 +246,7 @@ func TestStandaloneNetworkAndRedraw(t *testing.T) {
 	for _, c := range []byte("eway\r") {
 		s.Feed(c)
 	}
-	if got := out.String(); got != "capybara:/mnt/main> ping gateway\nping/gatewaycapybara:/mnt/main> " {
+	if got := out.String(); got != "capybara:/> ping gateway\nping/gatewaycapybara:/> " {
 		t.Fatalf("lost the partial line: %q", got)
 	}
 	out.Reset()
@@ -254,7 +270,7 @@ func TestExec(t *testing.T) {
 	for _, c := range []byte("lx\bs\r\n\x1b[A\nrm all\x15\nmola\n") {
 		s.Feed(c)
 	}
-	if ran.String() != "ls|ls|mola|" || !strings.HasSuffix(out.String(), "capybara:/mnt/main> mola\n") {
+	if ran.String() != "ls|ls|mola|" || !strings.HasSuffix(out.String(), "capybara:/> mola\n") {
 		t.Fatalf("%q, %q", ran.String(), out.String())
 	}
 }

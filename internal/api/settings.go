@@ -196,8 +196,8 @@ func validVolume(name string) error {
 		return refuse(http.StatusBadRequest, "%s is a whole disk.", name)
 	}
 	_, volume := splitVolume(name)
-	if volume == "" && (strings.Contains(name, ":") || strings.HasPrefix(name, "/mnt/")) {
-		return refuse(http.StatusBadRequest, "There is no disk at %q. Use /mnt/NAME/.volumes/VOLUME.", name)
+	if volume == "" && (strings.Contains(name, ":") || strings.HasPrefix(name, "/")) {
+		return refuse(http.StatusBadRequest, "Invalid volume path %q. Use /.volumes/VOLUME or /mnt/NAME/.volumes/VOLUME.", name)
 	}
 	return validName(volume, fs.MaxVolumeName)
 }

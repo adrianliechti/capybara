@@ -395,8 +395,10 @@ func TestVolumes(t *testing.T) {
 		{"POST", "/v1/volumes", `{"name":"copy","size_mib":0,"from":"web"}`, "", 200},
 		{"POST", "/v1/volumes", `{"name":"usb","size_mib":2,"from":""}`, "whole disk", 400},
 		{"POST", "/v1/volumes", `{"name":"sata2","size_mib":2,"from":""}`, "whole disk", 400},
-		{"POST", "/v1/volumes", `{"name":"satan:x","size_mib":2,"from":""}`, "no disk", 400},
-		{"POST", "/v1/volumes", `{"name":"disk:x","size_mib":2,"from":""}`, "no disk", 400},
+		{"POST", "/v1/volumes", `{"name":"satan:x","size_mib":2,"from":""}`, "Invalid volume path", 400},
+		{"POST", "/v1/volumes", `{"name":"disk:x","size_mib":2,"from":""}`, "Invalid volume path", 400},
+		{"POST", "/v1/volumes", `{"name":"/shop","size_mib":2,"from":""}`, "Invalid volume path", 400},
+		{"POST", "/v1/volumes", `{"name":"/mnt/main/.volumes/shop","size_mib":2,"from":""}`, "Invalid volume path", 400},
 		{"POST", "/v1/volumes", `{"name":"../x","size_mib":2,"from":""}`, "no spaces", 400},
 		{"DELETE", "/v1/volumes/web", "", "Stop it first", 409},
 		{"DELETE", "/v1/volumes/nothing", "", "no volume", 404},
@@ -685,7 +687,7 @@ func TestCertificate(t *testing.T) {
 func TestMountIdentity(t *testing.T) {
 	const id = "67789aee-34cf-4a4a-99bb-a2c8a599e3c4"
 	const uuid = "/mnt/by-uuid/" + id + "/.volumes/db"
-	d := DiskVolumes{Disk: "archive", Mount: "archive", UUID: id}
+	d := DiskVolumes{Disk: "archive", Mount: "/mnt/archive", UUID: id}
 	const full = "/mnt/archive/.volumes/db"
 	if !d.matches(uuid, full) || !d.matches(full, full) || d.matches("db", full) || d.matches(uuid, full+"2") {
 		t.Fatal("failed to resolve a secondary disk by alias")
@@ -699,8 +701,8 @@ func TestMountIdentity(t *testing.T) {
 	if d.matches(uuid, full) || c.needs(d, &v) || !d.matches(full, full) {
 		t.Fatal("duplicate UUID should disable only that selector")
 	}
-	main := DiskVolumes{Mount: "main", UUID: id}
-	if !main.matches("db", "db") || !main.matches("/mnt/main/.volumes/db", "db") || !main.matches(uuid, "db") || main.matches(full, "db") {
+	main := DiskVolumes{Mount: "/", UUID: id}
+	if !main.matches("db", "db") || !main.matches("/.volumes/db", "db") || !main.matches(uuid, "db") || main.matches(full, "db") {
 		t.Fatal("failed to resolve a main disk by alias")
 	}
 }

@@ -1,5 +1,5 @@
 // Package files gives the management protocols a common view of ordinary
-// files under /mnt. The kernel owns all disk access and path validation.
+// host files. The kernel owns all disk access and path validation.
 package files
 
 import (
@@ -20,17 +20,14 @@ import (
 // FS is one operation of the private file service.
 type FS func(op uintptr, name string, offset uint64, data []byte) (int, error)
 
-// Path expands a relative name on the boot disk. Absolute names always
-// start at the virtual root, with the prepared disks under /mnt.
+// Path resolves relative names from the main filesystem root. The kernel
+// selects the disk for paths under /mnt.
 func Path(name string) (string, error) {
 	if strings.IndexByte(name, 0) >= 0 || strings.Contains("/"+name+"/", "/../") {
 		return "", fs.ErrInvalid
 	}
-	if !path.IsAbs(name) {
-		name = "/mnt/main/" + name
-	}
-	name = path.Clean(name)
-	if name != "/" && name != "/mnt" && !strings.HasPrefix(name, "/mnt/") || len(name) >= disk.HostPath {
+	name = path.Clean("/" + name)
+	if len(name) >= disk.HostPath {
 		return "", fs.ErrInvalid
 	}
 	return name, nil
@@ -100,7 +97,7 @@ func (f FS) Stat(name string) (Entry, error) {
 }
 
 func (f FS) List(name string) ([]Entry, error) {
-	return f.entries(disk.HostList, name, disk.MaxFiles+1) // virtual .volumes at the root
+	return f.entries(disk.HostList, name, disk.MaxFiles+2) // .volumes and /mnt
 }
 
 // ReadFile is deliberately bounded, including when a file grows during

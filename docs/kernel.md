@@ -22,7 +22,7 @@ flowchart TD
     subgraph kernel["Capybara kernel · EL1 or ring 0"]
         shadow["Shadow page tables"]
         abi["System calls · virtual memory · threads"]
-        shell["capybara:/mnt/main> shell"]
+        shell["capybara:/> shell"]
         fs["WFS2 files"]
         net["IPv4 · TCP · UDP · ICMP"]
         drivers["UART, timer, interrupts and VirtIO drivers"]
@@ -212,7 +212,7 @@ The shell's files are in [WFS2](../internal/fs/node.go). It has blocks of 4 KiB,
 | 16–12,287 | Data of files up to 64 KiB |
 | 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
 
-[Filesystem identity](../internal/fs/identity.go) lives in the two superblocks. A writable older filesystem gets a UUID on mount. The [mount lookup](../kernel/hostfiles.go) resolves the main disk, a label or a UUID on each operation and rejects ambiguous names. The controller and chain of USB ports identify a physical socket separately for raw disk passthrough. Each terminal supplies its [own working directory](../internal/shell/path.go). The shell resolves `.` and `..` before looking up a mount.
+[Filesystem identity](../internal/fs/identity.go) lives in the two superblocks. A writable older filesystem gets a UUID on mount. The [mount lookup](../kernel/hostfiles.go) resolves `/` to the main disk, `/mnt/NAME` to a secondary disk and `/mnt/by-uuid/UUID` to any prepared disk. It rejects missing or ambiguous selectors before looking up a file. The controller and chain of USB ports identify a physical socket separately for raw disk passthrough. Each terminal supplies its [own working directory](../internal/shell/path.go). The shell resolves `.` and `..` before looking up a mount.
 
 A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
 
