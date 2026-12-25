@@ -68,6 +68,19 @@ func sshState(report uintptr) uintptr {
 	return state
 }
 
+// Give each listener its own lifetime. On a failed Accept or an ordinary
+// shutdown, release the child context before announcing that it stopped.
+func startSSH(ctx context.Context, server sshd.Server, ln net.Listener) (<-chan error, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		err := server.Serve(ctx, ln)
+		cancel()
+		done <- err
+	}()
+	return done, cancel
+}
+
 func serveSSH(ctx context.Context, site *api.Service) {
 	srv := sshd.Server{
 		Files:   files.Control,
@@ -79,15 +92,15 @@ func serveSSH(ctx context.Context, site *api.Service) {
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	var cancel context.CancelFunc
-	var done chan error
+	var stop context.CancelFunc
+	var done <-chan error
 	var retry time.Time
 	for {
 		state := sshState(0)
 		if done != nil && state != 1 {
-			cancel()
+			stop()
 			<-done
-			done = nil
+			done, stop = nil, nil
 			sshState(2)
 		}
 		if state != 0 && done == nil && time.Now().After(retry) {
@@ -104,22 +117,17 @@ func serveSSH(ctx context.Context, site *api.Service) {
 				ln.Close()
 				sshState(2)
 			} else {
-				var running context.Context
-				running, cancel = context.WithCancel(ctx)
-				done = make(chan error, 1)
-				go func(result chan<- error) { result <- srv.Serve(running, ln) }(done)
+				done, stop = startSSH(ctx, srv, ln)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			if done != nil {
-				cancel()
 				<-done
 			}
 			return
 		case err := <-done:
-			cancel()
-			done = nil
+			done, stop = nil, nil
 			sshState(2)
 			if err != nil {
 				fmt.Println("SSH:", err)

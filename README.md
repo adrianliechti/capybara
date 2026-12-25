@@ -196,6 +196,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-bun` (optional) | Run JavaScript, TypeScript, HTTP and subprocess checks with a [static Bun build](docs/native.md#bun) |
 | `make test-go-stdlib`, `make test-rust-stdlib`, `make test-python-stdlib`, `make test-bun-upstream`, `make test-duckdb-upstream` (optional) | Run [selected upstream tests](docs/native.md#upstream-tests) inside Capybara |
 | `make test-go-dynamic-stdlib`, `make test-rust-dynamic-stdlib`, `make test-python-dynamic-stdlib` (optional) | Run the corresponding upstream tests with a Linux dynamic linker |
+| `make vet-guests` | Run Go’s static checks on the bundled management service and the guest launcher for the selected architecture |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
 | `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
 | `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm the default run also starts concurrent services with the shadow MMU |

@@ -194,15 +194,19 @@ func TestSSH(t *testing.T) {
 		t.Fatalf("exec: %q %v", out, err)
 	}
 	run("kill echo", true)
+	waitClosed := func(client *ssh.Client, action string) {
+		t.Helper()
+		disconnected := make(chan error, 1)
+		go func() { disconnected <- client.Wait() }()
+		select {
+		case <-disconnected:
+		case <-time.After(8 * time.Second):
+			t.Fatalf("%s left the SSH connection alive", action)
+		}
+	}
 	m.send("ssh off")
 	m.until("ssh off\n" + off + prompt)
-	disconnected := make(chan error, 1)
-	go func() { disconnected <- c.Wait() }()
-	select {
-	case <-disconnected:
-	case <-time.After(8 * time.Second):
-		t.Fatal("ssh off left the connection alive")
-	}
+	waitClosed(c, "ssh off")
 	if out, err := admin.try("", "", "run", "pwd"); err != nil || out != "/mnt/main\n" {
 		t.Fatalf("api after ssh off: %v %q", err, out)
 	}
@@ -210,6 +214,29 @@ func TestSSH(t *testing.T) {
 	if fingerprint() != print {
 		t.Fatal("host key changed")
 	}
+	// Even an off/on pair between two listener polls must drop an
+	// existing SFTP session and leave the new listener usable.
+	previous, err := dial("capy", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Close()
+	idle, err := sftp.NewClient(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	m.expect("ssh off", off)
+	m.ask(prompt, "ssh on", "SSH and SFTP")
+	waitClosed(previous, "ssh off followed by ssh on")
+	if fingerprint() != print {
+		t.Fatal("host key changed after rapid restart")
+	}
+	next, err := dial("capy", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
 	m.stop()
 	m = boot(t, diskArgs(path)...)
 	m.until(prompt)
@@ -220,7 +247,10 @@ func TestSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again.Close()
+	defer again.Close()
+	m.ask(prompt, "api off", "The management service is off")
+	waitClosed(again, "api off")
+	m.expect("ssh", "SSH and SFTP are enabled. Start management with api on.\n")
 	m.stop()
 }
 

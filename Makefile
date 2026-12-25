@@ -316,13 +316,14 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
+NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
 API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
 	cat $(BUILD)/nettool/roots.pem >>$@.tmp
@@ -350,28 +351,35 @@ BUILD_GUEST := $(ROOMETTE_GO) -ldflags="-s -w"
 GUEST_DIR := $(BUILD_ABS)/.guest
 GUEST_SOURCES := "$(GUEST_DIR)/main.go" "$(GUEST_DIR)/ports.go"
 
-.PHONY: guests guest-mola guest-timmy hello launcher
+# The launcher and the kernel share internal/guest for parsing commands and
+# settings. Timmy supplies the registry client and uses the same Roomette as Mola.
+GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
+
+.PHONY: guests guest-mola guest-timmy hello launcher vet-guests
 
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
 	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
 	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
+	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
+	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
+	echo ')' >>"$(GUEST_DIR)/go.work"
 
-# The launcher and the kernel share internal/guest for parsing commands and
-# settings. Timmy supplies the registry client and uses the same Roomette as Mola.
-GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $(TIMMY)))
-guest-mola guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
+guest-mola guests vet-guests: GUEST_SOURCES += "$(GUEST_DIR)/mola.go"
 ifneq ($(WITH_TIMMY),)
-guest-timmy guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go" "$(GUEST_DIR)/login.go" "$(GUEST_DIR)/share.go" "$(GUEST_DIR)/compose.go" "$(GUEST_DIR)/services.go" "$(GUEST_DIR)/exec.go"
+guest-timmy guests vet-guests: GUEST_SOURCES += "$(GUEST_DIR)/timmy.go" "$(GUEST_DIR)/login.go" "$(GUEST_DIR)/share.go" "$(GUEST_DIR)/compose.go" "$(GUEST_DIR)/services.go" "$(GUEST_DIR)/exec.go"
 endif
 # The bundled guests and their BSS can exceed the low 128 MiB ELF window.
 # Link in the user range above the devices, with room for both ELF headers.
 guest-mola $(if $(WITH_TIMMY),guest-timmy) guests: launcher
-	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
-	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
-	echo ')' >>"$(GUEST_DIR)/go.work"
 	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go build -trimpath -ldflags="-s -w -T 0x10001000" \
 		-o "$(BUILD_ABS)/$(@:guest-%=%).elf" $(GUEST_SOURCES)
+
+# The launcher and management binaries are built from named files.
+# Their build constraints exclude them from go vet ./...
+vet-guests: launcher $(BUILD)/nettool.elf
+	GOWORK="$(GUEST_DIR)/go.work" $(TARGET) go vet $(GUEST_SOURCES)
+	$(TARGET) go vet $(NETTOOL_SOURCES)
 
 hello: | $(BUILD)
 	$(ROOMETTE_GO) -ldflags="-s -w" -o "$(BUILD_ABS)/hello.elf" ./examples/hello
