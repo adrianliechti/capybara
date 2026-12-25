@@ -179,6 +179,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 	switch string(cmd) {
 	case "api":
 		apiCommand(args)
+	case "ssh":
+		sshCommand(args)
 	case "password":
 		if len(arg) != 0 {
 			printText("usage: password, which asks for it\n")

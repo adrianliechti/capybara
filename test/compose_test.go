@@ -31,6 +31,9 @@ func waitCommand(t *testing.T, m *machine, cmd, want string) string {
 	var out string
 	for time.Now().Before(timeout) {
 		m.send(cmd)
+		// A process exit redraws the prompt even while a different
+		// terminal owns the guest. Wait for this command's echo first.
+		m.until(cmd + "\n")
 		out = m.until(prompt)
 		if strings.Contains(out, want) {
 			return out

@@ -222,11 +222,22 @@ func boot(cfg *roomette.Config, image, init string) error {
 	return nil
 }
 
+type containerExit int
+
+func (code containerExit) Error() string {
+	return fmt.Sprintf("the container ended with status %d", code)
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		// See kernel/revive.go. Go's runtime ends with 2 after a panic.
 		status := 1
+		// Unsaved commands do not participate in the supervisor's restart
+		// policy. Forward their exact status to scripts and SSH clients.
+		if code, ok := err.(containerExit); ok && strings.HasPrefix(os.Getenv(settings.ConfigVariable), "run ") {
+			status = int(code)
+		}
 		var end *roomette.ExitError
 		if errors.As(err, &end) {
 			if status = end.Code; status == roomette.ExitRestart {

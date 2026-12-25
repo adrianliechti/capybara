@@ -1,0 +1,275 @@
+//go:build integration
+
+package test
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+func TestSSH(t *testing.T) {
+	if os.Getenv("NETWORK") != "on" || os.Getenv("TEST_GUEST") != "timmy" {
+		t.Skip("run make test-ssh")
+	}
+	hub := newRegistry(t, "echo")
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "1024")
+	port, api, closed := freePort(t), freePort(t), freePort(t)
+	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:8443,hostfwd=tcp:127.0.0.1:%d-:8080", port, api, closed)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", flags, 1))
+	m := boot(t, diskArgs(path)...)
+	m.until(prompt)
+	const off = "SSH and SFTP are off. Start them with ssh on.\n"
+	m.expect("ssh", off)
+	m.expect("ssh on", "Set a password and start management with api on first.\n")
+	https := findPrint(m.choose(secret))
+	m.expect("ssh", off)
+	m.ask(prompt, "ssh on", "SSH and SFTP")
+	fingerprint := func() string {
+		t.Helper()
+		print := regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}`).FindString(waitCommand(t, m, "ssh", "SHA256:"))
+		if print == "" {
+			t.Fatal("no SSH fingerprint")
+		}
+		return print
+	}
+	print := fingerprint()
+	dial := func(user, text string) (*ssh.Client, error) {
+		t.Helper()
+		cfg := &ssh.ClientConfig{
+			User: user, Auth: []ssh.AuthMethod{ssh.Password(text)},
+			HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+				if ssh.FingerprintSHA256(key) != print {
+					return fmt.Errorf("wrong host key")
+				}
+				return nil
+			},
+		}
+		addr := fmt.Sprint("127.0.0.1:", port)
+		raw, err := net.DialTimeout("tcp4", addr, 3*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		raw.SetDeadline(time.Now().Add(45 * time.Second))
+		conn, ch, reqs, err := ssh.NewClientConn(raw, addr, cfg)
+		if err != nil {
+			raw.Close()
+			return nil, err
+		}
+		raw.SetDeadline(time.Time{})
+		return ssh.NewClient(conn, ch, reqs), nil
+	}
+	t.Log("checking password and SSH commands")
+	for _, test := range [][2]string{{"capy", "wrong"}, {"root", secret}} {
+		if c, err := dial(test[0], test[1]); err == nil {
+			c.Close()
+			t.Fatal("accepted an invalid login")
+		}
+	}
+	c, err := dial("capy", secret)
+	if err != nil {
+		m.send("log api")
+		t.Fatal(err, m.until(prompt))
+	}
+	defer c.Close()
+	run := func(line string, success bool) string {
+		t.Helper()
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		b, err := s.CombinedOutput(line)
+		if (err == nil) != success {
+			t.Fatalf("ssh %q: %q %v", line, b, err)
+		}
+		return strings.ReplaceAll(string(b), "\r", "")
+	}
+	if out := run("pwd", true); out != "/mnt/main\n" {
+		t.Fatal(out)
+	}
+	run("cat missing", false)
+	run("cat ssh.key", false)
+	run("pwd\npoweroff", false)
+	run("mkdir site", true)
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatal(err)
+	}
+	var terminal bytes.Buffer
+	s.Stdout = &terminal
+	s.Stdin = strings.NewReader("cd site\rpwd\rwrite greeting hello\rexit\r")
+	if err := s.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Wait(); err != nil || !strings.Contains(terminal.String(), "capybara:/mnt/main/site> pwd\r\n/mnt/main/site\r\n") {
+		t.Fatalf("shell: %q, %v", terminal.String(), err)
+	}
+	m.expect("cat site/greeting", "hello\n")
+	if out := run("pwd", true); out != "/mnt/main\n" {
+		t.Fatal("shared directory", out)
+	}
+	t.Log("transferring ordinary files")
+	transferSSH(t, c)
+	t.Log("running an image and forwarding a local port")
+	if got := run("timmy run "+hub.at+"box cat /etc/motd", true); !strings.Contains(got, "second") {
+		t.Fatal(got)
+	}
+	failure, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := failure.CombinedOutput("timmy run " + hub.at + "box sh -c 'exit 7'")
+	if result, ok := err.(*ssh.ExitError); !ok || result.ExitStatus() != 7 {
+		t.Fatalf("status %v with output %q", err, output)
+	}
+	failure.Close()
+	if got := run("timmy run -d --name echo -p 127.0.0.1:8080:8888 "+hub.at+"echo", true); !strings.Contains(got, "Detached process") {
+		t.Fatal(got)
+	}
+	waitCommand(t, m, "log echo", "echo service ready")
+	// A host forward to a loopback-only publication must not yield data.
+	if plain, err := net.DialTimeout("tcp4", fmt.Sprint("127.0.0.1:", closed), time.Second); err == nil {
+		plain.SetReadDeadline(time.Now().Add(time.Second))
+		if n, _ := plain.Read(make([]byte, 1)); n != 0 {
+			t.Fatal("loopback service exposed")
+		}
+		plain.Close()
+	}
+	for _, addr := range []string{"10.0.2.2:80", "127.0.0.1:8443", "127.0.0.1:8888"} {
+		if tunnel, err := c.Dial("tcp", addr); err == nil {
+			tunnel.Close()
+			t.Fatalf("tunnel to %s", addr)
+		}
+	}
+	tunnel, err := c.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		t.Fatal("opening tunnel", err)
+	}
+	b, err := io.ReadAll(tunnel)
+	tunnel.Close()
+	if err != nil || string(b) != "tcp reply\n" {
+		t.Fatalf("tunnel: %q %v", b, err)
+	}
+	run("kill echo", true)
+	m.expect("ssh off", off)
+	disconnected := make(chan error, 1)
+	go func() { disconnected <- c.Wait() }()
+	select {
+	case <-disconnected:
+	case <-time.After(8 * time.Second):
+		t.Fatal("ssh off left the connection alive")
+	}
+	newRemote(t, api).login(https)
+	m.ask(prompt, "ssh on", "SSH and SFTP")
+	if fingerprint() != print {
+		t.Fatal("host key changed")
+	}
+	m.stop()
+	m = boot(t, diskArgs(path)...)
+	m.until(prompt)
+	if fingerprint() != print {
+		t.Fatal("host key changed after reboot")
+	}
+	again, err := dial("capy", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
+	m.stop()
+}
+
+func transferSSH(t *testing.T, c *ssh.Client) {
+	t.Helper()
+	fs, err := sftp.NewClient(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := fs.Getwd()
+	check(err)
+	if dir != "/mnt/main" {
+		t.Fatal(dir)
+	}
+	list, err := fs.ReadDir("/mnt/by-uuid")
+	check(err)
+	if len(list) != 1 || !list[0].IsDir() {
+		t.Fatal(list)
+	}
+	alias := "/mnt/by-uuid/" + list[0].Name()
+	for _, name := range []string{"api.key", "password", "/mnt/main/../main/ssh.key", alias + "/ssh.key", "/etc/passwd"} {
+		if _, err := fs.Open(name); err == nil {
+			t.Fatalf("read %s", name)
+		}
+		if _, err := fs.Create(name); err == nil {
+			t.Fatalf("created %s", name)
+		}
+	}
+	space, err := fs.StatVFS(dir)
+	check(err)
+	if space.Bavail == 0 || space.Bavail > space.Blocks {
+		t.Fatal(space)
+	}
+	check(fs.Mkdir("site/assets"))
+	const file = "site/assets/file"
+	want := bytes.Repeat([]byte{0, 1, 2, 10, 13, 255, 0}, 20371)
+	f, err := fs.Create(file)
+	check(err)
+	n, err := f.Write(want)
+	check(err)
+	if n != len(want) {
+		t.Fatal(n)
+	}
+	check(f.Close())
+	if _, err := fs.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL); err == nil {
+		t.Fatal("recreated file")
+	}
+	f, err = fs.OpenFile(file, os.O_WRONLY|os.O_APPEND)
+	check(err)
+	_, err = f.Write([]byte("end"))
+	check(err)
+	check(f.Close())
+	check(fs.Rename(file, file+".bin"))
+	check(fs.Chmod(file+".bin", 0600))
+	when := time.Unix(1723000000, 0)
+	check(fs.Chtimes(file+".bin", when, when))
+	f, err = fs.Open(alias + "/" + file + ".bin")
+	check(err)
+	stat, err := f.Stat()
+	check(err)
+	if stat.Mode().Perm() != 0600 || !stat.ModTime().Equal(when) {
+		t.Fatalf("metadata %v %v", stat.Mode(), stat.ModTime())
+	}
+	data, err := io.ReadAll(f)
+	check(err)
+	check(f.Close())
+	if !bytes.Equal(data, append(want, "end"...)) {
+		t.Fatalf("read %d bytes", len(data))
+	}
+	check(fs.Truncate(file+".bin", 7))
+	if err := fs.RemoveDirectory("site/assets"); err == nil {
+		t.Fatal("removed nonempty directory")
+	}
+	check(fs.Remove(file + ".bin"))
+	check(fs.RemoveDirectory("site/assets"))
+}

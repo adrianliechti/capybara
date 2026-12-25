@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/capybara/internal/console"
 )
 
 func server(t *testing.T, h http.HandlerFunc) *client {
@@ -165,7 +167,7 @@ func TestConsole(t *testing.T) {
 		}
 	})
 	var out bytes.Buffer
-	if err := c.guestConsole("web", 0, false, newKeyboard(strings.NewReader("ls\n\x14ignored")), &out); err != nil {
+	if err := c.remote().Attach(t.Context(), console.Target{Name: "web"}, strings.NewReader("ls\n\x14ignored"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-typed; got != "ls\n" {
@@ -240,11 +242,11 @@ func TestShell(t *testing.T) {
 	const input = "ls\nbad\nmola\nuname\n\x14df\nattach 9\nexit\nrm all\n"
 	const want = "ran ls\nrefused\nStarted process 4.\nCtrl-T returns to this shell.\n\nDetached from process 4.\nran df\nno such process, try ps\n"
 	var out bytes.Buffer
-	if err := c.shell(newKeyboard(strings.NewReader(input)), &out, false); err != nil || out.String() != want {
+	if err := c.remote().Shell(t.Context(), strings.NewReader(input), &out, false); err != nil || out.String() != want {
 		t.Fatalf("%v, %q", err, out.String())
 	}
 	out.Reset()
-	if err := c.shell(newKeyboard(strings.NewReader("lx\bs\r\x1b[A\r\x04rm all\r")), &out, true); err != nil ||
+	if err := c.remote().Shell(t.Context(), strings.NewReader("lx\bs\r\x1b[A\r\x04rm all\r"), &out, true); err != nil ||
 		out.String() != "capybara:/mnt/main> lx\b \bs\r\nran ls\r\ncapybara:/mnt/main> ls\r\nran ls\r\ncapybara:/mnt/main> " {
 		t.Fatalf("%v, %q", err, out.String())
 	}

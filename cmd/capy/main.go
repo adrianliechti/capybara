@@ -46,7 +46,6 @@ The command api in Capybara's shell shows its address. Commands go to the machin
 of the last login, or to the one whose address is in CAPYBARA.`
 
 type client struct {
-	cwd     string
 	base    string
 	session string
 	http    *http.Client
@@ -101,11 +100,6 @@ func (c *client) textContext(ctx context.Context, method, path, body string) (st
 		return "", err
 	}
 	defer resp.Body.Close()
-	if req.URL.Path == "/v1/command" {
-		if cwd := resp.Header.Get("X-Capybara-Cwd"); cwd != "" {
-			c.cwd = cwd
-		}
-	}
 	b, err := io.ReadAll(resp.Body)
 	return string(b), err
 }

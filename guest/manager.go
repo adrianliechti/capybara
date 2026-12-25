@@ -29,6 +29,7 @@ import (
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/api"
+	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
 	hostfs "github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
@@ -84,12 +85,15 @@ func shellAt(line, cwd string) (string, string, error) {
 	dir := make([]byte, hostfs.HostPath)
 	copy(dir, cwd)
 	out := make([]byte, 64<<10)
-	n, _, err := control(controlRun, uintptr(unsafe.Pointer(&dir[0])), []byte(line), 0, out)
+	n, status, err := control(controlRun, uintptr(unsafe.Pointer(&dir[0])), []byte(line), 0, out)
 	runtime.KeepAlive(dir)
 	if err != nil {
 		return "", cwd, err
 	}
-	return string(out[:n]), string(dir[:bytes.IndexByte(dir, 0)]), nil
+	if status != 0 {
+		err = console.ErrCommand
+	}
+	return string(out[:n]), string(dir[:bytes.IndexByte(dir, 0)]), err
 }
 
 // quiet runs a command that says nothing if it succeeds.
@@ -212,10 +216,11 @@ func readConsole(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusNotFound, fmt.Errorf("%s does not run any more", g.Name))
 			return
 		}
-		if n > 0 || at == ^uint64(0) || time.Now().After(end) || r.Context().Err() != nil {
+		if n > 0 || ^at <= 255 || time.Now().After(end) || r.Context().Err() != nil {
 			w.Header().Set("Content-Type", "application/octet-stream")
-			if at == ^uint64(0) {
+			if ^at <= 255 {
 				w.Header().Set("Next", "end")
+				w.Header().Set("X-Capybara-Status", strconv.Itoa(int(^at)))
 			} else {
 				w.Header().Set("Next", strconv.FormatUint(max(from, at)+uint64(n), 10))
 			}
@@ -413,7 +418,9 @@ func serve(port string) error {
 			return
 		}
 		out, cwd, err := shellAt(string(line), r.URL.Query().Get("cwd"))
-		if err != nil {
+		if errors.Is(err, console.ErrCommand) {
+			w.Header().Set("X-Capybara-Status", "1")
+		} else if err != nil {
 			fail(w, http.StatusBadRequest, errors.New("expected one line of printable ASCII"))
 			return
 		}
@@ -432,6 +439,9 @@ func serve(port string) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go serveSSH(ctx, site)
 	fmt.Println("listening on port", port)
 	return server.ServeTLS(ln, "", "")
 }

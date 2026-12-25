@@ -310,11 +310,11 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go))
+API := $(filter-out %_test.go,$(wildcard internal/api/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go guest/update.go $(BUILD)/nettool/
-	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go update.go)
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(API) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) go.mod go.sum Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
+	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
 	cat $(BUILD)/nettool/roots.pem >>$@.tmp
@@ -374,7 +374,7 @@ guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=o
 	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
 	-device loader,addr=0x41fff030,data=$(2),data-len=4
 ifeq ($(PLATFORM),pc)
-run test-timmy test-compose test-postgres: $(EFI_DEFAULT)
+run test-timmy test-compose test-ssh test-postgres: $(EFI_DEFAULT)
 DEFAULT_FLAGS = $(subst fat:$(BUILD)/efi,fat:$(BUILD)/efi-default,$(QEMUFLAGS))
 else
 DEFAULT_FLAGS = $(QEMUFLAGS) $(call guests_flags,guests,$(GUEST_BITS))
@@ -698,6 +698,11 @@ test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
 		go test -tags=integration -run ^TestTimmy -count=1 -v ./test
 
+.PHONY: test-ssh
+test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
+	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run '^TestSSH$$' -count=1 -v ./test
+
 .PHONY: test-compose
 test-compose: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	GOWORK="$(GUEST_DIR)/go.work" go test guest/compose.go guest/compose_test.go
@@ -729,7 +734,7 @@ test-addresses: guest-mola all $(BUILD)/disk
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc
 test-pc:
-	$(MAKE) PLATFORM=pc test test-timmy test-compose test-storage test-management test-addresses
+	$(MAKE) PLATFORM=pc test test-timmy test-compose test-ssh test-storage test-management test-addresses
 
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.

@@ -285,7 +285,7 @@ func (p *process) checkPorts(c *guest.Config) string {
 
 func (p *process) mayListen(port uint16) bool {
 	if p.admin {
-		return port == apiPort && !p.asks
+		return !p.asks && (port == apiPort || port == 22 && hasFile(sshOn))
 	}
 	if p.network != &network {
 		return true

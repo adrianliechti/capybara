@@ -269,7 +269,7 @@ func runContainer(o options, cfg roomette.Config, service *instance) error {
 	stop(nil)
 	cfg.Sockets.Close()
 	if n := <-status; n != 0 {
-		return fmt.Errorf("the container ended with status %d", n)
+		return containerExit(n)
 	}
 	return err
 }

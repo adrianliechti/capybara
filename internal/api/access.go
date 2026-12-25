@@ -169,6 +169,16 @@ func localName(host string) bool {
 	return false
 }
 
+// Authenticate charges SSH and HTTPS attempts to the same per-address limit.
+func (s *Service) Authenticate(from netip.Addr, password string, right func(string) (bool, error)) (ok bool, wait time.Duration, problem error) {
+	ok, wait = s.guesses.try(from.Unmap(), time.Now(), func() bool {
+		var accepted bool
+		accepted, problem = right(password)
+		return accepted
+	})
+	return
+}
+
 func (s *Service) logIn(w http.ResponseWriter, r *http.Request, right func(string) (bool, error)) error {
 	// No other site can make a browser send this kind of contents.
 	if r.Header.Get("Content-Type") != "application/json" {
@@ -182,11 +192,7 @@ func (s *Service) logIn(w http.ResponseWriter, r *http.Request, right func(strin
 		return err
 	}
 	from, _ := netip.ParseAddrPort(r.RemoteAddr)
-	var problem error
-	ok, wait := s.guesses.try(from.Addr(), time.Now(), func() (ok bool) {
-		ok, problem = right(in.Password)
-		return ok
-	})
+	ok, wait, problem := s.Authenticate(from.Addr(), in.Password, right)
 	switch {
 	case wait > 0:
 		seconds := strconv.Itoa(int(wait/time.Second) + 1)

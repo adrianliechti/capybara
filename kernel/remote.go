@@ -17,15 +17,17 @@ const (
 	sysControl = 0x4350
 	apiPort    = 8443
 
-	controlRegistry = 9 // Timmy registry credentials for this boot
-	controlProject  = 8 // launcher registers resources, then reports service state
-	controlFiles    = 7 // operation, name, offset, data, length
-	controlList     = 0 // records, size -> bytes
-	controlRun      = 1 // line, length, output, size, optional cwd (in/out) -> bytes
-	controlRead     = 2 // process, position, data, size, optional name -> bytes, position
-	controlWrite    = 3 // process, data, size -> bytes
-	controlState    = 4 // what, output, size -> bytes of JSON, see state.go
+	controlSSH      = 10 // get desired state, optionally report listener state
+	controlRegistry = 9  // Timmy registry credentials for this boot
+	controlProject  = 8  // launcher registers resources, then reports service state
+	controlFiles    = 7  // operation, name, offset, data, length
+	controlList     = 0  // records, size -> bytes
+	controlRun      = 1  // line, length, output, size, optional cwd (in/out) -> bytes
+	controlRead     = 2  // process, position, data, size, optional name -> bytes, position
+	controlWrite    = 3  // process, data, size -> bytes
+	controlState    = 4  // what, output, size -> bytes of JSON, see state.go
 
+	sshOn    = "ssh.on"
 	apiOn    = "api.on"    // the service runs, also after a reboot
 	apiPrint = "api.print" // the hash of its certificate, for clients to compare
 )
@@ -38,6 +40,7 @@ type guestRecord struct {
 
 // endedLog keeps what a guest wrote last.
 type endedLog struct {
+	status byte
 	slot   uint64 // process number of a temporary container, or 0
 	name   [48]byte
 	logged uint64
@@ -146,12 +149,32 @@ func (p *process) control(t *thread) uint64 {
 		return unsupported
 	}
 	switch x[0] {
+	case controlSSH:
+		if p.asks || x[1] > 2 {
+			return invalid
+		}
+		if x[1] != 0 {
+			p.sshReady = x[1] == 1
+		}
+		if _, err := volume.Stat([]byte(sshOn)); err == fs.OK {
+			if x[1] == 0 && !p.sshReady {
+				return 2
+			}
+			return 1
+		}
+		return 0
 	case controlFiles:
 		return p.hostFiles(t)
 	case controlList:
 		return p.listGuests(x[1], x[2])
 	case controlRun:
-		return p.runCommand(x[1], x[2], x[3], x[4], x[5])
+		n := p.runCommand(x[1], x[2], x[3], x[4], x[5])
+		if remoteShell.Failed {
+			t.second(1)
+		} else {
+			t.second(0)
+		}
+		return n
 	case controlState:
 		return p.describe(x[1], x[2], x[3])
 	case controlRead, controlWrite:
@@ -173,7 +196,7 @@ func (p *process) control(t *thread) uint64 {
 						e := &remote.ended[i]
 						if e.slot == x[1] && string(e.name[:]) == string(name) {
 							n := p.readOutput(t, &e.log, e.logged)
-							t.second(^uint64(0)) // last bytes of the run
+							t.second(^uint64(e.status)) // final bytes and exit code
 							return n
 						}
 					}
@@ -277,7 +300,9 @@ func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 		}
 	}
 	capture.active, capture.size, caller = true, 0, p
+	remoteShell.Internal = cwd == 0
 	action := remoteShell.Run(text[:n])
+	remoteShell.Internal = false
 	if action == shell.PowerOff || action == shell.Reboot {
 		powerWanted, powerAt = action, counter()+frequency()/2
 	}
@@ -319,7 +344,7 @@ func (p *process) bury() {
 		remote.next = (remote.next + 1) % len(remote.ended)
 	}
 	e := &remote.ended[slot]
-	e.name, e.logged, e.slot = p.name, p.logged, 0
+	e.name, e.logged, e.slot, e.status = p.name, p.logged, 0, byte(p.exitCode)
 	if p.temporary {
 		e.slot = uint64(p.slot + 1)
 	}
@@ -440,5 +465,54 @@ func apiCommand(args []byte) {
 		}
 		put(ch)
 	}
+	put('\n')
+}
+
+func sshCommand(args []byte) {
+	op, extra := shell.Word(args)
+	if len(extra) != 0 {
+		op = []byte("?")
+	}
+	err := fs.OK
+	switch string(op) {
+	case "":
+	case "on":
+		if !hasFile(passwordFile) || !hasFile(apiOn) {
+			printText("Set a password and start management with api on first.\n")
+			return
+		}
+		err = volume.Touch([]byte(sshOn))
+	case "off":
+		if err = volume.Remove([]byte(sshOn)); err == fs.NotFound {
+			err = fs.OK
+		}
+		if p := apiProcess(); p != nil && err == fs.OK {
+			p.sshReady = false
+		}
+	default:
+		printText("usage: ssh [on|off]\n")
+		return
+	}
+	if err != fs.OK {
+		printError(err)
+		return
+	}
+	if !hasFile(sshOn) {
+		printText("SSH and SFTP are off. Start them with ssh on.\n")
+		return
+	}
+	if !hasFile(apiOn) {
+		printText("SSH and SFTP are enabled. Start management with api on.\n")
+		return
+	}
+	if p := apiProcess(); p == nil || !p.sshReady || !network.Up() {
+		printText("SSH and SFTP are starting. Type ssh for the address or log api for errors.\n")
+		return
+	}
+	printText("SSH and SFTP:  ssh capy@")
+	printIP(network.Address)
+	printText("\nCompare the Ed25519 host key fingerprint before logging in:\n")
+	hash, _ := volume.Read([]byte("ssh.print"))
+	printBytes(hash)
 	put('\n')
 }

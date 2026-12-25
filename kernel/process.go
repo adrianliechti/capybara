@@ -88,6 +88,7 @@ type process struct {
 	exited       bool
 	tool         bool // the shell waits for it
 	admin        bool // the management service, or asks
+	sshReady     bool // management service is listening for SSH and SFTP
 	asks         bool // the password on the console
 	silent       bool // ends without a message
 	output       int
