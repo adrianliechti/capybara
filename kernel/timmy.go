@@ -30,21 +30,9 @@ timmy compose [-f FILE] [--env-file FILE] [--profile NAME] [-p PROJECT]
 timmy volume ls | create NAME [MIB] | rm NAME
 `
 
-func commandShell() *shell.Shell {
-	if capture.active {
-		return &remoteShell
-	}
-	return &console
-}
-
-func commandError(message string) {
-	commandShell().Failed = true
-	printText(message)
-}
-
 func timmyCommand(args []byte) shell.Action {
 	if !bundledGuest([]byte("timmy")) {
-		printText("This image has no Timmy.\n")
+		commandError("This image has no Timmy.\n")
 		return shell.Continue
 	}
 	cmd, rest := shell.Word(args)

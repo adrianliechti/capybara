@@ -23,7 +23,7 @@ func driveCommand(args []byte) {
 	case ok && string(op) == "label":
 		labelDrive(name, confirm)
 	case !ok || len(op) != 0 && (string(op) != "format" || len(name) == 0):
-		printText(usage)
+		commandError(usage)
 	case len(op) == 0:
 		if !listDrives() {
 			printText("no disks\n")
@@ -47,15 +47,15 @@ func labelDrive(name, label []byte) {
 	}
 	switch {
 	case u == nil || !u.volume.Mounted():
-		printText("error: select a prepared secondary disk with disk\n")
+		commandError("error: select a prepared secondary disk with disk\n")
 	case u.reserved || u.user() != nil:
-		printText("error: disk is in use\n")
+		commandError("error: disk is in use\n")
 	case !fs.ValidLabel(label):
-		printText("usage: disk label DEVICE NAME (1-32 letters, digits, dots, dashes or underscores)\n")
+		commandError("usage: disk label DEVICE NAME (1-32 letters, digits, dots, dashes or underscores)\n")
 	default:
 		for i := range units {
 			if other := &units[i]; other != u && other.usable() && string(other.mountName()) == string(label) {
-				printText("error: mount name already in use\n")
+				commandError("error: mount name already in use\n")
 				return
 			}
 		}
@@ -102,9 +102,9 @@ func formatDrive(name, confirm []byte) {
 	if u, whole := wholeUnit(name); whole {
 		switch {
 		case u == nil:
-			printText("error: no such disk\n")
+			commandError("error: no such disk\n")
 		case u.user() != nil || u.reserved:
-			printText("error: a guest uses the disk\n")
+			commandError("error: a guest uses the disk\n")
 		default:
 			u.reserved = true // no guest gets it now
 			u.format(name, confirm)
@@ -116,14 +116,14 @@ func formatDrive(name, confirm []byte) {
 		label, d := fixedDrive(i)
 		switch {
 		case label == "":
-			printText("error: no such disk\n")
+			commandError("error: no such disk\n")
 			return
 		case string(name) != label || d.Sectors() == 0:
 			continue
 		case d == drives.Device && volume.Mounted():
-			printText("error: the disk is in use\n")
+			commandError("error: the disk is in use\n")
 		case label == "card":
-			printText("error: a card also has the boot files, so write an image to it on another computer\n")
+			commandError("error: a card also has the boot files, so write an image to it on another computer\n")
 		case mayErase(name, d, confirm) && prepareDrive(d, false):
 			prepared = d
 			printText("This is Capybara's disk from the next start on.\n")
@@ -137,7 +137,7 @@ var prepared block.Device
 
 func (u *unit) format(name, confirm []byte) {
 	if u.ReadOnly() {
-		printText("error: the disk is write-protected\n")
+		commandError("error: the disk is write-protected\n")
 		return
 	}
 	u.disk.Narrow(0)
@@ -173,13 +173,14 @@ func mayErase(name []byte, d block.Device, confirm []byte) bool {
 		return true
 	}
 	if len(confirm) != 0 {
-		printText("usage: disk format NAME erase\n")
+		commandError("usage: disk format NAME erase\n")
 		return false
 	}
 	buffer := diskBuffer()
 	if block.Blank(d, buffer) {
 		return true
 	}
+	commandShell().Failed = true
 	printBytes(name)
 	printText(" has ")
 	printNumber(d.Sectors() >> 11)
@@ -225,7 +226,7 @@ func prepareDrive(d block.Device, beside bool) bool {
 	var _ [blockSize - unsafe.Sizeof(scratch{})]byte
 	memory := frames.Block()
 	if memory == 0 {
-		printText("error: not enough memory\n")
+		commandError("error: not enough memory\n")
 		return false
 	}
 	b := physicalMemory(memory, blockSize)
@@ -234,7 +235,7 @@ func prepareDrive(d block.Device, beside bool) bool {
 	s.volume.Beside = beside
 	var seed [16]byte
 	if !randomBytes(seed[:]) {
-		printText("error: cannot generate a filesystem UUID\n")
+		commandError("error: cannot generate a filesystem UUID\n")
 		frames.ReleaseBlock(memory)
 		return false
 	}

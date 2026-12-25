@@ -23,12 +23,12 @@ import (
 )
 
 func TestSSH(t *testing.T) {
-	if os.Getenv("NETWORK") != "on" || os.Getenv("TEST_GUEST") != "timmy" {
+	if os.Getenv("NETWORK") != "on" || os.Getenv("TEST_GUEST") != "timmy" && os.Getenv("TEST_BOARD") == "" {
 		t.Skip("run make test-ssh")
 	}
 	hub := newRegistry(t, "echo")
 	path := filepath.Join(t.TempDir(), "disk.img")
-	image(t, "create", path, "1024")
+	defaultDisk(t, path)
 	port, api, closed := freePort(t), freePort(t), freePort(t)
 	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:8443,hostfwd=tcp:127.0.0.1:%d-:8080", port, api, closed)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", flags, 1))
@@ -106,6 +106,9 @@ func TestSSH(t *testing.T) {
 		t.Fatal(out)
 	}
 	run("cat missing", false)
+	run("disk label /mnt/main wrong", false)
+	run("disk test 0", false)
+	run("ssh bogus", false)
 	run("cat ssh.key", false)
 	run("pwd\npoweroff", false)
 	run("mkdir site", true)

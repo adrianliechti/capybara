@@ -191,7 +191,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
-PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestAPI|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
+PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestAPI|TestComposeRemote|TestSSH|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -382,7 +382,7 @@ guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=o
 	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
 	-device loader,addr=0x41fff030,data=$(2),data-len=4
 ifeq ($(PLATFORM),pc)
-run test-timmy test-compose test-ssh test-postgres: $(EFI_DEFAULT)
+run test-timmy test-compose test-ssh test-postgres test-nginx: $(EFI_DEFAULT)
 DEFAULT_FLAGS = $(subst fat:$(BUILD)/efi,fat:$(BUILD)/efi-default,$(QEMUFLAGS))
 else
 DEFAULT_FLAGS = $(QEMUFLAGS) $(call guests_flags,guests,$(GUEST_BITS))
@@ -724,6 +724,12 @@ POSTGRES_IMAGE ?= postgres:19
 test-postgres: guests all $(BUILD)/disk
 	$(TEST_ENV) TEST_POSTGRES="$(POSTGRES_IMAGE)" TEST_LONG=1 TEST_TIMEOUT=15m QEMUFLAGS="$(DEFAULT_FLAGS)" \
 		go test -tags=integration -run '^Test(Compose)?Postgres$$' -count=1 -timeout=32m -v ./test
+
+NGINX_IMAGE ?= nginx:alpine
+.PHONY: test-nginx
+test-nginx: guests all $(BUILD)/disk
+	$(TEST_ENV) TEST_NGINX="$(NGINX_IMAGE)" TEST_LONG=1 TEST_TIMEOUT=12m QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -tags=integration -run '^TestComposeNginx$$' -count=1 -timeout=15m -v ./test
 
 # The guest is on the disk. The boot loader supplies only the kernel.
 test-storage: guest-mola all $(BUILD)/disk

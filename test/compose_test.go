@@ -250,7 +250,7 @@ func TestComposeExec(t *testing.T) {
 func TestComposeRemote(t *testing.T) {
 	hub := newRegistry(t, "echo")
 	path := filepath.Join(t.TempDir(), "disk.img")
-	image(t, "create", path, "1024")
+	defaultDisk(t, path)
 	port := freePort(t)
 	flags := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", flags, 1))

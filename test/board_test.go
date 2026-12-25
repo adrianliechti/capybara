@@ -18,6 +18,19 @@ func card(t *testing.T, name, path string) {
 	copyImage(t, filepath.Join(os.Getenv("TEST_CARDS"), "capybara-"+name+".img"), path)
 }
 
+// Management tests that launch Timmy need the default card and its
+// matching kernel, including on the second boot from the same image.
+func defaultDisk(t *testing.T, path string) {
+	t.Helper()
+	if os.Getenv("TEST_BOARD") == "" {
+		image(t, "create", path, "1024")
+		return
+	}
+	card(t, "default", path)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-default/", 1))
+	diskTool(t, "grow", path, "4096")
+}
+
 // copyImage leaves out zeros.
 func copyImage(t *testing.T, from, to string) {
 	t.Helper()

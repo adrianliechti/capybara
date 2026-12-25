@@ -194,12 +194,6 @@ func printNetwork() {
 
 // The utility only gets stdout and stderr. What it writes goes to this buffer
 // for the console, or to a file, which only a successful command commits.
-func printError(err fs.Result) {
-	printText("error: ")
-	printText(err.String())
-	put('\n')
-}
-
 func networkCommand(cmd, arg, file []byte) {
 	if string(cmd) == "net" || !network.Up() {
 		printNetwork()

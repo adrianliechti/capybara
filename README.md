@@ -201,6 +201,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-compose` | Check Compose files and launch multiple guests with DNS aliases, health checks, dependencies, exec, shared files and persistent data |
 | `make test-ssh` | Use real SSH and SFTP clients, interact with guests, forward a local port, transfer files, and verify shutdown and host key persistence |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
+| `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents via `capy` while the published port stays live |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |
 | `make test-management` | Install and use a guest over the network only, with `capy` and the management API |
 | `make test-addresses` | Give guests their own addresses, connect to them and between them, and check each frame on the wire |

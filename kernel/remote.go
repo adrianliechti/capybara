@@ -74,6 +74,24 @@ var (
 	apiCheck    uint64
 )
 
+func commandShell() *shell.Shell {
+	if capture.active {
+		return &remoteShell
+	}
+	return &console
+}
+
+func commandError(message string) {
+	commandShell().Failed = true
+	printText(message)
+}
+
+func printError(err fs.Result) {
+	commandError("error: ")
+	printText(err.String())
+	put('\n')
+}
+
 func initRemote() {
 	block := frames.Block()
 	if block == 0 {
@@ -458,7 +476,7 @@ func apiCommand(args []byte) {
 	case "":
 	case "on":
 		if !hasFile(passwordFile) {
-			printText("The machine has no password yet. Choose one with the command password.\n")
+			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}
 		err = volume.Touch([]byte(apiOn))
@@ -475,13 +493,11 @@ func apiCommand(args []byte) {
 			}
 		}
 	default:
-		printText("usage: api [on|off]\n")
+		commandError("usage: api [on|off]\n")
 		return
 	}
 	if err != fs.OK {
-		printText("error: ")
-		printText(err.String())
-		put('\n')
+		printError(err)
 		return
 	}
 	if !hasFile(apiOn) {
@@ -517,7 +533,7 @@ func sshCommand(args []byte) {
 	case "":
 	case "on":
 		if !hasFile(passwordFile) || !hasFile(apiOn) {
-			printText("Set a password and start management with api on first.\n")
+			commandError("Set a password and start management with api on first.\n")
 			return
 		}
 		err = volume.Touch([]byte(sshOn))
@@ -529,7 +545,7 @@ func sshCommand(args []byte) {
 			p.sshReady = false
 		}
 	default:
-		printText("usage: ssh [on|off]\n")
+		commandError("usage: ssh [on|off]\n")
 		return
 	}
 	if err != fs.OK {

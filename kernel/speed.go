@@ -20,14 +20,14 @@ func testDisk(args []byte) {
 		mib = parseNumber(size, uint64(len(imageChunks)))
 	}
 	if mib == 0 || len(args) != 0 {
-		printText("usage: disk test [MIB], up to 1024\n")
+		commandError("usage: disk test [MIB], up to 1024\n")
 		return
 	}
 	store.Lock()
 	// One that exists may be somebody's, or left from a test that was cut off.
 	if _, err := store.Find([]byte(testVolume)); err == fs.OK {
 		store.Unlock()
-		printText("the test needs the name disk.test, see volume rm\n")
+		commandError("the test needs the name disk.test, see volume rm\n")
 		return
 	}
 	err := store.Create([]byte(testVolume), fs.DiskVolume, mib<<20)
@@ -55,11 +55,9 @@ func testDisk(args []byte) {
 		err = fs.NoSpace // for volumes
 	}
 	if err != fs.OK {
-		printText("error: ")
-		printText(err.String())
-		put('\n')
+		printError(err)
 	} else if !same {
-		printText("ERROR: the disk returned other data than it got\n")
+		commandError("ERROR: the disk returned other data than it got\n")
 	}
 }
 

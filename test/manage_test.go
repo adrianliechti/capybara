@@ -77,6 +77,9 @@ func TestManagement(t *testing.T) {
 			t.Fatalf("%s was readable (%d bytes)", name, len(out))
 		}
 	}
+	if out, err := try("", "", "run", "disk", "label", "/mnt/main", "wrong"); err == nil || !strings.Contains(out, "prepared secondary disk") {
+		t.Fatalf("invalid label command: %v %q", err, out)
+	}
 	do("run", "mkdir /mnt/main/project")
 	file := filepath.Join(dir, "compose.yaml")
 	const project = "services:\n  web:\n    image: nginx\n"
