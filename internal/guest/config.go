@@ -38,16 +38,22 @@ type Config struct {
 	Autostart    bool
 	Restart      bool // after an error
 	Disks        [MaxDisks][]byte
+	Mounts       [MaxDisks]Mount // same index as Disks, empty for a whole guest disk
 	DiskCount    int
 	Forwards     [MaxForwards]Forward
 	ForwardCount int
 	Network
+
+	// Console options for an unsaved timmy run. Saved containers have
+	// an interactive terminal and take their name from the file.
+	Name                     []byte
+	Detach, Interactive, TTY bool
 }
 
 // Parse reads words of the form key=value, separated by spaces or newlines.
 // It returns a description of the first mistake, or nothing.
 func (c *Config) Parse(text []byte) string {
-	*c = Config{Memory: 256, CPUs: 1}
+	*c = Config{Memory: 256, CPUs: 1, Interactive: true, TTY: true}
 	if len(text) > MaxConfig {
 		return "configuration too long"
 	}
@@ -74,119 +80,123 @@ func (c *Config) Parse(text []byte) string {
 				return "expected ASCII"
 			}
 		}
-		switch string(word[:split]) {
-		case "image":
-			c.Image = value
-		case "files":
-			if c.Files != nil || len(value) > 32 || string(value) == "." || string(value) == ".." || WholeDisk(value) != 0 {
-				return "files must name one volume"
-			}
-			for _, ch := range value {
-				if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '_') {
-					return "files must name a volume on the main disk"
-				}
-			}
-			c.Files = value
-		case "arg":
-			if c.ArgCount == MaxArgs {
-				return "too many arguments"
-			}
-			c.Args[c.ArgCount] = value
-			c.ArgCount++
-		case "env":
-			if c.EnvCount == MaxEnv {
-				return "too many environment variables"
-			}
-			eq := 0
-			for eq < len(value) && value[eq] != '=' {
-				ch := value[eq]
-				if !(ch == '_' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || eq > 0 && ch >= '0' && ch <= '9') {
-					return "env must be NAME=value"
-				}
-				eq++
-			}
-			if eq == 0 || eq == len(value) {
-				return "env must be NAME=value"
-			}
-			key := value[:eq]
-			if string(key) == ConfigVariable || string(key) == "CAPYBARA_NETWORK" {
-				return "reserved environment variable"
-			}
-			if c.HasEnv(key) {
-				return "environment variable is there twice"
-			}
-			c.Env[c.EnvCount] = value
-			c.EnvCount++
-		case "guest":
-			if string(value) != "mola" && string(value) != "timmy" && string(value) != "native" {
-				return "guest must be mola, timmy or native"
-			}
-			c.Kind = value
-		case "run":
-			if c.Run != nil {
-				return "run is there twice"
-			}
-			c.Run = value
-		case "memory":
-			var ok bool
-			if c.Memory, ok = number(value, MinMemory, MaxMemory); !ok {
-				return "memory must be 64 to 65536 MiB"
-			}
-		case "cpus":
-			var ok bool
-			if c.CPUs, ok = number(value, 1, MaxCPUs); !ok {
-				return "cpus must be 1 to 16"
-			}
-		case "autostart":
-			if string(value) != "on" && string(value) != "off" {
-				return "autostart must be on or off"
-			}
-			c.Autostart = len(value) == 2
-		case "restart":
-			if string(value) != "on" && string(value) != "off" {
-				return "restart must be on or off"
-			}
-			c.Restart = len(value) == 2
-		case "disk":
-			if c.DiskCount == MaxDisks {
-				return "too many disks"
-			}
-			if c.HasDisk(value) {
-				return "disk is there twice"
-			}
-			c.Disks[c.DiskCount] = value
-			c.DiskCount++
-		case "forward":
-			if c.ForwardCount == MaxForwards {
-				return "too many forwards"
-			}
-			colon := 0
-			for colon < len(value) && value[colon] != ':' {
-				colon++
-			}
-			if colon == len(value) {
-				return "forward must be HOST:GUEST"
-			}
-			host, ok1 := number(value[:colon], 1, 65535)
-			to, ok2 := number(value[colon+1:], 1, 65535)
-			if !ok1 || !ok2 {
-				return "forward must be HOST:GUEST"
-			}
-			c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
-			c.ForwardCount++
-		case "network":
-			if string(value) != "own" && string(value) != "shared" {
-				return "network must be own or shared"
-			}
-			c.Own = string(value) == "own"
-		case "address":
-			if !c.Network.parse(value) {
-				return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
-			}
-		default:
-			return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, forward, network, address, autostart or restart"
+		if problem := c.set(word[:split], value); problem != "" {
+			return problem
 		}
 	}
+	return c.validate()
+}
+
+func (c *Config) set(key, value []byte) string {
+	switch string(key) {
+	case "image":
+		c.Image = value
+	case "files":
+		if c.Files != nil || len(value) > 32 || string(value) == "." || string(value) == ".." || WholeDisk(value) != 0 {
+			return "files must name one volume"
+		}
+		if !nameOK(value, 32) {
+			return "files must name a volume on the main disk"
+		}
+		c.Files = value
+	case "arg":
+		if c.ArgCount == MaxArgs {
+			return "too many arguments"
+		}
+		c.Args[c.ArgCount] = value
+		c.ArgCount++
+	case "env":
+		if c.EnvCount == MaxEnv {
+			return "too many environment variables"
+		}
+		eq := 0
+		for eq < len(value) && value[eq] != '=' {
+			ch := value[eq]
+			if !(ch == '_' || ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || eq > 0 && ch >= '0' && ch <= '9') {
+				return "env must be NAME=value"
+			}
+			eq++
+		}
+		if eq == 0 || eq == len(value) {
+			return "env must be NAME=value"
+		}
+		key := value[:eq]
+		if string(key) == ConfigVariable || string(key) == "CAPYBARA_NETWORK" {
+			return "reserved environment variable"
+		}
+		if c.HasEnv(key) {
+			return "environment variable is there twice"
+		}
+		c.Env[c.EnvCount] = value
+		c.EnvCount++
+	case "guest":
+		if string(value) != "mola" && string(value) != "timmy" && string(value) != "native" {
+			return "guest must be mola, timmy or native"
+		}
+		c.Kind = value
+	case "run":
+		if c.Run != nil {
+			return "run is there twice"
+		}
+		c.Run = value
+	case "memory":
+		var ok bool
+		if c.Memory, ok = number(value, MinMemory, MaxMemory); !ok {
+			return "memory must be 64 to 65536 MiB"
+		}
+	case "cpus":
+		var ok bool
+		if c.CPUs, ok = number(value, 1, MaxCPUs); !ok {
+			return "cpus must be 1 to 16"
+		}
+	case "autostart":
+		if string(value) != "on" && string(value) != "off" {
+			return "autostart must be on or off"
+		}
+		c.Autostart = len(value) == 2
+	case "restart":
+		if string(value) != "on" && string(value) != "off" {
+			return "restart must be on or off"
+		}
+		c.Restart = len(value) == 2
+	case "disk":
+		return c.addDisk(value, Mount{})
+	case "mount":
+		return c.volume(value)
+	case "forward":
+		if c.ForwardCount == MaxForwards {
+			return "too many forwards"
+		}
+		colon := 0
+		for colon < len(value) && value[colon] != ':' {
+			colon++
+		}
+		if colon == len(value) {
+			return "forward must be HOST:GUEST"
+		}
+		host, ok1 := number(value[:colon], 1, 65535)
+		to, ok2 := number(value[colon+1:], 1, 65535)
+		if !ok1 || !ok2 {
+			return "forward must be HOST:GUEST"
+		}
+		c.Forwards[c.ForwardCount] = Forward{uint16(host), uint16(to)}
+		c.ForwardCount++
+	case "network":
+		if string(value) != "own" && string(value) != "shared" {
+			return "network must be own or shared"
+		}
+		c.Own = string(value) == "own"
+	case "address":
+		if !c.Network.parse(value) {
+			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
+		}
+	default:
+		return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, mount, forward, network, address, autostart or restart"
+	}
+	return ""
+}
+
+func (c *Config) validate() string {
 	if c.Files != nil && c.HasDisk(c.Files) {
 		return "a volume cannot be both files and disk"
 	}
@@ -198,6 +208,21 @@ func (c *Config) Parse(text []byte) string {
 	}
 	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
 		return "arg and env require run or guest=native"
+	}
+	timmy := c.Run != nil || string(c.Kind) == "timmy"
+	disks := 0
+	for _, m := range c.Mounts[:c.DiskCount] {
+		if m.Target == nil {
+			disks++
+		} else if !timmy {
+			return "mount requires Timmy"
+		}
+	}
+	if timmy && disks > 1 {
+		return "Timmy takes one disk for the container, use mount for named volumes"
+	}
+	if timmy && c.Run == nil && disks == 0 {
+		return "Timmy needs run=IMAGE or a disk with a saved container"
 	}
 	return ""
 }
@@ -226,6 +251,19 @@ func WholeDisk(name []byte) int {
 		return 10 + number
 	}
 	return 0
+}
+
+func (c *Config) addDisk(name []byte, m Mount) string {
+	if c.DiskCount == MaxDisks {
+		return "too many disks"
+	}
+	if c.HasDisk(name) {
+		return "disk is there twice"
+	}
+	c.Disks[c.DiskCount] = name
+	c.Mounts[c.DiskCount] = m
+	c.DiskCount++
+	return ""
 }
 
 func (c *Config) HasDisk(name []byte) bool {

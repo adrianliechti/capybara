@@ -17,6 +17,16 @@ import (
 	"time"
 )
 
+func (c *Settings) needs(v *Volume) bool {
+	if v.Image {
+		return c.Image == v.Name
+	}
+	return c.Files == v.Name || slices.Contains(c.Disks, v.Name) || slices.ContainsFunc(c.Mounts, func(m string) bool {
+		name, _, _ := strings.Cut(m, ":/")
+		return name == v.Name
+	})
+}
+
 func (s *Service) disks() ([]DiskVolumes, error) {
 	v, err := s.volumes()
 	if err != nil {
@@ -40,7 +50,7 @@ func (s *Service) disks() ([]DiskVolumes, error) {
 			}
 			o.Needed = []string{}
 			for _, g := range list {
-				if c := g.Settings; c != nil && (o.Image && c.Image == o.Name || !o.Image && (c.Files == o.Name || slices.Contains(c.Disks, o.Name))) {
+				if c := g.Settings; c != nil && c.needs(o) {
 					o.Needed = append(o.Needed, g.Name)
 				}
 			}

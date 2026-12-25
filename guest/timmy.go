@@ -40,15 +40,21 @@ func init() { products["timmy"] = startTimmy }
 //go:embed guest.erofs.zst
 var alpine string
 
-// Without a volume, the container is in memory.
+// The root of a one-shot container is always temporary, even when its
+// named volumes live on disk. The guest's /init mounts the first disk on
+// /data. More named volumes have their own mount points.
 const timmyInit = `#!/bin/sh
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 /usr/lib/kw/rc
-# 32 MiB stay for the programs, or Linux ends them before the files are too large.
-mountpoint -q /data || mount -t tmpfs -o mode=755,size=$(awk '$1 == "MemAvailable:" { print $2 - 32768 }' /proc/meminfo)k tmpfs /data
-kwbox vsock open 3=%d -- /bin/sh /run/kw-lower/timmy-guest </dev/hvc0 >/dev/hvc0 2>&1
+kwbox vsock open 3=%d -- /bin/sh /run/kw-lower/timmy-guest %s %t %t </dev/hvc0 >/dev/hvc0 2>&1
 status=$?
 /usr/lib/kw/shutdown >/dev/null
+# The standard shutdown only handles the first data disk.
+for dir in /run/timmy-volume-*; do
+    if mountpoint -q "$dir"; then
+        umount "$dir" || status=1
+    fi
+done
 [ $status != 0 ] || exec /run/kw-lower/bin/busybox poweroff -f
 exec /run/kw-lower/bin/busybox halt -f
 `
@@ -58,8 +64,50 @@ exec /run/kw-lower/bin/busybox halt -f
 // the image are complete.
 const timmyGuest = `set -eu -o pipefail
 umask 022
-mkdir -p /data/container
-cd /data/container
+bundle=$1
+interactive=$2
+tty=$3
+if [ "$bundle" = /data/container ] || [ -s /run/kw-lower/timmy-mounts ]; then
+    mountpoint -q /data || { echo "Cannot mount the data disk"; exit 1; }
+fi
+mkdir -p "$bundle"
+if [ "$bundle" = /run/container ]; then
+    # Leave 32 MiB for the programs.
+    size=$(awk '$1 == "MemAvailable:" { print $2 - 32768 }' /proc/meminfo)
+    mount -t tmpfs -o mode=755,size=${size}k tmpfs "$bundle"
+fi
+cd "$bundle"
+
+# Only the directory files is visible in the container. It never sees the
+# guest system, lost+found, or a partial copy after an interrupted first run.
+volumes() {
+    while read -r device dir copy; do
+        IFS= read -r target
+        if [ "$dir" != /data ]; then
+            mkdir -p "$dir"
+            mount -t ext4 -o noatime,commit=1 "$device" "$dir"
+            kwbox growfs "$device" "$dir"
+        fi
+        [ ! -L "$dir/files" ] || exit 1
+        if [ ! -d "$dir/files" ]; then
+            rm -rf "$dir/new"
+            if [ "$copy" = true ] && [ -d "rootfs$target" ]; then
+                src=$(realpath "rootfs$target")
+                case "$src" in
+                "$PWD/rootfs/"*) cp -a "$src" "$dir/new" ;;
+                *) echo "Cannot copy $target outside the image"; exit 1 ;;
+                esac
+            else
+                mkdir "$dir/new"
+            fi
+            mv "$dir/new" "$dir/files"
+        fi
+    done </run/kw-lower/timmy-mounts
+}
+
+container() {
+    crun --root /run/timmy --cgroup-manager=disabled run --bundle . timmy 3>&-
+}
 if [ -f image.json ]; then
     stat -c %s image.json >&3
     cat image.json >&3
@@ -85,8 +133,24 @@ while read -r request n <&3; do
         ;;
     run)
         head -c $n <&3 >config.json
+        volumes
         status=0
-        crun --root /run/timmy --cgroup-manager=disabled run --bundle . timmy 3>&- || status=$?
+        if [ "$tty" = true ]; then
+            container || status=$?
+        else
+            # crun inherits its descriptors. A pipe keeps the guest console
+            # from masquerading as a terminal when no -t was requested.
+            if [ "$interactive" = true ]; then
+                mkfifo /run/timmy-input
+                dd bs=4096 </dev/hvc0 >/run/timmy-input 2>/dev/null 3>&- &
+                input=$!
+                container </run/timmy-input 2>&1 | cat || status=$?
+                kill "$input" 2>/dev/null || true
+            else
+                container </dev/null 2>&1 | cat || status=$?
+            fi
+        fi
+        sync
         echo $status >&3
         read -r _ <&3 || true
         exit $status
@@ -109,17 +173,31 @@ func startTimmy(o options, cfg roomette.Config) error {
 	if err := boot(&cfg, alpine, ""); err != nil {
 		return err
 	}
-	if len(o.volumes) > 1 {
-		return errors.New("a container has only one volume")
+	bundle := "/run/container"
+	if !o.interactive {
+		cfg.ConsoleInput = nil
 	}
 	for _, name := range o.volumes {
-		disk, err := openVolume(name, true)
+		bundle = "/data/container"
+		disk, err := openVolume(name, rootDisk)
 		if err != nil {
 			return fmt.Errorf("volume %s: %w", name, err)
 		}
 		defer disk.File.Close()
 		cfg.Disks = append(cfg.Disks, disk)
 	}
+	var mounts []byte
+	for i, m := range o.mounts {
+		disk, err := openVolume(m.name, namedDisk)
+		if err != nil {
+			return fmt.Errorf("volume %s: %w", m.name, err)
+		}
+		defer disk.File.Close()
+		dev, dir := o.volumePath(i)
+		mounts = fmt.Appendf(mounts, "%s %s %t\n%s\n", dev, dir, !m.NoCopy, m.Target)
+		cfg.Disks = append(cfg.Disks, disk)
+	}
+	cfg.InitFiles["timmy-mounts"] = mounts
 	cfg.Sockets = vsock.New()
 	defer cfg.Sockets.Close()
 	ln, err := cfg.Sockets.Listen(0)
@@ -127,7 +205,7 @@ func startTimmy(o options, cfg roomette.Config) error {
 		return err
 	}
 	host := path.Base(os.Args[0])
-	cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = fmt.Appendf(nil, timmyInit, ln.Port())
+	cfg.InitFiles["kw/layer/usr/local/sbin/kw-init"] = fmt.Appendf(nil, timmyInit, ln.Port(), bundle, o.interactive, o.tty)
 	cfg.InitFiles["timmy-guest"] = []byte(timmyGuest)
 	cfg.InitFiles["timmy-hosts"] = fmt.Appendf(nil, "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 %s\n", host)
 
@@ -188,14 +266,13 @@ func (g *guest) serve(o options, host string) (int, error) {
 		}
 	}
 	if c.Image == "" || o.run != "" {
-		want := o.run
-		if want == "" {
-			want = "alpine"
+		if o.run == "" {
+			return 0, errors.New("there is no saved container, specify run=IMAGE")
 		}
-		ref, err := reference.ParseDockerRef(want)
+		ref, err := reference.ParseDockerRef(o.run)
 		switch {
 		case err != nil:
-			return 0, fmt.Errorf("run=%s: %w", want, err)
+			return 0, fmt.Errorf("run=%s: %w", o.run, err)
 		case c.Image == "":
 			room := "a larger volume"
 			if len(o.volumes) == 0 {
@@ -430,12 +507,12 @@ func (c *container) spec(o options, host string) (*specs.Spec, error) {
 	if cwd == "" {
 		cwd = "/"
 	}
-	return &specs.Spec{
+	spec := &specs.Spec{
 		Version:  specs.Version,
 		Root:     &specs.Root{Path: "rootfs"},
 		Hostname: host,
 		Process: &specs.Process{
-			Terminal: true, Args: args, Env: c.environment(o.env), Cwd: cwd, User: id,
+			Terminal: o.tty, Args: args, Env: c.environment(o.env), Cwd: cwd, User: id,
 			Capabilities: caps, NoNewPrivileges: true,
 		},
 		Mounts: []specs.Mount{
@@ -452,7 +529,34 @@ func (c *container) spec(o options, host string) (*specs.Spec, error) {
 			MaskedPaths:   []string{"/proc/kcore", "/proc/keys", "/proc/timer_list"},
 			ReadonlyPaths: []string{"/proc/sys", "/proc/sysrq-trigger"},
 		},
-	}, nil
+	}
+	if o.tty {
+		// Match Capybara's initial terminal. A zero-height pty can make
+		// programs open a pager for even a single line of output.
+		spec.Process.ConsoleSize = &specs.Box{Height: 24, Width: 80}
+	}
+	for i, m := range o.mounts {
+		_, dir := o.volumePath(i)
+		opts := []string{"bind", "nodev", "nosuid"}
+		if m.ReadOnly {
+			opts = append(opts, "ro")
+		}
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: string(m.Target), Type: "bind", Source: dir + "/files", Options: opts,
+		})
+	}
+	return spec, nil
+}
+
+// Roomette puts the read-only system on vda, followed by the saved root
+// (if any), then the named disks in the order in which they were specified.
+func (o options) volumePath(i int) (device, dir string) {
+	letter := 'b' + rune(len(o.volumes)+i)
+	dir = "/data"
+	if letter != 'b' {
+		dir = fmt.Sprintf("/run/timmy-volume-%c", letter)
+	}
+	return fmt.Sprintf("/dev/vd%c", letter), dir
 }
 
 // environment has the variables of the guest's settings replace the image's.

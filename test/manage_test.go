@@ -180,7 +180,7 @@ perl /srv/www.pl &
 	if t.Failed() {
 		t.Fatalf("guest:\n%s", do("logs", "web"))
 	}
-	if out := do("guests"); !strings.Contains(out, "web ") || !strings.Contains(out, "api ") {
+	if out := do("guests"); !strings.Contains(out, "web ") || strings.Contains(out, "api ") {
 		t.Fatal(out)
 	}
 	if out, err := try("", "", "export", "web", filepath.Join(dir, "busy")); err == nil || !strings.Contains(out, "in use") {

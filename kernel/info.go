@@ -191,6 +191,8 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 }
 
 type fileStat struct {
+	allocated                   uint64 // for a sparse volume
+	sparse                      bool
 	ino, mode, size             uint64
 	accessed, modified, changed uint64
 }
@@ -252,6 +254,10 @@ func putFileTime(dst []uint64, ns uint64) {
 
 func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 	dev := uint64(p.app.scope)
+	blocks := (st.size + 511) / 512
+	if st.sparse {
+		blocks = st.allocated / 512
+	}
 	if call == 291 { // statx has the same 256-byte layout on both CPUs.
 		b := p.words(addr, 32, vm.Write)
 		if b == nil {
@@ -260,7 +266,7 @@ func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 		clear(b)
 		b[0] = 0x7ff | vm.Page<<32  // STATX_BASIC_STATS, stx_blksize
 		b[2], b[3] = 1, st.mode<<32 // nlink, uid and gid 0, mode
-		b[4], b[5], b[6] = st.ino, st.size, (st.size+511)/512
+		b[4], b[5], b[6] = st.ino, st.size, blocks
 		putFileTime(b[8:], st.accessed)
 		putFileTime(b[12:], st.changed)
 		putFileTime(b[14:], st.modified)
@@ -276,7 +282,7 @@ func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 	clear(b)
 	b[0], b[1] = dev, st.ino
 	setStatMode(b, st.mode)
-	b[6], b[7], b[8] = st.size, vm.Page, (st.size+511)/512
+	b[6], b[7], b[8] = st.size, vm.Page, blocks
 	putFileTime(b[9:], st.accessed)
 	putFileTime(b[11:], st.modified)
 	putFileTime(b[13:], st.changed)

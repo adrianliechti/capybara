@@ -76,6 +76,7 @@ type process struct {
 	text         [guest.MaxConfig]byte // what config refers to
 	textSize     int
 	truncated    bool
+	temporary    bool // an unsaved timmy run
 	volumes      [guest.MaxDisks]volumeFile
 	threads      [128]thread
 	threadEnd    int // bound scheduler scans by the highest occupied slot
@@ -183,7 +184,13 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.truncated = p.textSize != len(config)
 	p.hz, p.started = frequency(), counter()
 	processes[slot] = p
-	if msg := p.prepare(cmd, arg); msg != "" {
+	// A direct run parses a private copy in place. Keep the original command
+	// for the launcher. A file's contents can change while loading an image.
+	p.temporary = name == nil && cmd == nil
+	if !p.temporary {
+		config = p.text[:p.textSize]
+	}
+	if msg := p.prepare(cmd, arg, config); msg != "" {
 		printText(msg)
 		put('\n')
 		p.remove()
@@ -199,15 +206,22 @@ func launch(name, config, cmd, arg []byte) *process {
 }
 
 // prepare returns what went wrong, or nothing.
-func (p *process) prepare(cmd, arg []byte) string {
+func (p *process) prepare(cmd, arg, raw []byte) string {
 	if !p.initFiles() {
 		return "Out of memory."
 	}
-	if msg := p.config.Parse(p.text[:p.textSize]); msg != "" {
-		return msg
-	}
 	if p.truncated {
 		return "configuration too long"
+	}
+	if p.temporary {
+		if msg := p.config.ParseLaunch(p.text[:p.textSize]); msg != "" {
+			return msg
+		}
+		if !p.nameContainer() {
+			return "That name is already in use. Choose another with --name."
+		}
+	} else if msg := p.config.Parse(p.text[:p.textSize]); msg != "" {
+		return msg
 	}
 	if !p.native() {
 		p.config.ArgCount, p.config.EnvCount = 0, 0 // a container's, not the launcher's
@@ -230,10 +244,17 @@ func (p *process) prepare(cmd, arg []byte) string {
 		base, size, limit = p.image.addr, p.image.size, p.image.size
 	case size == 0:
 		return "This image has no guest. See volume for those on the disk."
+	case p.config.Run != nil && !bundledGuest([]byte("timmy")):
+		return "This image has no Timmy."
 	case p.config.Kind != nil && !p.native() && !bundledGuest(p.config.Kind):
 		return "This image has no guest of that name. See help."
 	}
-	for _, name := range p.config.Disks[:p.config.DiskCount] {
+	for i, name := range p.config.Disks[:p.config.DiskCount] {
+		if p.config.Mounts[i].Target != nil {
+			if problem := containerVolume(name, p.temporary); problem != "" {
+				return problem
+			}
+		}
 		if problem := diskProblem(name); problem == busy {
 			return "A disk of the configuration is in use."
 		} else if problem != 0 {
@@ -271,7 +292,7 @@ func (p *process) prepare(cmd, arg []byte) string {
 		return msg
 	}
 	p.activate()
-	if !p.mapVDSO() || !p.initialStack(cmd, arg) {
+	if !p.mapVDSO() || !p.initialStack(cmd, arg, raw) {
 		return "Unable to initialize user stack or VirtIO RNG."
 	}
 	return ""

@@ -1,0 +1,151 @@
+//go:build baremetal
+
+package main
+
+import (
+	"github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/shell"
+)
+
+const timmyHelp = `timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]
+  -i, -t, -it         keep input open, allocate a terminal, or both
+  -d, --detach        run in the background (attach ID to connect)
+  --name NAME         choose a name for ps, log and kill
+  -e NAME=VALUE       set an environment variable
+  -p HOST:PORT        publish a TCP port
+  -v NAME:/path[:ro]  keep a directory on a named volume
+  --mount SPEC        type=volume,src=NAME,dst=/path[,readonly]
+  -m SIZE, --cpus N   memory in MiB or with m/g suffix, and CPUs (default 1g, 1)
+  --rm                remove on exit (always, keeping named volumes)
+timmy volume ls | create NAME [MIB] | rm NAME
+`
+
+func timmyCommand(args []byte) shell.Action {
+	if !bundledGuest([]byte("timmy")) {
+		printText("This image has no Timmy.\n")
+		return shell.Continue
+	}
+	cmd, rest := shell.Word(args)
+	first, _ := shell.Word(rest)
+	switch {
+	case string(cmd) == "volume":
+		timmyVolume(rest)
+	case string(cmd) != "run" || len(first) == 0 || string(first) == "--help" || string(first) == "-h":
+		printText(timmyHelp)
+	default:
+		// Pass the complete run line to the launcher, including the quotes.
+		for len(args) > 0 && args[0] == ' ' {
+			args = args[1:]
+		}
+		p := launch(nil, args, nil, nil)
+		if p != nil {
+			if !p.config.Detach && !capture.active {
+				printText("Starting ")
+				printBytes(nameOf(&p.name))
+				printText(". Ctrl-T to detach, Ctrl-] to stop.\n")
+				p.attach()
+				return shell.Attached
+			}
+			if p.config.Detach {
+				printText("Detached process ")
+			} else {
+				printText("Started process ")
+			}
+			printNumber(uint64(p.slot + 1))
+			printText(" (")
+			printBytes(nameOf(&p.name))
+			printText(").\n")
+		}
+	}
+	return shell.Continue
+}
+
+// nameContainer keeps a temporary process separate from a saved or running
+// guest. Like other guests, it can be addressed by name or by its slot.
+func (p *process) nameContainer() bool {
+	var buf [fs.MaxName]byte
+	n := copy(buf[:], p.config.Name)
+	if n == 0 {
+		n = copy(buf[:], "timmy-")
+		n += decimal(buf[n:], p.pid)
+	}
+	name := buf[:n]
+	for _, q := range processes {
+		if q != nil && string(nameOf(&q.name)) == string(name) {
+			return false
+		}
+	}
+	for i := range revivals {
+		if string(nameOf(&revivals[i].name)) == string(name) {
+			return false
+		}
+	}
+	fileSize := n + copy(buf[n:], guest.Suffix)
+	if _, err := volume.Stat(buf[:fileSize]); err == fs.OK {
+		return false
+	}
+	copy(p.name[:], name)
+	return true
+}
+
+const defaultVolumeMiB = 4096
+
+func timmyVolume(args []byte) {
+	op, name, size, ok := words3(args)
+	if ok {
+		switch string(op) {
+		case "ls", "list":
+			if len(name) == 0 {
+				volumeCommand(nil)
+				return
+			}
+		case "rm":
+			if guest.VolumeName(name) && len(size) == 0 {
+				manageVolume(op, name, size)
+				return
+			}
+		case "create":
+			if guest.VolumeName(name) {
+				if len(size) == 0 {
+					size = []byte("4096")
+				}
+				if parseNumber(size, 1<<20) < defaultVolumeMiB {
+					printText("Timmy needs at least 4096 MiB.\n")
+					return
+				}
+				manageVolume(op, name, size)
+				return
+			}
+		}
+	}
+	printText("usage: timmy volume ls | create NAME [MIB] | rm NAME\n")
+}
+
+// containerVolume creates only explicitly requested named volumes. A typo
+// in a saved guest must never silently replace missing data with an empty disk.
+func containerVolume(name []byte, create bool) string {
+	s, local := storeOf(name)
+	if s == nil {
+		return "No such disk for the volume."
+	}
+	s.Lock()
+	i, err := s.Find(local)
+	problem := ""
+	if err == fs.NotFound && create {
+		c := thisCPU()
+		c.away = true
+		err = s.Create(local, fs.DiskVolume, defaultVolumeMiB<<20)
+		c.away = false
+	} else if err == fs.OK {
+		_, kind, size, _ := s.Volume(i)
+		if kind != fs.DiskVolume || size < defaultVolumeMiB<<20 {
+			problem = "A named volume needs a disk volume of at least 4096 MiB."
+		}
+	}
+	s.Unlock()
+	if err != fs.OK {
+		return err.String()
+	}
+	return problem
+}

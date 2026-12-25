@@ -362,7 +362,7 @@ func (s *Shell) execute(line []byte) Action {
 			s.Network(cmd, name, dst)
 		}
 	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "temp", "volume", "disk", "api", "date", "update", "password", "keyboard":
-		free := string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
+		free := string(cmd) == "timmy" || string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "api" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
 		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
 		switch {
 		case s.Machine == nil:
@@ -419,7 +419,7 @@ func (s *Shell) execute(line []byte) Action {
 					if name == "mola" {
 						s.text("start Debian and use its console (Ctrl-T detaches)\n")
 					} else {
-						s.text("start Alpine as a container and use its console\n")
+						s.text("run a container: timmy run -it IMAGE [COMMAND...]\n")
 					}
 				}
 				s.text(machineHelp)

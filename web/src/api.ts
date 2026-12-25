@@ -214,6 +214,6 @@ export const useUpdate = () =>
 // look asks for everything again that a change can have an effect on.
 export const look = () => query.invalidateQueries();
 
-// Guests that somebody made, that run, or that came with the machine.
+// Older services also return launchers that have no instances.
 export const visible = (guests: Guest[]) =>
-  guests.filter((g) => g.settings || g.state !== "off" || g.bundled);
+  guests.filter((g) => g.settings || g.state !== "off");

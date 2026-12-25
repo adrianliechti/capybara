@@ -56,9 +56,9 @@ func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) 
 	case controlRun:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, uintptr(pp), uintptr(len(p)), uintptr(qp), uintptr(len(q)), 0)
 	case controlRead:
-		n, second, errno = syscall.RawSyscall6(sysControl, op, a, b, uintptr(qp), uintptr(len(q)), 0)
+		n, second, errno = syscall.RawSyscall6(sysControl, op, a, b, uintptr(qp), uintptr(len(q)), uintptr(pp))
 	case controlWrite:
-		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(pp), uintptr(len(p)), 0, 0)
+		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(pp), uintptr(len(p)), 0, uintptr(qp))
 	case controlState:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(qp), uintptr(len(q)), 0, 0)
 	}
@@ -162,8 +162,26 @@ func identity() (tls.Certificate, error) {
 
 func fail(w http.ResponseWriter, code int, err error) { http.Error(w, err.Error(), code) }
 
+// A client following a particular timmy run can still fetch the last
+// output after it disappears from the list of live guests. Capybara
+// verifies the slot and the name on each read and write.
+func consoleGuest(r *http.Request) (guest, []byte, error) {
+	name, id := r.PathValue("name"), r.URL.Query().Get("id")
+	if r.URL.Query().Has("follow") {
+		n, err := strconv.Atoi(id)
+		if err != nil || n <= 0 || len(name) == 0 || len(name) > 48 {
+			return guest{}, nil, errors.New("invalid container")
+		}
+		key := make([]byte, 48)
+		copy(key, name)
+		return guest{n, name}, key, nil
+	}
+	g, err := find(name, id)
+	return g, nil, err
+}
+
 func readConsole(w http.ResponseWriter, r *http.Request) {
-	g, err := find(r.PathValue("name"), r.URL.Query().Get("id"))
+	g, key, err := consoleGuest(r)
 	if err != nil {
 		fail(w, http.StatusNotFound, err)
 		return
@@ -171,14 +189,18 @@ func readConsole(w http.ResponseWriter, r *http.Request) {
 	from, _ := strconv.ParseUint(r.URL.Query().Get("from"), 10, 64)
 	b := make([]byte, 16<<10)
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(30 * time.Millisecond) {
-		n, at, err := control(controlRead, uintptr(g.ID), nil, uintptr(from), b)
+		n, at, err := control(controlRead, uintptr(g.ID), key, uintptr(from), b)
 		if err != nil {
 			fail(w, http.StatusNotFound, fmt.Errorf("%s does not run any more", g.Name))
 			return
 		}
-		if n > 0 || time.Now().After(end) || r.Context().Err() != nil {
+		if n > 0 || at == ^uint64(0) || time.Now().After(end) || r.Context().Err() != nil {
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Next", strconv.FormatUint(max(from, at)+uint64(n), 10))
+			if at == ^uint64(0) {
+				w.Header().Set("Next", "end")
+			} else {
+				w.Header().Set("Next", strconv.FormatUint(max(from, at)+uint64(n), 10))
+			}
 			w.Write(b[:n])
 			return
 		}
@@ -186,7 +208,7 @@ func readConsole(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeConsole(w http.ResponseWriter, r *http.Request) {
-	g, err := find(r.PathValue("name"), r.URL.Query().Get("id"))
+	g, key, err := consoleGuest(r)
 	if err != nil {
 		fail(w, http.StatusNotFound, err)
 		return
@@ -197,7 +219,7 @@ func writeConsole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for len(b) > 0 {
-		n, _, err := control(controlWrite, uintptr(g.ID), b, 0, nil)
+		n, _, err := control(controlWrite, uintptr(g.ID), b, 0, key)
 		if errors.Is(err, syscall.EAGAIN) {
 			if r.Context().Err() != nil {
 				return

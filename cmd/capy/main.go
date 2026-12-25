@@ -15,13 +15,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 const usage = `usage: capy login ADDRESS         log in, with the password of the machine
        capy logout                 end this session
-       capy guests                 list what runs
+       capy guests                 list running and saved guests
        capy start NAME             start the guest of NAME.vm
        capy stop NAME              end a guest at once, like a power loss
        capy console                use Capybara's shell, exit leaves
@@ -102,12 +103,15 @@ func (c *client) textContext(ctx context.Context, method, path, body string) (st
 }
 
 type guest struct {
-	ID       int    `json:"id"` // zero if it does not run
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	StartsIn int    `json:"starts_in_s"`
-	CPU      uint64 `json:"cpu_ms"`
-	Memory   uint64 `json:"memory_bytes"`
+	Service  bool      `json:"service"`
+	Bundled  bool      `json:"bundled"`
+	Settings *struct{} `json:"settings"`
+	ID       int       `json:"id"` // zero if it does not run
+	Name     string    `json:"name"`
+	State    string    `json:"state"`
+	StartsIn int       `json:"starts_in_s"`
+	CPU      uint64    `json:"cpu_ms"`
+	Memory   uint64    `json:"memory_bytes"`
 	// Address is that of a guest with one of its own.
 	Address string `json:"address"`
 }
@@ -119,7 +123,10 @@ func (c *client) list() ([]guest, error) {
 	}
 	var list []guest
 	err = json.Unmarshal([]byte(text), &list)
-	return list, err
+	// Older services list idle built-in commands alongside the instances.
+	return slices.DeleteFunc(list, func(g guest) bool {
+		return g.Service || g.State == "off" && g.Bundled && g.Settings == nil
+	}), err
 }
 
 func (c *client) guests() error {
@@ -299,6 +306,16 @@ func run(args []string) error {
 		return err
 	}
 	line := strings.Join(args[1:], " ")
+	if op == "run" && len(args) > 2 && args[1] == "timmy" && args[2] == "run" {
+		// The host shell has already removed quotes. Preserve each argument.
+		words := slices.Clone(args[1:])
+		for i, v := range words {
+			if len(v) == 0 || strings.ContainsAny(v, " '\"\\") {
+				words[i] = "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
+			}
+		}
+		line = strings.Join(words, " ")
+	}
 	if op == "logs" {
 		line = "log " + args[1]
 	}

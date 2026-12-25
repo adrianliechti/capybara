@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	settings "github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/roomette"
 	"github.com/adrianliechti/roomette/zdisk"
 )
@@ -21,50 +22,34 @@ import (
 // products has the guests that this launcher was built with.
 var products = map[string]func(options, roomette.Config) error{}
 
-// options come from the text that describes the guest to Capybara. See
-// internal/guest in its source. The kernel has checked it.
 type options struct {
-	guest   string
-	run     string // the image of a container
-	args    []string
-	env     []string
-	memory  int64
-	cpus    int
-	volumes []string
-	ports   [][2]string // of Capybara and the guest
-	own     bool        // the address is the guest's alone
+	guest            string
+	run              string
+	args             []string
+	env              []string
+	volumes          []string // guest disks (including a saved container)
+	mounts           []mount  // data shared with a container
+	interactive, tty bool
 }
 
-func parse(text string) (options, error) {
-	o := options{memory: 256, cpus: 1}
-	for _, word := range strings.Fields(text) {
-		key, value, _ := strings.Cut(word, "=")
-		var err error
-		switch key {
-		case "guest":
-			o.guest = value
-		case "run":
-			o.run = value
-		case "arg":
-			o.args = append(o.args, value)
-		case "env":
-			o.env = append(o.env, value)
-		case "memory":
-			o.memory, err = strconv.ParseInt(value, 10, 32)
-		case "cpus":
-			o.cpus, err = strconv.Atoi(value)
-		case "disk":
-			o.volumes = append(o.volumes, value)
-		case "forward":
-			host, to, _ := strings.Cut(value, ":")
-			o.ports = append(o.ports, [2]string{host, to})
-		case "network":
-			o.own = value == "own"
-		case "address":
-			o.own = true
-		}
-		if err != nil {
-			return o, fmt.Errorf("%s: %w", word, err)
+type mount struct {
+	name string
+	settings.Mount
+}
+
+func parse(c *settings.Config) options {
+	o := options{guest: string(c.Kind), run: string(c.Run), interactive: c.Interactive, tty: c.TTY}
+	for _, a := range c.Args[:c.ArgCount] {
+		o.args = append(o.args, string(a))
+	}
+	for _, e := range c.Env[:c.EnvCount] {
+		o.env = append(o.env, string(e))
+	}
+	for i, name := range c.Disks[:c.DiskCount] {
+		if m := c.Mounts[i]; m.Target != nil {
+			o.mounts = append(o.mounts, mount{string(name), m})
+		} else {
+			o.volumes = append(o.volumes, string(name))
 		}
 	}
 	switch {
@@ -74,22 +59,23 @@ func parse(text string) (options, error) {
 	default:
 		o.guest = "mola"
 	}
-	return o, nil
+	return o
 }
 
 func run() error {
-	o, err := parse(os.Getenv("CAPYBARA_VM"))
-	if err != nil {
-		return err
+	var c settings.Config
+	if problem := c.ParseLaunch([]byte(os.Getenv(settings.ConfigVariable))); problem != "" {
+		return errors.New(problem)
 	}
+	o := parse(&c)
 	start := products[o.guest]
 	if start == nil {
 		return fmt.Errorf("this image has no %s", o.guest)
 	}
 	cfg := roomette.Config{
 		Kernel:       roomette.Bundle,
-		Memory:       o.memory << 20,
-		CPUs:         o.cpus,
+		Memory:       int64(c.Memory) << 20,
+		CPUs:         c.CPUs,
 		Console:      os.Stdout,
 		ConsoleInput: os.Stdin,
 	}
@@ -100,16 +86,12 @@ func run() error {
 		}
 		defer network.Close()
 		cfg.Network = network
-		for _, p := range o.ports {
-			port, err := strconv.ParseUint(p[1], 10, 16)
-			if err != nil {
-				return err
-			}
-			if err := network.Publish("tcp", "0.0.0.0:"+p[0], uint16(port)); err != nil {
+		for _, p := range c.Forwards[:c.ForwardCount] {
+			if err := network.Publish("tcp", "0.0.0.0:"+strconv.Itoa(int(p.Host)), p.Guest); err != nil {
 				return err
 			}
 		}
-		if o.own {
+		if c.Own {
 			if err := serveAllPorts(network); err != nil {
 				return err
 			}
@@ -118,7 +100,19 @@ func run() error {
 	return start(o, cfg)
 }
 
-func openVolume(name string, data bool) (roomette.Disk, error) {
+type diskUse int
+
+const (
+	rawDisk diskUse = iota
+	rootDisk
+	namedDisk
+)
+
+// Ext4 leaves the first 1024 bytes free. This distinguishes a named volume
+// from a saved container or a Debian disk, even when they use the same template.
+const volumeMark = "Capybara Timmy volume 1\n"
+
+func openVolume(name string, use diskUse) (roomette.Disk, error) {
 	f, err := os.OpenFile("/dev/volume/"+name, os.O_RDWR, 0)
 	protected := errors.Is(err, syscall.EROFS)
 	if protected {
@@ -127,16 +121,28 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 	if err != nil {
 		return roomette.Disk{}, err
 	}
+	keep := false
+	defer func() {
+		if !keep {
+			f.Close()
+		}
+	}()
 	info, err := f.Stat()
 	if err != nil {
 		return roomette.Disk{}, err
 	}
-	if data { // the guest keeps the changes to its root there
+	if use != rawDisk {
 		var head [4096]byte
 		if _, err := f.ReadAt(head[:], 0); err != nil {
 			return roomette.Disk{}, err
 		}
 		if head == [4096]byte{} { // a new volume
+			if info.Sys().(*syscall.Stat_t).Blocks != 0 {
+				return roomette.Disk{}, errors.New("refusing to format a volume with data")
+			}
+			if info.Size() < 4096<<20 {
+				return roomette.Disk{}, errors.New("the guest needs one of at least 4096 MiB")
+			}
 			template, err := roomette.DataDiskTemplate(roomette.Bundle)
 			if err != nil {
 				return roomette.Disk{}, err
@@ -144,8 +150,22 @@ func openVolume(name string, data bool) (roomette.Disk, error) {
 			if err := roomette.Seed(f, template); err != nil {
 				return roomette.Disk{}, fmt.Errorf("the guest needs one of at least 4096 MiB: %w", err)
 			}
+			if use == namedDisk {
+				copy(head[:], volumeMark)
+				if _, err := f.WriteAt(head[:512], 0); err != nil {
+					return roomette.Disk{}, err
+				}
+				if err := f.Sync(); err != nil {
+					return roomette.Disk{}, err
+				}
+			}
+		} else if use == namedDisk && string(head[:len(volumeMark)]) != volumeMark {
+			return roomette.Disk{}, errors.New("not a Timmy named volume, use an empty one")
+		} else if use != namedDisk && string(head[:len(volumeMark)]) == volumeMark {
+			return roomette.Disk{}, errors.New("use a Timmy named volume with -v or mount=")
 		}
 	}
+	keep = true
 	return roomette.Disk{File: f, Size: info.Size(), ReadOnly: protected}, nil
 }
 

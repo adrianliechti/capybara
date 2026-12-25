@@ -531,6 +531,10 @@ func volumeCommand(args []byte) {
 		listUnitVolumes()
 		return
 	}
+	manageVolume(op, name, size)
+}
+
+func manageVolume(op, name, size []byte) {
 	store, name := storeOf(name)
 	if store == nil {
 		printText("error: there is no such disk of Capybara\n")

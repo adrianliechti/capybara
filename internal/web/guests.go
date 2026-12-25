@@ -92,10 +92,10 @@ func (s *Service) guests() ([]*Guest, error) {
 			}
 		}
 	}
-	for _, name := range m.Bundled {
-		byName(name).Bundled = true
-	}
+	// The boot image advertises launchers on /v1/machine. They only
+	// become guests when started or when somebody saves a configuration.
 	for _, g := range list {
+		g.Bundled = g.Settings == nil && slices.Contains(m.Bundled, g.Name)
 		g.Log = g.Log || slices.Contains(m.Logs, g.Name)
 	}
 	slices.SortStableFunc(list, func(a, b *Guest) int { return cmp.Compare(a.Name, b.Name) })

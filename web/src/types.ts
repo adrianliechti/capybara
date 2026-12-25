@@ -12,6 +12,7 @@ export type Settings = {
   memory: number; // MiB
   cpus: number;
   disks: string[];
+  mounts?: string[]; // NAME:/path[:ro] inside a container
   ports: Port[];
   network: "own" | "shared";
   address: string;

@@ -43,7 +43,11 @@ func startMola(o options, cfg roomette.Config) error {
 		// Debian keeps the changes to its root on the first volume. A whole
 		// disk, such as usb or sata2, stays as it is.
 		whole := wholeDisk(name)
-		disk, err := openVolume(name, data && !whole)
+		use := rawDisk
+		if data && !whole {
+			use = rootDisk
+		}
+		disk, err := openVolume(name, use)
 		data = data && whole
 		if err != nil {
 			return fmt.Errorf("volume %s: %w", name, err)

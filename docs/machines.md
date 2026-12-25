@@ -1,6 +1,6 @@
 # Run and manage virtual machines
 
-Capybara runs up to 12 processes side by side. Most are Linux guests under [Roomette](https://github.com/adrianliechti/roomette): **Mola**, which is Debian, and **Timmy**, which runs a container. They are described by files, keep their data on volumes and can be managed over the network.
+Capybara is the host. It can run up to 12 processes side by side. The default boot image includes two launchers that use [Roomette](https://github.com/adrianliechti/roomette). `mola` starts a Debian guest. `timmy run` gives one container its own Linux guest. Neither starts a workload on a fresh machine. `capy guests` lists running, waiting and saved instances. The host's `ps` also shows services such as `api`.
 
 **Run trusted guests only.** The shadow MMU and Roomette's generated code are not hardened against a hostile guest.
 
@@ -56,7 +56,7 @@ start web
 
 ## Describe a guest
 
-A guest is a file `NAME.vm` with words of the form `key=value`.
+To keep a guest configuration, write a file `NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
 
 ```text
 write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart=on
@@ -76,6 +76,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
 | `cpus` | Virtual CPUs that Linux sees, 1 by default. The guest gets as many real CPUs, up to those that the machine has |
 | `disk` | Volume for the guest, up to four times, or once for a container. The first needs 4 GiB or more. An empty one gets a file system, and then keeps changes across restarts. Without a volume they are gone when the guest ends. `usb:NAME` is a volume on a USB disk. `usb`, `usb2` and so on is a [whole USB disk](raspberry-pi.md#use-usb-disks) with everything on it |
+| `mount` | A named volume for Timmy, such as `pgdata:/var/lib/postgresql` or `usb:assets:/srv:ro`. Create it first. A guest can use up to four disks and mounts in total |
 | `forward` | `PORT:GUESTPORT`, a TCP port of Capybara that leads to the guest, up to eight times |
 | `network` | `own` gives the guest [its own address](#give-a-guest-its-own-address), `shared` is the default |
 | `address` | `IP/BITS,GATEWAY`, a fixed address of its own |
@@ -86,7 +87,65 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 
 ## Run a container
 
-Timmy starts a container from an image of Docker Hub or another registry.
+At the local prompt or in `capy console`, type `timmy` for help. Each `timmy run` pulls a public image from Docker Hub or another registry and starts it in a fresh guest. The boot image supplies the launcher and its Linux runtime. No container image is selected ahead of time.
+
+```text
+timmy run -it alpine
+timmy run --rm python:alpine python3 -V
+timmy run -d --name web -p 8080:80 nginx
+```
+
+The first command opens a shell. Type `exit` to return. The second runs one command. The third stays in the background and publishes TCP port 80 on port 8080 of the host. Try `log web` and `attach web`. Ctrl-T detaches. Each instance goes away when its program ends, including when you omit `--rm`. The command writes no `.vm` file.
+
+| Option | Meaning |
+| --- | --- |
+| `-i`, `-t` | Keep input open and allocate a terminal. Combine as `-it` for a shell |
+| `-d`, `--detach` | Start in the background |
+| `--name NAME` | Set the name and hostname. Otherwise Timmy chooses a name |
+| `-e NAME=VALUE`, `--env` | Set an environment variable. Repeat for more |
+| `-p HOST:PORT`, `--publish` | Publish a TCP port. Only requested ports are forwarded |
+| `-v NAME:/path`, `--volume` | Keep a directory in a named volume. Append `:ro` for read-only access or `:nocopy` to skip the initial copy |
+| `--mount SPEC` | Use `type=volume,src=NAME,dst=/path`. The optional flags are `readonly` and `volume-nocopy` |
+| `-m SIZE`, `--memory` | Memory for Linux, including the unpacked image. Default 1 GiB. Use MiB or a suffix like `768m` or `2g` |
+| `--cpus N` | Virtual CPUs, 1 by default |
+
+Options go before the image. Arguments after it replace the image's command and retain its entrypoint. Use quotes or a backslash to keep a space in a value. The Capybara shell does no variable expansion. For example, `timmy run --rm -e 'COLOR=sea green' alpine sh -c 'echo "$COLOR"'` runs the expansion in the container. Roomette can translate an image for the other CPU, which takes longer.
+
+### Keep a database on a named volume
+
+For [the official PostgreSQL image](https://hub.docker.com/_/postgres), the first start of a new database needs a password. Substitute your own value below. **The console echoes the command, including the password.** Port 5432 is published on the host, so omit `-p` if other machines should have no access.
+
+```text
+timmy run -it --name db -v pgdata:/var/lib/postgresql -p 5432:5432 -e POSTGRES_PASSWORD=REPLACE_ME postgres:19
+```
+
+Wait for PostgreSQL to finish initialization. Ctrl-C shuts it down cleanly. The next container can reuse the same database and password, even after a host reboot.
+
+```text
+timmy run -it --name db -v pgdata:/var/lib/postgresql -p 5432:5432 postgres:19
+```
+
+Pin the major version when reusing database files. PostgreSQL 18 and later use `/var/lib/postgresql`. For 17 and earlier use `/var/lib/postgresql/data`. On a 1 GiB host, `-m 768m` and the smaller `postgres:19-alpine` image worked in a fresh ARM64 VM.
+
+A new `-v` name creates a thinly provisioned 4096 MiB Capybara volume. To choose a size, make it first. Use `usb:pgdata` in place of `pgdata` for a volume on the first prepared USB disk.
+
+```text
+timmy volume create pgdata 8192
+timmy volume ls
+```
+
+A named volume starts with the image's files at the mount point, unless you specify `:nocopy`. It keeps subsequent changes independently of the image. Up to four volumes can be mounted at once. One guest at a time can use each volume. Capybara's `volume` command can list, clone and remove them. `timmy volume rm pgdata` deletes the data. Back it up first. Host directories and whole devices cannot be used with `-v`.
+
+### Save a container configuration
+
+Use `mount=` to name a volume that already exists. For example, after initializing the database above, this saves the launch settings without saving the password or starting it at boot.
+
+```text
+write db.vm run=postgres:19 memory=1024 mount=pgdata:/var/lib/postgresql forward=5432:5432
+start db
+```
+
+For a persistent **whole container** that can start offline, put its root filesystem on a dedicated `disk=` volume. The first start downloads the image. Future starts keep all the changes and reuse that image. For a new image, use a new root disk. Named data volumes are independent and can be attached again.
 
 ```text
 volume create web 8192
@@ -95,13 +154,7 @@ start web
 log web
 ```
 
-- **The first start downloads the image** and unpacks it on the volume. Later ones need neither the registry nor the network. The volume belongs to this image from then on. For another image or a newer version, use another volume.
-- Without `disk`, the container is in the memory of the guest and new at each start, with another download. The files of the image have to fit there too: `nginx` does with the default of 256 MiB, larger images need more `memory` or a volume.
-- `timmy` in the shell starts a container of Alpine to try things. `write test.vm run=python:alpine arg=python3 arg=-V` runs one program and ends.
-- The user, folder, environment and command come from the image. `env=NAME=value` adds to them.
-- An image for the other CPU, ARM64 or AMD64, works too. Roomette translates its programs, which makes them slower.
-- A guest has one container. Its console is that of the program, and its host name is that of the guest.
-- **Only public images work.** There is no login to a registry, no Docker API and no Compose, and folders of Capybara cannot be mounted.
+The settings in a `.vm` file use plain `key=value` words. Without `disk=` the container root is temporary, so the image must fit in the guest's memory and is downloaded again at every start. Timmy on Capybara supports public registries. It has no registry login, Docker API or Compose service.
 
 ## After an error
 
@@ -205,7 +258,7 @@ build/capy console web
 build/capy console
 ```
 
-`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy` and `attach ID` open the console of a guest, and Ctrl-T returns to the shell. `wget` shows a page but saves no file there.
+`console` without a name opens Capybara's shell. It edits lines like the local one, and `exit` or Ctrl-D leaves it. `mola`, `timmy run -it IMAGE` and `attach ID` open a guest console. Ctrl-T returns to the shell. `capy run timmy run -d --name web -p 8080:80 nginx` starts a container directly from the managing computer. `wget` shows a page but saves no file there.
 
 `import NAME FILE` copies a raw disk to a new volume, and `export NAME FILE` copies a volume back while no guest uses it. Both check that the copy is complete. For a backup of a guest that runs, export a clone:
 

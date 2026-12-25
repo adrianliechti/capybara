@@ -351,7 +351,16 @@ func (p *process) fileOp(n, a, b, c, d, e uint64) uint64 {
 	}
 	if n == 80 {
 		if f := p.volume(a); f != nil {
-			return p.putStat(n, fileStat{ino: f.Size(), mode: 0100444, size: f.Size()}, b)
+			st := fileStat{ino: f.Size(), mode: 0100444, size: f.Size()}
+			// A launcher must distinguish a new volume from one that merely
+			// has zeros in its first block before creating a filesystem.
+			if s := f.store; s != nil {
+				s.Lock()
+				_, _, _, st.allocated = s.Volume(f.index - 1)
+				s.Unlock()
+				st.sparse = true
+			}
+			return p.putStat(n, st, b)
 		}
 	}
 	if v := p.app.disk; v != nil {

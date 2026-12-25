@@ -63,12 +63,12 @@ function PowerButton({ guest: g, small, onStart }: { guest: Guest; small?: boole
               <p>
                 This is like pulling the plug. {g.name} loses what it has not written to a disk yet, and all that is only in its memory.
               </p>
-              {!g.settings?.disks.length && !g.settings?.files && (
+              {g.settings && !g.settings.disks.length && !g.settings.mounts?.length && !g.settings.files && (
                 <p>
                   <strong>This guest has no disk, so all its changes are lost.</strong>
                 </p>
               )}
-              {g.settings?.guest === "native" || g.settings?.run ? (
+              {!g.settings || g.settings.guest === "native" || g.settings.run ? (
                 <p className="muted">Many programs end in order with Ctrl-C in the console.</p>
               ) : (
                 <p className="muted">
@@ -121,7 +121,7 @@ export function GuestsPage() {
               </a>
             }
           >
-            Guests are virtual machines with Linux. A new one has a disk of its own and is ready in a few seconds.
+            Run a guest from the shell or save a configuration here.
           </Empty>
         </Panel>
       ) : (
@@ -157,8 +157,8 @@ export function GuestsPage() {
 function Row({ guest: g }: { guest: Guest }) {
   const hint = g.problem
     ? "Its settings have a mistake"
-    : !g.settings && g.bundled && g.state === "off"
-      ? "Came with this machine. It forgets its changes"
+    : !g.settings
+      ? "Temporary instance"
       : "";
   return (
     <tr>
@@ -297,13 +297,14 @@ function Overview({ guest: g }: { guest: Guest }) {
             rows={[
               ["Runs", s.run || s.image || s.guest || "The guest that came with the machine", s.run ? "A container" : s.guest === "native" && "A program that runs without Linux"],
               s.guest === "native" && ["Files", s.files ? <a href="#/volumes">{s.files}</a> : "Temporary", !s.files && "It forgets them when it ends"],
-              s.guest !== "native" && ["Disks", s.disks.length ? <a href="#/volumes">{list(s.disks)}</a> : "None", !s.disks.length && "It forgets everything when it ends"],
+              s.guest !== "native" && ["Disks", s.disks.length ? <a href="#/volumes">{list(s.disks)}</a> : "None", !s.disks.length && !s.mounts?.length && "It forgets everything when it ends"],
+              !!s.mounts?.length && ["Named volumes", <a href="#/volumes">{list(s.mounts)}</a>],
               ["Hardware", `${several(s.cpus, "CPU")}, ${bytes(s.memory * 2 ** 20)} of memory`],
               ["Starts", s.autostart ? "With the machine" : "By hand", s.restart && "And again after an error"],
             ]}
           />
         ) : (
-          <p className="muted">It came with the machine and has no settings.</p>
+          <p className="muted">This instance was started from the shell. It has no saved settings.</p>
         )}
         {g.problem && <Problem error={`The settings have a mistake: ${g.problem}.`} />}
       </Panel>
@@ -321,8 +322,8 @@ function GuestSettings({ guest: g }: { guest: Guest }) {
   if (!g.settings) {
     return (
       <Panel title="Settings">
-        <p>{g.name} came with the machine and has no settings. What you change in it is lost when it ends.</p>
-        <p>To keep data, make a guest of your own with a disk.</p>
+        <p>{g.name} has no saved settings. Named volumes keep their data when it exits.</p>
+        <p>Create a guest to save its configuration.</p>
         <div>
           <a className="button" href="#/new">
             <Plus size={16} />

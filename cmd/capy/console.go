@@ -66,12 +66,17 @@ func (k *keyboard) next(ctx context.Context) ([]byte, error) {
 	}
 }
 
+var errRunEnded = errors.New("container exited")
+
 // guestConsole returns nil when the user leaves. An id tells guests of one
 // name apart.
-func (c *client) guestConsole(name string, id int, keys *keyboard, out io.Writer) error {
+func (c *client) guestConsole(name string, id int, follow bool, keys *keyboard, out io.Writer) error {
 	path := "/v1/guests/" + url.PathEscape(name) + "/console?"
 	if id != 0 {
 		path += "id=" + strconv.Itoa(id) + "&"
+	}
+	if follow {
+		path += "follow=1&"
 	}
 	// Have the connection before both directions want it.
 	if _, err := c.text("GET", "/v1/guests", ""); err != nil {
@@ -91,6 +96,11 @@ func (c *client) guestConsole(name string, id int, keys *keyboard, out io.Writer
 	for {
 		b, err := keys.next(ctx)
 		if err == io.EOF {
+			if follow {
+				// Piped foreground commands may take time to pull an image.
+				<-ctx.Done()
+				return context.Cause(ctx)
+			}
 			select { // the answer to the last line
 			case <-time.After(time.Second):
 				return nil
@@ -133,6 +143,9 @@ func (c *client) show(ctx context.Context, path string, out io.Writer) error {
 			return err
 		}
 		next = resp.Header.Get("Next")
+		if next == "end" {
+			return errRunEnded
+		}
 	}
 }
 
@@ -215,15 +228,36 @@ func (c *client) command(line string, keys *keyboard, out io.Writer, say func(st
 		return io.EOF
 	case op == "attach" && len(args) == 2:
 		return c.attach(args[1], keys, out, say)
-	case (op == "mola" || op == "timmy") && len(args) == 1:
-		text, err := c.post("start " + op)
+	case op == "timmy" || op == "mola" && len(args) == 1:
+		if op == "mola" {
+			line = "start mola"
+		}
+		text, err := c.post(line)
 		if err != nil {
 			return err
 		}
 		say(text)
 		var id int
-		if _, err := fmt.Sscanf(text, "Started process %d.", &id); err != nil {
+		if _, err := fmt.Sscanf(text, "Started process %d", &id); err != nil {
 			return nil // it says why
+		}
+		if op == "timmy" {
+			// A run includes its name in the reply. It may have finished
+			// before another request for the guest list could find it.
+			_, tail, ok := strings.Cut(text, " (")
+			name, closed := strings.CutSuffix(tail, ").\n")
+			if ok && closed {
+				say("Ctrl-T returns to this shell.\n")
+				err := c.guestConsole(name, id, true, keys, out)
+				if errors.Is(err, errRunEnded) {
+					say("\n")
+					return nil
+				}
+				if err == nil {
+					say(fmt.Sprintf("\nDetached from process %d.\n", id))
+				}
+				return err
+			}
 		}
 		return c.attach(strconv.Itoa(id), keys, out, say)
 	}
@@ -257,7 +291,7 @@ func (c *client) attach(id string, keys *keyboard, out io.Writer, say func(strin
 			continue
 		}
 		say("Ctrl-T returns to this shell.\n")
-		if err := c.guestConsole(g.Name, g.ID, keys, out); err != nil {
+		if err := c.guestConsole(g.Name, g.ID, false, keys, out); err != nil {
 			say("\n")
 			return err
 		}
@@ -296,7 +330,7 @@ func (c *client) terminal(name []string) error {
 	if len(name) == 0 {
 		err = c.shell(keys, os.Stdout, raw)
 	} else {
-		err = c.guestConsole(name[0], 0, keys, os.Stdout)
+		err = c.guestConsole(name[0], 0, false, keys, os.Stdout)
 	}
 	if raw {
 		fmt.Print("\r\n")

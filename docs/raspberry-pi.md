@@ -16,7 +16,7 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 | Image | Content |
 | --- | --- |
 | `build/pi/capybara-base.img` | The shell. `capy image` can add guests later |
-| `build/pi/capybara-default.img` | Also Mola, which is Debian, and Timmy, which [runs containers](machines.md#run-a-container), as the commands `mola` and `timmy` |
+| `build/pi/capybara-default.img` | Also the commands `mola` for Debian and [`timmy run -it IMAGE`](machines.md#run-a-container) for a container, both started on demand |
 
 `make pi-base` builds only the first and needs none of them.
 
