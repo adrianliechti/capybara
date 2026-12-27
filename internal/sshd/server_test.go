@@ -46,7 +46,7 @@ func TestSessions(t *testing.T) {
 	go func() { end <- srv.Serve(ctx, ln) }()
 	dial := func(text string) (*ssh.Client, error) {
 		return ssh.Dial("tcp4", ln.Addr().String(), &ssh.ClientConfig{
-			User: "capy", Auth: []ssh.AuthMethod{ssh.Password(text)},
+			User: "root", Auth: []ssh.AuthMethod{ssh.Password(text)},
 			HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()),
 		})
 	}

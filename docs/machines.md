@@ -19,7 +19,7 @@ Each volume also takes 1 MiB for every 256 GiB of its size, to keep track of its
 
 ### Choose a stable disk path
 
-Capybara mounts the main filesystem at `/`. At the initial `capybara:/>` prompt, `write note hello` and `write /note hello` address the same file. Use `ls /` for the main disk, `ls /mnt` for secondary disks and `ls /mnt/by-uuid` for all available filesystem UUIDs, including the main disk's. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `ssh capy@192.168.1.20 'disk --json'` with your machine’s address.
+Capybara mounts the main filesystem at `/`. At the initial `capybara:/>` prompt, `write note hello` and `write /note hello` address the same file. Use `ls /` for the main disk, `ls /mnt` for secondary disks and `ls /mnt/by-uuid` for all available filesystem UUIDs, including the main disk's. `disk` shows devices, sizes, mount paths, UUIDs and USB ports. From your computer use `ssh root@192.168.1.20 'disk --json'` with your machine’s address.
 
 Each console remembers its own working directory. If you rename that directory, one of its parents or its disk label in the same shell, the prompt follows the change. Use `pwd` to see the path, `cd ..` to move up and `cd` to return to `/`.
 
@@ -188,7 +188,7 @@ timmy logout ghcr.io
 Authenticated pulls require HTTPS. The Capybara kernel keeps up to 16 registry logins in host RAM. After the login command exits, a new bundled Timmy or Compose launcher asks the kernel for the matching credential. The login works from any session on that machine, even after disconnecting SSH. Logging out clears that registry. Rebooting clears all of them. A registry login is separate from the password for the machine. You can pipe a token from your computer over SSH without putting it in the command line.
 
 ```sh
-printf '%s' "$REGISTRY_TOKEN" | ssh -T capy@192.168.1.20 'timmy compose login -u alice --password-stdin ghcr.io'
+printf '%s' "$REGISTRY_TOKEN" | ssh -T root@192.168.1.20 'timmy compose login -u alice --password-stdin ghcr.io'
 ```
 
 ### Keep a database on a named volume
@@ -248,12 +248,12 @@ volumes:
 Create `.env` next to it with a line `PASSWORD=your-own-random-password`. The file and the output of `config` contain the password in plain text. Use `config -q` to validate without printing values. Upload both files with [SFTP](#work-with-files) and open an SSH session.
 
 ```sh
-sftp capy@192.168.1.20 <<'EOF'
+sftp root@192.168.1.20 <<'EOF'
 mkdir /shop
 put compose.yaml /shop/compose.yaml
 put .env /shop/.env
 EOF
-ssh capy@192.168.1.20
+ssh root@192.168.1.20
 ```
 
 At the Capybara prompt, run the following. Wait for `db  healthy` before using `exec`.
@@ -269,7 +269,7 @@ timmy compose exec -T db psql -U postgres -c 'SELECT version()'
 timmy compose down
 ```
 
-`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. Specify service names after `ps` or `logs` to narrow the output. `guests` also lists each service under its project. `port db 5432` prints the published address and port for the database. For UDP use `port --protocol udp dns 53`. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `ssh capy@192.168.1.20 'timmy compose -f shop/compose.yaml ps'` addresses the same project.
+`up` in the foreground shows the logs. Ctrl-T detaches and Ctrl-C asks the supervisor to stop. `ps` shows services and port mappings. Specify service names after `ps` or `logs` to narrow the output. `guests` also lists each service under its project. `port db 5432` prints the published address and port for the database. For UDP use `port --protocol udp dns 53`. `exec db sh` opens a terminal in the existing container. `-T` runs a command without a terminal. `down` and `stop` stop the project in reverse dependency order and retain `shop_pgdata`. Start it again to reuse that data. From another computer, `ssh root@192.168.1.20 'timmy compose -f shop/compose.yaml ps'` addresses the same project.
 
 - Timmy searches the current directory for `compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml` and picks up the first corresponding override file such as `compose.override.yaml`. With explicit `-f` options, it [merges only those files in order](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/).
 - `.env` beside the base file supplies variables. Repeated `--env-file` options replace that default. Later files can use and override earlier values. Command-line paths start in the shell's current directory. All input files must be under the directory of the first Compose file. It also sets the base for `env_file` and relative binds. Each file can be up to 256 KiB.
@@ -363,17 +363,17 @@ At first boot, choose a keyboard layout if asked, then enter a password of at le
 
 ### Use SSH and SFTP
 
-The only account is `capy`. It has full administrative access, including guest consoles, updates and power controls. Use a trusted management network.
+The only account is `root`. It has full administrative access, including guest consoles, updates and power controls. Use a trusted management network.
 
 ```sh
-ssh capy@192.168.1.20
-ssh capy@192.168.1.20 'guests'
-ssh capy@192.168.1.20 'timmy run -d --name web -p 8080:80 nginx'
-ssh -t capy@192.168.1.20 'timmy exec -it web sh'
-sftp capy@192.168.1.20
+ssh root@192.168.1.20
+ssh root@192.168.1.20 'guests'
+ssh root@192.168.1.20 'timmy run -d --name web -p 8080:80 nginx'
+ssh -t root@192.168.1.20 'timmy exec -it web sh'
+sftp root@192.168.1.20
 ```
 
-For QEMU, start with `SSH_PORT=2222 make run`. Connect with `ssh -p 2222 capy@127.0.0.1` or `sftp -P 2222 capy@127.0.0.1`. QEMU binds this port to your computer's loopback interface.
+For QEMU, start with `SSH_PORT=2222 make run`. Connect with `ssh -p 2222 root@127.0.0.1` or `sftp -P 2222 root@127.0.0.1`. QEMU binds this port to your computer's loopback interface.
 
 Each session starts at `/`. An SSH command runs one Capybara command. Use single quotes around the entire remote command to preserve options and quoting for Timmy. An interactive SSH session has the same current-directory prompt as the local shell. `exit` or Ctrl-D leaves the shell. Use Ctrl-T to detach from a guest. Foreground Timmy commands report the guest's exit status to the SSH client.
 
@@ -390,14 +390,14 @@ The file may be up to 64 KiB. Blank lines and comments are fine. The server skip
 Use a local tunnel to reach a TCP service published on loopback. For example, after `-p 127.0.0.1:5432:5432`, run the following on your computer.
 
 ```sh
-ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 capy@192.168.1.20
+ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 root@192.168.1.20
 ```
 
 Connect your database client to `127.0.0.1:15432`. SSH forwards only to TCP ports explicitly published on the host's loopback interface. Remote forwards and UDP tunnels are unavailable.
 
 ### Commands and automation
 
-Use SSH exec for scripts. For example, `ssh capy@192.168.1.20 'guests --json'` prints a JSON array, including `[]` on a fresh installation. Check the SSH exit status before using the result.
+Use SSH exec for scripts. For example, `ssh root@192.168.1.20 'guests --json'` prints a JSON array, including `[]` on a fresh installation. Check the SSH exit status before using the result.
 
 | Task | Command inside Capybara |
 | --- | --- |
@@ -420,8 +420,8 @@ Use SFTP to transfer project files, scripts, [guest configurations](#describe-a-
 
 ```sh
 printf '%s\n' 'guest=mola disk=web memory=512 forward=8080:80' > web.vm
-ssh capy@192.168.1.20 'volume create web 8192'
-sftp capy@192.168.1.20
+ssh root@192.168.1.20 'volume create web 8192'
+sftp root@192.168.1.20
 ```
 
 At the SFTP prompt, enter the following.
@@ -433,7 +433,7 @@ get /web.vm downloaded.vm
 bye
 ```
 
-Then run `ssh capy@192.168.1.20 'start web'` and `ssh -t capy@192.168.1.20 'attach web'`. To remove the guest, stop it and remove `/web.vm`. The disk remains until you run `volume rm web`.
+Then run `ssh root@192.168.1.20 'start web'` and `ssh -t root@192.168.1.20 'attach web'`. To remove the guest, stop it and remove `/web.vm`. The disk remains until you run `volume rm web`.
 
 SFTP checks a root-level `NAME.vm` file when you close it or rename it into place. Invalid settings leave the old file intact. Settings are limited to 1024 bytes. Changes apply on the next start. Stop a guest before deleting or moving its file.
 
@@ -444,9 +444,9 @@ For ordinary files, upload to a temporary name on the same disk and rename after
 Use an SSH command without a terminal (`-T`) for binary transfers. Redirect the stream on your computer. Import creates a new volume. It refuses to overwrite an existing one. An interrupted or invalid upload discards the private copy.
 
 ```sh
-ssh -T capy@192.168.1.20 'volume export web --clone --gzip' > web.gz.part &&
+ssh -T root@192.168.1.20 'volume export web --clone --gzip' > web.gz.part &&
   mv web.gz.part web.gz
-ssh -T capy@192.168.1.20 'volume import restored --gzip' < web.gz
+ssh -T root@192.168.1.20 'volume import restored --gzip' < web.gz
 ```
 
 `--clone` takes a temporary copy-on-write snapshot, including for a running guest. The snapshot reflects a single point in time, like a disk after a sudden loss of power. For an application-consistent backup, quiesce the application or shut down the guest cleanly first. Without `--clone` a disk in use is refused. The temporary snapshot is released at the end of the transfer.
@@ -454,21 +454,23 @@ ssh -T capy@192.168.1.20 'volume import restored --gzip' < web.gz
 For a raw file, supply the exact byte count. A disk is padded with zeros to a whole MiB. An image keeps its original byte length. Capybara gzip backups include the size. For other gzip files, specify the uncompressed byte count as well as `--gzip`.
 
 ```sh
-ssh -T capy@192.168.1.20 'volume export web' > web.raw
-ssh -T capy@192.168.1.20 "volume import /mnt/archive/.volumes/web $(wc -c < web.raw)" < web.raw
+ssh -T root@192.168.1.20 'volume export web' > web.raw
+ssh -T root@192.168.1.20 "volume import /mnt/archive/.volumes/web $(wc -c < web.raw)" < web.raw
 make guest-mola
-ssh -T capy@192.168.1.20 "image import mola $(wc -c < build/mola.elf)" < build/mola.elf
+ssh -T root@192.168.1.20 "image import mola $(wc -c < build/mola.elf)" < build/mola.elf
 ```
 
 Use `image=mola` in a guest file to run that launcher. The limit is 288 MiB per program image and 512 GiB per disk.
 
 ## Update Capybara
 
+When upgrading from a release that uses the `capy` account, use that name for the upload and reboot. After the new version starts, sign in as `root` with the same password or authorized key. The SSH host key stays the same.
+
 A Raspberry Pi or a PC started from its own drive has two boot slots. To update it, upload the matching `.update` package to the main disk. Use a temporary name until the upload has finished. A full `.img` is for creating a new card or drive.
 
 ```sh
 make pi-default
-sftp capy@192.168.1.20
+sftp root@192.168.1.20
 ```
 
 At the SFTP prompt, check that `put` succeeds before renaming.
@@ -482,8 +484,8 @@ bye
 On a PC use `make PLATFORM=pc pc-default` and upload `build/amd64/capybara-pc-default.update` to the same destination. The folder is created when SSH starts. Use `mkdir /update` if you have removed it.
 
 ```sh
-ssh capy@192.168.1.20 'update check' &&
-  ssh capy@192.168.1.20 'reboot'
+ssh root@192.168.1.20 'update check' &&
+  ssh root@192.168.1.20 'reboot'
 ```
 
 - `update check` verifies the target machine, length and checksum without writing either boot slot. The checksum detects damage. Packages are unsigned, so use a trusted build.
@@ -505,8 +507,8 @@ The following table maps the old client and HTTP routes to the new interfaces. R
 
 | Previous client or route | Replacement | What changes |
 | --- | --- | --- |
-| `capy login`, `logout`, `api`, `/v1/session` | `ssh capy@HOST`, `exit`, local `ssh` | Verify the SSH host key. Each connection authenticates independently. |
-| `capy console`, `run`, `timmy`, `/v1/command` | `ssh capy@HOST` or `ssh capy@HOST 'COMMAND'` | Use `-t` for a terminal and `-T` for redirected input or output. |
+| `capy login`, `logout`, `api`, `/v1/session` | `ssh root@HOST`, `exit`, local `ssh` | Verify the SSH host key. Each connection authenticates independently. |
+| `capy console`, `run`, `timmy`, `/v1/command` | `ssh root@HOST` or `ssh root@HOST 'COMMAND'` | Use `-t` for a terminal and `-T` for redirected input or output. |
 | `capy guests`, `disks`, `/v1/machine` | `guests --json`, `disk --json`, `machine --json` | Omit `--json` for a human-readable view. |
 | Guest creation and settings at `/v1/guests` | SFTP `put`, `rename`, `rm` on `/NAME.vm` | Creating a file saves the settings. Starting the guest is a separate command. |
 | `capy start`, `stop`, `console NAME`, `logs` | `start NAME`, `kill NAME`, `attach NAME`, `log NAME` | Use Ctrl-T to detach. `kill` ends the guest immediately. |
@@ -516,7 +518,7 @@ The following table maps the old client and HTTP routes to the new interfaces. R
 | Crash log and power controls under `/v1/machine` | `cat /crash.log`, `rm /crash.log`, `reboot`, `poweroff` | Read the crash log from the shell. |
 | `capy update`, `/v1/update` | [SFTP staging](#update-capybara), `update check`, `reboot`, `update switch` | Reconnect to check `update --json` after a reboot. |
 
-If the old version still runs, use its own `capy update build/pi/capybara-default.update` once. After it announces that the machine is restarting, check the host key on the console with `ssh` and confirm the new version with `ssh capy@192.168.1.20 update`. The old client waits for HTTPS and cannot confirm this release. Stop that wait with Ctrl-C after the upload has been acknowledged.
+If the old version still runs, use its own `capy update build/pi/capybara-default.update` once. After it announces that the machine is restarting, check the host key on the console with `ssh` and confirm the new version with `ssh root@192.168.1.20 update`. The old client waits for HTTPS and cannot confirm this release. Stop that wait with Ctrl-C after the upload has been acknowledged.
 
 For offline installation or recovery, shut down the machine and connect the card or drive to a computer. **Verify the device name and unmount its filesystems first.** This command writes a boot slot while keeping files and volumes.
 

@@ -86,13 +86,13 @@ func TestSSH(t *testing.T) {
 	// QEMU's port forward completes the local TCP handshake even with
 	// no listener. Prove the port is free by publishing a workload there.
 	runPort := fmt.Sprint("127.0.0.1:", published)
-	for _, test := range [][2]string{{"capy", "wrong"}, {"root", secret}} {
+	for _, test := range [][2]string{{"root", "wrong"}, {"capy", secret}} {
 		if c, err := dial(test[0], test[1]); err == nil {
 			c.Close()
 			t.Fatal("accepted an invalid login")
 		}
 	}
-	c, err := dial("capy", secret)
+	c, err := dial("root", secret)
 	if err != nil {
 		m.send("log sshd")
 		t.Fatal(err, m.until(prompt))
@@ -264,7 +264,7 @@ func TestSSH(t *testing.T) {
 	}
 	// Even an immediate off/on pair must drop an
 	// existing SFTP session and leave the new listener usable.
-	previous, err := dial("capy", secret)
+	previous, err := dial("root", secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestSSH(t *testing.T) {
 	if fingerprint() != print {
 		t.Fatal("host key changed after rapid restart")
 	}
-	next, err := dial("capy", secret)
+	next, err := dial("root", secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestSSH(t *testing.T) {
 	if fingerprint() != print {
 		t.Fatal("host key changed after reboot")
 	}
-	again, err := dial("capy", secret)
+	again, err := dial("root", secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestSSHUpgrade(t *testing.T) {
 	allowed := func(want bool) {
 		t.Helper()
 		c, err := ssh.Dial("tcp4", h.address, &ssh.ClientConfig{
-			User: "capy", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
+			User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
 			HostKeyCallback: func(_ string, _ net.Addr, host ssh.PublicKey) error {
 				if ssh.FingerprintSHA256(host) != h.fingerprint {
 					return fmt.Errorf("host key changed")
@@ -408,7 +408,7 @@ func keySSH(t *testing.T, c *ssh.Client, port int, hostKey ssh.PublicKey) {
 	if err := fs.Mkdir("/.ssh"); err != nil {
 		t.Fatal(err)
 	}
-	dial("capy", false)
+	dial("root", false)
 	const path = "/.ssh/authorized_keys"
 	key := ssh.MarshalAuthorizedKey(signer.PublicKey())
 	save := func(prefix string) {
@@ -428,14 +428,14 @@ func keySSH(t *testing.T, c *ssh.Client, port int, hostKey ssh.PublicKey) {
 		}
 	}
 	save("command=\"pwd\" ")
-	dial("capy", false)
-	save("# one administrator\n\n")
 	dial("root", false)
-	dial("capy", true)
+	save("# one administrator\n\n")
+	dial("capy", false)
+	dial("root", true)
 	if err := fs.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	dial("capy", false)
+	dial("root", false)
 }
 
 // Both a direct write and the common upload-then-rename pattern must
@@ -732,13 +732,13 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 		}
 		return string(b)
 	}
-	if got := run("ssh", "", "-T", "capy@127.0.0.1", "pwd"); !strings.Contains(got, "/\n") {
+	if got := run("ssh", "", "-T", "root@127.0.0.1", "pwd"); !strings.Contains(got, "/\n") {
 		t.Fatal(got)
 	}
 	data := bytes.Repeat([]byte("file from OpenSSH\x00\n"), 6000)
 	save("source", data)
 	save("previous", []byte("previous"))
-	out := run("sftp", "pwd\nput previous uploaded\nput source work\nrename work uploaded\nget uploaded copy\nrm uploaded\n-mkdir /.ssh\nput public /.ssh/authorized_keys\nbye\n", "capy@127.0.0.1")
+	out := run("sftp", "pwd\nput previous uploaded\nput source work\nrename work uploaded\nget uploaded copy\nrm uploaded\n-mkdir /.ssh\nput public /.ssh/authorized_keys\nbye\n", "root@127.0.0.1")
 	got, err := os.ReadFile(filepath.Join(dir, "copy"))
 	if err != nil || !bytes.Equal(got, data) || !strings.Contains(out, "Remote working directory: /\n") {
 		t.Fatalf("sftp round trip: %v: %s", err, out)
@@ -747,7 +747,7 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 	// work, and SSH must preserve every binary byte in both directions.
 	batch := func(input, command string) string {
 		t.Helper()
-		return run("ssh", input, "-oBatchMode=yes", "-T", "capy@127.0.0.1", command)
+		return run("ssh", input, "-oBatchMode=yes", "-T", "root@127.0.0.1", command)
 	}
 	binary := string(data) + "\r\n\x00\xff"
 	if got := batch(binary, fmt.Sprint("image import openssh ", len(binary))); got != "" {

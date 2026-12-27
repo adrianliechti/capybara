@@ -18,6 +18,12 @@ const (
 
 const MaxLine = 1024
 
+// The SSH server, the console and first-boot setup share one login.
+const (
+	SSHUser          = "root"
+	SSHCommandPrefix = "ssh " + SSHUser + "@"
+)
+
 type Shell struct {
 	Media        func(path []byte) (*media.Volume, []byte)
 	Now          func() uint64

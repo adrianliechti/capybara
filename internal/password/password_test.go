@@ -73,7 +73,7 @@ func (k *kernel) run(line string) (string, error) {
 		if _, ok := k.files["on"]; !ok {
 			return "SSH and SFTP are off.\n", nil
 		}
-		return "ssh capy@10.0.2.15\n", nil
+		return "ssh root@10.0.2.15\n", nil
 	}
 	return "", nil
 }
@@ -92,7 +92,7 @@ func TestAsk(t *testing.T) {
 		{name: "later", typed: "\r\n", says: []string{"Welcome", "Without a password"}},
 		{name: "nobody", typed: "", says: []string{"Welcome"}},
 		{name: "left", typed: good + "\x03"},
-		{name: "set", typed: good + "\r\n" + good + "\r\n", want: good, lines: "write, ssh on, ssh", says: []string{"The password is set", "ssh capy@10.0.2.15"}},
+		{name: "set", typed: good + "\r\n" + good + "\r\n", want: good, lines: "write, ssh on, ssh", says: []string{"The password is set", "ssh root@10.0.2.15"}},
 		{name: "corrected", typed: "x\x15correkt\x7f\x7fct\x1b[A horse\n" + good + "\n", want: good, lines: "write, ssh on, ssh"},
 		{name: "short", typed: "short\n" + good + "\n" + good + "\n", want: good, lines: "write, ssh on, ssh", says: []string{"8 characters"}},
 		{name: "different", typed: good + "\nwrong horse\n" + good + "\n" + good + "\n", want: good, lines: "write, ssh on, ssh", says: []string{"not the same"}},

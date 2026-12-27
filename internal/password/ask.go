@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/adrianliechti/capybara/internal/shell"
 )
 
 // Machine is what the conversation needs from the kernel.
@@ -224,7 +226,7 @@ func (t *talk) keep(text string, fresh bool) error {
 	}
 	t.say("The password is set. The command password changes it.\n\n")
 	out, err := t.m.Run("ssh on")
-	for end := time.Now().Add(20 * time.Second); err == nil && !strings.Contains(out, "ssh capy@"); {
+	for end := time.Now().Add(20 * time.Second); err == nil && !strings.Contains(out, shell.SSHCommandPrefix); {
 		if time.Now().After(end) {
 			break // without a cable, for example
 		}

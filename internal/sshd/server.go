@@ -15,6 +15,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/shell"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ServerVersion: "SSH-2.0-Capybara",
 		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			from, err := netip.ParseAddrPort(c.RemoteAddr().String())
-			if err != nil || c.User() != "capy" || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
+			if err != nil || c.User() != shell.SSHUser || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
 				return nil, errors.New("login failed")
 			}
 			return nil, nil
@@ -50,7 +51,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	if s.AuthorizedKeys != nil {
 		config.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if c.User() == "capy" && authorized(s.AuthorizedKeys(), key) {
+			if c.User() == shell.SSHUser && authorized(s.AuthorizedKeys(), key) {
 				return nil, nil
 			}
 			return nil, errors.New("login failed")

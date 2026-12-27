@@ -57,7 +57,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 5. **The card is fast and correct.** Type `disk`, then `disk test`. See [Speed](#speed) for what to expect.
 6. **A guest runs.** Type `mola` with the default card. Ctrl-T returns to the shell.
 7. **All CPUs work.** `ps` shows the guest's CPUs, and `nproc` in the guest counts them. A file such as `big.vm` with `guest=mola cpus=4` starts one with four.
-8. **You can manage it from your computer.** Type `ssh` on the Pi to see the address and host key fingerprint for [SSH and SFTP](machines.md#use-ssh-and-sftp). Try `ssh capy@192.168.1.20 guests` with the actual address.
+8. **You can manage it from your computer.** Type `ssh` on the Pi to see the address and host key fingerprint for [SSH and SFTP](machines.md#use-ssh-and-sftp). Try `ssh root@192.168.1.20 guests` with the actual address.
 9. **Power, heat and the fan are right.** See the [short list](#power-button-temperature-and-fan) for them.
 
 | What you see | What to try |
@@ -98,7 +98,7 @@ The files and volumes on the card are there as usual. [Upload an update over SFT
 
 **The button of a Pi 5** switches it off like the command `poweroff`: press it briefly and let go. This also works while a guest or a download has the console. A `disk test` ends first. Guests get no time to shut down, just like with `poweroff`, so end them first if they write to their disks. Another press starts the board again. Capybara ignores the button while it starts and for three seconds after that. If you hold the button for longer than about seven seconds, the board cuts the power without asking Capybara. Use that only if nothing else works.
 
-`temp` shows the temperature, the fan and all warnings since the start. `ssh capy@192.168.1.20 temp` does the same from another computer.
+`temp` shows the temperature, the fan and all warnings since the start. `ssh root@192.168.1.20 temp` does the same from another computer.
 
 ```text
 capybara:/> temp

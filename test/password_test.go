@@ -45,7 +45,7 @@ func (m *machine) print() string {
 }
 
 func findPrint(out string) string {
-	if !strings.Contains(out, "ssh capy@") {
+	if !strings.Contains(out, "ssh root@") {
 		return ""
 	}
 	return regexp.MustCompile("SHA256:[A-Za-z0-9+/]{43}").FindString(out)

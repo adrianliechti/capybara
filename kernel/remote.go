@@ -555,7 +555,7 @@ func sshCommand(args []byte) {
 		printText("SSH and SFTP are starting. Type ssh for the address or log sshd for errors.\n")
 		return
 	}
-	printText("SSH and SFTP:  ssh capy@")
+	printText("SSH and SFTP:  " + shell.SSHCommandPrefix)
 	printIP(network.Address)
 	printText("\nCompare the Ed25519 host key fingerprint before logging in:\n")
 	hash, _ := volume.Read([]byte("ssh.print"))

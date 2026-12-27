@@ -38,7 +38,7 @@ func (h *sshHost) disconnect() {
 
 func (h *sshHost) dial(print, password string) (*ssh.Client, error) {
 	cfg := &ssh.ClientConfig{
-		User: "capy", Auth: []ssh.AuthMethod{ssh.Password(password)},
+		User: "root", Auth: []ssh.AuthMethod{ssh.Password(password)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if ssh.FingerprintSHA256(key) != print {
 				return fmt.Errorf("unexpected SSH host key %s", ssh.FingerprintSHA256(key))
