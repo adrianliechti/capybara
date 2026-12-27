@@ -1,0 +1,490 @@
+//go:build baremetal
+
+#include "textflag.h"
+
+// System registers the Go assembler doesn't name. "id" is the system
+// register encoding, with op0 in bits [15:14]. EL2 uses physical addresses.
+#define READ(id, rt) WORD $(0xd5300000 | (id << 5) | rt)
+#define WRITE(id, rt) WORD $(0xd5100000 | (id << 5) | rt)
+#define HCR 0xe088
+#define VBAR 0xe600
+#define SPSR 0xe200
+#define ELR 0xe201
+#define MDCR 0xe089
+#define VTTBR 0xe108
+#define VTCR 0xe10a
+#define ESR 0xe290
+#define FAR 0xe300
+#define HPFAR 0xe304
+#define VMPIDR 0xe005
+#define CNTVOFF 0xe703
+#define CNTHP_CTL 0xe711
+#define CNTHP_CVAL 0xe712
+#define ICH_HCR 0xe658
+#define ICH_VMCR 0xe65f
+#define ICH_LR0 0xe660
+
+// Only virt starts the kernel in place at EL2. On the Pi the relocation
+// code has already returned to EL1.
+TEXT hostEL1(SB),NOSPLIT|NOFRAME,$0
+	MRS CurrentEL, R9
+	CMP $8, R9
+	BNE done
+	MOVD $1, R9
+	MOVW R9, ·hasEL2(SB)
+	MOVD $15, R9
+	WRITE(0xe64d, 9) // ICC_SRE_EL2: SRE, DIB, DFB, Enable
+	MOVD $hostVectors<>(SB), R9
+	WRITE(VBAR, 9)
+	WRITE(VTTBR, 31)
+	WRITE(ICH_HCR, 31)
+	ISB $15
+	B leaveEL2(SB)
+done:
+	RET
+
+TEXT ·hypFeatures(SB),NOSPLIT|NOFRAME,$0-8
+	MRS ID_AA64MMFR0_EL1, R0
+	MOVD R0, ret+0(FP)
+	RET
+
+TEXT ·hypRun(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD frame+0(FP), R0
+	DSB $15
+	HVC $1
+	RET
+
+TEXT ·hypFlush(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD root+0(FP), R0
+	DSB $15
+	HVC $2
+	RET
+
+// Keep host calls and guest exits on separate vectors. A guest HVC can
+// never name a frame or stage 2 root.
+TEXT hostVectors<>(SB),NOSPLIT|NOFRAME,$0
+	PCALIGN $2048
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B hostCall<>(SB)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	UNDEF
+
+TEXT guestVectors<>(SB),NOSPLIT|NOFRAME,$0
+	PCALIGN $2048
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B 0(PC)
+	PCALIGN $128
+	B guestSync<>(SB)
+	PCALIGN $128
+	B guestIRQ<>(SB)
+	PCALIGN $128
+	B guestIRQ<>(SB)
+	PCALIGN $128
+	B guestError<>(SB)
+	PCALIGN $128
+	B guestError<>(SB)
+	PCALIGN $128
+	B guestIRQ<>(SB)
+	PCALIGN $128
+	B guestIRQ<>(SB)
+	PCALIGN $128
+	B guestError<>(SB)
+	PCALIGN $128
+	UNDEF
+
+TEXT hostCall<>(SB),NOSPLIT|NOFRAME,$0
+	READ(ESR, 1)
+	MOVD $0x5a000001, R2
+	CMPW R1, R2
+	BEQ run
+	ADD $1, R2
+	CMPW R1, R2
+	BNE bad
+	WRITE(VTTBR, 0)
+	ISB $15
+	TLBI VMALLS12E1IS
+	DSB $15
+	WRITE(VTTBR, 31)
+	ISB $15
+	ERET
+bad:
+	B 0(PC)
+run:
+	// SP_EL2 points at the kernel-owned page for the entire run.
+	MOVD R0, RSP
+	ADD $1408, R0, R10
+	STP (R18_PLATFORM, g), (R10)
+	STP (R29, R30), 16(R10)
+	READ(ELR, 1)
+	READ(SPSR, 2)
+	STP (R1, R2), 32(R10)
+	MRS CNTV_CTL_EL0, R1
+	MRS CNTV_CVAL_EL0, R2
+	STP (R1, R2), 48(R10)
+	MSR ZR, CNTV_CTL_EL0
+	READ(MDCR, 1)
+	MOVD R1, 64(R10)
+	READ(CNTVOFF, 1)
+	MOVD R1, 72(R10)
+	MOVD 592(RSP), R1
+	WRITE(CNTVOFF, 1)
+	ADD $1152, RSP, R10
+	CALL saveEL1<>(SB)
+
+	MOVD $guestVectors<>(SB), R1
+	WRITE(VBAR, 1)
+	MOVD 352(RSP), R1
+	WRITE(VTCR, 1)
+	MOVD 320(RSP), R1
+	WRITE(VTTBR, 1)
+	MOVD 336(RSP), R1
+	WRITE(VMPIDR, 1)
+	MOVD $0xff000003, R1
+	WRITE(ICH_VMCR, 1)
+	MOVD 360(RSP), R2
+	MOVD $0, R1
+	TBZ $0, R2, irq
+	MOVD $0x4000000000000020, R1
+	B noirq
+irq:
+	TBZ $1, R2, noirq
+	MOVD $0x5000000000000020, R1
+noirq:
+	WRITE(ICH_LR0, 1)
+	MOVD $0x5c01, R1 // trap ICC registers to the virtual GIC
+	WRITE(ICH_HCR, 1)
+	MOVD $0xe60, R1 // trap debug and performance monitor registers
+	WRITE(MDCR, 1)
+	MOVD 328(RSP), R1
+	WRITE(HCR, 1)
+	ISB $15
+	ADD $384, RSP, R10
+	CALL loadEL1<>(SB)
+	MOVD 248(RSP), R1
+	WRITE(ELR, 1)
+	MOVD 256(RSP), R1
+	WRITE(SPSR, 1)
+	MOVD 344(RSP), R1
+	WRITE(CNTHP_CVAL, 1)
+	MOVD $1, R1
+	WRITE(CNTHP_CTL, 1)
+	LDP 288(RSP), (R1, R2)
+	MSR R2, CNTV_CVAL_EL0
+	MSR R1, CNTV_CTL_EL0
+	LDP 304(RSP), (R1, R2)
+	MSR R2, CNTP_CVAL_EL0
+	MSR R1, CNTP_CTL_EL0
+	ADD $640, RSP, R10
+	FLDPQ 0(R10), (F0, F1)
+	FLDPQ 32(R10), (F2, F3)
+	FLDPQ 64(R10), (F4, F5)
+	FLDPQ 96(R10), (F6, F7)
+	FLDPQ 128(R10), (F8, F9)
+	FLDPQ 160(R10), (F10, F11)
+	FLDPQ 192(R10), (F12, F13)
+	FLDPQ 224(R10), (F14, F15)
+	FLDPQ 256(R10), (F16, F17)
+	FLDPQ 288(R10), (F18, F19)
+	FLDPQ 320(R10), (F20, F21)
+	FLDPQ 352(R10), (F22, F23)
+	FLDPQ 384(R10), (F24, F25)
+	FLDPQ 416(R10), (F26, F27)
+	FLDPQ 448(R10), (F28, F29)
+	FLDPQ 480(R10), (F30, F31)
+	B guestRegs<>(SB)
+
+TEXT guestRegs<>(SB),NOSPLIT|NOFRAME,$0
+	LDP 0(RSP), (R0, R1)
+	LDP 16(RSP), (R2, R3)
+	LDP 32(RSP), (R4, R5)
+	LDP 48(RSP), (R6, R7)
+	LDP 64(RSP), (R8, R9)
+	LDP 80(RSP), (R10, R11)
+	LDP 96(RSP), (R12, R13)
+	LDP 112(RSP), (R14, R15)
+	LDP 128(RSP), (R16, R17)
+	LDP 144(RSP), (R18_PLATFORM, R19)
+	LDP 160(RSP), (R20, R21)
+	LDP 176(RSP), (R22, R23)
+	LDP 192(RSP), (R24, R25)
+	LDP 208(RSP), (R26, R27)
+	LDP 224(RSP), (g, R29)
+	MOVD 240(RSP), R30
+	ISB $15
+	ERET
+
+TEXT guestSync<>(SB),NOSPLIT|NOFRAME,$0
+	STP (R0, R1), (RSP)
+	READ(ESR, 0)
+	B exitGuest<>(SB)
+
+TEXT guestIRQ<>(SB),NOSPLIT|NOFRAME,$0
+	STP (R0, R1), (RSP)
+	MOVD $-1, R0
+	B exitGuest<>(SB)
+
+TEXT guestError<>(SB),NOSPLIT|NOFRAME,$0
+	STP (R0, R1), (RSP)
+	MOVD $-2, R0
+	B exitGuest<>(SB)
+
+TEXT exitGuest<>(SB),NOSPLIT|NOFRAME,$0
+	STP (R2, R3), 16(RSP)
+	STP (R4, R5), 32(RSP)
+	STP (R6, R7), 48(RSP)
+	STP (R8, R9), 64(RSP)
+	STP (R10, R11), 80(RSP)
+	STP (R12, R13), 96(RSP)
+	STP (R14, R15), 112(RSP)
+	STP (R16, R17), 128(RSP)
+	STP (R18_PLATFORM, R19), 144(RSP)
+	STP (R20, R21), 160(RSP)
+	STP (R22, R23), 176(RSP)
+	STP (R24, R25), 192(RSP)
+	STP (R26, R27), 208(RSP)
+	STP (g, R29), 224(RSP)
+	MOVD R30, 240(RSP)
+	// Keep the two most frequent register reads entirely in EL2.
+	// All guest registers are saved, and the slice timer remains armed.
+	BIC $0x3e0, R0, R1
+	MOVD $0x62240005, R2 // MDSCR_EL1, no guest debug
+	CMP R2, R1
+	BEQ debug
+	MOVD $0x6230e41b, R2 // PMCCNTR_EL0
+	CMP R2, R1
+	BNE full
+	MOVD 360(RSP), R1
+	TBZ $2, R1, full
+	// Keep the 1 GHz rate of the virtual PMU in kvm_pmu_arm64.go.
+	MRS CNTVCT_EL0, R1
+	MOVD 376(RSP), R2
+	SUB R2, R1, R1
+	MOVD $1000000000, R2
+	MUL R2, R1, R1
+	MRS CNTFRQ_EL0, R2
+	UDIV R2, R1, R1
+	MOVD 368(RSP), R2
+	ADD R2, R1, R1
+	B resume
+debug:
+	MOVD $0, R1
+resume:
+	UBFX $5, R0, $5, R2
+	CMP $31, R2
+	BEQ advance
+	MOVD RSP, R3
+	MOVD R1, (R3)(R2<<3)
+advance:
+	READ(ELR, 1)
+	ADD $4, R1
+	WRITE(ELR, 1)
+	B guestRegs<>(SB)
+full:
+	MOVD R0, 264(RSP)
+	READ(ELR, 1)
+	READ(SPSR, 2)
+	STP (R1, R2), 248(RSP)
+	READ(FAR, 1)
+	READ(HPFAR, 2)
+	// A stage 2 permission fault (a write to a KVM read-only slot,
+	// e.g. UEFI variable flash) leaves HPFAR unreliable. Translate the
+	// faulting VA while the guest's stage 1 tables are still installed.
+	AND $0xfc0000fc, R0, R3
+	MOVD $0x9000004c, R4
+	CMP R3, R4
+	BNE faultAddress
+	MRS PAR_EL1, R3
+	WORD $0xd5087801 // AT S1E1R, X1
+	ISB $15
+	MRS PAR_EL1, R4
+	MSR R3, PAR_EL1
+	MOVD $-1, R2
+	TBNZ $0, R4, faultAddress
+	UBFX $12, R4, $36, R2
+	LSL $4, R2, R2
+faultAddress:
+	STP (R1, R2), 272(RSP)
+	WRITE(CNTHP_CTL, 31)
+	MRS CNTV_CTL_EL0, R1
+	MRS CNTV_CVAL_EL0, R2
+	STP (R1, R2), 288(RSP)
+	MSR ZR, CNTV_CTL_EL0
+	MRS CNTP_CTL_EL0, R1
+	MRS CNTP_CVAL_EL0, R2
+	STP (R1, R2), 304(RSP)
+	MSR ZR, CNTP_CTL_EL0
+	ADD $640, RSP, R10
+	FSTPQ (F0, F1), 0(R10)
+	FSTPQ (F2, F3), 32(R10)
+	FSTPQ (F4, F5), 64(R10)
+	FSTPQ (F6, F7), 96(R10)
+	FSTPQ (F8, F9), 128(R10)
+	FSTPQ (F10, F11), 160(R10)
+	FSTPQ (F12, F13), 192(R10)
+	FSTPQ (F14, F15), 224(R10)
+	FSTPQ (F16, F17), 256(R10)
+	FSTPQ (F18, F19), 288(R10)
+	FSTPQ (F20, F21), 320(R10)
+	FSTPQ (F22, F23), 352(R10)
+	FSTPQ (F24, F25), 384(R10)
+	FSTPQ (F26, F27), 416(R10)
+	FSTPQ (F28, F29), 448(R10)
+	FSTPQ (F30, F31), 480(R10)
+	ADD $384, RSP, R10
+	CALL saveEL1<>(SB)
+	DSB $15
+	ADD $1408, RSP, R10
+	MOVD 64(R10), R1
+	WRITE(MDCR, 1)
+	MOVD 72(R10), R1
+	WRITE(CNTVOFF, 1)
+	WRITE(ICH_HCR, 31)
+	WRITE(ICH_LR0, 31)
+	MRS MPIDR_EL1, R1
+	WRITE(VMPIDR, 1)
+	MOVD $0x80000000, R1
+	WRITE(HCR, 1)
+	ISB $15
+	WRITE(VTTBR, 31)
+	ISB $15
+	ADD $1152, RSP, R10
+	CALL loadEL1<>(SB)
+	ADD $1408, RSP, R10
+	LDP 48(R10), (R1, R2)
+	MSR R2, CNTV_CVAL_EL0
+	MSR R1, CNTV_CTL_EL0
+	LDP 32(R10), (R1, R2)
+	WRITE(ELR, 1)
+	WRITE(SPSR, 2)
+	MOVD $hostVectors<>(SB), R1
+	WRITE(VBAR, 1)
+	LDP (R10), (R18_PLATFORM, g)
+	LDP 16(R10), (R29, R30)
+	ISB $15
+	ERET
+
+TEXT saveEL1<>(SB),NOSPLIT|NOFRAME,$0
+	MRS SCTLR_EL1, R1
+	MRS TCR_EL1, R2
+	STP (R1, R2), 0(R10)
+	MRS TTBR0_EL1, R1
+	MRS TTBR1_EL1, R2
+	STP (R1, R2), 16(R10)
+	MRS MAIR_EL1, R1
+	MRS AMAIR_EL1, R2
+	STP (R1, R2), 32(R10)
+	MRS VBAR_EL1, R1
+	MRS CPACR_EL1, R2
+	STP (R1, R2), 48(R10)
+	MRS SP_EL0, R1
+	MRS SP_EL1, R2
+	STP (R1, R2), 64(R10)
+	MRS ELR_EL1, R1
+	MRS SPSR_EL1, R2
+	STP (R1, R2), 80(R10)
+	MRS FAR_EL1, R1
+	MRS ESR_EL1, R2
+	STP (R1, R2), 96(R10)
+	MRS CONTEXTIDR_EL1, R1
+	MRS PAR_EL1, R2
+	STP (R1, R2), 112(R10)
+	MRS TPIDR_EL0, R1
+	MRS TPIDRRO_EL0, R2
+	STP (R1, R2), 128(R10)
+	MRS TPIDR_EL1, R1
+	MRS CNTKCTL_EL1, R2
+	STP (R1, R2), 144(R10)
+	MRS CSSELR_EL1, R1
+	MRS MDSCR_EL1, R2
+	STP (R1, R2), 160(R10)
+	MRS FPCR, R1
+	MRS FPSR, R2
+	STP (R1, R2), 176(R10)
+	MRS AFSR0_EL1, R1
+	MRS AFSR1_EL1, R2
+	STP (R1, R2), 192(R10)
+	RET
+
+TEXT loadEL1<>(SB),NOSPLIT|NOFRAME,$0
+	LDP 0(R10), (R1, R2)
+	MSR R1, SCTLR_EL1
+	MSR R2, TCR_EL1
+	LDP 16(R10), (R1, R2)
+	MSR R1, TTBR0_EL1
+	MSR R2, TTBR1_EL1
+	LDP 32(R10), (R1, R2)
+	MSR R1, MAIR_EL1
+	MSR R2, AMAIR_EL1
+	LDP 48(R10), (R1, R2)
+	MSR R1, VBAR_EL1
+	MSR R2, CPACR_EL1
+	LDP 64(R10), (R1, R2)
+	MSR R1, SP_EL0
+	MSR R2, SP_EL1
+	LDP 80(R10), (R1, R2)
+	MSR R1, ELR_EL1
+	MSR R2, SPSR_EL1
+	LDP 96(R10), (R1, R2)
+	MSR R1, FAR_EL1
+	MSR R2, ESR_EL1
+	LDP 112(R10), (R1, R2)
+	MSR R1, CONTEXTIDR_EL1
+	MSR R2, PAR_EL1
+	LDP 128(R10), (R1, R2)
+	MSR R1, TPIDR_EL0
+	MSR R2, TPIDRRO_EL0
+	LDP 144(R10), (R1, R2)
+	MSR R1, TPIDR_EL1
+	MSR R2, CNTKCTL_EL1
+	LDP 160(R10), (R1, R2)
+	MSR R1, CSSELR_EL1
+	MSR R2, MDSCR_EL1
+	LDP 176(R10), (R1, R2)
+	MSR R1, FPCR
+	MSR R2, FPSR
+	LDP 192(R10), (R1, R2)
+	MSR R1, AFSR0_EL1
+	MSR R2, AFSR1_EL1
+	RET

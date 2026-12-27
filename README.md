@@ -38,6 +38,10 @@ The [Pi image with host tools](docs/host-shell.md) starts Zsh on the physical co
 
 For a [Compose project](docs/machines.md#run-a-compose-project), upload `compose.yaml`, change to its directory and run `timmy compose up -d`. Use `timmy compose ps` and `timmy compose logs` to check on it. `timmy login` and `timmy compose login` share registry credentials until logout or reboot.
 
+## Boot Windows 11 ARM64
+
+On an Apple silicon Mac with nested virtualization, run `WINDOWS_ISO=/path/to/Win11_Arm64.iso VIRTIO_ISO=/path/to/virtio-win.iso task run:windows`. Reconnect with `task view:windows`. The [Windows prototype](docs/windows.md) runs QEMU as a native Capybara application using a subset of the ARM64 `/dev/kvm` API. Windows 11 Home booted from NVMe, restarted and reached the internet over VirtIO Ethernet. The [KVM test](test/kvm/main.c) runs a tiny guest without Windows media.
+
 ## Run a native application
 
 Capybara runs **static and dynamically linked Linux executables for its own CPU** directly. A dynamic program needs its [loader and shared libraries](docs/native.md#dynamic-linking) on its private volume. For a static Go command, build in the command's directory.

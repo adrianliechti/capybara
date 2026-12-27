@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	rootTable  = ram + 2<<20
+	kernelEnd  = rootTable + 9*pageSize
 	present    = 1
 	writePage  = 2
 	userAccess = 4

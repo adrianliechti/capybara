@@ -47,7 +47,7 @@ For example, `write note hello` stays in the kernel and goes straight to the fil
 
 The [Makefile](../Makefile) sets `GOOS=linux` and `GOARCH=arm64` or `amd64` for Go's ELF format and calling convention. It compiles the kernel packages with `go tool compile`, assembles the target's entry and interrupt code, and links [the local runtime](../kernel/runtime) with `go tool link`. The kernel runs on the virtual hardware.
 
-**ARM64** uses QEMU's `virt` board. QEMU loads the ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1. The code sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [Interrupt handling](../kernel/interrupt_arm64.go) uses GICv2 on the Cortex-A72 software CPU and GICv3 with Apple's Hypervisor framework. The UART, the network device and the virtual timer each raise their own interrupt. The idle CPU waits for them in WFI.
+**ARM64** uses QEMU's `virt` board. QEMU loads the ELF and enters [`_start`](../kernel/boot_arm64.s) at EL1 by default. With `EL2=on`, each CPU sets up [hypervisor vectors](../kernel/hyp_arm64.s) at EL2 before dropping to EL1. The code sets up the kernel stack, Go's `g` register, exception vectors and floating-point access. [Interrupt handling](../kernel/interrupt_arm64.go) uses GICv2 on the Cortex-A72 software CPU and GICv3 with Apple's Hypervisor framework or the EL2 test machine. The UART, the network device and the virtual timer each raise their own interrupt. The idle CPU waits for them in WFI.
 
 **AMD64** uses QEMU's [`microvm` machine](https://www.qemu.org/docs/master/system/i386/microvm.html). QEMU stages the ELF with its generic loader. The [reset ROM](../kernel/amd64/reset.S) starts in real mode, establishes a temporary identity map, enables long mode, NX and write protection, then jumps to [the Go kernel entry](../kernel/boot_amd64.s). [The ROM packager](../cmd/bootrom/main.go) reads that address from the linked ELF. The kernel installs its own page tables, GDT, TSS, IDT and SYSCALL entry. The [interrupt code](../kernel/interrupt_amd64.go) calibrates the timestamp counter against the PIT once at boot. After that the PIC and PIT stay off. COM1 and VirtIO reach the CPU through the two I/O APICs of the machine, and the local APIC timer fires once per deadline. It uses TSC-deadline mode where the CPU has it. The idle CPU waits in HLT.
 
@@ -64,7 +64,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | Shared address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
-| `0x40200000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
+| `0x40200000` on AMD64, `0x40280000` on ARM64 | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
@@ -80,7 +80,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | Time | PL031 at `0x09010000` and virtual counter | RTC ports `0x70–0x71`, TSC and local APIC timer |
 | Interrupts | GIC at `0x08000000` | I/O APICs at `0xfec00000` and `0xfec10000`, local APIC at `0xfee00000` |
 | VirtIO MMIO | `0x0a000000`, 32 slots | `0xfeb00000`, up to 24 slots |
-| Power control | PSCI via HVC | [ACPI GED](https://github.com/qemu/qemu/blob/master/include/hw/acpi/generic_event_device.h) at `0xfea00200` |
+| Power control | PSCI via HVC at EL1, SMC when Capybara owns EL2 | [ACPI GED](https://github.com/qemu/qemu/blob/master/include/hw/acpi/generic_event_device.h) at `0xfea00200` |
 
 User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or between 256 MiB and 1 GiB for the large CLI bundle. The gap keeps user mappings clear of device registers. Anonymous user mappings begin at 4 GiB.
 
@@ -173,6 +173,8 @@ The update job pins the package and its path while reading it. Each step handles
 The loader of a PC and the bootloader of a Pi are not part of an update.
 
 ## Guest memory and execution
+
+For a whole ARM64 machine, a trusted native VMM with `hypervisor=on` can open [`/dev/kvm`](windows.md#the-kernel-interface). The VMM owns guest RAM and emulated devices. Capybara runs the guest kernel at EL1 and its applications at EL0, with a second stage of address translation controlled at EL2. The [KVM test](../test/kvm/main.c) uses the Linux headers directly. The following sections describe the separate Linux application path through Roomette.
 
 [Capybara's memory manager](../kernel/memory.go) always uses the virtual CPU's MMU, including in the default mode. QEMU's `ACCEL` setting determines how that CPU executes. Under HVF or KVM, the host hypervisor owns the outer mapping into host memory. Under TCG, QEMU emulates the CPU and its MMU.
 

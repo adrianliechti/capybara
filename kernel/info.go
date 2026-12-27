@@ -43,7 +43,7 @@ func rootCertificates() []byte {
 // the configured program, even when a descendant execs another file.
 var virtualFiles = [...]string{
 	"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
-	"/dev/console", "/dev/tty",
+	"/dev/console", "/dev/tty", "/dev/kvm",
 	"/proc/self/exe", "/proc/self/auxv", "/etc/passwd", "/etc/group",
 	"/etc/hostname", "/etc/hosts", "/etc/resolv.conf",
 	"/etc/ssl/certs/ca-certificates.crt", "/etc/terminfo/c/capybara", "",
@@ -89,7 +89,7 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 			}
 		}
 		return f, buf[:copy(buf, "(deleted)")]
-	case infoFile, executableFile, bundleFile, nullFile, randomFile, zeroFile:
+	case infoFile, executableFile, bundleFile, nullFile, randomFile, zeroFile, kvmFile:
 		if f.id == len(virtualFiles) && p.hostShell() {
 			return f, p.host.path(f)
 		}
@@ -109,6 +109,12 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 		return f, buf[:copy(buf, "anon_inode:[eventpoll]")]
 	case eventFile:
 		return f, buf[:copy(buf, "anon_inode:[eventfd]")]
+	case kvmVMFile:
+		return f, buf[:copy(buf, "anon_inode:kvm-vm")]
+	case kvmCPUFile:
+		return f, buf[:copy(buf, "anon_inode:kvm-vcpu")]
+	case kvmDeviceFile:
+		return f, buf[:copy(buf, "anon_inode:kvm-device")]
 	}
 	return nil, nil
 }
@@ -141,6 +147,9 @@ func (p *process) virtual(path []byte, f *description) bool {
 func (p *process) virtualFile(path []byte, f *description) bool {
 	f.kind = infoFile
 	switch string(path) {
+	case "/dev/kvm":
+		f.kind = kvmFile
+		return p.canKVM()
 	case "/dev/null":
 		f.kind = nullFile
 	case "/dev/zero":

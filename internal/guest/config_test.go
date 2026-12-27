@@ -31,7 +31,10 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("run=ghcr.io/a/b:1@sha256:0 arg=-v env=A=1")); err != "" || string(c.Run) != "ghcr.io/a/b:1@sha256:0" || c.ArgCount != 1 || c.EnvCount != 1 {
 		t.Fatal(err, c)
 	}
-	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse([]byte("guest=native hypervisor=on")); err != "" || !c.Hypervisor {
+		t.Fatal("hypervisor", err)
+	}
+	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Hypervisor || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -50,6 +53,8 @@ func TestParse(t *testing.T) {
 		"files=usb":                          "one volume",
 		"files=home":                         "guest=native",
 		"guest=mola arg=one":                 "guest=native",
+		"guest=mola hypervisor=on":           "guest=native",
+		"guest=native hypervisor=yes":        "on or off",
 		"image=timmy env=A=1":                "require run",
 		"guest=mola run=nginx":               "guest=timmy",
 		"guest=native run=nginx":             "guest=timmy",

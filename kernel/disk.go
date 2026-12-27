@@ -53,6 +53,7 @@ type ioScratch struct {
 	packets netPackets
 	files   fs.Volume
 	store   volumeStore
+	vectors [maxCPUs][2 * 1024]uint64 // snapshot of the caller's iovecs
 }
 
 var _ [blockSize - diskScratch - unsafe.Sizeof(ioScratch{})]byte
@@ -241,8 +242,38 @@ func (f *volumeFile) claim(offset uint64) fs.Result {
 	return err
 }
 
-// transfer copies whole sectors, and possibly fewer than wanted.
-func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool) uint64 {
+// diskCopy walks a private copy of the iovecs. Recheck the user mappings
+// after each device operation, which may have released the kernel lock.
+func (p *process) diskCopy(vec []uint64, data []byte, write bool) ([]uint64, bool) {
+	access := uint64(vm.Write)
+	if write {
+		access = vm.Read
+	}
+	for len(data) != 0 {
+		if vec[1] == 0 {
+			vec = vec[2:]
+			continue
+		}
+		n := min(vec[1], uint64(len(data)))
+		b := p.user(vec[0], n, access)
+		if b == nil {
+			return nil, false
+		}
+		if write {
+			copy(data[:n], b)
+		} else {
+			copy(b, data[:n])
+		}
+		vec[0] += n
+		vec[1] -= n
+		data = data[n:]
+	}
+	return vec, true
+}
+
+// transfer copies whole sectors, and possibly fewer than wanted. A sector
+// can span several buffers, e.g. an NVMe request split at a page boundary.
+func (p *process) transfer(f *volumeFile, vec []uint64, size, offset uint64, write bool) uint64 {
 	if size == 0 {
 		return 0
 	}
@@ -256,20 +287,12 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 	if !f.Valid(offset, int(size)) {
 		return invalid
 	}
-	access := uint64(vm.Write)
-	if write {
-		access = vm.Read
-	}
 	c, buffer := thisCPU(), diskBuffer()
 	for done := uint64(0); done < size; {
 		for f.held {
 			breathe()
 		}
 		n := min(size-done, block.MaxTransfer, fs.ChunkSize-(offset+done)%fs.ChunkSize)
-		b := p.user(addr+done, n, access)
-		if b == nil {
-			return badAddress
-		}
 		if f.index == 0 || !f.Valid(offset+done, int(n)) {
 			return badFD // closed by another thread, and maybe opened again
 		}
@@ -283,15 +306,17 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 			}
 			continue
 		}
+		var ok bool
+		if write {
+			if vec, ok = p.diskCopy(vec, buffer[:n], true); !ok {
+				return badAddress
+			}
+		}
 		var err fs.Result
 		f.requests++
 		if f.whole() {
-			if write {
-				copy(buffer, b)
-			}
 			err = f.unit.transfer(offset+done, buffer[:n], write)
 		} else if write {
-			copy(buffer, b)
 			alone := !store.Settled(&f.Handle, offset+done)
 			if alone {
 				store.Lock()
@@ -312,10 +337,9 @@ func (p *process) transfer(f *volumeFile, addr, size, offset uint64, write bool)
 			return storeError(err)
 		}
 		if !write {
-			if b = p.user(addr+done, n, access); b == nil {
+			if vec, ok = p.diskCopy(vec, buffer[:n], false); !ok {
 				return badAddress
 			}
-			copy(b, buffer)
 		}
 		done += n
 	}

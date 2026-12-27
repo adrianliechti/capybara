@@ -31,6 +31,7 @@ const (
 	reading
 	descriptorWait
 	controlWait
+	kvmWait
 )
 
 type thread struct {

@@ -16,7 +16,7 @@ import (
 
 const (
 	ramStart  = 0x40020000 // where the kernel's file begins in memory
-	imageEnd  = 0x40200000
+	imageEnd  = 0x40280000
 	toolLimit = 0x41fff000 - 0x41000000
 	elfLimit  = 0x54000000 - 0x42000000
 
@@ -104,7 +104,7 @@ func bundle(kernel, tool, guests, launcher string) ([]byte, error) {
 	for _, p := range f.Progs {
 		if p.Type == elf.PT_LOAD && p.Filesz != 0 {
 			if p.Vaddr < ramStart || p.Vaddr+p.Filesz > imageEnd {
-				return nil, errors.New("the kernel is not between 0x40020000 and 0x40200000")
+				return nil, fmt.Errorf("the kernel is not between %#x and %#x", ramStart, imageEnd)
 			}
 			end = max(end, p.Vaddr+p.Filesz)
 		}

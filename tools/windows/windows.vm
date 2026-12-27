@@ -1,0 +1,10 @@
+guest=native image=qemu files=firmware cpus=3 memory=5632 autostart=on hypervisor=on
+disk=windows disk=vars forward=5901:5901
+env=TPM_PATH=/tpm arg=-tpmdev arg=emulator,id=tpm0
+arg=-nodefaults arg=-name arg=Capybara-Windows
+arg=-machine arg=virt,gic-version=3,its=on,highmem-mmio=off
+arg=-cpu arg=host arg=-accel arg=kvm arg=-m arg=4096 arg=-smp arg=2
+arg=-L arg=/ arg=-bios arg=/uefi.fd
+arg=-drive arg=if=pflash,unit=1,file.driver=file,file.filename=/dev/volume/vars,file.auto-read-only=off,file.locking=off,format=raw
+arg=-display arg=none arg=-vnc arg=0.0.0.0:1
+arg=-serial arg=stdio arg=-readconfig arg=/devices.cfg

@@ -40,6 +40,17 @@ tasks:
 
   # Run
 
+  run:windows:
+    desc: Boot Windows 11 ARM64 in a separate window (Mac with nested HVF)
+    interactive: true
+    cmds:
+      - make -s ARCH=arm64 run-windows
+
+  view:windows:
+    desc: Reopen the display of a running Windows VM on macOS
+    cmds:
+      - make -s view-windows
+
   run:arm64:
     desc: Boot Capybara with Mola and Timmy on ARM64, with a persistent disk
     aliases: [run]
@@ -107,6 +118,16 @@ tasks:
     desc: Test the shell, files, network and tools on this computer and in QEMU
     cmds:
       - make -s test
+
+  test:kvm:
+    desc: Exercise /dev/kvm with a tiny ARM64 guest and a native Linux VMM
+    cmds:
+      - make -s ARCH=arm64 test-kvm
+
+  test:windows:
+    desc: Capture Windows 11 ARM64 Setup on a disposable disk snapshot
+    cmds:
+      - make -s ARCH=arm64 test-windows
 
   test:arm64:
     desc: Run all test suites on ARM64

@@ -63,7 +63,7 @@ func (p *process) parseControl(addr, size uint64, files *[scmMaxFD]*description)
 				}
 				// A cycle of sockets holding one another would need a
 				// garbage collector independent of descriptor lifetimes.
-				if f.unix != nil {
+				if f.unix != nil || f.vmHandle() {
 					return 0, noOperation
 				}
 				files[count] = f

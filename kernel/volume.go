@@ -57,10 +57,11 @@ type volumeFile struct {
 	unit     *unit        // the USB disk, or nil for the main one
 	index    int          // in the store, plus one. Zero is free.
 	chunks   uintptr
-	requests int  // under way without the kernel's lock
-	held     bool // a thread waits until there are none
-	detached bool // a removed disk owns the descriptor until its caller closes it
-	copying  bool // unpublished import or private export snapshot
+	pos      uint64 // lseek position. Sector transfers use explicit offsets.
+	requests int    // under way without the kernel's lock
+	held     bool   // a thread waits until there are none
+	detached bool   // a removed disk owns the descriptor until its caller closes it
+	copying  bool   // unpublished import or private export snapshot
 }
 
 // mountFiles returns what went wrong, or nothing.
@@ -315,7 +316,7 @@ func (p *process) openSlot(store *volumeStore, unit *unit, index int, copying bo
 				return inputOutput
 			}
 		}
-		f.store, f.unit, f.index, f.copying = store, unit, index+1, copying
+		f.store, f.unit, f.index, f.copying, f.pos = store, unit, index+1, copying, 0
 		return volumeBase + uint64(i)
 	}
 	return ^uint64(23) // EMFILE
@@ -466,32 +467,47 @@ func (p *process) volumeCall(n, fd, a, b, c uint64) uint64 {
 			return noOperation
 		}
 		return p.shrink(f, false, b, c)
-	case 67, 68: // pread64, pwrite64
-		return p.transfer(f, a, b, c, n == 68)
-	case 69, 70: // preadv, pwritev
-		if b > 1024 {
+	case 62: // lseek. A raw disk has a fixed end.
+		switch b {
+		case 0:
+		case 1:
+			a += f.pos
+		case 2:
+			a += f.Size()
+		default:
 			return invalid
 		}
-		done := uint64(0)
-		for i := range b {
-			v := p.words(a+i*16, 2, vm.Read)
-			if v == nil {
-				return badAddress
-			}
-			size := v[1]
-			count := p.transfer(f, v[0], size, c+done, n == 70)
-			if int64(count) < 0 {
-				if done != 0 {
-					break
-				}
-				return count
-			}
-			done += count
-			if count != size || done >= transferMax {
-				break
-			}
+		if a > f.Size() {
+			return invalid
 		}
-		return done
+		f.pos = a
+		return a
+	case 67, 68: // pread64, pwrite64
+		return p.transfer(f, []uint64{a, b}, b, c, n == 68)
+	case 69, 70: // preadv, pwritev
+		if b == 0 {
+			return 0
+		}
+		io := (*ioScratch)(unsafe.Pointer(diskBuffers + diskScratch))
+		v := io.vectors[thisCPU().index][:]
+		if b > uint64(len(v))/2 {
+			return invalid
+		}
+		src := p.words(a, 2*b, vm.Read)
+		if src == nil {
+			return badAddress
+		}
+		v = v[:2*b]
+		copy(v, src)
+		size := uint64(0)
+		for i := range b {
+			length := v[2*i+1]
+			if length > 1<<63-1-size {
+				return invalid
+			}
+			size += length
+		}
+		return p.transfer(f, v, size, c, n == 70)
 	case 82, 83: // fsync, fdatasync
 		return f.sync()
 	}

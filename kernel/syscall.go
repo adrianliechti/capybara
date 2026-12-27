@@ -46,7 +46,7 @@ func (p *process) mmap(addr, length, prot, flags uint64) uint64 {
 			}
 		}
 	}
-	if flags&0x10 != 0 && !p.canRemove(addr, addr+size) {
+	if flags&0x10 != 0 && (!p.canRemove(addr, addr+size) || p.hyp.pinned(addr, addr+size)) {
 		return noMemory
 	}
 	if !p.space.Set(addr, size, prot, false) || flags&0x10 != 0 && !p.change(addr, size, 0, true) {
@@ -71,6 +71,9 @@ func (p *process) vmCall(n, a, b, c uint64) uint64 {
 	}
 	if !vm.Valid(a, size) {
 		return invalid
+	}
+	if (n != 233 || c == 4 || c == 8) && p.hyp.pinned(a, a+size) {
+		return busy
 	}
 	switch n {
 	case 215: // munmap
@@ -259,6 +262,17 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		}
 		return p.dup(a, b, c != 0)
 	case 29:
+		if f := p.file(a); f != nil && (f.kind == kvmFile || f.vmHandle()) {
+			if f.flags&pathOnly != 0 || !p.canKVM() {
+				return badFD
+			}
+			// KVM_RUN releases the lock. Pin the open description if
+			// another thread closes or replaces this file descriptor.
+			f.refs++
+			result := p.kvmIoctl(t, f, uint32(b), c)
+			p.dropFile(f)
+			return result
+		}
 		return p.ioctl(a, b, c)
 	case 25:
 		return p.fcntl(t, a, b, c)
@@ -266,9 +280,9 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.flock(t, a, b)
 	case 436:
 		return p.closeRange(uint32(a), uint32(b), uint32(c))
-	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 54, 55, 56, 61, 62, 78, 79, 80, 88, 276, 291, 439, 452:
+	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 54, 55, 56, 61, 78, 79, 80, 88, 276, 291, 439, 452:
 		return p.fileOp(n, a, b, c, d, x[4])
-	case 46, 47, 67, 68, 69, 70, 82, 83:
+	case 46, 47, 62, 67, 68, 69, 70, 82, 83:
 		if p.volume(a) != nil {
 			return p.volumeCall(n, a, b, c, d)
 		}

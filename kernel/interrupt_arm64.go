@@ -23,8 +23,12 @@ func ackGICv3() uint32
 func endGICv3(id uint32)
 
 var gicv3 bool // set before other CPUs start
+var hasEL2 uint32
 
 func initInterrupts() {
+	if hasEL2 != 0 {
+		printText("Capybara EL2\n")
+	}
 	caps, _ := hwcap()
 	checksum.Configure(true, caps&(1<<4) != 0) // PMULL
 	gicv3 = load32(bootGICVersion) == 3
@@ -64,6 +68,9 @@ func initCPUInterrupts(cpu int) {
 	store32(base+0x400, 0x80808080)
 	store32(base+0x418, 0x80808080)
 	store32(base+0x100, 1<<27|1<<kickSGI)
+	if hasEL2 != 0 {
+		store32(base+0x100, 1<<26|1<<30)
+	}
 }
 
 type archCPU struct{}

@@ -34,6 +34,7 @@ type Config struct {
 	CPUs         int
 	Autostart    bool
 	Restart      bool // after an error
+	Hypervisor   bool // allow a trusted native VMM to run guest kernels
 	Disks        [MaxDisks][]byte
 	Mounts       [MaxDisks]Mount // same index as Disks, empty for a whole guest disk
 	DiskCount    int
@@ -175,6 +176,11 @@ func (c *Config) set(key, value []byte) string {
 			return "restart must be on or off"
 		}
 		c.Restart = len(value) == 2
+	case "hypervisor":
+		if string(value) != "on" && string(value) != "off" {
+			return "hypervisor must be on or off"
+		}
+		c.Hypervisor = string(value) == "on"
 	case "disk":
 		if WholeDisk(value) == 0 && USBRoute(value) == nil && !VolumeName(value) {
 			return "disk must name a volume or whole device"
@@ -194,7 +200,7 @@ func (c *Config) set(key, value []byte) string {
 			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 		}
 	default:
-		return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, mount, forward, network, address, autostart or restart"
+		return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart or hypervisor"
 	}
 	return ""
 }
@@ -208,6 +214,9 @@ func (c *Config) validate() string {
 	}
 	if c.Files != nil && string(c.Kind) != "native" {
 		return "files requires guest=native"
+	}
+	if c.Hypervisor && string(c.Kind) != "native" {
+		return "hypervisor requires guest=native"
 	}
 	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
 		return "arg and env require run or guest=native"

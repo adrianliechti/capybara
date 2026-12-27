@@ -25,6 +25,10 @@ const (
 	executableFile
 	bundleFile
 	socketNode // the filesystem name, distinct from the open socket
+	kvmFile
+	kvmVMFile
+	kvmCPUFile
+	kvmDeviceFile
 
 	nonblock     = 0x800
 	closeOnExec  = 0x80000
@@ -184,6 +188,8 @@ func (p *process) dropFile(f *description) {
 		p.unwatch(f)
 	}
 	switch f.kind {
+	case kvmVMFile, kvmCPUFile, kvmDeviceFile:
+		p.dropKVM(f)
 	case epollFile:
 		p.app.epolls[f.id] = epollSet{}
 	case regularFile, linkFile, socketNode, directoryFile:
@@ -236,7 +242,7 @@ func (p *process) closeFiles(exec bool) {
 		p.releaseWait(&p.threads[i])
 	}
 	for i := range p.fds[:p.top] {
-		if f := &p.fds[i]; f.file != nil && (!exec || f.cloexec) {
+		if f := &p.fds[i]; f.file != nil && (!exec || f.cloexec || f.file.vmHandle()) {
 			p.closeFD(uint64(i))
 		}
 	}
@@ -260,6 +266,11 @@ func (p *process) closeFiles(exec bool) {
 		}
 		p.app = nil
 	}
+}
+
+// These handles refer to the address space that created the VM.
+func (f *description) vmHandle() bool {
+	return f.kind == kvmVMFile || f.kind == kvmCPUFile || f.kind == kvmDeviceFile
 }
 
 func (p *process) dup(fd, target uint64, cloexec bool) uint64 {

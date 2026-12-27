@@ -86,7 +86,7 @@ func (m *memory) brk(addr uint64) uint64 {
 			return old
 		}
 	} else if end < start {
-		if !m.canRemove(end, start) || !m.space.Set(end, start-end, 0, true) || !m.change(end, start-end, 0, true) {
+		if m.hyp.pinned(end, start) || !m.canRemove(end, start) || !m.space.Set(end, start-end, 0, true) || !m.change(end, start-end, 0, true) {
 			return old
 		}
 		m.forget(end, start)

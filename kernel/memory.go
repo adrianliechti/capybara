@@ -69,6 +69,7 @@ type memory struct {
 	interp  *guestImage // snapshot supplying the interpreter's demand-paged segments
 	space   vm.Space
 	shadow  shadowMMU
+	hyp     hypervisor
 	root    uintptr
 	asid    uintptr
 
@@ -151,6 +152,7 @@ func (m *memory) load(image []byte, slot int, limit uint64) uint64 {
 
 // release returns all frames. No CPU may use the address space any more.
 func (m *memory) release() {
+	m.hyp.release(m)
 	m.shadow.release(m)
 	if m.image != nil {
 		m.image.release()
@@ -462,7 +464,7 @@ func (p *process) remap(addr, oldSize, newSize, flags uint64) uint64 {
 		return badAddress
 	}
 	end := addr + old
-	if p.shadow.blocks[0] != 0 {
+	if p.shadow.blocks[0] != 0 || p.hyp.pinned(addr, end) {
 		return noOperation
 	}
 	if p.overlap(addr, end) {

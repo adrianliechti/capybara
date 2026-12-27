@@ -17,6 +17,11 @@ DISK_SIZE ?= 65536
 comma := ,
 space := $(subst ,, )
 NETWORK ?= on
+WINDOWS_PORT ?= 15901
+WINDOWS_RUN := $(filter run-windows test-windows,$(MAKECMDGOALS))
+ifneq ($(WINDOWS_RUN),)
+MEMORY ?= 7168
+endif
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
 MEMORY ?= 2048
@@ -41,7 +46,7 @@ KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
 # The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
 KERNEL += kernel/pi/rp1.go kernel/pi/pcie.go
-ASM += kernel/pi_arm64.s
+ASM += kernel/pi_arm64.s kernel/hyp_arm64.s
 TEXT_ADDR := 0x40021000
 endif
 # The build date is where a machine without a clock starts, and no time server
@@ -61,15 +66,22 @@ ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
+# Only the VM targets need nested virtualization. Ordinary virt and Pi
+# boots continue to work on machines that cannot expose EL2.
+EL2 ?= $(if $(filter test-kvm,$(MAKECMDGOALS))$(WINDOWS_RUN),on,off)
 ifeq ($(shell uname -sm),Darwin arm64)
 ACCEL ?= hvf
 else
 ACCEL ?= tcg
 endif
 ifeq ($(ACCEL),hvf)
-MACHINE := -accel hvf -machine virt,gic-version=3 -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
+MACHINE := -accel hvf -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
 else ifeq ($(ACCEL),tcg)
+ifeq ($(EL2),on)
+MACHINE := -accel tcg -machine virt,gic-version=3,virtualization=on -cpu cortex-a76 -device loader,addr=0x41fff00c,data=3,data-len=4
+else
 MACHINE := -accel tcg -machine virt,gic-version=2 -cpu cortex-a72
+endif
 else
 $(error ACCEL must be hvf or tcg)
 endif
@@ -118,6 +130,7 @@ FORWARD ?=
 UDP_FORWARD ?=
 hostfwd = $(comma)hostfwd=$(1):127.0.0.1:$(2)-:$(3)
 HOSTFWD := $(subst $(space),,\
+    $(if $(WINDOWS_RUN),$(call hostfwd,tcp,$(WINDOWS_PORT),5901))\
     $(if $(SSH_PORT),$(call hostfwd,tcp,$(SSH_PORT),22))\
     $(foreach p,$(FORWARD),$(call hostfwd,tcp,$(p),$(p)))\
     $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
@@ -146,7 +159,7 @@ all: $(BOOT) $(NETTOOL) check-size
 # kernel/mmu.go.
 .PHONY: check-size
 check-size: $(BUILD)/kernel.elf
-	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40200000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
+	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "$(if $(filter arm64,$(ARCH)),40280000,40200000)" { print "the kernel is too large, it ends at " $$1; exit 1 }'
 
 run: all guests $(DISK)
 	$(QEMU) $(DEFAULT_FLAGS) $(DRIVE)
@@ -155,7 +168,12 @@ run-base: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(DRIVE)
 
 clean:
+ifneq ($(wildcard build/vm/windows.img build/vm/windows-net.img),)
+	@echo "Keeping Windows installations under build/vm/"
+	find build -mindepth 1 ! -path build/vm ! -path build/vm/windows.img ! -path build/vm/windows-net.img -delete
+else
 	rm -rf build
+endif
 
 # Cards for a Raspberry Pi 4 or 5. The firmware of a Pi 4 has to be on the card.
 # It may be distributed for use on a Raspberry Pi, with its licence.
@@ -482,6 +500,90 @@ native-test-program: all
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
+
+$(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S
+	docker buildx build --platform linux/arm64 --output type=local,dest=$(BUILD) test/kvm
+	touch "$@"
+
+.PHONY: test-kvm
+test-kvm: all $(BUILD)/disk $(BUILD)/kvm.elf
+	@test "$(ARCH)" = arm64 || { echo 'test-kvm requires ARCH=arm64'; exit 1; }
+	$(TEST_ENV) TEST_KVM="$(BUILD_ABS)/kvm.elf" TEST_EL2="$(EL2)" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestKVM$$' -count=1 -v ./test
+
+# A native VMM runs in Capybara. The outer QEMU exposes EL2 through HVF.
+# Keep the persistent machine out of the build tree. Tests get a separate
+# installer disk and write only to a temporary outer QEMU snapshot.
+WINDOWS_STORAGE ?= nvme
+WINDOWS_BOOT ?= auto
+WINDOWS_TEST_DISK = build/vm/setup-$(WINDOWS_STORAGE)$(if $(VIRTIO_ISO),-net).img
+WINDOWS_DISK ?= $(if $(filter test-windows,$(MAKECMDGOALS)),$(WINDOWS_TEST_DISK),windows.img)
+WINDOWS_SOURCE ?= $(firstword $(wildcard build/vm/windows-net.img build/vm/windows.img))
+QEMU_SOURCE := build/vm/release/qemu-10.1.5.tar.xz
+$(QEMU_SOURCE):
+	mkdir -p $(@D)
+	curl -fL --retry 3 --proto '=https' -o "$@.tmp" "https://download.qemu.org/$(@F)"
+	mv "$@.tmp" "$@"
+
+.PHONY: windows-vmm windows-demo run-windows test-windows view-windows test-windows-viewer
+windows-vmm: $(QEMU_SOURCE)
+	docker buildx build --platform linux/arm64 --build-context release=build/vm/release \
+		--output type=local,dest=build/vm/vmm tools/windows
+
+windows-demo: $(BUILD)/disk
+	@test "$(ARCH)" = arm64 || { echo 'windows-demo requires ARCH=arm64'; exit 1; }
+	@test -f "$(WINDOWS_ISO)" || { echo 'Set WINDOWS_ISO to the Windows 11 ARM64 ISO'; exit 1; }
+	@test ! -e "$(WINDOWS_DISK)" || { echo 'Disk exists. Use run-windows or a fresh WINDOWS_DISK.'; exit 1; }
+	$(MAKE) windows-vmm
+	sh tools/windows/image.sh "$(WINDOWS_DISK)" "$(WINDOWS_ISO)" "$(VIRTIO_ISO)" "$(WINDOWS_STORAGE)"
+
+.PHONY: windows-upgrade
+windows-upgrade: $(BUILD)/disk
+	@test "$(ARCH)" = arm64 || { echo 'windows-upgrade requires ARCH=arm64'; exit 1; }
+	@test -f "$(WINDOWS_SOURCE)" || { echo 'Set WINDOWS_SOURCE to a shut down Windows disk'; exit 1; }
+	@test ! -e "$(WINDOWS_DISK)" || { echo 'Choose a fresh WINDOWS_DISK.'; exit 1; }
+	$(MAKE) windows-vmm
+	sh tools/windows/image.sh "$(WINDOWS_DISK)" "" "$(VIRTIO_ISO)" "" "$(WINDOWS_SOURCE)"
+
+# The guest VNC server uses RFB None on loopback. macOS Screen Sharing
+# can prompt for a password even when the server offers no such option.
+WINDOWS_VIEWER ?= on
+VIEWER_BIN := build/vm/windows-viewer
+VIEWER_CC := clang -fobjc-arc -Wall -Wextra -O2 -framework Cocoa
+$(VIEWER_BIN): tools/windows/viewer.m
+	@mkdir -p $(@D)
+	$(VIEWER_CC) -o $@.tmp $<
+	mv $@.tmp $@
+
+build/vm/viewer-test: tools/windows/viewer_test.m tools/windows/viewer.m
+	@mkdir -p $(@D)
+	$(VIEWER_CC) -o $@ $<
+
+test-windows-viewer: build/vm/viewer-test
+	$<
+	python3 -B tools/windows/run_test.py
+
+view-windows: $(VIEWER_BIN)
+	python3 tools/windows/run.py --port $(WINDOWS_PORT) --viewer $(VIEWER_BIN)
+
+ifeq ($(WINDOWS_VIEWER)/$(ACCEL),on/hvf)
+run-windows: $(VIEWER_BIN)
+run-windows: VIEWER_FLAGS := --viewer $(VIEWER_BIN)
+endif
+run-windows test-windows: all $(BUILD)/disk
+	@test "$(ARCH)/$(ACCEL)/$(EL2)/$(NETWORK)" = arm64/hvf/on/on || \
+		{ echo 'The Windows demo requires ARM64 HVF with EL2=on and NETWORK=on'; exit 1; }
+	@if ! test -f "$(WINDOWS_DISK)"; then \
+		if test "$@" = run-windows && test -z "$(WINDOWS_ISO)" && test -f "$(WINDOWS_SOURCE)"; then \
+			$(MAKE) windows-upgrade WINDOWS_DISK="$(WINDOWS_DISK)"; \
+		else \
+			$(MAKE) windows-demo WINDOWS_DISK="$(WINDOWS_DISK)"; \
+		fi; \
+	fi
+	python3 tools/windows/run.py --port $(WINDOWS_PORT) --machine "$(WINDOWS_DISK)" --boot $(WINDOWS_BOOT) \
+		$(if $(filter test-windows,$@),--test build/vm/setup.png,$(VIEWER_FLAGS)) -- \
+		$(QEMU) $(QEMUFLAGS) $(if $(filter test-windows,$@),-snapshot) \
+		-drive if=none,id=d0,format=raw,file="$(WINDOWS_DISK)" -device virtio-blk-device,drive=d0
 
 # Optional. Install the matching rust-std component with rustup target add.
 RUSTC ?= rustc

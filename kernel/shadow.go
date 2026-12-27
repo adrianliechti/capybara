@@ -446,7 +446,7 @@ func (p *process) shadowCall(t *thread) uint64 {
 		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid
 		}
-		if p.shadow.running || p.shadow.guest.RAMSize != 0 {
+		if p.shadow.running || p.shadow.guest.RAMSize != 0 || p.hyp.active() {
 			return busy // concurrent guests in this process use translation
 		}
 		if !p.openShadow(x[1], x[2]) {

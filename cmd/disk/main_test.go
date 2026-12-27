@@ -172,6 +172,43 @@ func TestVolumes(t *testing.T) {
 	}
 }
 
+func TestCreateVolume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "disk.img")
+	if err := create(path, 40); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"create-volume", path, "target", "16"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"create-volume", path, "target", "8"},
+		{"create-volume", path, "bad", "0"},
+		{"create-volume", path, "bad", "-1"},
+		{"create-volume", path, "bad", "18446744073709551616"},
+	} {
+		if err := run(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, err := open(f, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := mount(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, _ := s.Find([]byte("target"))
+	if _, kind, size, used := s.Volume(i); kind != fs.DiskVolume || size != 16<<20 || used != 0 {
+		t.Fatalf("kind %d, size %d, used %d", kind, size, used)
+	}
+}
+
 func TestPut(t *testing.T) {
 	dir := t.TempDir()
 	path, source := filepath.Join(dir, "disk.img"), filepath.Join(dir, "in")
