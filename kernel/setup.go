@@ -43,22 +43,38 @@ func askPassword(first bool) bool {
 	return true
 }
 
-func printHint() { printText("Type help for commands.\n\n") }
-
 // begin gives the console to the guest that is to have it, or to the shell.
 func begin() {
-	if toBegin {
-		toBegin = false
-		printHint()
-	}
+	toBegin = false
 	var name [16]byte
 	n, first := 0, load32(bootMode)
 	if first != 0 && first <= uint32(len(guestNames)) {
 		n = copy(name[:], guestNames[first-1])
 	}
-	if n == 0 || crashRow >= recovery.MaxRow || !startGuest(name[:n], true) {
-		console.Prompt()
+	if crashRow < recovery.MaxRow {
+		if n != 0 && startGuest(name[:n], true) {
+			return
+		}
+		if n == 0 && hasHostShell() && volume.Mounted() && !volume.Damaged() && startLocalShell() {
+			return
+		}
 	}
+	console.Prompt()
+}
+
+// Enter only on the initial handoff or an explicit recovery command.
+// Leaving Zsh always returns control to the independent Go console.
+func startLocalShell() bool {
+	p := launch([]byte("zsh"), []byte("guest=native image=zsh"), []byte("terminal"), nil)
+	if p == nil {
+		return false
+	}
+	p.tool = false
+	if screen.Rows != 0 && screen.Columns != 0 {
+		p.window[0], p.window[1] = uint16(screen.Rows), uint16(screen.Columns)
+	}
+	p.attach()
+	return true
 }
 
 // asked goes on after the program has ended.

@@ -89,6 +89,8 @@ func Signed(b []byte) bool { return validSuper(b) || validSuper(b[BlockSize:]) }
 // Mount reads the table into the caller's memory. Files in the store are only
 // there after Extend.
 func (v *Volume) Mount(d block.Device, memory []byte) Result {
+	v.ids = nil
+	v.clock, v.mountedAt = nil, 0
 	v.dev = nil
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
@@ -166,6 +168,8 @@ func (v *Volume) readTable(d block.Device) bool {
 // Unmount lets go of a device, which may be gone already. A file that is being
 // written is lost.
 func (v *Volume) Unmount() {
+	v.ids = nil
+	v.clock, v.mountedAt = nil, 0
 	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
 	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
 	v.changes++

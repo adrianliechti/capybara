@@ -7,17 +7,20 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/recovery"
 	"github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
 // The management service is a user process with a private system call. It
-// gives commands to a shell of its own, and reads and writes consoles. No
-// other process may issue administrative commands.
+// gives commands to a shell of its own, and reads and writes consoles. The
+// boot-supplied system executable has a smaller, separately checked subset.
 const (
 	sysControl = 0x4350
 	sshPort    = 22
 
+	controlEvents   = 13 // last n system events, output, size -> bytes
+	controlShell    = 12 // SSH channel to a native shell family
 	controlExec     = 11 // attach to a running container through its launcher
 	controlRegistry = 9  // Timmy registry credentials for this boot
 	controlProject  = 8  // launcher registers resources, then reports service state
@@ -44,6 +47,7 @@ type endedLog struct {
 var remote *serviceMemory
 
 type serviceMemory struct {
+	events recovery.Events
 	logins [16]registryLogin
 	output [64 << 10]byte
 	ended  [16]endedLog
@@ -150,7 +154,36 @@ func (p *process) control(t *thread) uint64 {
 		}
 		return unsupported
 	}
-	if !p.admin {
+	if p.hostSystem() {
+		// Never give the shell or an ordinary guest the general SSH
+		// service interface. Only the staged reporting tool gets this set.
+		switch x[0] {
+		case controlEvents:
+			first, rest := remote.events.Last(x[1])
+			n := uint64(len(first) + len(rest))
+			if n > x[3] {
+				return invalid
+			}
+			dst := p.user(x[2], n, vm.Write)
+			if dst == nil && n != 0 {
+				return badAddress
+			}
+			copy(dst, first)
+			copy(dst[len(first):], rest)
+			return n
+		case controlState, controlUpdateRecord, controlUpdateStep:
+		case controlRun:
+			if x[5] == 0 {
+				return accessDenied
+			}
+		case controlFiles:
+			if x[1] != fs.HostRead {
+				return accessDenied
+			}
+		default:
+			return unsupported
+		}
+	} else if !p.admin {
 		if x[0] == controlExec && p.temporary && p.config.Image == nil && !p.native() {
 			return p.execSession(t)
 		}
@@ -180,6 +213,14 @@ func (p *process) control(t *thread) uint64 {
 		return unsupported
 	}
 	switch x[0] {
+	case controlShell:
+		if !hostTarget {
+			return unsupported
+		}
+		if p.asks || !p.admin {
+			return accessDenied
+		}
+		return p.shellControl(t)
 	case controlFiles:
 		return p.hostFiles(t)
 	case controlCopy:
@@ -196,7 +237,7 @@ func (p *process) control(t *thread) uint64 {
 			return badAddress
 		}
 		q := lookupProcess(name)
-		if q == nil || q.tool || q.admin {
+		if q == nil || q.tool || q.hostShell() || q.admin {
 			return 0
 		}
 		t.second(q.pid)
@@ -225,7 +266,7 @@ func (p *process) control(t *thread) uint64 {
 			// A slot can be reused while the client is still attached.
 			// Never deliver its keystrokes to the next occupant.
 			for _, other := range processes {
-				if other != nil && !other.admin && !other.tool && other.pid == x[1] {
+				if other != nil && !other.admin && !other.tool && other.host == nil && other.pid == x[1] {
 					q = other
 					break
 				}
@@ -307,6 +348,9 @@ func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 	}
 	text := remoteLine[:]
 	n := copy(text, src)
+	if p.hostSystem() && !shell.SystemCommand(text[:n]) {
+		return accessDenied
+	}
 	for _, ch := range text[:n] {
 		if ch < 32 || ch >= 127 {
 			return invalid
@@ -429,7 +473,7 @@ func printSelectedLog(name []byte, project *guest.Project) {
 		put('\n')
 	}
 	for _, p := range processes {
-		if p != nil && p.name == key {
+		if p != nil && !p.hostShell() && p.name == key {
 			show(&p.log, p.logged)
 			return
 		}
@@ -540,7 +584,7 @@ func sshCommand(args []byte) {
 		}
 		sshCheck = 0
 		if p := sshProcess(); p != nil && string(op) == "off" {
-			if p == caller {
+			if p == caller || caller != nil && caller.hostShell() && caller.host.owner == p.pid {
 				p.exited = true
 			} else {
 				p.end()

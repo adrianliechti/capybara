@@ -64,7 +64,7 @@ func TestFirstStart(t *testing.T) {
 	// Neither of the keys that leave a guest ends more than the question.
 	m.key(29)
 	m.key(detachKey)
-	if got := m.until(prompt); !strings.Contains(got, "\nWithout a password, only this console manages the machine.") || !strings.Contains(got, "Type help for commands.") {
+	if got := m.until(prompt); !strings.Contains(got, "\nWithout a password, only this console manages the machine.") || strings.Contains(got, "Type help for commands.") {
 		t.Fatal(got)
 	}
 	m.expect("ssh on", "The machine has no password yet. Choose one with the command password.\n")
@@ -86,7 +86,7 @@ func TestFirstStart(t *testing.T) {
 	m.until(another)
 	m.send(secret)
 	got := m.until(prompt)
-	if !strings.Contains(got, "\nThe password is set.") || !strings.Contains(got, "Type help for commands.") || strings.Contains(got, secret) {
+	if !strings.Contains(got, "\nThe password is set.") || strings.Contains(got, "Type help for commands.") || strings.Contains(got, secret) {
 		t.Fatal(got)
 	}
 	if online := os.Getenv("NETWORK") == "on"; online != (findPrint(got) != "") {

@@ -74,7 +74,20 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 	m := boot(t, append([]string{"-drive", "if=sd,format=raw,file=" + path}, opts...)...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
-	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "SD card  /  WFS2 mounted, first start, volumes 3830 MiB, free 3829", "Ethernet  /  10.0.2.15"} {
+	const storage = "SD card  /  WFS2 mounted, first start, volumes 3830 MiB, free 3829"
+	if m.bootedZsh {
+		if strings.Contains(banner, "WFS2 mounted") {
+			t.Fatal(banner)
+		}
+		m.send("logs")
+		m.early = m.until(prompt)
+		if !strings.Contains(m.early, storage) {
+			t.Fatal(m.early)
+		}
+	} else if !strings.Contains(banner, storage) {
+		t.Fatal(banner)
+	}
+	for _, want := range []string{"Raspberry Pi " + board[2:] + "  /", "Ethernet  /  10.0.2.15"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("no %q in %s", want, banner)
 		}
@@ -191,8 +204,7 @@ func pressKeys(command qemuCommand, keys ...string) {
 	}
 }
 
-// brightPixels tells how much text is on the screen.
-func brightPixels(t *testing.T, command qemuCommand) int {
+func captureScreen(t *testing.T, command qemuCommand) []byte {
 	t.Helper()
 	time.Sleep(300 * time.Millisecond)
 	file := filepath.Join(t.TempDir(), "screen.ppm")
@@ -201,8 +213,17 @@ func brightPixels(t *testing.T, command qemuCommand) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+// brightPixels tells how much text is on the screen.
+func brightPixels(t *testing.T, command qemuCommand) int {
+	t.Helper()
+	data := captureScreen(t, command)
 	if save := os.Getenv("TEST_SCREEN"); save != "" {
-		os.WriteFile(save, data, 0o644)
+		if err := os.WriteFile(save, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var width, height int
 	if _, err := fmt.Sscanf(string(data), "P6\n%d %d", &width, &height); err != nil || width < 640 {
@@ -246,7 +267,7 @@ func TestBoardKeyboard(t *testing.T) {
 		t.Fatal(got)
 	}
 	pressKeys(command, "l", "s", "ret")
-	if got := m.until(prompt); got != "ls\n2  keyboard\n"+prompt {
+	if got := m.until(prompt); got != "ls\ndir  mnt/\n2  keyboard\n"+prompt {
 		t.Fatal(got)
 	}
 	m.expect("write note serial too", "")

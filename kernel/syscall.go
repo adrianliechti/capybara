@@ -436,7 +436,10 @@ func (p *process) writeConsole(t *thread, a int, b, c uint64) uint64 {
 	if data == nil && c != 0 {
 		return badAddress
 	}
-	if p.tool {
+	if p.hostShell() && p.host.owner != 0 {
+		return p.writeHost(a, data)
+	}
+	if p.tool && !p.hostShell() {
 		if a == 1 && p.saving != nil {
 			// Only this CPU works with files, so the others can go on.
 			c := thisCPU()

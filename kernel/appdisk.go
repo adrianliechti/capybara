@@ -40,6 +40,9 @@ type appDisk struct {
 var _ [blockSize - unsafe.Sizeof(appDisk{})]byte
 
 func (p *process) mountFiles() bool {
+	if p.hostShell() {
+		return false
+	}
 	if p.app.disk != nil {
 		return true
 	}

@@ -31,14 +31,14 @@ func (v *Volume) validFileName(name []byte) bool {
 // CreateFile includes the mode and timestamps in the same commit as
 // the contents. Append and Commit or Abort follow, as for Create.
 func (v *Volume) CreateFile(path []byte, mode, now uint64, exclusive bool) Result {
-	if exclusive {
-		if _, _, slot, err := v.locate(path); err != OK {
-			return err
-		} else if slot >= 0 {
-			return Exists
-		}
+	dir, name, slot, err := v.locate(path)
+	if err != OK {
+		return err
 	}
-	if err := v.Create(path, false); err != OK {
+	if exclusive && slot >= 0 {
+		return Exists
+	}
+	if err := v.createSlot(dir, name, slot, false); err != OK {
 		return err
 	}
 	node(v.draft.node[:]).attributes(mode, now)
@@ -164,9 +164,9 @@ func (v *Volume) Attributes(number int) (mode, modified uint64) {
 		return uint64(bits & 0777), u64(n[24:])
 	}
 	if e.Directory {
-		return 0755, 0
+		return 0755, v.mountedAt
 	}
-	return 0644, 0
+	return 0644, v.mountedAt
 }
 
 func (n node) attributes(mode, modified uint64) {

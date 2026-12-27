@@ -157,8 +157,9 @@ func words3(args []byte) (a, b, c []byte, ok bool) {
 
 func findProcess(arg []byte) *process {
 	p := lookupProcess(arg)
-	if p == nil {
+	if p == nil || p.hostShell() {
 		commandError("no such process, try ps\n")
+		return nil
 	}
 	return p
 }
@@ -201,6 +202,12 @@ func machineCommand(cmd, args []byte) shell.Action {
 		return shell.Continue
 	}
 	switch string(cmd) {
+	case "zsh":
+		if capture.active || len(arg) != 0 || !hasHostShell() {
+			commandError("zsh needs a local console and an image with host tools\n")
+		} else if startLocalShell() {
+			return shell.Attached
+		}
 	case "machine", "guests":
 		commandError("usage: machine [--json] or guests [--json]\n")
 	case "ssh":
@@ -223,6 +230,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		updateCommand(args)
 	case "log":
 		printLog(arg)
+	case "logs":
+		printEvents()
 	case "timmy":
 		return timmyCommand(args)
 	case "mola":

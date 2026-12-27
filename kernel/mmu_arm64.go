@@ -69,6 +69,7 @@ func initMemory() {
 	if onPi() {
 		mapPi()
 		enableMMU(rootTable, directRoot)
+		unpackPrograms()
 		addPiRAM()
 		return
 	}
@@ -78,6 +79,7 @@ func initMemory() {
 		bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
 	}
 	enableMMU(rootTable, directRoot)
+	unpackPrograms()
 	frames.addRAM(ram, ram+ramSize())
 }
 

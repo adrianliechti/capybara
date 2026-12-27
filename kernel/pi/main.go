@@ -103,7 +103,7 @@ func main() {
 	if usbDebug == "1" {
 		initUSBTest()
 	}
-	text("\nType help for commands.\n\n")
+	text("\n")
 	console.Prompt()
 	cursor(true)
 	poll(2)

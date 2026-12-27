@@ -11,7 +11,7 @@ import (
 
 func (p *process) initConsole() {
 	// Roomette and the management programs already handle a raw console.
-	p.input.Init(p.native())
+	p.input.Init(p.native() && (!p.hostShell() || p.host.tty))
 	p.window, p.ttyGroup = [4]uint16{24, 80}, p.pgid
 }
 
@@ -31,6 +31,9 @@ func (p *process) consoleByte(ch byte) {
 
 func (p *process) terminalIOCTL(request, arg uint64) uint64 {
 	const notTTY = ^uint64(24) // ENOTTY
+	if p.hostShell() && !p.host.tty {
+		return notTTY
+	}
 	q := p.terminal()
 	switch request {
 	case 0x5401, 0x5402, 0x5403, 0x5404: // TCGETS, TCSETS, TCSETSW, TCSETSF
@@ -139,7 +142,7 @@ func (p *process) readConsole(t *thread, f *description, addr, count uint64, vec
 		}
 	}
 	input := &p.terminal().input
-	if wait, delay := input.Wait(size); wait {
+	if wait, delay := input.Wait(size); wait && (!p.hostShell() || !p.host.eof) {
 		if f.flags&nonblock == 0 {
 			t.status, t.waitCall, t.deadline = reading, 63, 0
 			if vector {
@@ -161,7 +164,7 @@ func (p *process) readConsole(t *thread, f *description, addr, count uint64, vec
 
 func (p *process) wakeConsole(t *thread, now uint64) {
 	input := &p.terminal().input
-	if wait, delay := input.Wait(t.ioAddr); wait {
+	if wait, delay := input.Wait(t.ioAddr); wait && (!p.hostShell() || !p.host.eof) {
 		if delay == 0 {
 			t.deadline = 0
 		} else if t.deadline == 0 || t.ioSize != input.Pending() {
@@ -208,6 +211,16 @@ func (p *process) copyConsole(addr, count uint64, vector bool) uint64 {
 			break
 		}
 		n, end := input.Read(dst)
+		// All the console descriptions use one terminal. Rearm an
+		// edge-triggered stdin watch after a read drains that terminal.
+		if p.hostShell() && !input.Readable() {
+			for i := range p.app.files {
+				f := &p.app.files[i]
+				if f.refs != 0 && f.kind == consoleFile {
+					p.settle(f)
+				}
+			}
+		}
 		done += uint64(n)
 		if end || !vector {
 			break

@@ -346,6 +346,11 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 }
 
 func (p *process) fileOp(n, a, b, c, d, e uint64) uint64 {
+	if p.hostShell() {
+		if res := p.hostOp(n, a, b, c, d, e); res != hostPass {
+			return res
+		}
+	}
 	if n == 56 {
 		if fd := p.openVolume(b, c); fd != noEntry {
 			return fd
@@ -564,11 +569,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		if err == 0 {
 			return exists
 		}
-		if why := v.MakeDirectory(path); why != fs.OK {
-			return fileError(why)
-		}
-		entry, _ := v.Stat(path)
-		return fileError(v.SetAttributes(entry.Number, c&^p.umask, fileTime()))
+		return fileError(v.CreateDirectory(path, c&^p.umask, fileTime()))
 	}
 	if err != 0 {
 		return err

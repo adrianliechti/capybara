@@ -53,7 +53,8 @@ VERSION ?= $(or $(shell git log -1 --format=%cs-%h --abbrev=9 2>/dev/null)$(if $
 include kernel/go.mk
 UPDATE := $(filter-out %_test.go,$(wildcard internal/update/*.go))
 # What the tools for images need.
-IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) internal/recovery/recovery.go
+RECOVERY := $(filter-out %_test.go,$(wildcard internal/recovery/*.go))
+IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) $(RECOVERY)
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
 ifeq ($(ARCH),arm64)
@@ -169,7 +170,16 @@ pi-base pi-default:
 else
 pi-default: guests
 pi-base: PI_GUESTS :=
+# Optional directory of static ARM64 binaries. Boot tools share the update
+# slot with the launcher, without depending on user disks or volume names.
+ifneq ($(strip $(PI_TOOLS)),)
+pi-default: $(PI)/programs.bin
+$(PI)/programs.bin: guests $(PI)/piimage
+	$(PI)/piimage tools $(BUILD)/guests.elf "$(PI_TOOLS)" $@
+pi-default: PI_GUESTS := $(GUEST_NAMES) $(PI)/programs.bin $(wildcard $(PI_TOOLS)/NOTICE.txt)
+else
 pi-default: PI_GUESTS := $(GUEST_NAMES) $(BUILD)/guests.elf
+endif
 pi-base pi-default: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
 	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
 	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
@@ -190,6 +200,9 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
 PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestVolumeTransfers|TestComposeRemote|TestTimmyLogin|TestSSH.*|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
+ifneq ($(strip $(PI_TOOLS)),)
+PI_TESTS := $(PI_TESTS)|TestHostShellUSB$(if $(PI_PREVIOUS),|TestHostShellUpdate)
+endif
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
 run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 	@test -f $(PI_CARD)-run.img || { cp $(PI_CARD).img $(PI_CARD)-run.img && $(BUILD)/disk grow $(PI_CARD)-run.img 8192; }
@@ -199,10 +212,11 @@ test-pi4 test-pi5: PI_IMAGE := base
 test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
+		TEST_HOST_SHELL=$(if $(strip $(PI_TOOLS)),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
 
-$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
+$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
 	mkdir -p $(PI)
 	go build -trimpath -o $@ ./cmd/piimage
 
@@ -236,7 +250,10 @@ GUEST := $(filter-out %_test.go,$(wildcard internal/guest/*.go))
 $(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
 	$(COMPILE) -p $(MODULE)/internal/guest -o $@ $(GUEST)
 
-$(BUILD)/kernel.elf: $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a
+$(LIB)/hostboot.a: internal/hostboot/bundle.go $(LIB)/checksum.a
+	$(COMPILE) -p $(MODULE)/internal/hostboot -o $@ $<
+
+$(BUILD)/kernel.elf: $(LIB)/hostboot.a $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
@@ -256,8 +273,8 @@ $(LIB)/update.a: $(UPDATE) $(LIB)/fs.a $(LIB)/recovery.a
 $(BUILD)/.version: force | $(BUILD)
 	@echo "$(VERSION)" | cmp -s - $@ || echo "$(VERSION)" > $@
 
-$(LIB)/recovery.a: internal/recovery/recovery.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
-	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $<
+$(LIB)/recovery.a: $(RECOVERY) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $(RECOVERY)
 
 $(LIB)/facts.a: internal/facts/facts.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/facts -o $@ $<
@@ -317,7 +334,7 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
 
-MANAGEMENT := $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
@@ -385,8 +402,9 @@ hello: | $(BUILD)
 # Pass the executable as bytes, its size and the guests that it has. Capybara
 # loads its segments, schedules its threads and services its system calls. The
 # firmware of a PC loads one file with everything.
-guests_flags = -device loader,file=$(BUILD)/$(1).elf,addr=0x42000000,force-raw=on \
-	-device loader,addr=0x41fff000,data=$$(wc -c < $(BUILD)/$(1).elf | tr -d ' '),data-len=4 \
+guests_flags = $(call program_flags,$(BUILD)/$(1).elf,$(2))
+program_flags = -device loader,file=$(1),addr=0x42000000,force-raw=on \
+	-device loader,addr=0x41fff000,data=$$(wc -c < $(1) | tr -d ' '),data-len=4 \
 	-device loader,addr=0x41fff030,data=$(2),data-len=4
 ifeq ($(PLATFORM),pc)
 run test-timmy test-compose test-ssh test-postgres test-nginx: $(EFI_DEFAULT)
@@ -403,6 +421,24 @@ guest_flags = $(call guests_flags,$(1),$(if $(filter guests,$(1)),$(GUEST_BITS),
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
+
+.PHONY: host-tools test-host-shell
+host-tools: $(BUILD)/disk
+	DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
+
+ifneq ($(ARCH),arm64)
+test-host-shell:
+	@echo "The host tools require ARCH=arm64"; exit 1
+else
+ifneq ($(strip $(PI_TOOLS)),)
+test-host-shell: all $(BUILD)/disk $(PI)/programs.bin
+	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(QEMUFLAGS) $(call program_flags,$(PI)/programs.bin,$(GUEST_BITS))" \
+		go test -count=1 -timeout 4m -tags=integration -v -run '^TestHostShell$$' ./test
+else
+test-host-shell:
+	@echo "Set PI_TOOLS to the directory with the static ARM64 host tools"; exit 1
+endif
+endif
 
 # The same verified workload over a memory device and an xHCI USB disk.
 MEDIA_RUNS ?= 1

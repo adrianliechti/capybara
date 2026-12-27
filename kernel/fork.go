@@ -75,9 +75,22 @@ func (p *process) processGroup(n, pid, group uint64) uint64 {
 		return 0
 	}
 	for _, r := range processes {
-		if r != nil && r.app == p.app && r.sid == q.sid && r.pgid == group {
+		if r == nil || r.app != p.app {
+			continue
+		}
+		if r.sid == q.sid && r.pgid == group {
 			q.pgid = group
 			return 0
+		}
+		// A short first pipeline stage can exit before its peers finish
+		// joining the group. Preserve membership until its status is reaped.
+		if p.hostShell() {
+			for _, z := range r.children {
+				if z.pid != 0 && z.sid == q.sid && z.group == group {
+					q.pgid = group
+					return 0
+				}
+			}
 		}
 	}
 	return notPermitted
@@ -195,7 +208,7 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 }
 
 func (p *process) canFork() bool {
-	if p.tool || p.admin || p.shadow.blocks[0] != 0 || p.exited {
+	if p.tool && !p.hostShell() || p.admin || p.shadow.blocks[0] != 0 || p.exited {
 		return false
 	}
 	for i := range p.volumes {
@@ -293,6 +306,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 		return badAddress
 	}
 	q.processInfo = p.processInfo
+	q.host, q.hostCwd = p.host, p.hostCwd
 	q.actions = p.actions
 	q.app, q.network, q.poller = p.app, p.network, p.poller
 	q.app.refs++
@@ -328,7 +342,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 // Returning the pages and descriptors of an exited process need not wait
 // for its parent. Only a small wait status lives until wait4 or waitid.
 type childStatus struct {
-	pid, group, code, signal, ran uint64
+	pid, group, code, signal, ran, sid uint64
 }
 
 func (p *process) releaseParent() {
@@ -365,7 +379,7 @@ func (p *process) notifyParent() {
 	for i := range parent.children {
 		e := &parent.children[i]
 		if e.pid == 0 {
-			*e = childStatus{p.pid, p.pgid, p.exitCode & 255, p.termSignal, p.ran}
+			*e = childStatus{p.pid, p.pgid, p.exitCode & 255, p.termSignal, p.ran, p.sid}
 			parent.kick()
 			return
 		}

@@ -489,7 +489,7 @@ func (p *process) waitIO(t *thread, n, result uint64) {
 		return
 	}
 	f := p.file(t.arg)
-	if f == nil || f.kind != socketFile && f.kind != eventFile || f.flags&nonblock != 0 || flags&msgDontWait != 0 {
+	if f == nil || f.kind != socketFile && f.kind != eventFile && !(p.hostShell() && f.kind == consoleFile) || f.flags&nonblock != 0 || flags&msgDontWait != 0 {
 		return
 	}
 	f.refs++

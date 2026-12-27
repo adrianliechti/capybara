@@ -16,7 +16,7 @@ import (
 func (m *machine) again() string {
 	m.t.Helper()
 	m.until("\nCapybara OS  /  ")
-	return m.until("Type help for commands.\n") + m.until(prompt)
+	return m.until(prompt)
 }
 
 // crashLog reads the file, which has prompts itself.
@@ -163,7 +163,7 @@ func TestBoardOutput(t *testing.T) {
 	image(t, "put", path, vm, "slow.vm")
 	image(t, "put", path, vm, "password") // any file, so nobody has to choose one
 	m := boot(t, "-drive", "if=sd,format=raw,throttling.bps-read=15000000,file="+path)
-	m.until("Type help for commands.\n")
+	m.until("Capybara OS  /  ")
 	start := time.Now()
 	m.until("slow: Started process 1.\n")
 	if d := time.Since(start); d < 2*time.Second {

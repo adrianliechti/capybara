@@ -1,0 +1,207 @@
+# Pi host command reference
+
+[Using the shell](host-shell.md) · [System commands](#system-commands) · [Management console](#management-console)
+
+## Local and SSH shell
+
+This table covers the 142 distinct names in the static Zsh builtin registry and `/bin` on the [Pi image with host tools](host-shell.md#build). The registry contains 101 names. Zsh gives seven of them reserved word precedence. There are 44 files in `/bin`, with three overlaps. Use `/bin/echo`, `/bin/printf` or `/bin/pwd` to force the Rust implementation.
+
+Run `help` for the installed commands, `enable` to list the builtin registry, `enable -r` for the full shell grammar and `whence -w NAME` to check precedence. This inventory covers command lookup. A name in the registry can still need a terminal, a running job or a supported kernel feature.
+
+| Name | Selected by Zsh | External path | External provider |
+| --- | --- | --- | --- |
+| `-` | Zsh builtin | — | — |
+| `.` | Zsh builtin | — | — |
+| `:` | Zsh builtin | — | — |
+| `[` | Zsh builtin | — | — |
+| `alias` | Zsh builtin | — | — |
+| `autoload` | Zsh builtin | — | — |
+| `awk` | External | `/bin/awk` | uutils/awk |
+| `basename` | External | `/bin/basename` | uutils/coreutils |
+| `bg` | Zsh builtin | — | — |
+| `bindkey` | Zsh builtin | — | — |
+| `break` | Zsh builtin | — | — |
+| `builtin` | Zsh builtin | — | — |
+| `bye` | Zsh builtin | — | — |
+| `cat` | External | `/bin/cat` | uutils/coreutils |
+| `cd` | Zsh builtin | — | — |
+| `chdir` | Zsh builtin | — | — |
+| `chmod` | External | `/bin/chmod` | uutils/coreutils |
+| `command` | Zsh builtin | — | — |
+| `compadd` | Zsh builtin | — | — |
+| `comparguments` | Zsh builtin | — | — |
+| `compcall` | Zsh builtin | — | — |
+| `compctl` | Zsh builtin | — | — |
+| `compdescribe` | Zsh builtin | — | — |
+| `compfiles` | Zsh builtin | — | — |
+| `compgroups` | Zsh builtin | — | — |
+| `compquote` | Zsh builtin | — | — |
+| `compset` | Zsh builtin | — | — |
+| `comptags` | Zsh builtin | — | — |
+| `comptry` | Zsh builtin | — | — |
+| `compvalues` | Zsh builtin | — | — |
+| `continue` | Zsh builtin | — | — |
+| `coreutils` | External | `/bin/coreutils` | uutils/coreutils |
+| `cp` | External | `/bin/cp` | uutils/coreutils |
+| `cut` | External | `/bin/cut` | uutils/coreutils |
+| `date` | External | `/bin/date` | uutils/coreutils |
+| `declare` | Zsh reserved word | — | — |
+| `df` | External | `/bin/df` | uutils/coreutils |
+| `dirname` | External | `/bin/dirname` | uutils/coreutils |
+| `dirs` | Zsh builtin | — | — |
+| `disable` | Zsh builtin | — | — |
+| `disown` | Zsh builtin | — | — |
+| `du` | External | `/bin/du` | uutils/coreutils |
+| `echo` | Zsh builtin | `/bin/echo` | uutils/coreutils |
+| `echotc` | Zsh builtin | — | — |
+| `echoti` | Zsh builtin | — | — |
+| `emulate` | Zsh builtin | — | — |
+| `enable` | Zsh builtin | — | — |
+| `eval` | Zsh builtin | — | — |
+| `exec` | Zsh builtin | — | — |
+| `exit` | Zsh builtin | — | — |
+| `export` | Zsh reserved word | — | — |
+| `false` | Zsh builtin | — | — |
+| `fc` | Zsh builtin | — | — |
+| `fg` | Zsh builtin | — | — |
+| `find` | External | `/bin/find` | uutils/findutils |
+| `float` | Zsh reserved word | — | — |
+| `functions` | Zsh builtin | — | — |
+| `getln` | Zsh builtin | — | — |
+| `getopts` | Zsh builtin | — | — |
+| `grep` | External | `/bin/grep` | uutils/grep |
+| `hash` | Zsh builtin | — | — |
+| `head` | External | `/bin/head` | uutils/coreutils |
+| `help` | External | `/bin/help` | Capybara (Go) |
+| `history` | Zsh builtin | — | — |
+| `id` | External | `/bin/id` | uutils/coreutils |
+| `integer` | Zsh reserved word | — | — |
+| `jobs` | Zsh builtin | — | — |
+| `kill` | Zsh builtin | — | — |
+| `let` | Zsh builtin | — | — |
+| `limit` | Zsh builtin | — | — |
+| `local` | Zsh reserved word | — | — |
+| `logout` | Zsh builtin | — | — |
+| `ls` | External | `/bin/ls` | uutils/coreutils |
+| `mkdir` | External | `/bin/mkdir` | uutils/coreutils |
+| `mv` | External | `/bin/mv` | uutils/coreutils |
+| `noglob` | Zsh builtin | — | — |
+| `paste` | External | `/bin/paste` | uutils/coreutils |
+| `popd` | Zsh builtin | — | — |
+| `print` | Zsh builtin | — | — |
+| `printenv` | External | `/bin/printenv` | uutils/coreutils |
+| `printf` | Zsh builtin | `/bin/printf` | uutils/coreutils |
+| `pushd` | Zsh builtin | — | — |
+| `pushln` | Zsh builtin | — | — |
+| `pwd` | Zsh builtin | `/bin/pwd` | uutils/coreutils |
+| `r` | Zsh builtin | — | — |
+| `read` | Zsh builtin | — | — |
+| `readlink` | External | `/bin/readlink` | uutils/coreutils |
+| `readonly` | Zsh reserved word | — | — |
+| `realpath` | External | `/bin/realpath` | uutils/coreutils |
+| `rehash` | Zsh builtin | — | — |
+| `return` | Zsh builtin | — | — |
+| `rm` | External | `/bin/rm` | uutils/coreutils |
+| `rmdir` | External | `/bin/rmdir` | uutils/coreutils |
+| `sched` | Zsh builtin | — | — |
+| `sed` | External | `/bin/sed` | uutils/sed |
+| `set` | Zsh builtin | — | — |
+| `setopt` | Zsh builtin | — | — |
+| `sha256sum` | External | `/bin/sha256sum` | uutils/coreutils |
+| `shift` | Zsh builtin | — | — |
+| `sort` | External | `/bin/sort` | uutils/coreutils |
+| `source` | Zsh builtin | — | — |
+| `stat` | External | `/bin/stat` | uutils/coreutils |
+| `suspend` | Zsh builtin | — | — |
+| `system` | External | `/bin/system` | Capybara (Go) |
+| `tail` | External | `/bin/tail` | uutils/coreutils |
+| `tar` | External | `/bin/tar` | uutils/tar |
+| `tee` | External | `/bin/tee` | uutils/coreutils |
+| `test` | Zsh builtin | — | — |
+| `times` | Zsh builtin | — | — |
+| `touch` | External | `/bin/touch` | uutils/coreutils |
+| `tr` | External | `/bin/tr` | uutils/coreutils |
+| `trap` | Zsh builtin | — | — |
+| `true` | Zsh builtin | — | — |
+| `ttyctl` | Zsh builtin | — | — |
+| `type` | Zsh builtin | — | — |
+| `typeset` | Zsh reserved word | — | — |
+| `ulimit` | Zsh builtin | — | — |
+| `umask` | Zsh builtin | — | — |
+| `unalias` | Zsh builtin | — | — |
+| `uname` | External | `/bin/uname` | uutils/coreutils |
+| `unfunction` | Zsh builtin | — | — |
+| `unhash` | Zsh builtin | — | — |
+| `uniq` | External | `/bin/uniq` | uutils/coreutils |
+| `unlimit` | Zsh builtin | — | — |
+| `unset` | Zsh builtin | — | — |
+| `unsetopt` | Zsh builtin | — | — |
+| `vared` | Zsh builtin | — | — |
+| `wait` | Zsh builtin | — | — |
+| `wc` | External | `/bin/wc` | uutils/coreutils |
+| `whence` | Zsh builtin | — | — |
+| `where` | Zsh builtin | — | — |
+| `which` | Zsh builtin | — | — |
+| `whoami` | External | `/bin/whoami` | uutils/coreutils |
+| `xargs` | External | `/bin/xargs` | uutils/findutils |
+| `zcompile` | Zsh builtin | — | — |
+| `zformat` | Zsh builtin | — | — |
+| `zle` | Zsh builtin | — | — |
+| `zmodload` | Zsh builtin | — | — |
+| `zparseopts` | Zsh builtin | — | — |
+| `zregexparse` | Zsh builtin | — | — |
+| `zsh` | External | `/bin/zsh` | Zsh 5.9.3 |
+| `zstyle` | Zsh builtin | — | — |
+
+All 34 coreutils applets share one static executable. `coreutils --list` reports the selected names. `find` and `xargs` have separate binaries. Other Zsh language tokens such as `if`, `for`, `[[` and `while` are syntax. Guest filesystems have their own command sets.
+
+## System commands
+
+The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `system help`, `system -h` or `system --help` for the summary. For rows with JSON support, put `--json` after the command name, as in `system disk --json`.
+
+| Command | Purpose | JSON |
+| --- | --- | --- |
+| `system disk` | Physical devices, labels, mount paths and UUIDs | Yes |
+| `system volume` | Named volumes and free space | Yes |
+| `system net` | DHCP address, routes, DNS and network counters | Yes |
+| `system ssh`, `system ssh on`, `system ssh off` | Show or change SSH and SFTP. Stopping SSH disconnects all remote sessions | No |
+| `system update`, `system update check` | Show boot slots or verify a staged update | Status only |
+| `system logs`, `system logs -n COUNT` | Show the current boot's system events in order, optionally limited to the last COUNT entries | No |
+| `system machine` | Host inventory | Yes |
+| `system guests` | Running and saved guests | Yes |
+| `system ps` | Processes | No |
+| `system mem` | Memory | No |
+| `system temp` | Board temperature, fan and power warnings | No |
+| `system date` | UTC clock and time source | No |
+| `system keyboard` | Physical keyboard layout | No |
+
+## Management console
+
+Type `exit` at the physical Zsh prompt or use `ssh -t root@HOST console` to enter the [Go recovery console](../internal/shell/shell.go). Operations that change disks, manage guests or restart the machine remain available there. A command typed at the Zsh prompt follows the first table. For example, `kill` there is a shell builtin and `date` is a uutils command.
+
+| Console commands | Provider and scope |
+| --- | --- |
+| `help`, `clear`, `pwd`, `cd`, `ls`, `cat`, `df`, `touch`, `mkdir`, `mv`, `rm`, `write`, `append` | Go shell. The last two write literal text without adding a newline |
+| `exit` | End an SSH console session. In a local Zsh session, return to the physical console |
+| `zsh` | Start Zsh from the physical console on a card with host tools |
+| `net`, `ping`, `nslookup`, `wget` | Go network status and network utility |
+| `machine`, `guests`, `ps`, `mem`, `temp`, `usb` | Go host inventory, process and board status |
+| `date`, `date sync`, `keyboard`, `keyboard us`, `keyboard uk`, `keyboard de`, `keyboard ch` | Go clock and keyboard setup |
+| `password`, `ssh`, `ssh on`, `ssh off` | Go password setup and SSH supervisor. Choose the password locally |
+| `disk`, `disk label`, `disk mount`, `disk unmount`, `disk test`, `disk test ram`, `disk format` | Go disk manager and storage tests |
+| `volume`, `volume create`, `volume clone`, `volume rm`, `volume format` | Go WFS2 volume manager |
+| `volume export`, `volume import`, `image import` | Go SSH stream handlers. Run as a direct SSH command without a PTY |
+| `start`, `attach`, `log`, `kill` | Go guest manager |
+| `logs` | Go recovery console, latest 50 system events. Use `log NAME` for a single guest |
+| `mola` | Bundled Mola launcher for Debian |
+| `timmy`, `timmy help`, `timmy run`, `timmy exec`, `timmy port` | Bundled Timmy launcher and host port manager |
+| `timmy login`, `timmy logout`, `timmy registry login`, `timmy registry logout` | Timmy registry credentials |
+| `timmy volume create`, `timmy volume ls`, `timmy volume list`, `timmy volume rm` | Timmy named volumes |
+| `timmy compose` followed by `config`, `up`, `down`, `stop`, `run`, `exec`, `ps`, `logs`, `port`, `login` or `logout` | Timmy Compose |
+| `update`, `update check`, `update switch`, `reboot`, `poweroff` | Go boot-slot and power management |
+
+The original console accepts `--json` after `machine`, `guests`, `disk`, `volume` and `update`. Its separate diagnostic crash hook is reserved for integration tests.
+
+### Direct SSH commands
+
+`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `keyboard`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `mola`, `timmy`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).

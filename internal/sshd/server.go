@@ -24,6 +24,7 @@ type Server struct {
 	Password       func(string) bool
 	AuthorizedKeys func() []byte
 	Console        console.Remote
+	Native         ShellControl
 	Files          files.FS
 	Volumes        *Volumes
 }
@@ -129,6 +130,20 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 	}
 	defer ch.Close()
 	tty := false
+	var initial window
+	changes := make(chan window, 1)
+	resize := func(r *ssh.Request) bool {
+		var w window
+		if !tty || ssh.Unmarshal(r.Payload, &w) != nil {
+			return false
+		}
+		select {
+		case <-changes:
+		default:
+		}
+		changes <- w
+		return true
+	}
 	for r := range reqs {
 		var arg struct{ Text string }
 		var run func(context.Context) error
@@ -140,15 +155,18 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 				Modes                        string
 			}
 			ok := !tty && ssh.Unmarshal(r.Payload, &pty) == nil
+			if ok {
+				initial = window{pty.Columns, pty.Rows, pty.Width, pty.Height}
+			}
 			tty = tty || ok
 			r.Reply(ok, nil)
 			continue
 		case "window-change":
-			r.Reply(tty, nil)
+			r.Reply(resize(r), nil)
 			continue
 		case "shell":
 			if len(r.Payload) == 0 {
-				run = func(ctx context.Context) error { return s.Console.Shell(ctx, ch, ch, tty) }
+				run = func(ctx context.Context) error { return s.shell(ctx, ch, tty, initial, changes, nil) }
 			}
 		case "exec":
 			if ssh.Unmarshal(r.Payload, &arg) == nil {
@@ -158,7 +176,7 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 							return err
 						}
 					}
-					return s.Console.Exec(ctx, arg.Text, ch, ch, tty)
+					return s.shell(ctx, ch, tty, initial, changes, &arg.Text)
 				}
 			}
 		case "subsystem":
@@ -176,7 +194,7 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 		go func() {
 			defer cancel()
 			for next := range reqs {
-				next.Reply(tty && next.Type == "window-change", nil)
+				next.Reply(next.Type == "window-change" && resize(next), nil)
 			}
 		}()
 		var status struct{ Code uint32 }

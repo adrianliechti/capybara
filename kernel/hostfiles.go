@@ -203,7 +203,7 @@ func (p *process) hostFiles(t *thread) uint64 {
 	if instance != 0 && (m == nil || m.instance != instance || !p.admin) {
 		return noEntry
 	}
-	if !p.admin && !p.inspect {
+	if !p.admin && !p.inspect && !p.hostSystem() {
 		if p.config.Run == nil {
 			if !p.config.Project.AllowsInput(name) {
 				return accessDenied
@@ -255,7 +255,15 @@ func (p *process) hostFiles(t *thread) uint64 {
 	}
 	// The kernel limits the local status tool to reads. It needs the
 	// same saved guest files that the SSH inventory can see.
-	d, path, err := hostPath(name, p.admin || p.inspect)
+	savedReport := false
+	if p.hostSystem() {
+		disk, rel := mountedPath(name)
+		if op != fs.HostRead || disk != volume || savedGuest(rel) == nil {
+			return accessDenied
+		}
+		savedReport = true
+	}
+	d, path, err := hostPath(name, p.admin || p.inspect || savedReport)
 	if err != 0 {
 		return err
 	}
@@ -371,6 +379,11 @@ func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 			n++
 		}
 		for i := 0; i < mountCount(); i++ {
+			// Only the SSH file service can open external filesystems.
+			// A native directory walk must not fail at an inaccessible mount.
+			if !admin && mountStore(i) == nil {
+				continue
+			}
 			if disk := mountName(i, uuid); disk != nil && n < len(list) {
 				list[n].Directory(disk)
 				n++

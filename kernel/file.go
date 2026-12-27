@@ -180,7 +180,7 @@ func (p *process) dropFile(f *description) {
 	if f.refs != 0 {
 		return
 	}
-	if f.kind == eventFile || f.kind == pipeFile || f.kind == socketFile {
+	if f.kind == eventFile || f.kind == pipeFile || f.kind == socketFile || p.hostShell() && f.kind == consoleFile {
 		p.unwatch(f)
 	}
 	switch f.kind {
@@ -247,6 +247,9 @@ func (p *process) closeFiles(exec bool) {
 		a := p.app
 		a.refs--
 		if a.refs == 0 {
+			if p.hostShell() {
+				releaseRun(uint64(uintptr(unsafe.Pointer(p.host))-directMap), 1)
+			}
 			if a.image != nil {
 				a.image.release()
 			}

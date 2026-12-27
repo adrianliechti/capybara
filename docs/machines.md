@@ -464,6 +464,8 @@ Use `image=mola` in a guest file to run that launcher. The limit is 288 MiB per 
 
 ## Update Capybara
 
+On a [Pi with the Zsh host tools](host-shell.md), keep `PI_TOOLS=build/host-tools/bin` on the `make pi-default` command below. Use the direct SSH commands as shown or enter `ssh -t root@HOST console` to use the Go console.
+
 When upgrading from a release that uses the `capy` account, use that name for the upload and reboot. After the new version starts, sign in as `root` with the same password or authorized key. The SSH host key stays the same.
 
 A Raspberry Pi or a PC started from its own drive has two boot slots. To update it, upload the matching `.update` package to the main disk. Use a temporary name until the upload has finished. A full `.img` is for creating a new card or drive.

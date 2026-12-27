@@ -35,27 +35,29 @@ func main() {
 	initHealth()
 	initRemote()
 	printText("\nCapybara OS  /  " + archName + "\n")
+	var boot eventLine
+	boot.text("Capybara OS  /  " + archName + "  /  ")
+	boot.text(version)
+	boot.record()
 	tellCrash()
+	var mainDisk eventLine
 	if d, msg := initStorage(); msg != "" {
-		printText(msg)
+		mainDisk.text(msg)
+		mainDisk.warning = true
 	} else if msg := mountVolume(d); msg != "" {
-		printText(msg)
+		mainDisk.text(msg)
+		mainDisk.warning = true
 	} else {
-		printText(diskName())
-		printText("  /  WFS2 mounted")
-		if volume.ReadOnly() {
-			printText(" read-only")
-		}
-		if volume.Damaged() {
-			printText(", files are missing because the disk is damaged")
-		}
+		mainDisk.text(diskName())
+		mainDisk.text("  /  ")
+		mainDisk.filesystem(volume)
 		if newCard() && store.Format(disk) == fs.OK {
-			printText(", first start")
+			mainDisk.text(", first start")
 		}
-		store.mount()
+		store.mount(&mainDisk)
 		migrateAccess()
 	}
-	put('\n')
+	mainDisk.diskNotice(false)
 	saveCrash()
 	readStop()
 	loadLayout()
@@ -72,12 +74,8 @@ func main() {
 			printText("waiting for DHCP")
 		}
 	}
-	put('\n')
-	if toBegin = wantsPassword(); toBegin {
-		put('\n')
-	} else {
-		printHint() // before guests that take long to start
-	}
+	printText("\n\n")
+	toBegin = wantsPassword()
 	console.FS, console.Put, console.Network, console.Machine = volume, put, networkCommand, machineCommand
 	console.Find, console.Mounts, console.Busy = volumeOf, listMounts, activeSettings
 	console.Media, console.Now = externalPath, fileTime
@@ -86,6 +84,7 @@ func main() {
 			console.Guests[i] = name
 		}
 	}
+	console.HostShell = hasHostShell()
 	remoteShell.Guests = console.Guests
 	working()
 	startCPUs()

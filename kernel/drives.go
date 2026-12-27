@@ -162,7 +162,9 @@ func (u *unit) format(name, confirm []byte) {
 	if !prepareDrive(u, volume.Mounted() && u.isSATA()) {
 		return
 	}
-	u.mount()
+	var line eventLine
+	u.mount(&line)
+	printBytes(line.data[:line.n])
 	put('\n')
 	if u.volume.Mounted() {
 		u.reserved = false
@@ -318,7 +320,9 @@ func listDrives() bool {
 		case !u.ready:
 			printText("not ready, or without a card")
 		default:
-			u.describe()
+			var line eventLine
+			u.describe(&line)
+			printBytes(line.data[:line.n])
 			switch {
 			case u.main:
 				printText(", Capybara's disk, in use")

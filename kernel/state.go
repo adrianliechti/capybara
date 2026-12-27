@@ -229,7 +229,7 @@ func describeGuests(w *facts.Writer) {
 		w.Open("", '{')
 		w.Number("id", uint64(i+1))
 		w.Bytes("name", nameOf(&p.name))
-		w.Flag("service", p.admin)
+		w.Flag("service", p.admin || p.hostShell())
 		w.Number("ran", p.ran/(p.hz/1000))
 		w.Number("uptime", (counter()-p.started)/p.hz)
 		w.Number("memory", p.used)

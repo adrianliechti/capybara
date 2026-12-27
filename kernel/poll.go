@@ -89,6 +89,10 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 		}
 		switch f.kind {
 		case eventFile, socketFile, pipeFile:
+		case consoleFile:
+			if !p.hostShell() {
+				return notPermitted
+			}
 		default:
 			return notPermitted
 		}
@@ -184,10 +188,10 @@ func (p *process) events(f *description) uint32 {
 		return f.pipe.events(f)
 	case consoleFile:
 		var flags uint32
-		if p.terminal().input.Readable() {
+		if p.terminal().input.Readable() || p.hostShell() && p.host.eof {
 			flags = netstack.Readable
 		}
-		if f.flags&3 != 0 {
+		if f.flags&3 != 0 && (!p.hostShell() || p.host.room() >= 2) {
 			flags |= netstack.Writable
 		}
 		return flags

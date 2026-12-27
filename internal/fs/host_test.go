@@ -5,6 +5,48 @@ import (
 	"testing"
 )
 
+func TestHostClock(t *testing.T) {
+	v, disk := large(t, 8)
+	// A legacy file has no timestamp field. An explicit epoch does.
+	want(t, v.Write([]byte("old"), []byte("untouched"), false), OK)
+	want(t, v.CreateFile([]byte("epoch"), 0600, 0, true), OK)
+	want(t, v.Commit(), OK)
+	now := uint64(1800000000) * 1e9
+	v.SetClock(func() uint64 { return now })
+	check := func(name string, mode, modified uint64) {
+		t.Helper()
+		item, err := v.Stat([]byte(name))
+		want(t, err, OK)
+		if m, ts := v.Attributes(item.Number); m != mode || ts != modified {
+			t.Fatalf("%s: got %o %d, want %o %d", name, m, ts, mode, modified)
+		}
+	}
+	check("old", 0644, now)
+	check("epoch", 0600, 0)
+	now++
+	created := now
+	want(t, v.MakeDirectory([]byte("local")), OK)
+	want(t, v.CreateDirectory([]byte("private"), 0700, now), OK)
+	_, err := v.HostIO(HostMkdir, []byte("remote"), 0, nil, now)
+	want(t, err, OK)
+	want(t, v.Write([]byte("local/file"), []byte("hello"), false), OK)
+	check("local/file", 0644, created)
+	now++
+	updated := now
+	want(t, v.Write([]byte("local/file"), []byte(" world"), true), OK)
+	v.Unmount()
+	want(t, mount(v, disk), OK)
+	now++
+	v.SetClock(func() uint64 { return now })
+	check("old", 0644, now)
+	check("epoch", 0600, 0)
+	check("local", 0755, created)
+	check("private", 0700, created)
+	check("remote", 0755, created)
+	check("local/file", 0644, updated)
+	content(t, v, "local/file", []byte("hello world"))
+}
+
 func TestHostDirectoryEntry(t *testing.T) {
 	const id = "842422f2-6813-4f41-9ffb-d0297db0a305"
 	var entry HostEntry
@@ -210,5 +252,44 @@ func TestInterruptedHostReplace(t *testing.T) {
 			want(t, result, OK)
 			break
 		}
+	}
+}
+
+func TestOpenHostIdentity(t *testing.T) {
+	v, d := large(t, 8)
+	ids := new(NodeIDs)
+	v.TrackNodes(ids, 9)
+	a, b := []byte("item"), []byte("moved")
+	want(t, v.Write(a, []byte("initial"), false), OK)
+	item, err := v.Stat(a)
+	want(t, err, OK)
+	id, g := v.Identity(item.Number)
+	if id != 9 {
+		t.Fatal("missing mount identity")
+	}
+	want(t, v.Rename(a, b), OK)
+	_, err = v.HostIO(HostAppend, b, 0, []byte("second"), 1)
+	want(t, err, OK)
+	if m, n := v.Identity(item.Number); m != id || n != g {
+		t.Fatal("rename or write lost identity")
+	}
+	want(t, v.Write(a, []byte("replacement"), false), OK)
+	want(t, v.ReplaceFile(a, b), OK)
+	if _, n := v.Identity(item.Number); n == g {
+		t.Fatal("replacement retained old descriptor")
+	}
+	_, g = v.Identity(item.Number)
+	want(t, v.Remove(b), OK)
+	if _, n := v.Identity(item.Number); n == g {
+		t.Fatal("removal retained old descriptor")
+	}
+	v.Unmount()
+	if m, _ := v.Identity(0); m != 0 {
+		t.Fatal("unmounted volume has an identity")
+	}
+	want(t, mount(v, d), OK)
+	v.TrackNodes(ids, 10)
+	if m, _ := v.Identity(item.Number); m == id || m == 0 {
+		t.Fatal("reused mount identity")
 	}
 }

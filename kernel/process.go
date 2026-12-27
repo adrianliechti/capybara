@@ -87,6 +87,8 @@ type process struct {
 	threadEnd    int // bound scheduler scans by the highest occupied slot
 	current      int // thread that ran last
 	exited       bool
+	host         *hostSession
+	hostCwd      hostRef
 	tool         bool // the shell waits for it
 	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
@@ -238,12 +240,27 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	if !p.native() {
 		p.config.ArgCount, p.config.EnvCount = 0, 0 // a container's, not the launcher's
 	}
+	if hostTarget && (string(cmd) == "terminal" || string(cmd) == "script") {
+		if !hasHostShell() || !p.initHost(string(cmd) == "terminal") {
+			return "Unable to start the host shell."
+		}
+	}
 	p.initConsole()
 	if !p.tool && !p.admin {
 		p.chooseCPUs(p.config.CPUs)
 	}
 	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
+	if hasHostShell() {
+		size = uint64(len(programs[0]))
+	}
 	switch {
+	case p.hostShell():
+		data := hostProgram([]byte("zsh"))
+		if len(data) == 0 {
+			return "Missing host shell."
+		}
+		base = uint64(uintptr(unsafe.Pointer(&data[0])) - directMap)
+		size = uint64(len(data))
 	case p.tool || p.admin:
 		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
 		if size == 0 {
@@ -371,11 +388,17 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if p.admin && updates.owner == p.pid {
+	if p.admin && !p.asks {
+		p.stopShells()
+	}
+	if p.hostShell() && p.parent == 0 {
+		p.closeFamily()
+	}
+	if (p.admin || p.hostSystem()) && updates.owner == p.pid {
 		updates.job.Cancel()
 		updates.owner = 0
 	}
-	if !p.tool && !p.asks && p.parent == 0 {
+	if !p.tool && !p.asks && p.parent == 0 && !p.hostShell() {
 		p.bury()
 	}
 	p.deactivate()
@@ -658,6 +681,12 @@ func (p *process) finish() {
 	}
 	if p.asks {
 		p.asked()
+		return
+	}
+	if p.hostShell() && attached == p {
+		p.remove()
+		printText("\nRecovery console. Type zsh to return to Zsh or help for commands.\n")
+		console.Prompt()
 		return
 	}
 	again := p.revive()

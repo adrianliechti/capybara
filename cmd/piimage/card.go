@@ -25,7 +25,7 @@ const (
 
 // card makes an SD card that starts Capybara on a Raspberry Pi 4 or 5, and the
 // file for an update of one.
-func card(version, kernel, tool, firmware, output, guests, launcher string) error {
+func card(version, kernel, tool, firmware, output, guests, launcher, notices string) error {
 	image, err := bundle(kernel, tool, guests, launcher)
 	if err != nil {
 		return err
@@ -41,6 +41,13 @@ func card(version, kernel, tool, firmware, output, guests, launcher string) erro
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if path == "kernel/pi/notice.txt" && notices != "" {
+			extra, err := os.ReadFile(notices)
+			if err != nil {
+				return err
+			}
+			data = append(append(data, '\n'), extra...)
 		}
 		files = append(files, bootimage.File{Name: filepath.Base(path), Data: data})
 	}

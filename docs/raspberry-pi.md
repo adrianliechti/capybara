@@ -6,8 +6,8 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 | On the physical Pi 5 | |
 | --- | --- |
-| Works | The start from the card, the screen, a wireless keyboard with its USB receiver, Ethernet, the card at 200 MHz, a USB stick with the disk of a Debian guest, remote management and a network update on the earlier HTTPS release |
-| Not tried yet | SSH and SFTP on the new release, an NVMe drive, a fan, the restart after a crash or hang, and the way back from a failed update |
+| Works | The start from the card, the screen, a wireless keyboard with its USB receiver, Ethernet, the card at 200 MHz, a USB stick with the disk of a Debian guest, root login over SSH, SFTP, an A/B update and Zsh over SSH |
+| Not tried yet | An NVMe drive, a fan, the restart after a crash or hang, and the way back from a failed update |
 
 ## Choose and build a card
 
@@ -20,6 +20,8 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 `make pi-base` builds only the first and needs none of them.
 
+For [Zsh and the host utilities](host-shell.md#build), build the static tools and use `make pi-default PI_TOOLS=build/host-tools/bin`. This keeps the guest launchers and adds the [host commands](host-commands.md) to the same two-slot layout. After initial setup, the physical console and SSH both open Zsh. At `root@capybara:/#`, run `help` or `ls -la`. On the Pi, type `exit` for the Go recovery prompt and `zsh` to return. Examples in this guide at `capybara:/>` use the recovery prompt.
+
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 
@@ -29,7 +31,7 @@ You need a board with at least 2 GB of RAM. The models with 1 GB show nothing, b
 
 ## First start on a board
 
-The screen and the serial line should show this, with other numbers:
+The screen and serial line on a Go console image show output like the following. The [Zsh image](host-shell.md) puts healthy mount messages and update confirmations in `system logs`. Run `system disk` for current mounts and `system update` for slot status.
 
 ```text
 Raspberry Pi 5  /  8 GiB  /  2400 MHz

@@ -119,6 +119,53 @@ type Volume struct {
 	draft    draft
 	pinned   *File // at most one long read on this mount
 	changes  int
+
+	// The host can keep descriptors open across calls from several clients.
+	// A slot number alone is not an identity after removal and reuse.
+	ids *NodeIDs
+
+	// Host mounts supply a wall clock in nanoseconds. Older nodes with no
+	// timestamp use the time they became visible, without changing the disk.
+	clock     func() uint64
+	mountedAt uint64
+}
+
+// SetClock enables timestamps for writes through the management console
+// and records a fallback time for the root and undated legacy entries.
+func (v *Volume) SetClock(now func() uint64) {
+	v.clock, v.mountedAt = now, now()
+}
+
+func (v *Volume) MountedAt() uint64 { return v.mountedAt }
+
+// NodeIDs are optional, in-memory identities for a single mount. No metadata
+// or format change is needed on disk. The caller chooses a fresh mount ID.
+type NodeIDs struct {
+	mount      uint64
+	generation [MaxFiles]uint64
+}
+
+func (v *Volume) TrackNodes(ids *NodeIDs, mount uint64) {
+	*ids = NodeIDs{mount: mount}
+	v.ids = ids
+}
+
+// Identity is stable across writes and ordinary renames. The root has
+// number zero. An unmounted filesystem never returns a live identity.
+func (v *Volume) Identity(number int) (uint64, uint64) {
+	if v.ids == nil || v.dev == nil || number < 0 || number > MaxFiles {
+		return 0, 0
+	}
+	if number == 0 {
+		return v.ids.mount, 0
+	}
+	return v.ids.mount, v.ids.generation[number-1]
+}
+
+func (v *Volume) invalidateNode(number int) {
+	if v.ids != nil {
+		v.ids.generation[number-1]++
+	}
 }
 
 func (v *Volume) Mounted() bool  { return v.dev != nil }
@@ -434,11 +481,25 @@ func (v *Volume) commit(slot int, old *[nodeSize]byte) Result {
 	}
 	if err != OK {
 		copy(v.node(slot), old[:])
+	} else if v.node(slot)[0] == freeNode && node(old[:]).named() {
+		v.invalidateNode(slot + 1)
 	}
 	return err
 }
 
 func (v *Volume) MakeDirectory(path []byte) Result {
+	if v.clock == nil {
+		return v.createDirectory(path, 0755, 0, false)
+	}
+	return v.CreateDirectory(path, 0755, v.clock())
+}
+
+// CreateDirectory commits the mode and timestamp with the new directory.
+func (v *Volume) CreateDirectory(path []byte, mode, now uint64) Result {
+	return v.createDirectory(path, mode, now, true)
+}
+
+func (v *Volume) createDirectory(path []byte, mode, now uint64, attributes bool) Result {
 	if err := v.writable(-1); err != OK {
 		return err
 	}
@@ -464,6 +525,9 @@ func (v *Volume) MakeDirectory(path []byte) Result {
 		n[1] = unixRecord
 	}
 	n.setName(dir, name)
+	if attributes {
+		n.attributes(mode, now)
+	}
 	err = v.commit(slot, &old)
 	v.end()
 	return err

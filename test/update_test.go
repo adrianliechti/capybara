@@ -127,7 +127,7 @@ func (u *updated) log() string { return filepath.Join(u.dir, fmt.Sprintf("qemu%d
 func (u *updated) banner() string {
 	u.t.Helper()
 	u.until("\nCapybara OS  /  ")
-	return u.until("Type help for commands.\n") + u.until(prompt)
+	return u.until(prompt)
 }
 
 // next goes along with a reset of the machine.
@@ -258,8 +258,14 @@ func (u *updated) installWhileConnected() {
 			t.Fatalf("concurrent %q: %q %v", command, out, err)
 		}
 	}
-	if out, err := h.command("rm "+stagedName, ""); err == nil || !strings.Contains(out, "in use") {
+	if out, err := h.command("rm "+stagedName, ""); err == nil {
 		t.Fatalf("removed update during verification: %q %v", out, err)
+	}
+	// Native rm cannot see the management inbox at all. Check the lock
+	// independently using the Go console, which can see the staged file.
+	u.send("rm " + stagedName)
+	if got := u.until(prompt); !strings.Contains(got, "file in use") {
+		t.Fatalf("staged package was not locked: %s", got)
 	}
 	h.put("/while-installing", strings.NewReader("ok"))
 	u.expect("cat while-installing", "ok\n")
@@ -315,7 +321,9 @@ func (u *updated) wait(version, slot, failed, reason string) {
 func (u *updated) sync() {
 	u.t.Helper()
 	u.send("cat its.end")
-	u.until("cat its.end\nerror: file not found\n" + prompt)
+	if got := u.until("cat its.end\nerror: file not found\n" + prompt); strings.Contains(got, "Capybara works and stays") {
+		u.t.Fatalf("successful update interrupted the console: %s", got)
+	}
 }
 
 // release is an update with another version, and maybe with other instructions
@@ -476,7 +484,14 @@ func (u *updated) decided(slot string) {
 // begun returns a machine with some files and volumes and the service.
 func begun(t *testing.T) *updated {
 	u := newUpdated(t)
-	if got := u.start(); !strings.Contains(got, "WFS2 mounted, first start, volumes 3830 MiB") {
+	got := u.start()
+	// A previous card may predate system logs. A quiet host image keeps
+	// the same first-start diagnostics in the recovery console's log.
+	if u.bootedZsh && !strings.Contains(got, "WFS2 mounted") {
+		u.send("logs")
+		got = u.until(prompt)
+	}
+	if !strings.Contains(got, "WFS2 mounted, first start, volumes 3830 MiB") {
 		t.Fatal(got)
 	}
 	u.status("version  "+u.version+", in slot A\n", "other    none\n")

@@ -37,7 +37,17 @@ func (v *Volume) Create(path []byte, appendTo bool) Result {
 	if err != OK {
 		return err
 	}
-	return v.createSlot(dir, name, slot, appendTo)
+	if err = v.createSlot(dir, name, slot, appendTo); err != OK {
+		return err
+	}
+	if v.clock != nil {
+		mode := uint64(0644)
+		if slot >= 0 {
+			mode, _ = v.Attributes(slot + 1)
+		}
+		node(v.draft.node[:]).attributes(mode, v.clock())
+	}
+	return OK
 }
 
 func (v *Volume) createSlot(dir int, name []byte, slot int, appendTo bool) Result {

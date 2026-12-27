@@ -47,6 +47,17 @@ func (a *arguments) environment() {
 func (p *process) initialStack(cmd, arg, config []byte) bool {
 	a := arguments{next: 1, used: 16}
 	switch {
+	case p.hostShell():
+		a.add("/bin/zsh")
+		a.add("-f")
+		if arg != nil {
+			a.add("-c")
+			a.addBytes(arg)
+		} else if p.host.tty {
+			a.add("-i")
+		} else {
+			a.add("-s")
+		}
 	case p.tool || p.admin:
 		a.add("nettool")
 		a.addBytes(cmd)
@@ -62,6 +73,16 @@ func (p *process) initialStack(cmd, arg, config []byte) bool {
 		a.add("128")
 	}
 	a.environment()
+	if p.hostShell() {
+		a.add("PWD=/")
+		a.add("LC_ALL=C")
+		a.add("TZ=UTC")
+		a.add("USER=root")
+		a.add("LOGNAME=root")
+		a.add("SHELL=/bin/zsh")
+		a.add("TERM=capybara")
+		a.add("PS1=root@capybara:%~# ")
+	}
 	a.add(guest.ConfigVariable + "=")
 	a.used--
 	a.used += copy(a.data[a.used:], config) + 1
@@ -248,6 +269,21 @@ func (p *process) execve(t *thread, filename, argv, envp uint64) uint64 {
 	a.environment()
 	if err := p.readVector(&a, envp); err != 0 {
 		return err
+	}
+	if p.hostShell() {
+		var buf [fs.HostPath]byte
+		path, e := p.hostResolve(atCWD, filename, buf[:], false)
+		if e != 0 {
+			return e
+		}
+		if string(path) == "/proc/self/exe" {
+			path = p.programPath[:p.programLen]
+		}
+		program := hostBinary(path)
+		if program == nil {
+			return noEntry
+		}
+		return p.replace(t, nil, program, path, &a)
 	}
 	var buf [fs.MaxPath]byte
 	d := p.app.disk

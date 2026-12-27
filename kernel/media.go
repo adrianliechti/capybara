@@ -107,27 +107,32 @@ func (u *unit) releaseMedia() {
 	}
 }
 
-func (u *unit) mediaSummary() {
+func (u *unit) mediaSummary(line *eventLine) {
 	for i, m := range u.media {
 		if m == nil {
 			break
 		}
 		if i != 0 {
-			printText(", ")
+			line.text(", ")
 		}
-		printText(m.System())
-		printText(" mounted")
+		line.text(m.System())
+		line.text(" mounted")
 		if m.ReadOnly() {
-			printText(" read-only")
+			line.text(" read-only")
+		}
+		if m.Damaged() {
+			line.text(" (I/O or filesystem error)")
+			line.warning = true
 		}
 		if key := m.key(false); lookupExternal(key, false) == m {
-			printText(" at /mnt/")
-			printBytes(key)
+			line.text(" at /mnt/")
+			line.bytes(key)
 		} else if id := m.ID(); lookupExternal(id, true) == m {
-			printText(" at /mnt/by-uuid/")
-			printBytes(id)
+			line.text(" at /mnt/by-uuid/")
+			line.bytes(id)
 		} else {
-			printText(" (ambiguous, see disk)")
+			line.text(" (ambiguous, see disk)")
+			line.warning = true
 		}
 	}
 }

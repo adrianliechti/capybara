@@ -10,8 +10,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/hostboot"
 )
 
 func main() {
@@ -23,6 +25,11 @@ func main() {
 
 func run(args []string) error {
 	switch {
+	case len(args) == 1 && args[0] == "applets":
+		fmt.Println(strings.Join(hostboot.Applets[:], " "))
+		return nil
+	case len(args) == 4 && args[0] == "tools":
+		return tools(args[1], args[2], args[3])
 	case len(args) == 3 && args[0] == "kernel":
 		f, err := elf.Open(args[1])
 		if err != nil {
@@ -36,16 +43,21 @@ func run(args []string) error {
 		return bootimage.Save(args[2], raw)
 	case len(args) == 2 && args[0] == "image":
 		return image(args[1])
-	case (len(args) == 6 || len(args) == 8) && args[0] == "card":
-		var guests, launcher string
-		if len(args) == 8 {
+	case (len(args) == 6 || len(args) == 8 || len(args) == 9) && args[0] == "card":
+		var guests, launcher, notices string
+		if len(args) >= 8 {
 			guests, launcher = args[6], args[7]
 		}
-		return card(args[1], args[2], args[3], args[4], args[5], guests, launcher)
+		if len(args) == 9 {
+			notices = args[8]
+		}
+		return card(args[1], args[2], args[3], args[4], args[5], guests, launcher, notices)
 	}
 	return errors.New(`usage: piimage kernel input.elf kernel.img
        piimage image build-dir
-       piimage card VERSION kernel.elf nettool.elf firmware-dir card.img [mola,timmy guests.elf]`)
+       piimage applets
+       piimage tools guests.elf tools-dir output.bin
+       piimage card VERSION kernel.elf nettool.elf firmware-dir card.img [mola,timmy guests.elf [notices.txt]]`)
 }
 
 // The firmware jumps to byte zero of a flat binary. Reserve the page before

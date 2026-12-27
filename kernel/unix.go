@@ -98,6 +98,14 @@ func (p *process) unixEndpoint(f *description, addr, length uint64, bind bool) (
 		}
 		return other, 0
 	}
+	// Host disks have no pathname Unix sockets. Leave abstract
+	// sockets alone. A lookup must not create a private filesystem.
+	if p.hostShell() {
+		if bind {
+			return nil, noOperation
+		}
+		return nil, noEntry
+	}
 	if !p.mountFiles() {
 		return nil, noMemory
 	}

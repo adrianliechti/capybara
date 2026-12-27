@@ -75,11 +75,15 @@ func route(ch byte) {
 		foreground.exited, foreground.exitCode = true, 130
 	case p == nil || foreground != nil:
 		queueInput(ch)
+	case ch == 0 && p.hostShell() && p.logged == 0:
+		// Ignore a leading UART NUL before the local shell's first
+		// output. Otherwise the line discipline echoes ^@ at boot.
+		return
 	case ch == keyStop && !p.asks:
 		printText("\nGuest stopped.\n")
 		p.exited, p.exitCode = true, endedStopped
 		p.kick()
-	case ch == keyDetach && !p.asks:
+	case ch == keyDetach && !p.asks && !p.hostShell():
 		attached = nil
 		printText("\nDetached from process ")
 		printNumber(uint64(p.slot + 1))
@@ -104,6 +108,15 @@ func (p *process) attach() {
 
 // emit writes to a guest's console, and to the real one if it has that.
 func (p *process) emit(ch byte) {
+	if s := p.host; s != nil && s.owner != 0 {
+		if s.room() >= 2 {
+			if ch == '\n' && p.input.CRLF() {
+				s.emit('\r', false)
+			}
+			s.emit(ch, false)
+		}
+		return
+	}
 	p.log[p.logged%consoleOutput] = ch
 	p.logged++
 	if attached == p {

@@ -40,6 +40,7 @@ type Shell struct {
 	Guests       [2]string                // those that came with the kernel, or nothing
 	Internal     bool                     // management tasks can access the machine keys
 	Failed       bool                     // the last command printed a diagnostic
+	HostShell    bool                     // local zsh is available in the boot image
 	Standalone   bool                     // devices with a local filesystem and no machine actions
 	Exec         func(line []byte) Action // run a line in the SSH session
 	cwd          [fs.HostPath]byte
@@ -225,6 +226,7 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   temp                show the temperature, the fan and warnings about power
   attach ID, kill ID  use the console of a process, end it
   log NAME            show the last output of a guest, also after its end
+  logs                show the latest 50 system events from this boot
   volume              list, create, clone and remove disks of guests
   volume import NAME BYTES, image import NAME BYTES  read SSH stdin
   volume export NAME [--clone] [--gzip]             write SSH stdout
@@ -438,6 +440,16 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 	return fs.OK
 }
 
+// SystemCommand lists the exact console operations exposed through /bin/system.
+// Both the user program and the kernel check this list.
+func SystemCommand(line []byte) bool {
+	switch string(line) {
+	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "update", "update check", "mem", "ps", "temp", "date", "keyboard":
+		return true
+	}
+	return false
+}
+
 // Report identifies commands formatted by the management utility.
 // Keep the same vocabulary on a physical terminal and over SSH.
 func Report(cmd, arg []byte) bool {
@@ -463,7 +475,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "ssh", "date", "update", "password", "keyboard":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "date", "update", "password", "keyboard":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -533,12 +545,14 @@ func (s *Shell) execute(line []byte) Action {
 			}
 			s.Network(cmd, name, dst)
 		}
-	case "start", "attach", "kill", "log", "mola", "timmy", "ps", "mem", "machine", "guests", "temp", "volume", "disk", "ssh", "date", "update", "password", "keyboard":
+	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp", "volume", "disk", "ssh", "date", "update", "password", "keyboard":
 		free := string(cmd) == "timmy" || string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "machine" || string(cmd) == "guests" || string(cmd) == "ssh" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
-		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || cmd[0] == 'l'
+		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || string(cmd) == "log"
 		switch {
 		case s.Machine == nil:
 			s.fail("unavailable on this console\n")
+		case string(cmd) == "logs" && len(name) != 0:
+			s.fail("usage: logs\n")
 		case !free && (extra || needs != (len(name) != 0)):
 			s.fail("usage: start GUEST, ps, mem, temp, log NAME, attach ID or kill ID\n")
 		default:
@@ -599,6 +613,9 @@ func (s *Shell) execute(line []byte) Action {
 					}
 				}
 				s.text(machineHelp)
+				if s.HostShell && !s.Remote {
+					s.text("  zsh                 return to Zsh for ls -la, pipes and system help\n")
+				}
 			}
 			if s.Find != nil {
 				s.text(diskHelp)

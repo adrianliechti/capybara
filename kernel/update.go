@@ -204,7 +204,11 @@ func superviseUpdate() {
 	case update.Works:
 		if d.Keep() == "" {
 			u.settled = true
-			tellUpdate("Capybara works and stays at version ", version)
+			var line eventLine
+			line.text("Capybara works and stays at version ")
+			line.text(version)
+			line.text(".")
+			line.record()
 		}
 	case update.Fails:
 		u.settled = true
@@ -223,6 +227,8 @@ func superviseUpdate() {
 // notWorking tells what a machine that nobody can reach by hand still needs.
 func notWorking() string {
 	switch {
+	case damagedPrograms:
+		return "boot programs failed verification"
 	case !volume.Mounted():
 		return "no files and volumes"
 	case volume.ReadOnly():
@@ -238,29 +244,43 @@ func notWorking() string {
 }
 
 func tellUpdate(text, more string) {
+	var line eventLine
+	line.text(text)
+	line.text(more)
+	line.text(".")
+	line.record()
 	put('\n')
-	printText(text)
-	printText(more)
-	printText(".\n")
+	printBytes(line.data[:line.n])
+	put('\n')
 	if greeted && attached == nil && foreground == nil {
 		console.Redraw()
 	}
 }
 
 func tellTakenBack() {
+	var line eventLine
+	line.takenBack()
+	line.record()
 	put('\n')
-	printTakenBack()
+	printBytes(line.data[:line.n])
+	put('\n')
 	if greeted && attached == nil && foreground == nil {
 		console.Redraw()
 	}
 }
 
-func printTakenBack() {
+func (line *eventLine) takenBack() {
 	s := &updates.disk.State
-	printText("Version ")
-	printBytes(s.Failed.Bytes())
-	printText(" was taken back: ")
-	printBytes(s.Reason.Bytes())
+	line.text("Version ")
+	line.bytes(s.Failed.Bytes())
+	line.text(" was taken back: ")
+	line.bytes(s.Reason.Bytes())
+}
+
+func printTakenBack() {
+	var line eventLine
+	line.takenBack()
+	printBytes(line.data[:line.n])
 	put('\n')
 }
 

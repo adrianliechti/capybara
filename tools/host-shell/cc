@@ -1,0 +1,15 @@
+#!/bin/sh
+# Zsh's configure expects a compiler that also drives the static link.
+set -eu
+lib="$HOST_BUILD/zsh-root/usr/lib"
+link=yes
+for arg in "$@"; do
+    case "$arg" in -c|-E|-S|--version|-V|-v) link=no;; esac
+done
+if test "$link" = yes; then
+    set -- --ld-path="$HOST_BUILD/ld.lld" -static -nostdlib -Wl,--gc-sections \
+        -L"$lib" "$lib/crt1.o" "$lib/crti.o" "$@" -lm -lc \
+        "$HOST_BUILD"/sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/libcompiler_builtins-*.rlib "$lib/crtn.o"
+fi
+exec clang --target=aarch64-unknown-linux-musl --sysroot="$HOST_BUILD/zsh-root" \
+    -mno-outline-atomics -fno-stack-protector -std=gnu17 -Wno-error=implicit-function-declaration "$@"

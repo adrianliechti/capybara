@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -19,7 +21,9 @@ import (
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
 	hostfs "github.com/adrianliechti/capybara/internal/fs"
+	"github.com/adrianliechti/capybara/internal/hostboot"
 	"github.com/adrianliechti/capybara/internal/password"
+	"github.com/adrianliechti/capybara/internal/recovery"
 	cmdshell "github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/status"
 )
@@ -31,6 +35,7 @@ const (
 	controlRead    = 2
 	controlWrite   = 3
 	controlState   = 4
+	controlEvents  = 13
 )
 
 func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) {
@@ -54,7 +59,7 @@ func control(op, a uintptr, p []byte, b uintptr, q []byte) (int, uint64, error) 
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, b, uintptr(qp), uintptr(len(q)), uintptr(pp))
 	case controlWrite:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(pp), uintptr(len(p)), 0, uintptr(qp))
-	case controlState:
+	case controlState, controlEvents:
 		n, second, errno = syscall.RawSyscall6(sysControl, op, a, uintptr(qp), uintptr(len(q)), 0, 0)
 	}
 	if errno != 0 {
@@ -197,4 +202,126 @@ func openVolume(name string, snapshot bool) (*os.File, error) {
 		return copyFile(name, hostfs.CopySnapshot, 0)
 	}
 	return os.Open("/dev/volume/" + name)
+}
+
+// Keep the overview short enough for a physical 80-column console.
+// The same lists are used to populate /bin in the kernel.
+func hostHelp() {
+	list := func(names []string) {
+		sorted := slices.Clone(names)
+		slices.Sort(sorted)
+		line := ""
+		for _, name := range sorted {
+			if len(line)+len(name)+2 > 76 {
+				fmt.Println("  " + line)
+				line = ""
+			}
+			if line != "" {
+				line += "  "
+			}
+			line += name
+		}
+		fmt.Println("  " + line)
+	}
+	fmt.Println("Capybara host shell (Zsh)")
+	fmt.Println("  ls -la          list all files here, including hidden files")
+	fmt.Println("  ls /bin         list installed commands")
+	fmt.Println("  enable          list Zsh builtins, including cd, pwd, echo and printf")
+	fmt.Println("  whence -a NAME  show which command runs")
+	fmt.Println("\nCore utilities (uutils)")
+	list(hostboot.Applets[:])
+	fmt.Println("\nShell and other tools")
+	list(hostboot.Names[1:])
+	fmt.Println("\nHost management")
+	list(hostboot.Management[:])
+	fmt.Println("  system help     disk, volume, net, ssh, update, machine, guests,")
+	fmt.Println("                  logs, ps, mem, temp, date and keyboard")
+	fmt.Println("\nRecovery console for guest, disk and power commands")
+	fmt.Println("  Pi console      exit to recovery, then zsh to return")
+	fmt.Println("  SSH             ssh -t root@HOST console")
+}
+
+// The native shell invokes this entry point in the already bundled
+// management tool. All output and errors use the caller's descriptors.
+func runSystem(args []string) error {
+	const help = "Usage: system COMMAND [OPTION]\n" +
+		"  disk, volume         show storage and mounted filesystems\n" +
+		"  net                  show DHCP settings and traffic counters\n" +
+		"  ssh [on|off]         show or change the SSH and SFTP service\n" +
+		"  update [check]       show versions or verify a staged package\n" +
+		"  logs [-n COUNT]      show events from this boot or the last COUNT entries\n" +
+		"  machine, guests      host and guest inventory\n" +
+		"  ps, mem, temp        processes, memory and temperature\n" +
+		"  date, keyboard       clock and keyboard status\n" +
+		"  --json               after disk, volume, net, machine, guests or update\n"
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "help" || args[0] == "-h") {
+		_, err := fmt.Print(help)
+		return err
+	}
+	if args[0] == "logs" {
+		count := ^uintptr(0)
+		if len(args) != 1 {
+			const usage = "usage: system logs [-n COUNT]"
+			if len(args) != 3 || args[1] != "-n" {
+				return errors.New(usage)
+			}
+			n, err := strconv.ParseUint(args[2], 10, 64)
+			if err != nil {
+				return errors.New(usage)
+			}
+			count = uintptr(n)
+		}
+		buf := make([]byte, recovery.EventBytes)
+		n, _, err := control(controlEvents, count, nil, 0, buf)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(buf[:n])
+		return err
+	}
+	if len(args) > 2 {
+		return errors.New(strings.TrimSpace(help))
+	}
+	for _, arg := range args {
+		if len(arg) == 0 || strings.ContainsAny(arg, " \t\r\n") {
+			return errors.New(strings.TrimSpace(help))
+		}
+	}
+	line := strings.Join(args, " ")
+	if line == "net --json" {
+		text, _, err := inspect("machine --json")
+		if err != nil {
+			return err
+		}
+		var m struct{ Network json.RawMessage }
+		if err := json.Unmarshal([]byte(text), &m); err != nil {
+			return err
+		}
+		_, err = fmt.Println(string(m.Network))
+		return err
+	}
+	if out, ok, err := inspect(line); ok {
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Print(out)
+		return err
+	}
+	if !cmdshell.SystemCommand([]byte(line)) {
+		return errors.New(strings.TrimSpace(help))
+	}
+	out, _, err := shellAt(line, "/")
+	// The original console suggests commands at its own prompt.
+	out = strings.NewReplacer("with ssh on.", "with system ssh on.", "Type ssh for", "Type system ssh for",
+		"or log sshd for errors.", "or return to the console for logs.",
+		"with the command password.", "with password on the management console.",
+		"(update check to verify, reboot to install)", "(system update check to verify)").Replace(out)
+	if err != nil {
+		if out != "" {
+			return errors.New(strings.TrimSpace(out))
+		}
+		return err
+	}
+	_, err = fmt.Print(out)
+	return err
 }

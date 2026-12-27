@@ -1,0 +1,12 @@
+# Only the operations implemented by internal/terminal.Screen.
+capybara|Capybara host console,
+	am, xenl,
+	cols#80, lines#24, it#8,
+	bel=^G, cr=^M, ht=^I, ind=^J, home=\E[H,
+	clear=\E[H\E[2J, el=\E[K, ed=\E[J,
+	cub1=^H, cuf1=\E[C, cuu1=\E[A, cud1=\E[B,
+	cub=\E[%p1%dD, cuf=\E[%p1%dC, cuu=\E[%p1%dA, cud=\E[%p1%dB,
+	cup=\E[%i%p1%d;%p2%dH, hpa=\E[%i%p1%dG,
+	dch1=\E[P, ich1=\E[@, dch=\E[%p1%dP, ich=\E[%p1%d@,
+	sc=\E7, rc=\E8,
+	kbs=^H, kcub1=\E[D, kcuf1=\E[C, kcuu1=\E[A, kcud1=\E[B,

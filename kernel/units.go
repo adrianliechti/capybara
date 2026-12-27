@@ -125,14 +125,14 @@ func (u *unit) name() []byte {
 func (u *unit) isSATA() bool { return u.name()[0] == 's' }
 
 // announce starts a message about the disk.
-func (u *unit) announce() {
+func (u *unit) announce(line *eventLine) {
 	if u.isSATA() {
-		printText("\nSATA disk ")
+		line.text("SATA disk ")
 	} else {
-		printText("\nUSB disk ")
+		line.text("USB disk ")
 	}
-	printBytes(u.name())
-	printText(": ")
+	line.bytes(u.name())
+	line.text(": ")
 }
 
 // findMain looks for a disk that can be the main one, among the units from one
@@ -233,8 +233,7 @@ func (u *unit) transfer(offset uint64, b []byte, write bool) fs.Result {
 	return fs.IOError
 }
 
-// pollUnits deals with what came and went, and tells whether there was
-// anything.
+// pollUnits handles disk changes and reports whether to redraw the prompt.
 func pollUnits() bool {
 	news := false
 	for i := range units {
@@ -251,13 +250,17 @@ func pollUnits() bool {
 		}
 		switch {
 		case problem != "" && !u.told:
-			u.announce()
-			printText(problem)
-			printText(".\n")
+			var line eventLine
+			u.announce(&line)
+			line.text(problem)
+			line.text(".")
+			line.warning = true
+			line.diskNotice(true)
 			news, u.told = true, true
 		case u.disk.Ready() && !u.ready:
-			u.arrive()
-			news = true
+			if u.arrive() {
+				news = true
+			}
 		}
 		if u.disk.Gone() {
 			u.leave()
@@ -267,12 +270,13 @@ func pollUnits() bool {
 }
 
 // arrive has a look at a disk that is ready.
-func (u *unit) arrive() {
-	u.announce()
-	u.describe()
+func (u *unit) arrive() bool {
+	var line eventLine
+	u.announce(&line)
+	u.describe(&line)
 	if u.volume.Found(u) || u.skipBoot() {
-		printText(", ")
-		u.mount()
+		line.text(", ")
+		u.mount(&line)
 	} else {
 		if !u.isSATA() {
 			u.reserved = true
@@ -281,14 +285,15 @@ func (u *unit) arrive() {
 		}
 		if u.media[0] != nil {
 			u.ready = true // include this device in mount name conflict checks
-			printText(", ")
-			u.mediaSummary()
+			line.text(", ")
+			u.mediaSummary(&line)
 		} else {
-			printText(", not Capybara's, see disk")
+			line.text(", not Capybara's, see disk")
+			line.warning = true
 		}
 	}
-	put('\n')
 	u.ready = true
+	return line.diskNotice(true)
 }
 
 // skipBoot is for a disk with the image of an SD card. Capybara's part is
@@ -307,21 +312,16 @@ func (u *unit) skipBoot() bool {
 	return true
 }
 
-func (u *unit) mount() {
+func (u *unit) mount(line *eventLine) {
 	u.store.unit = u
 	if msg := u.store.mountFiles(&u.sharedDisk, &u.volume); msg != "" {
-		printText(msg)
+		line.text(msg)
+		line.warning = true
 		return
 	}
 	u.setAlias()
-	printText("WFS2 mounted")
-	if u.volume.ReadOnly() {
-		printText(" read-only")
-	}
-	if u.volume.Damaged() {
-		printText(", files are missing because the disk is damaged")
-	}
-	u.store.mount()
+	line.filesystem(&u.volume)
+	u.store.mount(line)
 }
 
 // leave forgets a disk that is gone, once nobody works with it any more. What
@@ -364,19 +364,25 @@ func (u *unit) leave() bool {
 	return true
 }
 
-// describe prints the size of the disk, and what it says about itself.
-func (u *unit) describe() {
-	printNumber(u.Sectors() >> 11)
-	printText(" MiB")
+// describe adds the size of the disk and what it says about itself.
+func (u *unit) describe(line *eventLine) {
+	line.number(u.Sectors() >> 11)
+	line.text(" MiB")
 	space, some := true, false // several count as one
 	for _, ch := range u.disk.Model() {
 		if ch != ' ' {
 			if !some {
-				printText(", ")
+				line.text(", ")
 			} else if space {
-				put(' ')
+				line.text(" ")
 			}
-			put(ch)
+			if ch < 32 || ch >= 127 {
+				ch = '?'
+			}
+			if line.n < len(line.data) {
+				line.data[line.n] = ch
+				line.n++
+			}
 			some = true
 		}
 		space = ch == ' '

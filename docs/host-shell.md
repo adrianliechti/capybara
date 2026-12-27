@@ -1,0 +1,114 @@
+# Zsh on the Pi host
+
+The optional ARM64 host tools add a static Zsh 5.9.3 shell, selected Rust utilities and a Go management command to the default Pi image. Mola and Timmy remain available. See the [command and provider table](host-commands.md).
+
+## Connect
+
+Replace `HOST` with the address shown by `ssh` at the physical console. Check the displayed host key fingerprint on first use.
+
+```sh
+ssh root@HOST
+```
+
+On the physical console, the first boot asks for setup before starting Zsh. A configured Pi goes straight to Zsh. Both the local and SSH prompts start at `root@capybara:/#`. Try these read-only commands.
+
+```sh
+help
+echo "$ZSH_VERSION $USER $HOME $SHELL"
+ls -la /
+df -hT
+system disk
+system volume
+system net
+system ssh
+system update
+system logs -n 20
+system guests --json
+system ps | grep sshd
+```
+
+Each SSH channel has its own working directory, input and output. SSH supports interactive editing, terminal resizing, Ctrl-C, separate stderr for commands without a terminal, binary streams and the command's exit status. A script piped to `ssh -T root@HOST` runs with Zsh reading stdin. Closing the channel ends its shell and remaining children.
+
+Zsh starts with `-f`, `HOME=/`, `PATH=/bin`, `TERM=capybara`, `LC_ALL=C` and UTC. The read-only entry at `/etc/terminfo/c/capybara` tells the line editor how to move the cursor and erase text. The local display uses Capybara's terminal emulator. SSH sessions with a terminal use the same set of capabilities and accept window size changes from the client.
+
+If you change the console's capabilities, update [capybara.ti](../tools/host-shell/capybara.ti) and run `sh tools/host-shell/terminfo.sh` with `tic` installed. The generated entry in `kernel/hostterm.go` is part of the kernel, so normal builds require no external terminal database.
+
+`/bin` is read-only. Only bundled programs can run through `execve` in this shell. Use `zsh script` for a text file, or use the management console to launch a native guest. Zsh can run `system` in a pipeline, redirect its output or test its exit status.
+
+## Management and recovery
+
+- At the physical Zsh prompt, type `exit` to open the Go recovery console at `capybara:/>`. Type `zsh` there to return. The Go shell remains available when the boot tools fail to load, storage fails to mount or repeated crashes trigger recovery. A requested foreground guest still takes priority.
+- `ssh -t root@HOST console` opens the Go shell directly. Use it for `disk label`, volume changes, guest consoles and power operations. Choose or change the password at the physical recovery prompt. Run `help` for the available commands.
+- Existing one-shot SSH commands such as `ssh root@HOST 'disk --json'` and `ssh -t root@HOST mola` keep the management protocol. See the [dispatch list](host-commands.md#direct-ssh-commands). The SFTP subsystem and binary volume streams bypass Zsh.
+- `system net` reports the configuration obtained by DHCP and packet counters. It has no static-address setter. `system ssh off` immediately disconnects remote clients. Use `system ssh on` locally or `ssh on` at the recovery prompt to restore access.
+- Stage an update with SFTP following the [update instructions](machines.md#update-capybara). `system update check` verifies the package. An explicit `reboot` from the Go console or a direct SSH command installs it. The previous slot remains available through the management console's `update switch` after the trial.
+
+## System log
+
+Successful mounts and firmware confirmations go to `system logs`. Disk errors and rollback warnings still appear on the console. Each line starts with the number of seconds since boot. The log holds up to 1 MiB in RAM. When full it drops the oldest complete entries, and a reboot starts a fresh log. It records selected kernel events and excludes shell input, guest output and SSH traffic.
+
+```sh
+system logs
+system logs -n 50
+system logs | grep -i 'usb disk'
+```
+
+The recovery command `logs` shows the latest 50 entries. Use `log NAME` in recovery to see a guest's output. The separate `crash.log` still records crash information across restarts.
+
+## Where files live
+
+| Path | Backing storage |
+| --- | --- |
+| `/` | Main WFS2 filesystem. On a Pi booting from its own SD card, host files and named volumes occupy the data region after the boot slots |
+| `/mnt/storage` | A second WFS2 device labelled `storage`. An unlabelled device gets `/mnt/disk-` followed by the first eight UUID characters |
+| `/mnt/by-uuid/UUID` | Another path to the same filesystem. The host shell presents unambiguous selectors as links so directory walks avoid duplicate mounts |
+| `/.volumes`, `/mnt/storage/.volumes` | Lists of named block volumes on each filesystem. Use management commands and the SSH volume streams for their contents |
+| `/bin` | Static programs from the selected firmware slot, unpacked into reserved RAM at boot |
+| `/dev`, `/proc`, `/etc` | Small virtual views including devices, process descriptors, mount information, hostname, DNS and trust roots |
+
+In `ls -la`, a directory's size is the byte length of its visible Linux directory entries, including `.` and `..`. Use `du` for disk usage. Firmware programs and static configuration carry the image build time. Filesystem roots and runtime directories use the time they became available. For older WFS2 files without stored timestamps, the mount time is a fallback. The filesystem preserves explicit timestamps, including the Unix epoch. Reading metadata does not rewrite old files.
+
+WFS2 stores a [random version 4 UUID](../internal/fs/identity.go) in the filesystem. Moving a stick or changing its label keeps the UUID. Reformatting creates a new one. A hardware path such as `/dev/disk/by-path/usb-2-3` identifies a socket in the disk manager. Short names such as `usb` and `usb2` reflect discovery order. Duplicate selectors are suppressed. See [choosing a stable path](machines.md#choose-a-stable-disk-path).
+
+Host programs make Linux filesystem calls directly on WFS2, without a private app disk or Go `fs.FS` adapter. Other guests keep their storage isolation. An open handle follows a simple rename. Removal, replacement and a disk remount invalidate old handles to prevent stale writes. Credentials, root-level guest settings and the SSH and update directories keep their management access rules through UUID selectors as well. Use SFTP or the Go console for [external filesystems](external-disks.md).
+
+## Utility compatibility
+
+The selected [34 coreutils applets](../internal/hostboot/bundle.go) share a static executable. The Rust tools include separate builds of grep, sed, awk, tar, find and xargs. `ls -la`, `df -hT`, ordinary copies, pipes, redirection, `find` with `xargs` and compressed tar archives have integration tests. The kernel synthesizes a mount table for `df`.
+
+- WFS2 has no general hard links, symbolic links, device creation, extended attributes or reflinks in this shell. Archive mode and metadata-preserving copies may warn or lose metadata. `stat -f` can show an unknown type.
+- The tested tar snapshot rejects `-C`. Change directory before running it. For example, use `(cd /mnt/storage && tar -czf /backup.tgz notes)` when the source is a directory named `notes`.
+- The larger coreutils release also exercises calls such as `syncfs`, `chroot`, priority changes and monotonic POSIX timers that Capybara does not fully implement. These affect tools such as `sync`, `nice` and `timeout`. An optional syscall probe returning an error can be harmless when the tool falls back.
+- A six-command Go prototype had a smaller binary and faster launches than the equivalent Rust selection. In ARM64 QEMU with HVF, the pinned median for `ls -lah /docs` was 0.390 ms for Go and 0.564 ms for Rust across 21 measurements. The Rust build was chosen for upstream option coverage and the larger available command set. These measurements apply to the prototype, with no SSH round trip.
+
+## Build
+
+Follow the [Pi prerequisites](raspberry-pi.md#choose-and-build-a-card), including the Mola and Timmy checkouts for both launchers. The tool recipe also needs Bash, rustup with Rust 1.100.0, LLVM with Clang, `llvm-ar`, `llvm-ranlib` and `llvm-strip`, Git, curl, tar, `shasum` and LZ4. Set `LLVM_PREFIX` to the LLVM installation prefix if needed. The default is Homebrew's Apple Silicon prefix. The script uses the compiler bundled with the selected rustup toolchain and a local target sysroot.
+
+```sh
+HOST_TOOLS_FETCH=1 RUST_TOOLCHAIN=1.100.0 make host-tools
+make pi-default PI_TOOLS=build/host-tools/bin
+```
+
+If the stable toolchain is already Rust 1.100.0, omit `RUST_TOOLCHAIN`. The [build recipe](../tools/host-shell/build.sh) uses [pinned archives](../tools/host-shell/inputs.tsv), verifies SHA-256 and reads exact revisions from `../scratch/coreutils` and `../scratch/grep` when available. Set `HOST_TOOLS_SCRATCH` for another parent directory. With fetching enabled it can obtain missing revisions from the upstream repositories. Omit `HOST_TOOLS_FETCH` for offline rebuilds with populated `HOST_TOOLS_CACHE` and `CARGO_HOME`. Defaults are under `build/host-tools`.
+
+The eight ARM64 executables, their upstream notices and the checksums are in `build/host-tools`. The packer checks each ELF, compresses the guest launcher and tools, and runs the boot decoder against the original bytes. Both the card image and the update include the additional notices in the boot partition's `notice.txt`. Use `build/pi/capybara-default.img` for a new card and `build/pi/capybara-default.update` for an existing installation. Keep specifying `PI_TOOLS` for future builds that should include Zsh. Omitting it preserves the Go-only build. The base card stays independent of the guest and shell checkouts.
+
+## Test
+
+```sh
+make test-host-shell PI_TOOLS=build/host-tools/bin
+make test-pi5 PI_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
+  PI_TESTS='TestBoardGuests|TestBoardTimmy|TestHostShellUSB'
+```
+
+The [Pi 5 emulator](raspberry-pi.md#run-and-test-without-a-board) needs user networking. The SSH test uses a disposable disk and a loopback port. It exercises both Backspace encodings, Ctrl-H and DEL. The USB test types `ls -la` at the first Zsh prompt, presses Backspace twice and compares the screen and cursor with the earlier `ls -` display. It retypes `la`, runs the command and checks `help`. A second boot injects a serial NUL and checks that no `^@` appears before the first prompt.
+
+The USB test also removes a stick while the shell has files open, remounts it and checks for unintended writes. It verifies a staged update.
+
+To test a complete upgrade, keep a previous working `.img` and `.update` together outside the output directory. Give their common path without the extension. The harness works on a copy and waits through the trial period.
+
+```sh
+make test-pi5 PI_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
+  PI_PREVIOUS="$PWD/previous/capybara-default" PI_TESTS=TestHostShellUpdate
+```

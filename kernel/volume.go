@@ -39,6 +39,7 @@ type volumeStore struct {
 	blocks [2]int
 }
 
+var nextMountID uint64
 var store *volumeStore // of the main disk
 
 func (s *volumeStore) Lock() {
@@ -66,7 +67,7 @@ type volumeFile struct {
 func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
 	s.disk, s.files, files.Guard = d, files, s
 	chunks := fs.StoreChunks(d.Sectors())
-	const table = fs.Memory
+	const table = fs.Memory + uint64(unsafe.Sizeof(fs.NodeIDs{}))
 	n := (table + uint64(chunks)*(fs.ExtendWords*8+4) + blockSize - 1) / blockSize
 	at := frames.Run(int(n))
 	if at == 0 {
@@ -79,10 +80,13 @@ func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
 		s.used = unsafe.Slice((*uint64)(words), chunks*fs.ExtendWords)
 		s.chunks = unsafe.Slice((*uint32)(unsafe.Add(words, chunks*fs.ExtendWords*8)), chunks)
 	}
-	if err := files.Mount(d, memory[:table]); err != fs.OK {
+	if err := files.Mount(d, memory[:fs.Memory]); err != fs.OK {
 		s.unmount()
 		return err.String()
 	}
+	nextMountID++
+	files.TrackNodes((*fs.NodeIDs)(unsafe.Pointer(&memory[fs.Memory])), nextMountID)
+	files.SetClock(fileTime)
 	if !files.UUID.Valid() && !files.ReadOnly() {
 		// Pre-UUID media receive a persistent ID on their first writable mount.
 		var seed [16]byte
@@ -93,7 +97,19 @@ func (s *volumeStore) mountFiles(d block.Device, files *fs.Volume) string {
 	return ""
 }
 
-func (store *volumeStore) mount() {
+func (l *eventLine) filesystem(files *fs.Volume) {
+	l.text("WFS2 mounted")
+	if files.ReadOnly() {
+		l.text(" read-only")
+		l.warning = true
+	}
+	if files.Damaged() {
+		l.text(", files are missing because the disk is damaged")
+		l.warning = true
+	}
+}
+
+func (store *volumeStore) mount(line *eventLine) {
 	disk := store.disk
 	if disk == nil || disk.Sectors() < fs.StoreSectors {
 		return
@@ -101,26 +117,30 @@ func (store *volumeStore) mount() {
 	n := (fs.StoreMemory(fs.StoreChunks(disk.Sectors())) + blockSize - 1) / blockSize
 	memory := frames.Run(n)
 	if memory == 0 {
+		line.text(", not enough memory for volumes")
+		line.warning = true
 		return
 	}
 	err := store.Mount(disk, physicalMemory(memory, uint64(n)*blockSize))
 	if err != fs.OK {
 		releaseRun(memory, n)
 		if err != fs.Corrupt {
-			printText(", volumes: ")
-			printText(err.String())
+			line.text(", volumes: ")
+			line.text(err.String())
+			line.warning = true
 		}
 		return
 	}
 	store.memory[1], store.blocks[1] = memory, n
 	if err := store.files.Extend(&store.Store, store.used, store.chunks); err != fs.OK {
-		printText(", no space for large files: ")
-		printText(err.String())
+		line.text(", no space for large files: ")
+		line.text(err.String())
+		line.warning = true
 	}
-	printText(", volumes ")
-	printNumber(store.Total() >> 20)
-	printText(" MiB, free ")
-	printNumber(store.Free() >> 20)
+	line.text(", volumes ")
+	line.number(store.Total() >> 20)
+	line.text(" MiB, free ")
+	line.number(store.Free() >> 20)
 }
 
 // unmount also works if the disk is gone. Nobody has a volume open.
@@ -696,8 +716,10 @@ func (store *volumeStore) manage(op, name, size []byte) {
 		if store.files == nil || !store.files.Mounted() {
 			err = fs.NoVolume
 		} else if err = store.Format(store.disk); err == fs.OK {
-			printText("formatted")
-			store.mount()
+			var line eventLine
+			line.text("formatted")
+			store.mount(&line)
+			printBytes(line.data[:line.n])
 			put('\n')
 		}
 	case "create":

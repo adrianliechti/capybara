@@ -10,9 +10,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
@@ -76,6 +78,7 @@ func serve() error {
 	}
 	srv := sshd.Server{
 		HostKey:        key,
+		Native:         nativeShell,
 		Password:       right,
 		AuthorizedKeys: loginKeys,
 		Files:          files.Control,
@@ -163,4 +166,14 @@ func sendSSH(ctx context.Context, t console.Target, b []byte) error {
 		b = b[n:]
 	}
 	return nil
+}
+
+func nativeShell(op, pid, flags uintptr, data []byte) (int, uint64, error) {
+	const controlShell = 12
+	n, other, errno := syscall.RawSyscall6(sysControl, controlShell, op, pid, uintptr(unsafe.Pointer(unsafe.SliceData(data))), uintptr(len(data)), flags)
+	runtime.KeepAlive(data)
+	if errno != 0 {
+		return 0, 0, errno
+	}
+	return int(n), uint64(other), nil
 }

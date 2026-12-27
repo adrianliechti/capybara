@@ -46,7 +46,7 @@ var virtualFiles = [...]string{
 	"/dev/console", "/dev/tty",
 	"/proc/self/exe", "/proc/self/auxv", "/etc/passwd", "/etc/group",
 	"/etc/hostname", "/etc/hosts", "/etc/resolv.conf",
-	"/etc/ssl/certs/ca-certificates.crt", "",
+	"/etc/ssl/certs/ca-certificates.crt", "/etc/terminfo/c/capybara", "",
 }
 
 func (p *process) virtualName(i int) []byte {
@@ -76,6 +76,8 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 		return nil, nil
 	}
 	switch f.kind {
+	case hostFile, hostDir:
+		return f, p.host.path(f)
 	case regularFile, directoryFile, linkFile, socketNode:
 		if f.id == 0 {
 			buf[0] = '/'
@@ -88,6 +90,9 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 		}
 		return f, buf[:copy(buf, "(deleted)")]
 	case infoFile, executableFile, bundleFile, nullFile, randomFile, zeroFile:
+		if f.id == len(virtualFiles) && p.hostShell() {
+			return f, p.host.path(f)
+		}
 		return f, p.virtualName(f.id)
 	case consoleFile:
 		return f, buf[:copy(buf, "/dev/console")]
@@ -143,7 +148,7 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 	case "/dev/random", "/dev/urandom":
 		f.kind = randomFile
 	case "/dev/console", "/dev/tty":
-		if !p.native() || string(path) == "/dev/tty" && p.sid != p.terminal().sid {
+		if !p.native() || p.hostShell() && !p.host.tty || string(path) == "/dev/tty" && p.sid != p.terminal().sid {
 			return false
 		}
 		f.kind = consoleFile
@@ -152,6 +157,11 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 	case "/etc/ssl/certs/ca-certificates.crt":
 		f.kind, f.program = bundleFile, rootCertificates()
 		return f.program != nil
+	case "/etc/terminfo/c/capybara":
+		if !p.hostShell() {
+			return false
+		}
+		f.kind, f.program = bundleFile, hostBytes(hostTerminfo)
 	case "/etc/hosts":
 		f.size = copy(f.data[:], "127.0.0.1 localhost\n")
 	case "/etc/passwd":
@@ -191,10 +201,39 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 }
 
 type fileStat struct {
+	device                      uint64
 	allocated                   uint64 // for a sparse volume
 	sparse                      bool
 	ino, mode, size             uint64
 	accessed, modified, changed uint64
+}
+
+// The resolver file is generated from DHCP. Keep mtime stable between
+// reads but let resolvers notice a change in the nameserver.
+var hostResolver struct {
+	data    [32]byte
+	changed uint64
+}
+
+func hostInfoTime(f *description) uint64 {
+	if f.kind == executableFile {
+		return timeClient.Built * 1e9
+	}
+	if f.id >= 0 && f.id < len(virtualFiles) {
+		path := virtualFiles[f.id]
+		if path == "/etc/resolv.conf" {
+			var data [32]byte
+			copy(data[:], f.data[:f.size])
+			if data != hostResolver.data {
+				hostResolver.data, hostResolver.changed = data, fileTime()
+			}
+			return hostResolver.changed
+		}
+		if len(path) > 5 && path[:5] == "/etc/" {
+			return timeClient.Built * 1e9
+		}
+	}
+	return volume.MountedAt()
 }
 
 func (p *process) statData(f *description) fileStat {
@@ -223,6 +262,9 @@ func (p *process) statData(f *description) fileStat {
 		}
 	case infoFile:
 		st.mode, st.size = 0100444, uint64(f.size)
+		if p.hostShell() {
+			break
+		}
 		// Go uses mtime to notice changed resolver configuration.
 		for _, ch := range f.data[:f.size] {
 			st.modified = (st.modified*31 + uint64(ch)) & 0xffffff
@@ -240,6 +282,13 @@ func (p *process) statData(f *description) fileStat {
 		st.mode = 0140600
 		st.ino = uint64(fs.MaxFiles + 1024 + f.id)
 	}
+	if p.hostShell() && f.id == len(virtualFiles) && (f.kind == executableFile || f.kind == bundleFile) {
+		st.device, st.ino = 1, hostHash(p.host.path(f))
+		st.sparse = true
+	}
+	if p.hostShell() {
+		st = st.dated(hostInfoTime(f))
+	}
 	return st
 }
 
@@ -254,6 +303,9 @@ func putFileTime(dst []uint64, ns uint64) {
 
 func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 	dev := uint64(p.app.scope)
+	if st.device != 0 {
+		dev = st.device
+	}
 	blocks := (st.size + 511) / 512
 	if st.sparse {
 		blocks = st.allocated / 512

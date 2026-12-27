@@ -167,6 +167,17 @@ func command(ctx context.Context, w io.Writer, cmd, arg string) error {
 }
 
 func main() {
+	switch os.Args[0] {
+	case "help", "/bin/help":
+		hostHelp()
+		return
+	case "system", "/bin/system":
+		if err := runSystem(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 3 {
 		os.Exit(2)
 	}

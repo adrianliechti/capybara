@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	prompt = "capybara:/> "
+	prompt    = "capybara:/> "
+	zshPrompt = "root@capybara:/# "
 
 	// The questions of a machine that has no password. See until.
 	question = "New password, or Enter to do this later: "
@@ -31,11 +32,12 @@ type machine struct {
 	out *bufio.Reader
 	in  io.WriteCloser
 
-	marks   int // see attach
-	banner  string
-	crashes bool   // on purpose
-	asks    bool   // until does not answer the questions
-	early   string // see appears
+	marks     int // see attach
+	banner    string
+	crashes   bool   // on purpose
+	asks      bool   // until does not answer the questions
+	early     string // see appears
+	bootedZsh bool   // first console on a card with host tools
 }
 
 func boot(t *testing.T, opts ...string) *machine {
@@ -114,6 +116,12 @@ func (m *machine) until(end string) string {
 				m.early = string(out)
 			}
 			return string(out)
+		}
+		// Existing board and management tests explicitly need the recovery
+		// prompt. On an image with tools, exercise the real exit path once.
+		if c == ' ' && end == prompt && !m.bootedZsh && bytes.HasSuffix(out, []byte(zshPrompt)) && os.Getenv("TEST_HOST_SHELL") != "" {
+			m.bootedZsh = true
+			m.send("exit")
 		}
 		if c == ' ' && !m.asks && (bytes.HasSuffix(out, []byte(question)) || bytes.HasSuffix(out, []byte(which))) {
 			m.send("")

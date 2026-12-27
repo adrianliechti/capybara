@@ -183,7 +183,7 @@ func (v *Volume) HostIO(op uint64, path []byte, offset uint64, data []byte, now 
 		}
 		return len(data), v.Commit()
 	case HostMkdir:
-		return 0, v.MakeDirectory(path)
+		return 0, v.CreateDirectory(path, 0755, now)
 	}
 	f, err := v.Stat(path)
 	if err != OK {
@@ -272,5 +272,6 @@ func (v *Volume) ReplaceFile(from, to []byte) Result {
 	if err := v.Commit(); err != OK {
 		return err
 	}
+	v.invalidateNode(dest.Number)
 	return v.Remove(from)
 }

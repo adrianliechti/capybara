@@ -16,6 +16,9 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 	if int64(offset) < 0 {
 		return invalid
 	}
+	if p.hostShell() && hostFD(f) {
+		return p.hostIO(f, addr, count, offset, write, advance)
+	}
 	if f.kind == directoryFile {
 		return isDir
 	}
