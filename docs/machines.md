@@ -375,7 +375,9 @@ sftp root@192.168.1.20
 
 For QEMU, start with `SSH_PORT=2222 make run`. Connect with `ssh -p 2222 root@127.0.0.1` or `sftp -P 2222 root@127.0.0.1`. QEMU binds this port to your computer's loopback interface.
 
-Each session starts at `/`. An SSH command runs one Capybara command. Use single quotes around the entire remote command to preserve options and quoting for Timmy. An interactive SSH session has the same current-directory prompt as the local shell. `exit` or Ctrl-D leaves the shell. Use Ctrl-T to detach from a guest. Foreground Timmy commands report the guest's exit status to the SSH client.
+With the [Zsh host tools](host-shell.md), `ssh console@192.168.1.20` opens the yellow overview in your terminal. The alias uses the same credentials and administrative privileges as `root`. Start typing for Zsh, press F2 for recovery, or press Ctrl-D at the overview to disconnect. `exit` from either shell returns to this overview. Use `root` for plain Zsh, scripts, file transfers and tunnels.
+
+Each session starts at `/`. A Go-only image runs one Capybara command per SSH request. Use single quotes around the entire remote command to preserve options and quoting for Timmy. An interactive SSH session has the same current-directory prompt as the local shell. `exit` or Ctrl-D leaves the shell. Use Ctrl-T to detach from a guest. Foreground Timmy commands report the guest's exit status to the SSH client.
 
 For key login, create `/.ssh` once and upload your **public** key. The following SFTP commands install the first key. To give several administrators access, put one public key per line in a local `authorized_keys` file and upload that file instead. A replacement affects subsequent logins. Keep an existing session open until you have verified the new key.
 

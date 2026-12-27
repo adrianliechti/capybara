@@ -138,7 +138,8 @@ func TestSSH(t *testing.T) {
 	var terminal bytes.Buffer
 	s.Stdout = &terminal
 	s.Stdin = strings.NewReader("cd site\rpwd\rwrite greeting hello\rexit\r")
-	if err := s.Shell(); err != nil {
+	// These are recovery commands even on cards that open Zsh by default.
+	if err := s.Start("console"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Wait(); err != nil || !strings.Contains(terminal.String(), "capybara:/site> pwd\r\n/site\r\n") {
@@ -165,7 +166,14 @@ func TestSSH(t *testing.T) {
 	m.ask(prompt, "guests", "demo")
 	m.ask(prompt, "guests --json", "\"disks\":[\"state\"]")
 	m.ask(prompt, "volume --json", "\"needed_by\":[\"demo\"]")
-	run("rm demo.vm", true)
+	removeSettings := func(path string) {
+		t.Helper()
+		h := &sshHost{t: t, Client: c}
+		if out, err := h.command("console", "rm "+path+"\nexit\n"); err != nil || out != "" {
+			t.Fatalf("remove %s: %s, %v", path, out, err)
+		}
+	}
+	removeSettings("demo.vm")
 	m.expect("ls .volumes", "disk   16777216  state\n")
 	m.send("cd .volumes")
 	m.until("capybara:/.volumes> ")
@@ -174,7 +182,7 @@ func TestSSH(t *testing.T) {
 	m.until(prompt)
 	t.Log("transferring ordinary files")
 	transferSSH(t, c)
-	t.Run("PublicKey", func(t *testing.T) { keySSH(t, c, port, hostKey) })
+	t.Run("PublicKey", func(t *testing.T) { keySSH(t, c, port, hostKey, m.bootedZsh) })
 	t.Run("GuestFiles", func(t *testing.T) { guestFilesSSH(t, c, m.rootAlias()) })
 	run("write private.vm run=busybox", true)
 	for _, root := range []string{"", m.rootAlias()} {
@@ -185,7 +193,7 @@ func TestSSH(t *testing.T) {
 			}
 		}
 	}
-	run("rm private.vm", true)
+	removeSettings("private.vm")
 	t.Run("OpenSSH", func(t *testing.T) { openSSH(t, port, hostKey) })
 	t.Log("running an image and forwarding a local port")
 	if got := run("timmy run "+hub.at+"box cat /etc/motd", true); !strings.Contains(got, "second") {
@@ -378,7 +386,7 @@ func TestSSHUpgrade(t *testing.T) {
 	m.stop()
 }
 
-func keySSH(t *testing.T, c *ssh.Client, port int, hostKey ssh.PublicKey) {
+func keySSH(t *testing.T, c *ssh.Client, port int, hostKey ssh.PublicKey, overview bool) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -429,13 +437,16 @@ func keySSH(t *testing.T, c *ssh.Client, port int, hostKey ssh.PublicKey) {
 	}
 	save("command=\"pwd\" ")
 	dial("root", false)
+	dial("console", false)
 	save("# one administrator\n\n")
 	dial("capy", false)
 	dial("root", true)
+	dial("console", overview)
 	if err := fs.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	dial("root", false)
+	dial("console", false)
 }
 
 // Both a direct write and the common upload-then-rename pattern must
@@ -450,7 +461,10 @@ func guestFilesSSH(t *testing.T, c *ssh.Client, alias string) {
 	h.put(path, strings.NewReader(original))
 	check := func(want string) {
 		t.Helper()
-		got := h.run("cat " + path)
+		got, err := h.command("console", "cat "+path+"\nexit\n")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if strings.TrimSpace(got) != strings.TrimSpace(want) {
 			t.Fatalf("settings changed to %q, wanted %q", got, want)
 		}
@@ -757,5 +771,7 @@ func openSSH(t *testing.T, port int, key ssh.PublicKey) {
 		t.Fatalf("OpenSSH changed the binary stream: got %d bytes, want %d", len(got), len(binary))
 	}
 	batch("", "volume rm openssh")
-	batch("", "rm /.ssh/authorized_keys")
+	if out := batch("rm /.ssh/authorized_keys\nexit\n", "console"); out != "" {
+		t.Fatal(out)
+	}
 }

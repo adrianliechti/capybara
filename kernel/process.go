@@ -103,7 +103,11 @@ type process struct {
 	window       [4]uint16
 	ttyGroup     uint64
 	log          [consoleOutput]byte
+	diagnostics  consoleErrors
 	logged       uint64
+	guestPID     uint64 // guest being followed by a host launcher
+	streaming    bool   // wait for the launcher to drain the console
+	delivered    uint64
 	loggedReturn bool
 	history
 }
@@ -388,6 +392,11 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
+	if hostTarget && p.guestPID != 0 {
+		if q := byPID(p.guestPID); q != nil {
+			q.streaming = false // Ctrl-T, closed SSH channel or killed launcher
+		}
+	}
 	if p.admin && !p.asks {
 		p.stopShells()
 	}
@@ -684,9 +693,7 @@ func (p *process) finish() {
 		return
 	}
 	if p.hostShell() && attached == p {
-		p.remove()
-		printText("\nRecovery console. Type zsh to return to Zsh or help for commands.\n")
-		console.Prompt()
+		p.finishLocalShell()
 		return
 	}
 	again := p.revive()

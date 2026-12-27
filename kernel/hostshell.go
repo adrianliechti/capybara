@@ -15,6 +15,7 @@ import (
 type hostSession struct {
 	owner      uint64 // PID of sshd, or zero on the physical console
 	tty, eof   bool
+	returnHome bool // local Zsh accepted input and may return to the overview
 	list       [fs.MaxFiles + 6]fs.HostEntry
 	paths      [volumeBase]hostRef
 	out        [lenOutput]byte
@@ -41,6 +42,26 @@ func (p *process) initHost(tty bool) bool {
 
 func (p *process) hostSystem() bool {
 	return p.hostShell() && string(p.programPath[:p.programLen]) == "/bin/system"
+}
+
+func (p *process) hostLauncher() bool {
+	if p.hostShell() {
+		switch string(p.programPath[:p.programLen]) {
+		case "/bin/mola", "/bin/timmy":
+			return true
+		}
+	}
+	return false
+}
+
+// A foreground launcher owns only its own guest's console. Keep the link
+// by PID, independent of the shell's terminal and of reusable guest slots.
+func (p *process) streamToLauncher() bool {
+	if !hostTarget || caller == nil || !caller.hostLauncher() {
+		return false
+	}
+	caller.guestPID, p.streaming = p.pid, true
+	return true
 }
 
 // An application never outlives the owning SSH channel. The scheduler reaps

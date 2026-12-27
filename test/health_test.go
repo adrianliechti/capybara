@@ -112,6 +112,7 @@ func TestPowerButton(t *testing.T) {
 	}
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "capybara-base/", "capybara-default/", 1))
 	m, press = start([]string{"-drive", "if=sd,format=raw,file=" + path})
+	m.guestShell()
 	m.send("mola")
 	m.until(linux)
 	time.Sleep(4 * time.Second)

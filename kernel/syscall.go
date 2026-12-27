@@ -463,16 +463,16 @@ func (p *process) writeConsole(t *thread, a int, b, c uint64) uint64 {
 		return c
 	}
 	out := p.terminal()
-	if attached == out && len(data) != 0 {
-		// A serial line is slower than a guest, which then has to wait.
-		if data = data[:min(len(data), consoleRoom()/2)]; len(data) == 0 {
+	if (attached == out || out.streaming) && len(data) != 0 {
+		// A serial line or a pipe can be slower than the guest.
+		if data = data[:out.consoleLimit(uint64(len(data)))]; len(data) == 0 {
 			t.status, t.deadline, t.ioAddr = sleeping, counter()+p.hz/500, 0
 			thisCPU().yield = true
 			return ^uint64(3) // EINTR
 		}
 	}
 	for _, ch := range data {
-		out.emit(ch)
+		out.emitStream(ch, a == 2)
 	}
 	return uint64(len(data))
 }

@@ -312,15 +312,14 @@ func piUARTClock() uint32 {
 }
 
 func printBoard() {
-	speed := fullSpeed()
-	printText("Raspberry Pi ")
+	printText("\nRaspberry Pi ")
 	printNumber(uint64(board))
 	printText("  /  ")
 	printNumber(piRAM >> 30)
 	printText(" GiB")
-	if speed != 0 {
+	if hdmi.mhz != 0 {
 		printText("  /  ")
-		printNumber(uint64(speed))
+		printNumber(hdmi.mhz)
 		printText(" MHz")
 	}
 	put('\n')

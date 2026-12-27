@@ -146,14 +146,21 @@ func TestBoardDisk(t *testing.T) {
 func TestBoardGuests(t *testing.T) {
 	m, _ := bootCard(t, "default")
 	m.send("help")
-	if got := m.until(prompt); !strings.Contains(got, "\n  mola ") || !strings.Contains(got, "\n  timmy ") {
-		t.Fatal(got)
+	got := m.until(prompt)
+	for _, name := range []string{"mola", "timmy"} {
+		if strings.Contains(got, "\n  "+name+" ") == m.bootedZsh {
+			t.Fatal(got)
+		}
+		if m.bootedZsh {
+			m.expect(name, "Run that command in Zsh.\n")
+		}
 	}
 	m.expect("volume create data 2000", "")
 	m.expect("write big.vm guest=mola cpus=4 memory=512", "")
 	free := m.free()
 	m.send("start big")
 	m.until(prompt)
+	m.guestShell()
 	m.send("mola")
 	m.until(linux)
 	check := func(cmd, want string) { t.Helper(); m.ask(linux, cmd, want) }
@@ -168,7 +175,13 @@ func TestBoardGuests(t *testing.T) {
 			t.Fatalf("line %d is missing", i)
 		}
 	}
-	m.detach()
+	if m.bootedZsh {
+		m.key(detachKey)
+		m.until(zshPrompt)
+		m.leaveGuestShell()
+	} else {
+		m.detach()
+	}
 	m.attach(1, linux)
 	check("nproc", "\n4\n")
 	m.detach()
@@ -177,7 +190,7 @@ func TestBoardGuests(t *testing.T) {
 		t.Fatal(got)
 	}
 	m.expect("kill 1", "")
-	m.expect("kill 2", "")
+	m.expect("kill mola", "")
 	if got := m.free(); got != free {
 		t.Errorf("%d KiB are free, %d before", got, free)
 	}
@@ -290,17 +303,24 @@ func TestBoardTimmy(t *testing.T) {
 	m.expect("write /mnt/archive/note mounted", "")
 	m.ask(prompt, "cat /mnt/archive/note", "mounted")
 	m.expect("rm /mnt/archive/note", "")
-	m.ask(prompt, "timmy", "timmy run [OPTIONS] IMAGE")
 	m.expect("ps", "ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n")
+	at := m.guestShell()
+	m.ask(at, "timmy", "timmy run [OPTIONS] IMAGE")
 	m.send("timmy run -it -v /mnt/archive/.volumes/data:/db " + hub.at + "box")
 	m.until(box)
 	m.ask(box, "echo on-usb >/db/marker; sync", "")
 	m.send("exit")
-	m.until("Roomette exited with status 0\n")
-	m.until(prompt)
+	m.guestStatus(0)
 	m.send("timmy run --rm -v /mnt/archive/.volumes/data:/again:ro " + hub.at + "box cat /again/marker")
-	if got := m.until(prompt); !strings.Contains(got, "\non-usb\n") || !strings.Contains(got, "Roomette exited with status 0\n") {
+	if got := m.guestStatus(0); !strings.Contains(got, "\non-usb\n") {
 		t.Fatal(got)
+	}
+	if m.bootedZsh {
+		m.send("timmy run " + hub.at + "box sh -c 'echo \"two words\"; exit 7'")
+		if got := m.guestStatus(7); !strings.Contains(got, "\ntwo words\n") {
+			t.Fatal(got)
+		}
+		m.leaveGuestShell()
 	}
 	m.send("ls")
 	if got := m.until(prompt); strings.Contains(got, ".vm") {
@@ -342,17 +362,25 @@ volumes:
 	}
 	run := func(m *machine, dir, want string) {
 		t.Helper()
+		home := m.guestShell()
 		at := "capybara:" + dir + "> "
+		if m.bootedZsh {
+			at = "root@capybara:" + dir + "# "
+		}
 		m.send("cd " + dir)
 		m.until(at)
 		m.ask(at, "timmy compose config", "name: disk-"+id[:8])
 		m.send("timmy compose up")
 		got := m.until(at)
-		if !strings.Contains(got, "writer | "+want) || !strings.Contains(got, "Roomette exited with status 0") {
+		if !strings.Contains(got, "writer | "+want) || !m.bootedZsh && !strings.Contains(got, "Roomette exited with status 0") {
 			t.Fatal(got)
 		}
+		if m.bootedZsh {
+			m.ask(at, "echo status=$?", "\nstatus=0\n")
+		}
 		m.send("cd")
-		m.until(prompt)
+		m.until(home)
+		m.leaveGuestShell()
 	}
 	m := bootPair(a, b)
 	m.expect("mkdir /mnt/archive/shared", "")
@@ -369,7 +397,8 @@ volumes:
 	run(m, root, "kept")
 	m.expect("cat /mnt/renamed/shared/output", "second\n")
 	m.expect("ls /mnt/renamed/.volumes", "disk   4294967296  db\n")
-	m.ask(prompt, "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
+	m.ask(m.guestShell(), "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
+	m.leaveGuestShell()
 	m.expect("ls /mnt/archive", "(empty)\n")
 	m.stop()
 }

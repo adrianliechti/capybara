@@ -32,7 +32,7 @@ Mola and Timmy are launchers. A fresh machine has no configured guests. A comman
 
 **With a new disk, Capybara first asks for [a password](docs/machines.md#choose-the-password)**. Choosing one starts SSH and SFTP on port 22. Press Enter to stay local and answer at a later boot. Type `ssh` on the machine to see its address and host key fingerprint.
 
-The [Pi image with host tools](docs/host-shell.md) starts Zsh on the physical console after setup and on SSH login. Run `help` for installed commands and `system help` for host management. Use `exit` locally or `ssh -t root@HOST console` for the Go recovery console. The [command table](docs/host-commands.md) shows which names come from Zsh, uutils and Capybara.
+On the [Pi image with host tools](docs/host-shell.md), run `mola` and `timmy` in Zsh. Use `ssh root@HOST` for Zsh or `ssh console@HOST` for the yellow overview. On the display or in an overview session, `exit` returns from Zsh to the overview. Start typing to open a fresh shell, or press F2 for recovery. Run `help` for installed commands and `system help` for host management. The [command table](docs/host-commands.md) shows which names come from Zsh, uutils and Capybara.
 
 **The main filesystem is mounted at `/`.** The shell starts there and shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
 

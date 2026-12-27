@@ -70,7 +70,7 @@ func startGuest(name []byte, attach bool) bool {
 			printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
 		}
 		p.attach()
-	} else {
+	} else if !p.streamToLauncher() {
 		printText("Started process ")
 		printNumber(uint64(p.slot + 1))
 		printText(".\n")
@@ -188,6 +188,12 @@ func lookupProcess(arg []byte) *process {
 // over by returning Attached.
 func machineCommand(cmd, args []byte) shell.Action {
 	arg, more := shell.Word(args)
+	if hasHostShell() && (string(cmd) == "timmy" || string(cmd) == "mola" ||
+		string(cmd) == "start" && (string(arg) == "mola" || string(arg) == "timmy")) &&
+		(caller == nil || !caller.hostLauncher()) {
+		commandError("Run that command in Zsh.\n")
+		return shell.Continue
+	}
 	if !capture.active && len(more) == 0 && shell.Report(cmd, arg) {
 		var line [32]byte
 		n := copy(line[:], cmd)

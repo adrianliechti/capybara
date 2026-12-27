@@ -18,39 +18,78 @@ var (
 
 type displayPixels struct {
 	base          uintptr // zero without a screen
-	pitch         int     // bytes
+	ink, paper    uint32
+	width, height int
+	pitch         int // bytes
 	scale         int
 	left, top     int
 	half, swapped bool
-	next          uint64                                      // time of the next update
-	cells         [terminal.MaxRows][terminal.MaxColumns]byte // on the display
+	next          uint64                                               // time of the next update
+	cells         [terminal.MaxRows][terminal.MaxColumns]terminal.Cell // on the display
 }
 
 // start clears the screen. The other fields say how it wants its colors.
 func (p *displayPixels) start(base uintptr, width, height, pitch int) {
+	p.width, p.height = width, height
 	p.pitch = pitch
+	p.ink, p.paper = 0xe6ecf0, 0x101923
 	p.scale = max(1, width/(terminal.CellWidth*100))
+	if hasHostShell() {
+		p.ink, p.paper = displayInk, displayPaper
+		// Keep at least 80 columns and 24 lines, including the strip and margins.
+		p.scale = max(1, min(width/(terminal.CellWidth*86+4), height/(terminal.CellHeight*28+4)))
+	}
 	columns := (width - 4*p.scale) / (terminal.CellWidth * p.scale)
 	rows := (height - 4*p.scale) / (terminal.CellHeight * p.scale)
+	if hasHostShell() {
+		columns -= 6
+		rows -= 4
+	}
 	screen.Init(columns, rows)
 	p.left = (width - screen.Columns*terminal.CellWidth*p.scale) / 2
 	p.top = (height - screen.Rows*terminal.CellHeight*p.scale) / 2
+	if hasHostShell() {
+		p.top += 2 * terminal.CellHeight * p.scale
+	}
 	p.base = base
-	background := p.color(false)
-	for at := uintptr(0); at < uintptr(pitch)*uintptr(height); at += 4 {
-		*(*uint32)(unsafe.Pointer(p.base + at)) = background
+	p.clear()
+}
+
+func (p *displayPixels) clear() {
+	p.fill(0, p.height, p.paper)
+	for row := range screen.Rows {
+		for col := range screen.Columns {
+			p.cells[row][col] = ' '
+		}
+	}
+}
+
+func (p *displayPixels) fill(first, last int, rgb uint32) {
+	c := p.color(rgb)
+	at, end := uintptr(first*p.pitch), uintptr(last*p.pitch)
+	for ; at+4 <= end; at += 4 {
+		*(*uint32)(unsafe.Pointer(p.base + at)) = c
+	}
+	if p.half && at+2 <= end {
+		*(*uint16)(unsafe.Pointer(p.base + at)) = uint16(c)
 	}
 }
 
 // showText puts a character on the screen, if there is one.
 func showText(ch byte) {
-	if pixels.base != 0 {
+	if pixels.base != 0 && !hdmi.serialOnly {
 		screen.Put(ch)
+		if hostTarget && (hdmi.panel.mode != firstPrompt || screen.Row != 0) {
+			hdmi.panel.mode = compact
+		}
 	}
 }
 
 // updateScreen draws what changed, on CPU 0 with the kernel's lock.
 func updateScreen(now uint64, deadline *uint64) {
+	if hasHostShell() && pixels.base != 0 {
+		refreshPanel(now)
+	}
 	if !screen.Changed || pixels.base == 0 {
 		return
 	}
@@ -70,11 +109,15 @@ func updateScreen(now uint64, deadline *uint64) {
 	*deadline = min(*deadline, max(pixels.next, now+frequency()/1000))
 }
 
-func (p *displayPixels) color(ink bool) uint32 {
-	c := uint32(0x101923)
-	if ink {
-		c = 0xe6ecf0
-	}
+const (
+	displayPaper = 0x23262b
+	displayInk   = 0xf5f4ed
+	amber        = 0xffcc25
+)
+
+var ansi = [...]uint32{0, 0x101214, 0xff726f, 0x91d588, amber, 0x85b9ff, 0xe6a4f3, 0x73d8d2, displayInk}
+
+func (p *displayPixels) color(c uint32) uint32 {
 	if p.swapped {
 		c = c&0xff00 | c>>16 | c&255<<16
 	}
@@ -92,7 +135,17 @@ func drawScreen() bool {
 	if p.base == 0 {
 		return false
 	}
-	for row := range screen.Rows {
+	rows := screen.Rows
+	if hasHostShell() {
+		p.drawPanel()
+		switch hdmi.drawn.mode {
+		case startingStorage, startingNetwork:
+			return false
+		case firstPrompt:
+			rows = 1
+		}
+	}
+	for row := range rows {
 		for column := range screen.Columns {
 			c := screen.Cells[row][column]
 			if row == screen.Row && column == screen.Column {
@@ -112,17 +165,41 @@ func drawScreen() bool {
 }
 
 // draw paints one character. The cursor has the colors swapped.
-func (p *displayPixels) draw(row, column int, c byte) {
-	ink, paper := p.color(true), p.color(false)
+func (p *displayPixels) draw(row, column int, c terminal.Cell) {
+	ink, paper := p.ink, p.paper
+	if n := c.Foreground(); n != 0 {
+		ink = ansi[n]
+	}
+	if n := c.Background(); n != 0 {
+		paper = ansi[n]
+	}
+	x := p.left + column*terminal.CellWidth*p.scale
+	y := p.top + row*terminal.CellHeight*p.scale
+	if hostTarget && hdmi.drawn.mode == firstPrompt {
+		x = p.width/16 + column*terminal.CellWidth*p.scale
+		y = p.height - 4*terminal.CellHeight*p.scale
+		ink, paper = displayPaper, amber
+	}
 	if c&0x80 != 0 {
 		ink, paper = paper, ink
 	}
-	glyph := glyphs[int(c&0x7f-' ')*5:][:5]
+	p.glyph(x, y, p.scale, c.Glyph(), ink, paper)
+}
+
+func (p *displayPixels) glyph(x, y, scale int, ch byte, ink, paper uint32) {
+	if x < 0 || y < 0 || x+terminal.CellWidth*scale > p.width || y+terminal.CellHeight*scale > p.height {
+		return
+	}
+	ink, paper = p.color(ink), p.color(paper)
+	if ch < ' ' || ch > '~' {
+		ch = '?'
+	}
+	glyph := glyphs[int(ch-' ')*5:][:5]
 	bytes := 4
 	if p.half {
 		bytes = 2
 	}
-	at := p.base + uintptr((p.top+row*terminal.CellHeight*p.scale)*p.pitch+(p.left+column*terminal.CellWidth*p.scale)*bytes)
+	at := p.base + uintptr(y*p.pitch+x*bytes)
 	for y := range terminal.CellHeight {
 		var line [terminal.CellWidth]uint32
 		for x := range line {
@@ -131,10 +208,10 @@ func (p *displayPixels) draw(row, column int, c byte) {
 				line[x] = ink
 			}
 		}
-		for range p.scale {
+		for range scale {
 			to := at
 			for _, color := range line {
-				for range p.scale {
+				for range scale {
 					if p.half {
 						*(*uint16)(unsafe.Pointer(to)) = uint16(color)
 					} else {

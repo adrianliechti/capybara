@@ -20,7 +20,7 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 `make pi-base` builds only the first and needs none of them.
 
-For [Zsh and the host utilities](host-shell.md#build), build the static tools and use `make pi-default PI_TOOLS=build/host-tools/bin`. This keeps the guest launchers and adds the [host commands](host-commands.md) to the same two-slot layout. After initial setup, the physical console and SSH both open Zsh. At `root@capybara:/#`, run `help` or `ls -la`. On the Pi, type `exit` for the Go recovery prompt and `zsh` to return. Examples in this guide at `capybara:/>` use the recovery prompt.
+For [Zsh and the host utilities](host-shell.md#build), build the static tools and use `make pi-default PI_TOOLS=build/host-tools/bin`. This keeps the guest launchers and adds the [host commands](host-commands.md) to the same two-slot layout. After setup, type at the yellow overview to use Zsh. Run `help`, `ls -la`, `mola` or `timmy` at `root@capybara:/#`. Type `exit` to return to the overview. Press F2 there or Ctrl-] in the local shell for the recovery prompt `capybara:/>`. Type `zsh` there to return. Over SSH, use `ssh root@HOST` for Zsh, `ssh console@HOST` for an independent overview or `ssh -t root@HOST console` for recovery.
 
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.

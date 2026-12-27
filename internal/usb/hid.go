@@ -6,6 +6,7 @@ type Keyboard struct {
 	held         [112]byte
 	count        int
 	mods, repeat byte
+	function     byte
 	caps         bool
 	next         uint32
 	layout       int
@@ -212,6 +213,8 @@ func (k *Keyboard) press(key byte, feed func(byte)) bool {
 		return true
 	case key == 43:
 		feed('\t')
+	case key >= 58 && key <= 69 && k.mods == 0:
+		k.function = key - 57 // F1 through F12, never repeat
 	case key >= 79 && key <= 82: // right, left, down and up
 		feed(27)
 		feed('[')

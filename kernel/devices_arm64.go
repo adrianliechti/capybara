@@ -43,7 +43,11 @@ func fixedDrive(i int) (string, block.Device) {
 func initLink() string {
 	if onPi() {
 		startUSB()
-		printUSB()
+		if devices.Errors == 0 {
+			bootDetail(printUSB)
+		} else {
+			printUSB()
+		}
 	}
 	switch board {
 	case pi4:
@@ -102,8 +106,8 @@ func startRandom() {
 		rng.init(4, 0)
 		return
 	}
-	printText("\n")
-	printBoard()
+	hdmi.model, hdmi.memory, hdmi.mhz = uint64(board), piRAM>>30, uint64(fullSpeed())
+	bootDetail(printBoard)
 	// The firmware may have started it already.
 	if base := randomBase(); load32(base)&0x1fff == 0 {
 		startGenerator(base)

@@ -62,8 +62,7 @@ func begin() {
 	console.Prompt()
 }
 
-// Enter only on the initial handoff or an explicit recovery command.
-// Leaving Zsh always returns control to the independent Go console.
+// The overview carries the first prompt of a real, fresh local session.
 func startLocalShell() bool {
 	p := launch([]byte("zsh"), []byte("guest=native image=zsh"), []byte("terminal"), nil)
 	if p == nil {
@@ -72,9 +71,26 @@ func startLocalShell() bool {
 	p.tool = false
 	if screen.Rows != 0 && screen.Columns != 0 {
 		p.window[0], p.window[1] = uint16(screen.Rows), uint16(screen.Columns)
+		showBootStep(firstPrompt)
 	}
 	p.attach()
 	return true
+}
+
+// Restore the overview after an interactive exit, even when Zsh returns
+// the last command's nonzero status. A shell that fails before receiving
+// input must not cause a restart loop. Ctrl-] and F2 also select recovery.
+func (p *process) finishLocalShell() {
+	home := p.host.returnHome && p.termSignal == 0 && volume.Mounted() && !volume.Damaged()
+	p.remove()
+	if home {
+		screen.Init(screen.Columns, screen.Rows)
+		if startLocalShell() {
+			return
+		}
+	}
+	printText("\nRecovery console. Type zsh to return to Zsh or help for commands.\n")
+	console.Prompt()
 }
 
 // asked goes on after the program has ended.

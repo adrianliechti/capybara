@@ -598,7 +598,7 @@ func (s *Shell) execute(line []byte) Action {
 				s.text("  clear, help\n")
 			} else {
 				for _, name := range s.Guests {
-					if name == "" {
+					if s.HostShell || name == "" {
 						continue
 					}
 					s.text("  ")

@@ -10,15 +10,18 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
 )
@@ -168,6 +171,19 @@ func command(ctx context.Context, w io.Writer, cmd, arg string) error {
 
 func main() {
 	switch os.Args[0] {
+	case "mola", "/bin/mola", "timmy", "/bin/timmy":
+		err := runLauncher(strings.TrimPrefix(os.Args[0], "/bin/"), os.Args[1:])
+		var status console.ExitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
+		if err != nil {
+			if !errors.Is(err, console.ErrCommand) {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			os.Exit(1)
+		}
+		return
 	case "help", "/bin/help":
 		hostHelp()
 		return

@@ -81,7 +81,11 @@ func (p *process) initialStack(cmd, arg, config []byte) bool {
 		a.add("LOGNAME=root")
 		a.add("SHELL=/bin/zsh")
 		a.add("TERM=capybara")
-		a.add("PS1=root@capybara:%~# ")
+		if p.host.tty && p.host.owner == 0 && pixels.base != 0 {
+			a.add("PS1=%F{yellow}root@capybara:%~# %f")
+		} else {
+			a.add("PS1=root@capybara:%~# ")
+		}
 	}
 	a.add(guest.ConfigVariable + "=")
 	a.used--

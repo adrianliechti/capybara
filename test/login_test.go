@@ -128,16 +128,21 @@ func TestTimmyLogin(t *testing.T) {
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", sshPort), 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
+	at := m.guestShell()
 	login := func(cmd, secret, want string) {
 		t.Helper()
 		m.send(cmd + " " + server)
 		if strings.Contains(cmd, "--password-stdin") {
-			m.until("Ctrl-] to stop.\n")
+			if m.bootedZsh {
+				m.until("Ctrl-T to detach.\n")
+			} else {
+				m.until("Ctrl-] to stop.\n")
+			}
 		} else {
 			m.until("Password or access token: ")
 		}
 		m.send(secret)
-		got := m.until(prompt)
+		got := m.until(at)
 		if strings.Contains(got, secret) || !strings.Contains(got, want) {
 			t.Fatalf("login returned %q", strings.ReplaceAll(got, secret, "<redacted>"))
 		}
@@ -145,13 +150,15 @@ func TestTimmyLogin(t *testing.T) {
 	t.Log("checking private pulls, rejected credentials and logout")
 	login("timmy compose login -u capy", token, "Login succeeded")
 	login("timmy login -u capy", "wrong-credential", "401")
-	m.ask(prompt, "timmy compose up", "reader | second")
-	m.ask(prompt, "timmy run "+server+"/box cat /etc/motd", "\nsecond\n")
-	m.ask(prompt, "timmy compose logout "+server, "Logged out")
-	m.ask(prompt, "timmy compose up", "Roomette exited with status 1")
+	m.ask(at, "timmy compose up", "reader | second")
+	m.ask(at, "timmy run "+server+"/box cat /etc/motd", "\nsecond\n")
+	m.ask(at, "timmy compose logout "+server, "Logged out")
+	m.send("timmy compose up")
+	m.guestStatus(1)
 	login("timmy registry login --password-stdin -u capy", token, "Login succeeded")
-	m.ask(prompt, "timmy compose up", "reader | second")
-	m.ask(prompt, "timmy logout "+server, "Logged out")
+	m.ask(at, "timmy compose up", "reader | second")
+	m.ask(at, "timmy logout "+server, "Logged out")
+	m.leaveGuestShell()
 	// Exercise the same private registry via SSH. The input may be a
 	// token with no trailing newline. It must not reach stdout or logs.
 	t.Log("signing in over SSH using --password-stdin")
@@ -168,7 +175,8 @@ func TestTimmyLogin(t *testing.T) {
 	// The local screen can also have an earlier notification about
 	// the exit of the remote login process.
 	m.until("ssh off\nSSH and SFTP are off. Start them with ssh on.\n" + prompt)
-	m.ask(prompt, "timmy run "+server+"/box cat /etc/motd", "\nsecond\n")
+	m.ask(m.guestShell(), "timmy run "+server+"/box cat /etc/motd", "\nsecond\n")
+	m.leaveGuestShell()
 	t.Log("the local console pulled a private image with sshd stopped")
 	m.send("ssh on")
 	m.until(prompt)
@@ -183,14 +191,19 @@ func TestTimmyLogin(t *testing.T) {
 	// scope when pulling. A reboot must forget the verified credential.
 	t.Log("checking bearer token scope and reboot")
 	bearer.Store(true)
+	at = m.guestShell()
 	login("timmy compose login -u capy --password-stdin", token, "Login succeeded")
-	m.ask(prompt, "timmy compose up", "reader | second")
+	m.ask(at, "timmy compose up", "reader | second")
 	if !scoped.Load() {
 		t.Fatal("no pull-scoped registry token requested")
 	}
+	m.leaveGuestShell()
 	m.stop()
 	m = boot(t, diskArgs(path)...)
 	m.until(prompt)
-	m.ask(prompt, "timmy compose up", "Roomette exited with status 1")
+	m.guestShell()
+	m.send("timmy compose up")
+	m.guestStatus(1)
+	m.leaveGuestShell()
 	m.stop()
 }

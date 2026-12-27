@@ -51,6 +51,11 @@ func describeMachine(w *facts.Writer) {
 	now := system.nanoseconds(counter())
 	w.Text("name", machineName())
 	w.Text("arch", archName)
+	if hasHostShell() {
+		w.Text("host_build", version)
+		w.Number("host_memory_gib", hdmi.memory)
+		w.Number("host_mhz", hdmi.mhz)
+	}
 	w.Number("built", timeClient.Built)
 	w.Number("uptime", now/1e9-startedAt)
 	w.Number("cpus", uint64(cpuCount))

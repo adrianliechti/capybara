@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -86,11 +87,23 @@ func serve() error {
 		Console: console.Remote{Run: runSSH, Resolve: resolveSSH, Show: showSSH, Send: sendSSH,
 			Recover: func(err error) bool { return errors.Is(err, syscall.ESRCH) }},
 	}
+	if info, err := overview(); err == nil && info.Build != "" {
+		srv.Overview = overview
+	}
 	ln, err := net.Listen("tcp4", ":22")
 	if err != nil {
 		return err
 	}
 	return srv.Serve(context.Background(), ln)
+}
+
+func overview() (sshd.Overview, error) {
+	var info sshd.Overview
+	b, err := state(0)
+	if err == nil {
+		err = json.Unmarshal(b, &info)
+	}
+	return info, err
 }
 
 func runSSH(ctx context.Context, line, dir string) (string, string, error) {
@@ -109,7 +122,7 @@ func resolveSSH(id string) (console.Target, error) {
 }
 
 func consoleKey(t console.Target) (uintptr, []byte) {
-	if !t.Follow {
+	if !t.Follow || t.PID != 0 {
 		return uintptr(t.PID), nil
 	}
 	key := make([]byte, 48)
@@ -118,6 +131,10 @@ func consoleKey(t console.Target) (uintptr, []byte) {
 }
 
 func showSSH(ctx context.Context, t console.Target, out io.Writer) error {
+	return showGuest(ctx, t, out, out)
+}
+
+func showGuest(ctx context.Context, t console.Target, out, diagnostics io.Writer) error {
 	id, key := consoleKey(t)
 	b := make([]byte, 16<<10)
 	tick := time.NewTicker(25 * time.Millisecond)
@@ -129,7 +146,14 @@ func showSSH(ctx context.Context, t console.Target, out io.Writer) error {
 			return err
 		}
 		if n > 0 {
-			if _, err = out.Write(b[:n]); err != nil {
+			w := out
+			// The host launcher's stream is PID-bound. The top bit
+			// distinguishes diagnostics from guest console output.
+			if t.Follow && t.PID != 0 && at>>63 != 0 {
+				at &^= 1 << 63
+				w = diagnostics
+			}
+			if _, err = w.Write(b[:n]); err != nil {
 				return err
 			}
 		}
@@ -137,7 +161,7 @@ func showSSH(ctx context.Context, t console.Target, out io.Writer) error {
 			return console.ExitStatus(^at)
 		}
 		from = max(from, at) + uint64(n)
-		if n == len(b) {
+		if n > 0 {
 			continue
 		}
 		select {

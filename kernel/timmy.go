@@ -86,6 +86,9 @@ func timmyCommand(args []byte) shell.Action {
 		p.attach()
 		return shell.Attached
 	}
+	if !p.config.Detach && p.streamToLauncher() {
+		return shell.Continue
+	}
 	if p.config.Detach {
 		printText("Detached process ")
 	} else {

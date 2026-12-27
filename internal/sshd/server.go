@@ -25,11 +25,13 @@ type Server struct {
 	AuthorizedKeys func() []byte
 	Console        console.Remote
 	Native         ShellControl
+	Overview       func() (Overview, error)
 	Files          files.FS
 	Volumes        *Volumes
 }
 
 const (
+	consoleUser      = "console"
 	maxConnections   = 8
 	maxChannels      = 16
 	handshakeTimeout = 20 * time.Second
@@ -39,12 +41,17 @@ const (
 // idle sessions, unfinished handshakes and forwarded connections.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var attempts guesses
+	// The console alias selects a terminal, using the same credentials
+	// and the same per-address throttle as a regular root login.
+	login := func(user string) bool {
+		return user == shell.SSHUser || user == consoleUser && s.Overview != nil && s.Native != nil
+	}
 	config := &ssh.ServerConfig{
 		MaxAuthTries:  3,
 		ServerVersion: "SSH-2.0-Capybara",
 		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			from, err := netip.ParseAddrPort(c.RemoteAddr().String())
-			if err != nil || c.User() != shell.SSHUser || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
+			if err != nil || !login(c.User()) || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
 				return nil, errors.New("login failed")
 			}
 			return nil, nil
@@ -52,7 +59,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	if s.AuthorizedKeys != nil {
 		config.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if c.User() == shell.SSHUser && authorized(s.AuthorizedKeys(), key) {
+			if login(c.User()) && authorized(s.AuthorizedKeys(), key) {
 				return nil, nil
 			}
 			return nil, errors.New("login failed")
@@ -102,8 +109,9 @@ func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.Serve
 	var active sync.WaitGroup
 	defer active.Wait()
 	defer cancel()
+	panel := conn.User() == consoleUser
 	for ch := range in {
-		if ch.ChannelType() != "session" && ch.ChannelType() != "direct-tcpip" {
+		if ch.ChannelType() != "session" && (panel || ch.ChannelType() != "direct-tcpip") {
 			ch.Reject(ssh.UnknownChannelType, "unsupported channel")
 			continue
 		}
@@ -114,7 +122,7 @@ func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.Serve
 				if ch.ChannelType() == "direct-tcpip" {
 					forward(ctx, ch)
 				} else {
-					s.session(ctx, ch)
+					s.session(ctx, ch, panel)
 				}
 			})
 		default:
@@ -123,7 +131,7 @@ func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.Serve
 	}
 }
 
-func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
+func (s *Server) session(ctx context.Context, request ssh.NewChannel, panel bool) {
 	ch, reqs, err := request.Accept()
 	if err != nil {
 		return
@@ -165,11 +173,18 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 			r.Reply(resize(r), nil)
 			continue
 		case "shell":
-			if len(r.Payload) == 0 {
+			if panel && len(r.Payload) == 0 {
+				run = func(ctx context.Context) error {
+					if !tty {
+						return errors.New("console needs an interactive terminal. Use root for commands and scripts")
+					}
+					return s.overview(ctx, ch, initial, changes)
+				}
+			} else if len(r.Payload) == 0 {
 				run = func(ctx context.Context) error { return s.shell(ctx, ch, tty, initial, changes, nil) }
 			}
 		case "exec":
-			if ssh.Unmarshal(r.Payload, &arg) == nil {
+			if !panel && ssh.Unmarshal(r.Payload, &arg) == nil {
 				run = func(ctx context.Context) error {
 					if s.Volumes != nil && console.ValidLine(arg.Text) {
 						if handled, err := s.Volumes.stream(ctx, arg.Text, tty, ch, ch); handled {
@@ -180,7 +195,7 @@ func (s *Server) session(ctx context.Context, request ssh.NewChannel) {
 				}
 			}
 		case "subsystem":
-			if s.Files != nil && !tty && ssh.Unmarshal(r.Payload, &arg) == nil && arg.Text == "sftp" {
+			if !panel && s.Files != nil && !tty && ssh.Unmarshal(r.Payload, &arg) == nil && arg.Text == "sftp" {
 				run = func(context.Context) error { return (transfer{s.Files}).serve(ch) }
 			}
 		}

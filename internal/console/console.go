@@ -36,55 +36,58 @@ const (
 	keyDetach = 20 // Ctrl-T leaves a guest
 )
 
-// keyboard hands input to the console that is open at the time. What one
-// console did not use is for the next.
-type keyboard struct {
-	typed chan []byte // closed at the end
-	rest  []byte
-	err   error // read only once typed is closed
+// Keyboard uses one reader for the lifetime of an SSH channel. A new
+// shell can take over without a previous reader stealing its first key.
+type Keyboard struct {
+	Typed <-chan Packet
+	Rest  []byte
 }
 
-func newKeyboard(ctx context.Context, in io.Reader) *keyboard {
-	k := &keyboard{typed: make(chan []byte)}
+type Packet struct {
+	Data []byte
+	Err  error
+}
+
+func NewKeyboard(ctx context.Context, in io.Reader) *Keyboard {
+	typed := make(chan Packet)
 	go func() {
-		defer close(k.typed)
+		defer close(typed)
 		for {
-			b := make([]byte, 1024)
+			b := make([]byte, 16<<10)
 			n, err := in.Read(b)
 			if n > 0 {
 				select {
-				case k.typed <- b[:n]:
+				case typed <- Packet{Data: b[:n]}:
 				case <-ctx.Done():
 					return
 				}
 			}
 			if err != nil {
-				k.err = err
+				select {
+				case typed <- Packet{Err: err}:
+				case <-ctx.Done():
+				}
 				return
 			}
 		}
 	}()
-	return k
+	return &Keyboard{Typed: typed}
 }
 
-// next returns io.EOF at the end, or the reason why ctx ended.
-func (k *keyboard) next(ctx context.Context) ([]byte, error) {
+func (k *Keyboard) next(ctx context.Context) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
-	if b := k.rest; len(b) > 0 {
-		k.rest = nil
+	if b := k.Rest; len(b) > 0 {
+		k.Rest = nil
 		return b, nil
 	}
 	select {
-	case b, ok := <-k.typed:
+	case p, ok := <-k.Typed:
 		if !ok {
-			if ctx.Err() != nil {
-				return nil, context.Cause(ctx)
-			}
-			return nil, k.err
+			return nil, io.EOF
 		}
-		return b, nil
+		return p.Data, p.Err
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
@@ -98,7 +101,7 @@ type ExitStatus uint8
 
 func (e ExitStatus) Error() string { return fmt.Sprintf("process exited with status %d", e) }
 
-func (c Remote) attach(ctx context.Context, target Target, keys *keyboard, out io.Writer) error {
+func (c Remote) attach(ctx context.Context, target Target, keys *Keyboard, out io.Writer) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	shown := make(chan bool)
 	go func() {
@@ -138,7 +141,7 @@ func (c Remote) attach(ctx context.Context, target Target, keys *keyboard, out i
 			}
 		}
 		if leave {
-			keys.rest = rest
+			keys.Rest = rest
 			return nil
 		}
 	}
@@ -154,6 +157,16 @@ func (c Remote) Exec(ctx context.Context, line string, in io.Reader, out io.Writ
 	if !ValidLine(line) {
 		return errors.New("expected one line of printable ASCII")
 	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	s := session{Remote: c, ctx: ctx, keys: NewKeyboard(ctx, loginInput(line, in, tty)), out: out, tty: tty, cwd: shell.Home}
+	if err := s.command(line); err != io.EOF {
+		return err
+	}
+	return nil
+}
+
+func loginInput(line string, in io.Reader, tty bool) io.Reader {
 	// The guest console is a terminal. End a piped password line even
 	// when the caller used printf without a final newline.
 	args := strings.Fields(line)
@@ -164,19 +177,13 @@ func (c Remote) Exec(ctx context.Context, line string, in io.Reader, out io.Writ
 			in = io.MultiReader(in, strings.NewReader("\n\n"))
 		}
 	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	s := session{Remote: c, ctx: ctx, keys: newKeyboard(ctx, in), out: out, tty: tty, cwd: shell.Home}
-	if err := s.command(line); err != io.EOF {
-		return err
-	}
-	return nil
+	return in
 }
 
 type session struct {
 	Remote
 	ctx  context.Context
-	keys *keyboard
+	keys *Keyboard
 	out  io.Writer
 	tty  bool
 	cwd  string
@@ -200,7 +207,11 @@ func (s *session) post(line string) (string, error) {
 func (c Remote) Shell(ctx context.Context, in io.Reader, out io.Writer, echo bool) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	keys := newKeyboard(ctx, in)
+	return c.Interact(ctx, NewKeyboard(ctx, in), out, echo)
+}
+
+// Interact shares input with the SSH overview across recovery sessions.
+func (c Remote) Interact(ctx context.Context, keys *Keyboard, out io.Writer, echo bool) error {
 	s := session{Remote: c, ctx: ctx, keys: keys, out: out, tty: echo, cwd: shell.Home}
 	say := s.say
 	var end error // of the session, io.EOF if the user wants it
@@ -248,7 +259,7 @@ func (c Remote) Shell(ctx context.Context, in io.Reader, out io.Writer, echo boo
 			return err
 		}
 		ch := b[0]
-		keys.rest = b[1:] // a guest that this byte opens may use it
+		keys.Rest = b[1:] // a guest that this byte opens may use it
 		switch {
 		case echo && ch == keyEnd:
 			return nil

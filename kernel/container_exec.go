@@ -122,9 +122,7 @@ func (p *process) execSession(t *thread) uint64 {
 		read, _ := q.input.Read(dst)
 		return uint64(read)
 	case guest.ExecOutput:
-		if attached == q {
-			size = min(size, uint64(consoleRoom()/2))
-		}
+		size = q.consoleLimit(size)
 		if size == 0 {
 			return 0
 		}

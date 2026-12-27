@@ -72,7 +72,7 @@ func pollUSB(now uint64) {
 	had := devices.Keyboard != nil
 	look := now >= usbScan
 	letGo()
-	devices.Keys(uint32(milliseconds()), routeKey, false)
+	readKeys(false)
 	if look {
 		takeSticks()
 		for i := range units[:usbUnits] {
@@ -147,11 +147,24 @@ func pollWaiting() {
 		return
 	}
 	if usbReady {
-		devices.Keys(uint32(milliseconds()), routeKey, true)
+		readKeys(true)
 	}
 	lock()
 	sendSerial()
 	unlock()
+}
+
+// F2 is a shortcut only at the idle overview. It must never interrupt a
+// running command, setup, or a guest that owns the keyboard.
+func readKeys(brief bool) {
+	key := devices.Keys(uint32(milliseconds()), routeKey, brief)
+	if hostTarget && key == 2 {
+		lock()
+		if hdmi.panel.mode == firstPrompt && attached != nil && attached.hostShell() {
+			route(keyStop)
+		}
+		unlock()
+	}
 }
 
 func routeKey(ch byte) {

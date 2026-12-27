@@ -9,7 +9,11 @@ import (
 func show(s *Screen) string {
 	var lines []string
 	for i := range s.Rows {
-		lines = append(lines, strings.TrimRight(string(s.Cells[i][:s.Columns]), " "))
+		var row []byte
+		for _, c := range s.Cells[i][:s.Columns] {
+			row = append(row, c.Glyph())
+		}
+		lines = append(lines, strings.TrimRight(string(row), " "))
 	}
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
@@ -49,10 +53,47 @@ func TestScreen(t *testing.T) {
 	}
 }
 
+func TestColors(t *testing.T) {
+	var s Screen
+	write := func(text string) {
+		for i := range len(text) {
+			s.Put(text[i])
+		}
+	}
+	check := func(row, col int, ch byte, ink, paper int) {
+		t.Helper()
+		c := s.Cells[row][col]
+		if c.Glyph() != ch || c.Foreground() != ink || c.Background() != paper {
+			t.Fatalf("at %d,%d got %q %d/%d, want %q %d/%d", row, col, c.Glyph(), c.Foreground(), c.Background(), ch, ink, paper)
+		}
+	}
+	s.Init(8, 2)
+	write("\x1b[1;33;40m#\x1b[39mA\x1b[32;49mB\x1b[mC")
+	check(0, 0, '#', 4, 1)
+	check(0, 1, 'A', 0, 1)
+	check(0, 2, 'B', 3, 0)
+	check(0, 3, 'C', 0, 0)
+	// Unsupported extended colors must not turn RGB components into SGR.
+	write("\x1b[31m\x1b[38;2;0;34;47mR\x1b[48;5;32mS\x1b[0mT")
+	check(0, 4, 'R', 2, 0)
+	check(0, 5, 'S', 2, 0)
+	check(0, 6, 'T', 0, 0)
+
+	write("\r\n\x1b[30;43mAB\r\x1b[44m\x1b[@")
+	check(1, 0, ' ', 0, 5)
+	check(1, 1, 'A', 1, 4)
+	write("\x1b[P\x1b[C\x1b[K\r\n")
+	check(0, 0, 'A', 1, 4)
+	check(0, 1, ' ', 0, 5)
+	check(1, 0, ' ', 0, 5)
+	write("\x1b[39;49m\x1b[2J")
+	check(0, 0, ' ', 0, 0)
+}
+
 // No output may write outside of the grid, whatever a guest prints.
 func TestAnyOutput(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
-	const bytes = "\x1b\x1b[[]0129;;?ABCDGHJKPX@dfsuc78(\\\x07\r\n\b\tab\xc3"
+	const bytes = "\x1b\x1b[[]012349;;?ABCDGHJKPX@dfmsuc78(\\\x07\r\n\b\tab\xc3"
 	for _, size := range [][2]int{{1, 1}, {10, 4}, {1000, 1000}} {
 		s := new(Screen)
 		s.Init(size[0], size[1])
@@ -64,8 +105,8 @@ func TestAnyOutput(t *testing.T) {
 		}
 		for i := range s.Cells {
 			for j, c := range s.Cells[i] {
-				if inside := i < s.Rows && j < s.Columns; inside && (c < ' ' || c > 126) || !inside && c != 0 {
-					t.Fatalf("%q at %d,%d", c, i, j)
+				if inside := i < s.Rows && j < s.Columns; inside && (c.Glyph() < ' ' || c.Glyph() > 126 || c.Foreground() > 8 || c.Background() > 8) || !inside && c != 0 {
+					t.Fatalf("%#x at %d,%d", c, i, j)
 				}
 			}
 		}

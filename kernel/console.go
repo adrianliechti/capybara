@@ -68,6 +68,10 @@ func serviceConsole() {
 // route hands input to whom it is for, also during guest startup.
 func route(ch byte) {
 	p := attached
+	if hostTarget && ch != 0 && hdmi.panel.mode == firstPrompt {
+		hdmi.panel.mode = compact
+		screen.Changed = true
+	}
 	switch {
 	case foreground != nil && ch == keyInterrupt:
 		pendingInput.head = pendingInput.tail
@@ -80,7 +84,11 @@ func route(ch byte) {
 		// output. Otherwise the line discipline echoes ^@ at boot.
 		return
 	case ch == keyStop && !p.asks:
-		printText("\nGuest stopped.\n")
+		if p.hostShell() {
+			p.host.returnHome = false // explicit request for recovery
+		} else {
+			printText("\nGuest stopped.\n")
+		}
 		p.exited, p.exitCode = true, endedStopped
 		p.kick()
 	case ch == keyDetach && !p.asks && !p.hostShell():
@@ -90,6 +98,9 @@ func route(ch byte) {
 		printText(".\n")
 		console.Prompt()
 	default:
+		if p.hostShell() && !p.exited && ch != 0 && pixels.base != 0 {
+			p.host.returnHome = true
+		}
 		p.consoleByte(ch)
 		p.kick()
 	}
@@ -106,8 +117,31 @@ func (p *process) attach() {
 	}
 }
 
-// emit writes to a guest's console, and to the real one if it has that.
+// Keep unread bytes in the log until the foreground launcher takes them.
+func (p *process) consoleLimit(n uint64) uint64 {
+	if attached == p {
+		n = min(n, uint64(consoleRoom()/2))
+	}
+	if hostTarget && p.streaming {
+		n = min(n, consoleOutput-min(consoleOutput, p.logged-p.delivered))
+	}
+	return n
+}
+
+// Keep one stream bit per byte so foreground commands can pipe guest
+// output without sending the launcher's progress reports down the pipe.
+type consoleErrors [consoleOutput / 64]uint64
+
+func (e *consoleErrors) at(pos uint64) uint64 {
+	return e[pos%consoleOutput/64] >> (pos % 64) & 1
+}
+
 func (p *process) emit(ch byte) {
+	p.emitStream(ch, false)
+}
+
+// emitStream writes to a guest's console, and to the real one if it has that.
+func (p *process) emitStream(ch byte, diagnostic bool) {
 	if s := p.host; s != nil && s.owner != 0 {
 		if s.room() >= 2 {
 			if ch == '\n' && p.input.CRLF() {
@@ -116,6 +150,15 @@ func (p *process) emit(ch byte) {
 			s.emit(ch, false)
 		}
 		return
+	}
+	if hostTarget && p.streaming {
+		word := &p.diagnostics[p.logged%consoleOutput/64]
+		mask := uint64(1) << (p.logged % 64)
+		if diagnostic {
+			*word |= mask
+		} else {
+			*word &^= mask
+		}
 	}
 	p.log[p.logged%consoleOutput] = ch
 	p.logged++

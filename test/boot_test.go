@@ -117,11 +117,11 @@ func (m *machine) until(end string) string {
 			}
 			return string(out)
 		}
-		// Existing board and management tests explicitly need the recovery
-		// prompt. On an image with tools, exercise the real exit path once.
+		// These management tests need the recovery console. Ctrl-] works
+		// both before and after an upgrade to the HDMI overview.
 		if c == ' ' && end == prompt && !m.bootedZsh && bytes.HasSuffix(out, []byte(zshPrompt)) && os.Getenv("TEST_HOST_SHELL") != "" {
 			m.bootedZsh = true
-			m.send("exit")
+			m.key(stopKey)
 		}
 		if c == ' ' && !m.asks && (bytes.HasSuffix(out, []byte(question)) || bytes.HasSuffix(out, []byte(which))) {
 			m.send("")
@@ -145,6 +145,40 @@ func (m *machine) send(command string) {
 	if _, err := fmt.Fprintln(m.in, command); err != nil {
 		m.t.Fatal(err)
 	}
+}
+
+// Management tests start in recovery. Cards with host tools run the two
+// bundled launchers in Zsh. Other images use the original console.
+func (m *machine) guestShell() string {
+	m.t.Helper()
+	if !m.bootedZsh {
+		return prompt
+	}
+	m.send("zsh")
+	m.until(zshPrompt)
+	return zshPrompt
+}
+
+func (m *machine) leaveGuestShell() {
+	m.t.Helper()
+	if m.bootedZsh {
+		m.key(stopKey)
+		m.until(prompt)
+	}
+}
+
+func (m *machine) guestStatus(status int) string {
+	m.t.Helper()
+	if m.bootedZsh {
+		out := m.until(zshPrompt)
+		m.ask(zshPrompt, "echo status=$?", fmt.Sprintf("\nstatus=%d\n", status))
+		return out
+	}
+	out := m.until(prompt)
+	if !strings.Contains(out, fmt.Sprintf("Roomette exited with status %d\n", status)) {
+		m.t.Fatal(out)
+	}
+	return out
 }
 
 func (m *machine) expect(command, result string) {

@@ -16,7 +16,7 @@ const (
 var Names = [...]string{"guests", "zsh", "coreutils", "grep", "sed", "awk", "tar", "find", "xargs"}
 
 // Management names are served by the existing Go tool in the boot image.
-var Management = [...]string{"system", "help"}
+var Management = [...]string{"system", "help", "mola", "timmy"}
 
 // Applets is used by both the cross build and the kernel's /bin.
 var Applets = [...]string{

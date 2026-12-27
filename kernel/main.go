@@ -34,12 +34,13 @@ func main() {
 	initRecovery()
 	initHealth()
 	initRemote()
-	printText("\nCapybara OS  /  " + archName + "\n")
+	bootDetail(func() { printText("\nCapybara OS  /  " + archName + "\n") })
 	var boot eventLine
 	boot.text("Capybara OS  /  " + archName + "  /  ")
 	boot.text(version)
 	boot.record()
 	tellCrash()
+	showBootStep(startingStorage)
 	var mainDisk eventLine
 	if d, msg := initStorage(); msg != "" {
 		mainDisk.text(msg)
@@ -62,19 +63,23 @@ func main() {
 	readStop()
 	loadLayout()
 	working()
+	showBootStep(startingNetwork)
 	if msg := initLink(); msg != "" {
 		initLoopback()
 		printText(msg)
+		printText("\n\n")
 	} else {
-		printText(nicName())
-		printText("  /  ")
-		if network.Up() {
-			printIP(network.Address)
-		} else {
-			printText("waiting for DHCP")
-		}
+		bootDetail(func() {
+			printText(nicName())
+			printText("  /  ")
+			if network.Up() {
+				printIP(network.Address)
+			} else {
+				printText("waiting for DHCP")
+			}
+			printText("\n\n")
+		})
 	}
-	printText("\n\n")
 	toBegin = wantsPassword()
 	console.FS, console.Put, console.Network, console.Machine = volume, put, networkCommand, machineCommand
 	console.Find, console.Mounts, console.Busy = volumeOf, listMounts, activeSettings
@@ -85,6 +90,7 @@ func main() {
 		}
 	}
 	console.HostShell = hasHostShell()
+	remoteShell.HostShell = console.HostShell
 	remoteShell.Guests = console.Guests
 	working()
 	startCPUs()

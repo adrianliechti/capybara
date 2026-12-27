@@ -258,6 +258,9 @@ func runContainer(o options, cfg roomette.Config, service *instance) error {
 			return
 		}
 		g := guest{ctx: ctx, service: service, out: cfg.Console, sockets: cfg.Sockets, control: c, answers: bufio.NewReader(c)}
+		if service == nil {
+			g.out = os.Stderr // download progress, separate from the container's output
+		}
 		n, err := g.serve(o, host)
 		if err != nil && !errors.Is(err, errGuest) {
 			stop(err)
