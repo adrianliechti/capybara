@@ -2,6 +2,8 @@
 capybara|Capybara host console,
 	am, xenl,
 	cols#80, lines#24, it#8,
+	colors#8, pairs#64, bce,
+	setaf=\E[3%p1%dm, setab=\E[4%p1%dm, op=\E[39;49m, sgr0=\E[0m,
 	bel=^G, cr=^M, ht=^I, ind=^J, home=\E[H,
 	clear=\E[H\E[2J, el=\E[K, ed=\E[J,
 	cub1=^H, cuf1=\E[C, cuu1=\E[A, cud1=\E[B,

@@ -54,7 +54,8 @@ func usesNVMe() bool { return nvmeInUse }
 // chooseNVMe takes a drive instead of the SD card if it is Capybara's. Any
 // other stays as it is.
 func chooseNVMe() bool {
-	printText("PCIe  /  ")
+	const heading = "PCIe  /  "
+	bootDetail(func() { printText(heading) })
 	flushConsole() // the last words if the controller hangs the machine
 	rp1Windows()   // may calibrate, which the drive does not survive
 	msg := startNVMe()
@@ -64,7 +65,20 @@ func chooseNVMe() bool {
 	if nvmeInUse = msg == ""; nvmeInUse {
 		msg = "NVMe drive"
 	}
-	printText(msg)
-	put('\n')
+	detail := func() {
+		printText(msg)
+		put('\n')
+	}
+	if nvmeInUse || msg == "nothing connected" {
+		bootDetail(detail)
+	} else {
+		// A warning needs the heading that the serial line got earlier.
+		if hasHostShell() {
+			for i := range len(heading) {
+				showText(heading[i])
+			}
+		}
+		detail()
+	}
 	return nvmeInUse
 }

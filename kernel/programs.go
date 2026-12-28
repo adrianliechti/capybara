@@ -55,6 +55,9 @@ func hostProgram(name []byte) []byte {
 		if string(name) != command {
 			continue
 		}
+		if (command == "mola" || command == "timmy") && !bundledGuest(name) {
+			return nil
+		}
 		n := uint64(load32(bootToolSize))
 		if n != 0 && n <= bootInfo-toolBase {
 			return physicalMemory(toolBase, n)

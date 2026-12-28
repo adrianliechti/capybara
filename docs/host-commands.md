@@ -4,7 +4,7 @@
 
 ## Local and SSH shell
 
-This table covers the 142 distinct names in the static Zsh builtin registry and `/bin` on the [Pi image with host tools](host-shell.md#build). The registry contains 101 names. Zsh gives seven of them reserved word precedence. There are 44 files in `/bin`, with three overlaps. Use `/bin/echo`, `/bin/printf` or `/bin/pwd` to force the Rust implementation.
+This table covers the 144 distinct names in the static Zsh builtin registry and `/bin` on the [Pi image with host tools](host-shell.md#build). The registry contains 101 names. Zsh gives seven of them reserved word precedence. There are 46 files in `/bin`, with three overlaps. Use `/bin/echo`, `/bin/printf` or `/bin/pwd` to force the Rust implementation.
 
 Run `help` for the installed commands, `enable` to list the builtin registry, `enable -r` for the full shell grammar and `whence -w NAME` to check precedence. This inventory covers command lookup. A name in the registry can still need a terminal, a running job or a supported kernel feature.
 
@@ -84,6 +84,7 @@ Run `help` for the installed commands, `enable` to list the builtin registry, `e
 | `logout` | Zsh builtin | — | — |
 | `ls` | External | `/bin/ls` | uutils/coreutils |
 | `mkdir` | External | `/bin/mkdir` | uutils/coreutils |
+| `mola` | External | `/bin/mola` | Capybara (Go), Mola guest launcher |
 | `mv` | External | `/bin/mv` | uutils/coreutils |
 | `noglob` | Zsh builtin | — | — |
 | `paste` | External | `/bin/paste` | uutils/coreutils |
@@ -119,6 +120,7 @@ Run `help` for the installed commands, `enable` to list the builtin registry, `e
 | `tee` | External | `/bin/tee` | uutils/coreutils |
 | `test` | Zsh builtin | — | — |
 | `times` | Zsh builtin | — | — |
+| `timmy` | External | `/bin/timmy` | Capybara (Go), Timmy container launcher |
 | `touch` | External | `/bin/touch` | uutils/coreutils |
 | `tr` | External | `/bin/tr` | uutils/coreutils |
 | `trap` | Zsh builtin | — | — |
@@ -155,6 +157,18 @@ Run `help` for the installed commands, `enable` to list the builtin registry, `e
 
 All 34 coreutils applets share one static executable. `coreutils --list` reports the selected names. `find` and `xargs` have separate binaries. Other Zsh language tokens such as `if`, `for`, `[[` and `while` are syntax. Guest filesystems have their own command sets.
 
+## Guest commands
+
+Run these launchers in Zsh, locally or over SSH. Press Ctrl-T to detach. See [running guests](host-shell.md#run-a-guest) for details.
+
+| Command | Provider and scope |
+| --- | --- |
+| `mola` | Bundled Mola launcher for Debian |
+| `timmy`, `timmy help`, `timmy run`, `timmy exec`, `timmy port` | Bundled Timmy launcher and host port manager |
+| `timmy login`, `timmy logout`, `timmy registry login`, `timmy registry logout` | Timmy registry credentials |
+| `timmy volume create`, `timmy volume ls`, `timmy volume list`, `timmy volume rm` | Timmy named volumes |
+| `timmy compose` followed by `config`, `up`, `down`, `stop`, `run`, `exec`, `ps`, `logs`, `port`, `login` or `logout` | Timmy Compose |
+
 ## System commands
 
 The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `system help`, `system -h` or `system --help` for the summary. For rows with JSON support, put `--json` after the command name, as in `system disk --json`.
@@ -177,12 +191,12 @@ The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `sys
 
 ## Management console
 
-Type `exit` at the physical Zsh prompt or use `ssh -t root@HOST console` to enter the [Go recovery console](../internal/shell/shell.go). Operations that change disks, manage guests or restart the machine remain available there. A command typed at the Zsh prompt follows the first table. For example, `kill` there is a shell builtin and `date` is a uutils command.
+Press F2 on the yellow overview, press Ctrl-] in local Zsh, or use `ssh -t root@HOST console` to enter the [Go recovery console](../internal/shell/shell.go). Operations that change disks, manage guests or restart the machine remain available there. A command typed at the Zsh prompt follows the first table. For example, `kill` there is a shell builtin and `date` is a uutils command.
 
 | Console commands | Provider and scope |
 | --- | --- |
 | `help`, `clear`, `pwd`, `cd`, `ls`, `cat`, `df`, `touch`, `mkdir`, `mv`, `rm`, `write`, `append` | Go shell. The last two write literal text without adding a newline |
-| `exit` | End an SSH console session. In a local Zsh session, return to the physical console |
+| `exit` | Leave an SSH recovery session. With `ssh console@HOST`, return to the yellow overview |
 | `zsh` | Start Zsh from the physical console on a card with host tools |
 | `net`, `ping`, `nslookup`, `wget` | Go network status and network utility |
 | `machine`, `guests`, `ps`, `mem`, `temp`, `usb` | Go host inventory, process and board status |
@@ -193,15 +207,10 @@ Type `exit` at the physical Zsh prompt or use `ssh -t root@HOST console` to ente
 | `volume export`, `volume import`, `image import` | Go SSH stream handlers. Run as a direct SSH command without a PTY |
 | `start`, `attach`, `log`, `kill` | Go guest manager |
 | `logs` | Go recovery console, latest 50 system events. Use `log NAME` for a single guest |
-| `mola` | Bundled Mola launcher for Debian |
-| `timmy`, `timmy help`, `timmy run`, `timmy exec`, `timmy port` | Bundled Timmy launcher and host port manager |
-| `timmy login`, `timmy logout`, `timmy registry login`, `timmy registry logout` | Timmy registry credentials |
-| `timmy volume create`, `timmy volume ls`, `timmy volume list`, `timmy volume rm` | Timmy named volumes |
-| `timmy compose` followed by `config`, `up`, `down`, `stop`, `run`, `exec`, `ps`, `logs`, `port`, `login` or `logout` | Timmy Compose |
 | `update`, `update check`, `update switch`, `reboot`, `poweroff` | Go boot-slot and power management |
 
 The original console accepts `--json` after `machine`, `guests`, `disk`, `volume` and `update`. Its separate diagnostic crash hook is reserved for integration tests.
 
 ### Direct SSH commands
 
-`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `keyboard`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `mola`, `timmy`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).
+`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `keyboard`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. `mola` and `timmy` run through Zsh on cards with host tools. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).

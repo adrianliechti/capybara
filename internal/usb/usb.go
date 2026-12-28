@@ -563,13 +563,14 @@ func (b *Bus) CheckPorts(now uint32) {
 	}
 }
 
-// Keys looks for input of the keyboard. With brief it never waits for a device,
-// so that it can run while something else here does.
-func (b *Bus) Keys(now uint32, feed func(byte), brief bool) {
+// Keys delivers text through feed and returns a newly pressed function key
+// (1 to 12), or zero. With brief it never waits for a device.
+func (b *Bus) Keys(now uint32, feed func(byte), brief bool) byte {
 	d := b.Keyboard
 	if d == nil {
-		return
+		return 0
 	}
+	b.keys.function = 0
 	if b.HID.Polls == 0 {
 		b.next = now
 		b.nextProbe = now + 1500
@@ -592,4 +593,5 @@ func (b *Bus) Keys(now uint32, feed func(byte), brief bool) {
 		b.keys.repeat = 0
 	}
 	b.keys.Repeat(now, feed)
+	return b.keys.function
 }

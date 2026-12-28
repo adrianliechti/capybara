@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/adrianliechti/capybara/internal/recovery"
 	cmdshell "github.com/adrianliechti/capybara/internal/shell"
 	"github.com/adrianliechti/capybara/internal/status"
+	"golang.org/x/term"
 )
 
 const (
@@ -233,12 +235,74 @@ func hostHelp() {
 	fmt.Println("\nShell and other tools")
 	list(hostboot.Names[1:])
 	fmt.Println("\nHost management")
-	list(hostboot.Management[:])
+	available := func(name string) bool {
+		_, err := os.Stat("/bin/" + name)
+		return err == nil
+	}
+	if available("mola") {
+		fmt.Println("  mola            open a Debian console")
+	}
+	if available("timmy") {
+		fmt.Println("  timmy           run containers, e.g. timmy run -it alpine sh")
+	}
 	fmt.Println("  system help     disk, volume, net, ssh, update, machine, guests,")
 	fmt.Println("                  logs, ps, mem, temp, date and keyboard")
-	fmt.Println("\nRecovery console for guest, disk and power commands")
-	fmt.Println("  Pi console      exit to recovery, then zsh to return")
-	fmt.Println("  SSH             ssh -t root@HOST console")
+	fmt.Println("\nConsole")
+	fmt.Println("  Pi overview     exit or Ctrl-D, then type to start again")
+	fmt.Println("  Pi recovery     F2 at the overview or Ctrl-] in Zsh, then zsh to return")
+	fmt.Println("  SSH overview    ssh console@HOST")
+	fmt.Println("  SSH recovery    ssh -t root@HOST console")
+}
+
+func runLauncher(name string, args []string) error {
+	if name == "mola" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		fmt.Println("Usage: mola\nOpen Debian. Type exit to shut it down or press Ctrl-T to detach.")
+		return nil
+	}
+	line, err := console.LaunchLine(name, args)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 64<<10)
+	n, status, err := control(controlRun, 0, []byte(line), 0, buf)
+	if err != nil {
+		return err
+	}
+	if status == 1 {
+		_, _ = os.Stderr.Write(buf[:n])
+		return console.ErrCommand
+	}
+	if _, err := os.Stdout.Write(buf[:n]); err != nil || status == 0 {
+		return err
+	}
+	if status < 3 {
+		return syscall.EINVAL
+	}
+	fd := int(os.Stdin.Fd())
+	tty := term.IsTerminal(fd)
+	var out, diagnostics io.Writer = os.Stdout, os.Stderr
+	if tty {
+		old, err := term.MakeRaw(fd)
+		if err != nil {
+			return err
+		}
+		defer term.Restore(fd, old)
+		if term.IsTerminal(1) {
+			out = console.TerminalOutput(os.Stdout)
+		}
+		if term.IsTerminal(2) {
+			diagnostics = console.TerminalOutput(os.Stderr)
+			fmt.Fprintln(diagnostics, "Ctrl-T to detach.")
+		}
+	}
+	c := console.Remote{Send: sendSSH, Show: func(ctx context.Context, t console.Target, w io.Writer) error {
+		return showGuest(ctx, t, w, diagnostics)
+	}}
+	err = c.Follow(context.Background(), status-2, line, os.Stdin, out, tty)
+	if err == nil && tty {
+		fmt.Fprintln(diagnostics, "\nDetached.")
+	}
+	return err
 }
 
 // The native shell invokes this entry point in the already bundled

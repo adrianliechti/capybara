@@ -39,7 +39,7 @@ func managementCommand(line string) bool {
 	word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
 	switch word {
 	case "disk", "volume", "update", "machine", "guests", "ssh", "keyboard", "password",
-		"start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "temp", "usb",
+		"start", "attach", "kill", "log", "logs", "ps", "mem", "temp", "usb",
 		"net", "ping", "nslookup", "wget", "reboot", "poweroff", "clear", "write", "append":
 		return true
 	}
@@ -68,7 +68,7 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, tty bool, w window, 
 		id, _, err := s.Native(startShell, 0, flags, line)
 		if err == nil {
 			defer s.Native(closeShell, uintptr(id), 0, nil)
-			return s.Native.relay(ctx, ch, uintptr(id), changes)
+			return s.Native.relay(ctx, ch, uintptr(id), &w, changes, console.NewKeyboard(ctx, ch))
 		}
 		if !errors.Is(err, syscall.ENOSYS) {
 			return err
@@ -80,32 +80,14 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, tty bool, w window, 
 	return s.Console.Exec(ctx, *command, ch, ch, tty)
 }
 
-// Channel input may block after the process has already exited. Reading is
-// the only work delegated to a goroutine, so a stale channel cannot issue a
-// syscall after close. session closes the channel on return.
-func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr, changes <-chan window) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type packet struct {
-		data []byte
-		err  error
-	}
-	input := make(chan packet)
-	go func() {
-		for {
-			buf := make([]byte, 16<<10)
-			n, err := ch.Read(buf)
-			select {
-			case input <- packet{buf[:n], err}:
-			case <-ctx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	var in packet
+// One reader serves each channel. Window changes also apply to the
+// next overview when the session returns from an interactive shell.
+func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr, size *window, changes <-chan window, keys *console.Keyboard) error {
+	input := keys.Typed
+	var in console.Packet
+	// A first key from the overview belongs to ZLE. Let the terminal
+	// switch out of canonical mode before delivering it.
+	waitPrompt := len(keys.Rest) != 0
 	out := make([]byte, 32<<10)
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
@@ -115,33 +97,34 @@ func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr,
 		}
 		select {
 		case w := <-changes:
+			*size = w
 			if _, _, err := call(resizeShell, pid, w.size(), nil); err != nil {
 				return err
 			}
 		default:
 		}
 		progress := false
-		if len(in.data) != 0 {
-			n, _, err := call(inputShell, pid, 0, in.data)
+		if len(in.Data) != 0 {
+			n, _, err := call(inputShell, pid, 0, in.Data)
 			if errors.Is(err, syscall.EPIPE) {
 				input = nil
-				in = packet{}
+				in = console.Packet{}
 			} else if err != nil {
 				return err
 			} else {
-				in.data = in.data[n:]
+				in.Data = in.Data[n:]
 				progress = n > 0
 			}
 		}
-		if len(in.data) == 0 && in.err != nil {
-			if !errors.Is(in.err, io.EOF) {
-				return in.err
+		if len(in.Data) == 0 && in.Err != nil {
+			if !errors.Is(in.Err, io.EOF) {
+				return in.Err
 			}
 			if _, _, err := call(eofShell, pid, 0, nil); err != nil {
 				return err
 			}
 			input = nil
-			in = packet{}
+			in = console.Packet{}
 		}
 		n, which, err := call(outputShell, pid, 0, out)
 		if err != nil {
@@ -160,8 +143,12 @@ func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr,
 		if ^which <= 255 {
 			return console.ExitStatus(^which)
 		}
+		if waitPrompt && n > 0 {
+			in.Data, keys.Rest, waitPrompt = keys.Rest, nil, false
+			continue
+		}
 		ready := input
-		if len(in.data) != 0 {
+		if waitPrompt || len(in.Data) != 0 {
 			ready = nil
 		}
 		if progress {

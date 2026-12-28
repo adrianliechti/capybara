@@ -299,7 +299,7 @@ func TestComposeRemote(t *testing.T) {
 `)
 	for _, opt := range []string{"-f", "--env-file"} {
 		out, err := r.command(project+opt+" .env config -q", "")
-		if err == nil || !strings.Contains(out, "inside the project directory") {
+		if err == nil || !strings.Contains(out+err.Error(), "inside the project directory") {
 			t.Fatalf("outside file accepted: %s, %v %q", opt, err, out)
 		}
 	}
@@ -309,12 +309,18 @@ func TestComposeRemote(t *testing.T) {
 	}
 	// Automatic discovery uses the override. An explicit -f below uses
 	// just the original file and the two services without profiles.
+	home := m.guestShell()
+	at := "capybara:/shop> "
+	if m.bootedZsh {
+		at = "root@capybara:/shop# "
+	}
 	m.send("cd shop")
-	m.until("capybara:/shop> ")
-	m.ask("capybara:/shop> ", "timmy compose config --profiles", "\nmanual\ntest\nweb\n")
-	m.ask("capybara:/shop> ", "timmy compose --profile test config --services", "\ncheck\n")
+	m.until(at)
+	m.ask(at, "timmy compose config --profiles", "\nmanual\ntest\nweb\n")
+	m.ask(at, "timmy compose --profile test config --services", "\ncheck\n")
 	m.send("cd")
-	m.until(prompt)
+	m.until(home)
+	m.leaveGuestShell()
 	if out := compose("up", "-d"); !strings.Contains(out, "Detached process") {
 		t.Fatal(out)
 	}
@@ -338,7 +344,7 @@ func TestComposeRemote(t *testing.T) {
 	if out := compose("port", "--protocol", "udp", "a", "9090"); strings.TrimSpace(out) != "127.0.0.1:9911" {
 		t.Fatal(out)
 	}
-	if out, err := r.command(project+"port b 9090", ""); err == nil || !strings.Contains(out, "does not publish") {
+	if out, err := r.command(project+"port b 9090", ""); err == nil || !strings.Contains(out+err.Error(), "does not publish") {
 		t.Fatalf("missing port: %v: %s", err, out)
 	}
 	if out := compose("exec", "-T", "b", "sh", "-c", "\"echo 'through SSH'\""); !strings.Contains(out, "through SSH") {

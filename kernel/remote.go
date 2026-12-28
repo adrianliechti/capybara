@@ -37,11 +37,13 @@ const (
 
 // endedLog keeps what a guest wrote last.
 type endedLog struct {
-	status byte
-	slot   uint64 // process number of a temporary container, or 0
-	name   [48]byte
-	logged uint64
-	log    [consoleOutput]byte
+	status      byte
+	pid         uint64 // exact process followed by a host launcher
+	slot        uint64 // process number of a temporary container, or 0
+	name        [48]byte
+	logged      uint64
+	log         [consoleOutput]byte
+	diagnostics consoleErrors
 }
 
 var remote *serviceMemory
@@ -183,6 +185,21 @@ func (p *process) control(t *thread) uint64 {
 		default:
 			return unsupported
 		}
+	} else if p.hostLauncher() {
+		// Boot-supplied launchers get one command and its console only.
+		// runCommand checks the verb against the executable, not argv[0].
+		switch x[0] {
+		case controlRun:
+			if x[5] != 0 || p.guestPID != 0 {
+				return accessDenied
+			}
+		case controlRead, controlWrite:
+			if x[5] != 0 || p.guestPID == 0 || x[1] != p.guestPID {
+				return accessDenied
+			}
+		default:
+			return unsupported
+		}
 	} else if !p.admin {
 		if x[0] == controlExec && p.temporary && p.config.Image == nil && !p.native() {
 			return p.execSession(t)
@@ -242,7 +259,11 @@ func (p *process) control(t *thread) uint64 {
 	case controlRun:
 		active := updates.job.Op != 0
 		n := p.runCommand(x[1], x[2], x[3], x[4], x[5])
-		t.commandStatus(!active && updates.owner == p.pid)
+		if hostTarget && p.guestPID != 0 {
+			t.second(p.guestPID + 2) // status 0, 1 and 2 are reserved
+		} else {
+			t.commandStatus(!active && updates.owner == p.pid)
+		}
 		return n
 	case controlUpdateStep:
 		if p.asks || updates.owner != p.pid || updates.job.Op == 0 {
@@ -285,7 +306,7 @@ func (p *process) control(t *thread) uint64 {
 					for i := range remote.ended {
 						e := &remote.ended[i]
 						if e.slot == x[1] && string(e.name[:]) == string(name) {
-							n := p.readOutput(t, &e.log, e.logged)
+							n := p.readOutput(t, &e.log, e.logged, nil)
 							t.second(^uint64(e.status)) // final bytes and exit code
 							return n
 						}
@@ -294,11 +315,28 @@ func (p *process) control(t *thread) uint64 {
 				return ^uint64(2)
 			}
 		}
+		if hostTarget && q == nil && x[0] == controlRead && p.guestPID != 0 {
+			for i := range remote.ended {
+				e := &remote.ended[i]
+				if e.pid == p.guestPID {
+					n := p.readOutput(t, &e.log, e.logged, &e.diagnostics)
+					if n == 0 { // drain both streams before reporting exit
+						t.second(^uint64(e.status))
+					}
+					return n
+				}
+			}
+		}
 		if q == nil {
 			return ^uint64(2)
 		}
 		if x[0] == controlRead {
-			return p.readOutput(t, &q.log, q.logged)
+			from := x[2]
+			n := p.readOutput(t, &q.log, q.logged, &q.diagnostics)
+			if hostTarget && p.guestPID == q.pid && n <= consoleOutput {
+				q.delivered = min(q.logged, max(q.delivered, from+n))
+			}
+			return n
 		}
 		q = q.terminal()
 		n := min(x[3], q.input.Space())
@@ -320,10 +358,20 @@ func (p *process) control(t *thread) uint64 {
 	return invalid
 }
 
-func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64) uint64 {
+func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64, diagnostics *consoleErrors) uint64 {
 	x := &t.x
 	from := max(x[2], logged-min(logged, consoleOutput))
 	n := min(logged-min(logged, from), x[4])
+	var stream uint64
+	if hostTarget && p.guestPID != 0 && n != 0 {
+		stream = diagnostics.at(from)
+		for i := uint64(1); i < n; i++ {
+			if diagnostics.at(from+i) != stream {
+				n = i
+				break
+			}
+		}
+	}
 	dst := p.user(x[3], n, vm.Write)
 	if dst == nil && n != 0 {
 		return badAddress
@@ -331,7 +379,7 @@ func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64)
 	for i := range dst {
 		dst[i] = log[(from+uint64(i))%consoleOutput]
 	}
-	t.second(from)
+	t.second(from | stream<<63)
 	return n
 }
 
@@ -348,6 +396,16 @@ func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 	if p.hostSystem() && !shell.SystemCommand(text[:n]) {
 		return accessDenied
 	}
+	if p.hostLauncher() {
+		cmd, _ := shell.Word(text[:n])
+		if string(p.programPath[:p.programLen]) == "/bin/mola" {
+			if string(text[:n]) != "start mola" {
+				return accessDenied
+			}
+		} else if string(cmd) != "timmy" {
+			return accessDenied
+		}
+	}
 	for _, ch := range text[:n] {
 		if ch < 32 || ch >= 127 {
 			return invalid
@@ -356,7 +414,11 @@ func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 	// The service holds no global working directory. Each remote session
 	// supplies its own. Internal management commands always use the main disk.
 	remoteShell.SetDirectory(nil)
-	if cwd != 0 {
+	if p.hostLauncher() {
+		if !remoteShell.SetDirectory(p.hostCwd.get()) {
+			return invalid
+		}
+	} else if cwd != 0 {
 		var dir [fs.HostPath]byte
 		if p.user(cwd, fs.HostPath, vm.Write) == nil {
 			return badAddress
@@ -367,7 +429,7 @@ func (p *process) runCommand(line, length, output, size, cwd uint64) uint64 {
 		}
 	}
 	capture.active, capture.size, caller = true, 0, p
-	remoteShell.Internal = cwd == 0
+	remoteShell.Internal = cwd == 0 && !p.hostLauncher()
 	action := remoteShell.Run(text[:n])
 	remoteShell.Internal = false
 	if (action == shell.PowerOff || action == shell.Reboot) && preparePower(action) {
@@ -422,6 +484,10 @@ func (p *process) bury() {
 		remote.next = (remote.next + 1) % len(remote.ended)
 	}
 	e := &remote.ended[slot]
+	e.pid = p.pid
+	if hostTarget && p.streaming {
+		e.diagnostics = p.diagnostics
+	}
 	e.name, e.logged, e.slot, e.status = p.name, p.logged, 0, byte(p.exitCode)
 	if p.temporary {
 		e.slot = uint64(p.slot + 1)

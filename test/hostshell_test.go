@@ -86,6 +86,14 @@ func TestHostShell(t *testing.T) {
 	}
 	require("enable | wc -l", "101\n")
 	require("whence -w echo printf pwd ls system", "echo: builtin\nprintf: builtin\npwd: builtin\nls: command\nsystem: command\n")
+	require("whence -w mola timmy", "mola: command\ntimmy: command\n")
+	require("timmy --help | head -1", "timmy run [OPTIONS] IMAGE [COMMAND [ARG...]]\n")
+	require("mola --help | head -1", "Usage: mola\n")
+	for _, c := range []string{"mola extra", "timmy invalid", "exec -a timmy /bin/mola help", "exec -a system /bin/timmy ps"} {
+		if _, err := h.command(c, ""); err == nil {
+			t.Fatalf("unexpected launcher access: %s", c)
+		}
+	}
 	applets := slices.Clone(hostboot.Applets[:])
 	slices.Sort(applets)
 	require("coreutils --list | sort", strings.Join(applets, "\n")+"\n")
@@ -173,6 +181,7 @@ func TestHostShell(t *testing.T) {
 	require("exec 3>>/work/renamed; rm /work/renamed; echo new > /work/renamed; echo stale >&3 2>/dev/null; cat /work/renamed", "new\n")
 	t.Log("protected files and open descriptors passed")
 	interactiveShell(t, h)
+	sshOverview(t, h)
 	m.send("exit")
 	m.until(prompt)
 	// A client can abandon a running command without closing the connection.
@@ -236,6 +245,8 @@ func localShell(t *testing.T, m *machine) {
 		{"echo $ZSH_VERSION", "\n5.9.3\n"},
 		{"echoti cub1 | wc -c", "\n1\n"},
 		{"echoti el | wc -c", "\n3\n"},
+		{"echoti setaf 5", "\x1b[35m"},
+		{"echoti op", "\x1b[39;49m"},
 	} {
 		m.send(pair[0])
 		if got := m.until(zshPrompt); !strings.Contains(got, pair[1]) {
@@ -243,6 +254,10 @@ func localShell(t *testing.T, m *machine) {
 		}
 	}
 	m.send("exit")
+	if os.Getenv("TEST_BOARD") != "" {
+		m.until(zshPrompt)
+		m.key(stopKey)
+	}
 	if got := m.until(prompt); !strings.Contains(got, "Recovery console") {
 		t.Fatal(got)
 	}
@@ -250,16 +265,16 @@ func localShell(t *testing.T, m *machine) {
 	if got := m.until(prompt); !strings.Contains(got, "return to Zsh") {
 		t.Fatal(got)
 	}
-	t.Log("local ls -la, help, system help and exit to recovery passed")
+	t.Log("local ls -la, help, system help, shell exit and recovery passed")
 }
 
-func interactiveShell(t *testing.T, h *sshHost) {
+func interactiveSession(t *testing.T, h *ssh.Client) (*ssh.Session, func(string), func(string)) {
 	t.Helper()
 	s, err := h.NewSession()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { s.Close() })
 	if err = s.RequestPty("xterm", 35, 110, ssh.TerminalModes{}); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +310,7 @@ func interactiveShell(t *testing.T, h *sshHost) {
 	var all string
 	expect := func(text string) {
 		t.Helper()
-		timeout := time.After(12 * time.Second)
+		timeout := time.After(25 * time.Second)
 		for !strings.Contains(all, text) {
 			select {
 			case more, ok := <-seen:
@@ -315,6 +330,13 @@ func interactiveShell(t *testing.T, h *sshHost) {
 			t.Fatal(err)
 		}
 	}
+	return s, send, expect
+}
+
+func interactiveShell(t *testing.T, h *sshHost) {
+	t.Helper()
+	s, send, expect := interactiveSession(t, h.Client)
+	defer s.Close()
 	expect("root@capybara:/# ")
 	send("cd /work\n")
 	expect("root@capybara:/work# ")
@@ -340,10 +362,156 @@ func interactiveShell(t *testing.T, h *sshHost) {
 	send("\x03")
 	expect("root@capybara:/work# ")
 	send("exit 0\n")
-	if err = s.Wait(); err != nil {
+	if err := s.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("PTY, both Backspace encodings, window size, concurrent SSH and Ctrl-C passed")
+}
+
+func sshOverview(t *testing.T, h *sshHost) {
+	t.Helper()
+	c, err := h.dialUser("console", h.fingerprint, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, action := range []string{"exec", "sftp", "no-pty"} {
+		x, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch action {
+		case "exec":
+			err = x.Run("whoami")
+		case "sftp":
+			err = x.RequestSubsystem("sftp")
+		case "no-pty":
+			if err = x.Shell(); err == nil {
+				err = x.Wait()
+			}
+		}
+		x.Close()
+		if err == nil {
+			t.Fatalf("console accepted %s", action)
+		}
+	}
+	s, send, expect := interactiveSession(t, c)
+	defer s.Close()
+	expect("\x1b[?1049h")
+	expect("Capybara OS")
+	expect("Build ")
+	if os.Getenv("TEST_BOARD") == "pi5" {
+		expect("Raspberry Pi 5")
+		expect("GiB memory")
+		expect("MHz")
+	}
+	expect("ssh root@10.0.2.15")
+	expect("F2  Recovery")
+	expect("Ctrl-D  Logout")
+	expect(zshPrompt)
+	if err := s.WindowChange(26, 95); err != nil {
+		t.Fatal(err)
+	}
+	expect("Remote access")
+	expect(zshPrompt)
+	send("e")
+	expect(zshPrompt)
+	send("cho first=$USER,$COLUMNS,$LINES\r")
+	expect("first=root,95,26")
+	expect(zshPrompt)
+	send("cd /mnt && export OLD_SESSION=stale\r")
+	expect("root@capybara:/mnt# ")
+	if got := h.run("pwd"); got != "/\n" {
+		t.Fatal(got)
+	}
+	send("exit 7\r")
+	expect("Remote access")
+	expect(zshPrompt)
+	send("\x1bO")
+	send("Q")
+	expect(prompt)
+	send("timmy\r")
+	expect("Run that command in Zsh.")
+	expect(prompt)
+	send("exit\r")
+	expect("Remote access")
+	expect(zshPrompt)
+	send("echo session=${OLD_SESSION:-fresh}\r")
+	expect("session=fresh")
+	expect(zshPrompt)
+	send("\x04")
+	expect("Remote access")
+	expect(zshPrompt)
+	send("\x04")
+	expect("\x1b[?1049l")
+	if err := s.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("console@ overview, resize, first key, F2, exit, Ctrl-D and root isolation passed")
+}
+
+// Exercise the same foreground stream on both sides of an SSH connection,
+// including a guest that ends between reads and one that fills its log.
+func TestBoardHostLaunchers(t *testing.T) {
+	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") == "" {
+		t.Skip("needs a Pi image with host tools")
+	}
+	hub := newRegistry(t)
+	port := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
+	m, _ := bootCard(t, "default")
+	h := newHost(t, port)
+	h.login(findPrint(m.choose(secret)))
+	m.guestShell()
+	s, send, expect := interactiveSession(t, h.Client)
+	defer s.Close()
+	expect(zshPrompt)
+	send("mola\r")
+	expect("Debian GNU/Linux")
+	expect(linux)
+	send("uname -m\r")
+	expect("aarch64")
+	expect(linux)
+	m.ask(zshPrompt, "echo $SHELL", "\n/bin/zsh\n")
+	send("exit\r")
+	expect(zshPrompt)
+	send("timmy run -it " + hub.at + "box\r")
+	expect(box)
+	send("cat /etc/motd\r")
+	expect("second")
+	expect(box)
+	send("exit 7\r")
+	expect(zshPrompt)
+	send("echo result=$?\r")
+	expect("result=7")
+	expect(zshPrompt)
+	send("timmy run " + hub.at + "box cat /etc/motd\r")
+	expect("Downloading ")
+	expect("\r\nsecond\r\n")
+	expect(zshPrompt)
+	send("exit 0\r")
+	if err := s.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	run := "timmy run " + hub.at + "box sh -c "
+	if out := h.run(run + "'i=0; while [ $i -lt 5000 ]; do echo output$i; i=$((i+1)); done' | wc -l"); strings.TrimSpace(out) != "5000" {
+		t.Fatal(out)
+	}
+	if out, err := h.command(run+"'echo final; exit 7'", ""); err == nil || out != "final\n" {
+		t.Fatalf("foreground status and final output %q: %v", out, err)
+	} else {
+		var status *ssh.ExitError
+		if !errors.As(err, &status) || status.ExitStatus() != 7 {
+			t.Fatal(err)
+		}
+	}
+	if out := h.run("system guests --json"); out != "[]\n" {
+		t.Fatal(out)
+	}
+	t.Log("separate local and SSH terminals, interactive Debian, Timmy, pipeline and final status passed")
+	h.disconnect()
+	m.leaveGuestShell()
+	m.stop()
 }
 
 // A second mount of the very same disk can have the same USB slot, label,
@@ -402,6 +570,7 @@ func TestHostShellUSB(t *testing.T) {
 	plug()
 	h := newHost(t, port)
 	h.login(findPrint(m.choose(secret)))
+	sshOverview(t, h)
 	main := strings.TrimSpace(h.run("for d in /mnt/by-uuid/*; do [[ $(readlink $d) == / ]] && echo $d; done; true"))
 	if !strings.HasPrefix(main, "/mnt/by-uuid/") || len(main) != len("/mnt/by-uuid/")+36 {
 		t.Fatalf("wrong root alias %q", main)
@@ -495,14 +664,17 @@ func TestHostShellUSB(t *testing.T) {
 	}
 	m.bootedZsh = true
 	q = control(t, socket)
+	welcome := captureScreen(t, q)
+	checkHostDisplay(t, welcome, true)
 	if name := os.Getenv("TEST_START_SCREEN"); name != "" {
-		if err := os.WriteFile(name, captureScreen(t, q), 0o644); err != nil {
+		if err := os.WriteFile(name, welcome, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The physical slash key supplies '-' on the Swiss layout.
 	pressKeys(q, "l", "s", "spc", "slash")
 	initial = captureScreen(t, q)
+	checkHostDisplay(t, initial, false)
 	pressKeys(q, "l", "a", "backspace", "backspace")
 	edited = captureScreen(t, q)
 	if !bytes.Equal(initial, edited) {
@@ -527,8 +699,84 @@ func TestHostShellUSB(t *testing.T) {
 		t.Fatalf("missing mount or previous boot in system log: %q", got)
 	}
 	t.Log("quiet configured boot with USB disk, Swiss keyboard, serial NUL and system logs passed")
+	// Return from a different working directory with a nonzero last
+	// status. The old session and its output must both be gone.
+	m.send("cd /mnt && export OLD_SESSION=yes && false")
+	m.until("root@capybara:/mnt# ")
+	pressKeys(q, "e", "x", "i", "t", "ret")
+	m.until(zshPrompt)
+	restored := captureScreen(t, q)
+	checkHostDisplay(t, restored, true)
+	if name := os.Getenv("TEST_RETURN_SCREEN"); name != "" {
+		if err := os.WriteFile(name, restored, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(restored, welcome) {
+		t.Fatal("exit did not restore the original overview and prompt")
+	}
+	// The first character belongs to Zsh. F2 after it must not break
+	// an active command or insert an escape sequence.
+	pressKeys(q, "p", "f2", "w", "d", "ret")
+	if got := m.until(zshPrompt); !strings.Contains(got, "\n/\n") {
+		t.Fatalf("first command after exit: %q", got)
+	}
+	m.send("echo ${OLD_SESSION:-fresh}")
+	if got := m.until(zshPrompt); !strings.Contains(got, "\nfresh\n") {
+		t.Fatalf("Zsh kept the previous session: %q", got)
+	}
+	m.key(4) // Ctrl-D at an empty prompt
+	m.until(zshPrompt)
+	if !bytes.Equal(restored, captureScreen(t, q)) {
+		t.Fatal("Ctrl-D did not restore the overview")
+	}
+	pressKeys(q, "f2")
+	if got := m.until(prompt); !strings.Contains(got, "Recovery console") {
+		t.Fatal(got)
+	}
+	m.send("zsh")
+	m.until(zshPrompt)
+	t.Log("USB exit and Ctrl-D restored the overview, fresh Zsh, F2 and recovery passed")
 	localShell(t, m)
 	m.stop()
+}
+
+// The first prompt lives on the yellow lower panel. Even a late change of
+// SSH status must leave its text visible. Once typing begins, only the
+// header and the prompt should be yellow. Check both modes on real pixels.
+func checkHostDisplay(t *testing.T, ppm []byte, first bool) {
+	t.Helper()
+	var w, h int
+	if _, err := fmt.Sscanf(string(ppm[:min(len(ppm), 64)]), "P6\n%d %d", &w, &h); err != nil || w < 640 || h < 400 || 3*w*h > len(ppm) {
+		t.Fatal("bad Pi screen dimensions", w, h)
+	}
+	data := ppm[len(ppm)-3*w*h:]
+	yellow := func(x, y int) bool {
+		p := data[3*(w*y+x):]
+		return p[0] > 200 && p[1] > 150 && p[2] < 90
+	}
+	if yellow(0, 0) == first || yellow(0, h-1) != first {
+		t.Fatalf("wrong panel layout at first prompt=%t", first)
+	}
+	start := 0
+	if first {
+		start = h * 17 / 20
+	} else {
+		for start < h && yellow(0, start) {
+			start++
+		}
+	}
+	ink := 0
+	for y := start; y < h; y++ {
+		for x := 0; x < w/2; x++ {
+			if yellow(x, y) != first {
+				ink++
+			}
+		}
+	}
+	if ink < 100 {
+		t.Fatalf("missing prompt at first prompt=%t (%d pixels)", first, ink)
+	}
 }
 
 // Exercise a real package from an older working card. No version strings or

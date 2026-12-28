@@ -1,16 +1,22 @@
 # Zsh on the Pi host
 
-The optional ARM64 host tools add a static Zsh 5.9.3 shell, selected Rust utilities and a Go management command to the default Pi image. Mola and Timmy remain available. See the [command and provider table](host-commands.md).
+The optional ARM64 host tools add a static Zsh 5.9.3 shell, selected Rust utilities and Go management commands to the default Pi image. Zsh runs Mola and Timmy directly. See the [command and provider table](host-commands.md).
 
 ## Connect
 
-Replace `HOST` with the address shown by `ssh` at the physical console. Check the displayed host key fingerprint on first use.
+Replace `HOST` with the address shown on the Pi. Check the host key fingerprint with `system ssh` on the Pi before signing in for the first time.
 
-```sh
-ssh root@HOST
-```
+| Command | Opens | How to leave |
+| --- | --- | --- |
+| `ssh root@HOST` | Zsh | `exit` or Ctrl-D disconnects |
+| `ssh console@HOST` | Yellow overview, independent of HDMI | `exit` from either shell returns to the overview. Ctrl-D there disconnects |
+| `ssh -t root@HOST console` | Go recovery console | `exit` or Ctrl-D disconnects |
 
-On the physical console, the first boot asks for setup before starting Zsh. A configured Pi goes straight to Zsh. Both the local and SSH prompts start at `root@capybara:/#`. Try these read-only commands.
+`console` is an interactive alias for the same administrator. It accepts the root password or an authorized key. Use `root` for direct commands, scripts, SFTP and port forwarding.
+
+On the physical console, the first boot asks for setup before starting Zsh. A configured Pi goes straight to Zsh. The HDMI screen shows the build, board and network address. The SSH command appears when the server is listening. Start typing at the first prompt and the summary shrinks to one line. The first key goes to Zsh. Setup questions and startup warnings take priority over the summary. The serial line keeps the detailed boot output.
+
+Both the local and SSH prompts start at `root@capybara:/#`. Try these read-only commands.
 
 ```sh
 help
@@ -29,17 +35,34 @@ system ps | grep sshd
 
 Each SSH channel has its own working directory, input and output. SSH supports interactive editing, terminal resizing, Ctrl-C, separate stderr for commands without a terminal, binary streams and the command's exit status. A script piped to `ssh -T root@HOST` runs with Zsh reading stdin. Closing the channel ends its shell and remaining children.
 
-Zsh starts with `-f`, `HOME=/`, `PATH=/bin`, `TERM=capybara`, `LC_ALL=C` and UTC. The read-only entry at `/etc/terminfo/c/capybara` tells the line editor how to move the cursor and erase text. The local display uses Capybara's terminal emulator. SSH sessions with a terminal use the same set of capabilities and accept window size changes from the client.
+Zsh starts with `-f`, `HOME=/`, `PATH=/bin`, `TERM=capybara`, `LC_ALL=C` and UTC. The read-only entry at `/etc/terminfo/c/capybara` tells the line editor how to move the cursor, erase text and use eight ANSI colors. The local display uses Capybara's terminal emulator. SSH sessions with a terminal use the same set of capabilities and accept window size changes from the client.
 
 If you change the console's capabilities, update [capybara.ti](../tools/host-shell/capybara.ti) and run `sh tools/host-shell/terminfo.sh` with `tic` installed. The generated entry in `kernel/hostterm.go` is part of the kernel, so normal builds require no external terminal database.
 
 `/bin` is read-only. Only bundled programs can run through `execve` in this shell. Use `zsh script` for a text file, or use the management console to launch a native guest. Zsh can run `system` in a pipeline, redirect its output or test its exit status.
 
+## Run a guest
+
+Use these commands at the Zsh prompt on the Pi or over SSH.
+
+```sh
+mola
+# In Debian, type exit to shut down and return to Zsh.
+timmy help
+timmy run -it alpine sh
+```
+
+`mola` starts the bundled Debian guest. `timmy` alone displays usage. A Timmy run needs an image name and may download the container on first use. Commands run from the current directory, so `timmy compose up` finds the local Compose file. Ctrl-T detaches and leaves the guest running. Reconnect with `ssh -t root@HOST 'attach NAME'` or use `attach NAME` in recovery. Use `system guests` to see running guests.
+
+Pipes receive the guest console output. The launcher sends its download progress and errors to standard error. Foreground commands return the guest's exit status. A direct SSH invocation such as `ssh -t root@HOST mola` runs the same launcher. On an image built without Zsh, the original console still provides the bundled guest commands.
+
 ## Management and recovery
 
-- At the physical Zsh prompt, type `exit` to open the Go recovery console at `capybara:/>`. Type `zsh` there to return. The Go shell remains available when the boot tools fail to load, storage fails to mount or repeated crashes trigger recovery. A requested foreground guest still takes priority.
+- At the physical Zsh prompt, `exit` or Ctrl-D on an empty line restores the overview and a fresh shell at `/`. Press F2 on the overview or Ctrl-] in the local shell to open the Go recovery console at `capybara:/>`. Type `zsh` there to return.
+- In an SSH overview, type to enter Zsh or press F2 for recovery. Ctrl-] at the overview also works if your terminal reserves F2. Closing this session leaves HDMI and other SSH sessions alone.
+- The Go shell remains available when the boot tools fail to load, storage fails to mount or repeated crashes trigger recovery. A requested foreground guest still takes priority.
 - `ssh -t root@HOST console` opens the Go shell directly. Use it for `disk label`, volume changes, guest consoles and power operations. Choose or change the password at the physical recovery prompt. Run `help` for the available commands.
-- Existing one-shot SSH commands such as `ssh root@HOST 'disk --json'` and `ssh -t root@HOST mola` keep the management protocol. See the [dispatch list](host-commands.md#direct-ssh-commands). The SFTP subsystem and binary volume streams bypass Zsh.
+- Direct management commands such as `ssh root@HOST 'disk --json'` keep the management protocol. See the [dispatch list](host-commands.md#direct-ssh-commands). The SFTP subsystem and binary volume streams bypass Zsh.
 - `system net` reports the configuration obtained by DHCP and packet counters. It has no static-address setter. `system ssh off` immediately disconnects remote clients. Use `system ssh on` locally or `ssh on` at the recovery prompt to restore access.
 - Stage an update with SFTP following the [update instructions](machines.md#update-capybara). `system update check` verifies the package. An explicit `reboot` from the Go console or a direct SSH command installs it. The previous slot remains available through the management console's `update switch` after the trial.
 
@@ -99,10 +122,10 @@ The eight ARM64 executables, their upstream notices and the checksums are in `bu
 ```sh
 make test-host-shell PI_TOOLS=build/host-tools/bin
 make test-pi5 PI_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
-  PI_TESTS='TestBoardGuests|TestBoardTimmy|TestHostShellUSB'
+  PI_TESTS='TestBoardGuests|TestBoardTimmy|TestBoardHostLaunchers|TestHostShellUSB'
 ```
 
-The [Pi 5 emulator](raspberry-pi.md#run-and-test-without-a-board) needs user networking. The SSH test uses a disposable disk and a loopback port. It exercises both Backspace encodings, Ctrl-H and DEL. The USB test types `ls -la` at the first Zsh prompt, presses Backspace twice and compares the screen and cursor with the earlier `ls -` display. It retypes `la`, runs the command and checks `help`. A second boot injects a serial NUL and checks that no `^@` appears before the first prompt.
+The [Pi 5 emulator](raspberry-pi.md#run-and-test-without-a-board) needs user networking. The SSH test uses a disposable disk and a loopback port. It exercises both Backspace encodings, Ctrl-H and DEL. The USB test types `ls -la` at the first Zsh prompt, presses Backspace twice and compares the screen and cursor with the earlier `ls -` display. It retypes `la`, runs the command and checks `help`. A second boot injects a serial NUL and checks that no `^@` appears before the first prompt. The test compares the restored overview pixel for pixel after `exit` and Ctrl-D, then checks F2. The SSH test opens a separate `console@` session, resizes it and verifies that the first key reaches Zsh. `TestBoardHostLaunchers` exercises Debian, a test registry, pipes and guest exit status.
 
 The USB test also removes a stick while the shell has files open, remounts it and checks for unintended writes. It verifies a staged update.
 

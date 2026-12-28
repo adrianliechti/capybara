@@ -1,6 +1,6 @@
 // Package terminal is the text of a display: a grid of characters that
-// follows what a VT100 would do with the output of a shell. It has no colors
-// and scrolls as a whole. The kernel draws it.
+// follows what a VT100 would do with the output of a shell. It understands
+// the eight ANSI colors and scrolls as a whole. The kernel draws it.
 package terminal
 
 const (
@@ -12,16 +12,25 @@ const (
 	CellHeight = 10
 )
 
+// A Cell keeps a printable ASCII character and its colors together when
+// lines scroll or the editor shifts text. Color zero is the default.
+type Cell uint16
+
+func (c Cell) Glyph() byte     { return byte(c) & 0x7f }
+func (c Cell) Foreground() int { return int(c >> 8 & 15) }
+func (c Cell) Background() int { return int(c >> 12) }
+
 type Screen struct {
 	Columns, Rows int
 	Row, Column   int  // of the cursor
 	Changed       bool // since the caller last cleared it
 
-	Cells [MaxRows][MaxColumns]byte
+	Cells [MaxRows][MaxColumns]Cell
+	style Cell
 
 	state     byte
 	private   bool
-	values    [4]int
+	values    [8]int
 	count     int
 	savedRow  int
 	savedCol  int
@@ -45,7 +54,7 @@ func (s *Screen) Init(columns, rows int) {
 // erase blanks all characters from one position to another.
 func (s *Screen) erase(row, column, lastRow, lastColumn int) {
 	for row < lastRow || row == lastRow && column <= lastColumn {
-		s.Cells[row][column] = ' '
+		s.Cells[row][column] = s.blank()
 		if column++; column == s.Columns {
 			row, column = row+1, 0
 		}
@@ -73,7 +82,8 @@ func (s *Screen) Put(c byte) {
 		s.state = text
 		switch c {
 		case '[':
-			s.state, s.private, s.count, s.values = control, false, 0, [4]int{}
+			s.state, s.private, s.count = control, false, 0
+			clear(s.values[:])
 		case ']', 'P', '^', '_':
 			s.state = command
 		case '(', ')', '#', '%':
@@ -131,7 +141,7 @@ func (s *Screen) character(c byte) {
 			s.Column = 0
 			s.newline()
 		}
-		s.Cells[s.Row][s.Column] = c
+		s.Cells[s.Row][s.Column] = s.style | Cell(c)
 		s.Changed = true
 		if s.continues = s.Column == s.Columns-1; !s.continues {
 			s.Column++
@@ -174,6 +184,10 @@ func (s *Screen) parameter(c byte) {
 	step := max(n, 1)
 	end := s.Columns - 1
 	switch c {
+	case 'm':
+		if s.count < len(s.values) {
+			s.colors(s.values[:s.count+1])
+		}
 	case 'A':
 		s.move(s.Row-step, s.Column)
 	case 'B':
@@ -218,12 +232,45 @@ func (s *Screen) parameter(c byte) {
 			}
 		}
 		for i := range line[:step] {
-			line[i] = ' '
+			line[i] = s.blank()
 		}
 		s.Changed = true
 	case 's':
 		s.savedRow, s.savedCol = s.Row, s.Column
 	case 'u':
 		s.move(s.savedRow, s.savedCol)
+	}
+}
+
+func (s *Screen) blank() Cell { return s.style&0xf000 | ' ' }
+
+func (s *Screen) colors(values []int) {
+	for i := 0; i < len(values); i++ {
+		n := values[i]
+		switch {
+		case n == 0:
+			s.style = 0
+		case n >= 30 && n <= 37:
+			s.style = s.style&0xf000 | Cell(n-29)<<8
+		case n >= 40 && n <= 47:
+			s.style = s.style&0x0f00 | Cell(n-39)<<12
+		case n == 39:
+			s.style &= 0xf000
+		case n == 49:
+			s.style &= 0x0f00
+		case n == 38 || n == 48:
+			// An indexed or RGB value can contain what looks like a reset.
+			if i+1 >= len(values) {
+				return
+			}
+			switch values[i+1] {
+			case 5:
+				i += 2
+			case 2:
+				i += 4
+			default:
+				return
+			}
+		}
 	}
 }

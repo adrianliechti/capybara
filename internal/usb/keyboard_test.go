@@ -65,6 +65,30 @@ func (h *boltHost) Transfer(d *Device, ep *Endpoint, b []byte, _ bool) int {
 	return copy(b, h.rx)
 }
 
+func TestFunctionKeys(t *testing.T) {
+	var b Bus
+	h := &keyboardHost{present: true}
+	b.Scan(h, 1)
+	unexpected := func(c byte) { t.Fatalf("function key sent %q to the terminal", c) }
+	for i, tc := range []struct{ mods, key, want byte }{
+		{0, 59, 2}, {0, 59, 0}, {0, 0, 0}, {2, 59, 0}, {0, 0, 0},
+		{0, 69, 12}, {0, 58, 1}, {0, 59, 2},
+	} {
+		h.rx = []byte{tc.mods, 0, tc.key, 0, 0, 0, 0, 0}
+		if got := b.Keys(uint32(i*500), unexpected, i%2 == 1); got != tc.want {
+			t.Fatalf("report %d returned F%d, want F%d", i, got, tc.want)
+		}
+	}
+	var bolt Bus
+	r := &boltHost{descriptor: boltDescriptor}
+	r.present, r.rx = true, make([]byte, 16)
+	bolt.Scan(r, 1)
+	r.rx[7] = 1 << 7 // usage 59 is bit 55 of the key bitmap
+	if bolt.Keys(0, unexpected, false) != 2 || bolt.Keys(500, unexpected, false) != 0 {
+		t.Fatal("Bolt F2 missing or repeated")
+	}
+}
+
 func TestBoltReceiver(t *testing.T) {
 	h := &boltHost{descriptor: boltDescriptor}
 	h.present = true
