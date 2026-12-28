@@ -36,7 +36,8 @@ func TestGuest(t *testing.T) {
 		return
 	}
 
-	const machine = "aarch64" // Mola's Debian is for ARM64.
+	arch := os.Getenv("TEST_ARCH")
+	machine := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[arch]
 	banner := m.until(linux)
 	checkKernel(t, banner)
 	if !strings.Contains(banner, "WFS2 mounted") ||
@@ -78,7 +79,7 @@ func TestGuest(t *testing.T) {
 	}
 	// A boot can succeed through translation even if the requested
 	// backend never ran.
-	if strings.Contains(exit, "arm64 shadow MMU: runs=") != (os.Getenv("TEST_ARCH") == "arm64" && os.Getenv("TEST_MMU") == "shadow") {
+	if strings.Contains(exit, arch+" shadow MMU: runs=") != (os.Getenv("TEST_MMU") == "shadow") {
 		t.Fatalf("unexpected guest execution path: %s", exit)
 	}
 

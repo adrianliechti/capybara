@@ -35,7 +35,7 @@ import (
 
 func init() { products["timmy"] = startTimmy }
 
-// Timmy's Alpine, with crun.
+// Timmy's Alpine, with crun, for the architecture that Capybara is built for.
 //
 //go:embed guest.erofs.zst
 var alpine string

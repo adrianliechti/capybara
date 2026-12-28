@@ -13,7 +13,7 @@ import (
 
 func init() { products["mola"] = startMola }
 
-// Mola's Debian.
+// Mola's Debian for the architecture that Capybara is built for.
 //
 //go:embed debian.erofs.zst
 var debian string

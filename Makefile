@@ -431,8 +431,10 @@ GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $
 
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
-	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
-	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
+	cp guest/main.go guest/ports.go guest/mola.go "$(GUEST_DIR)/"
+	cp "$(MOLA)/shell/assets/debian-$(ARCH).erofs.zst" "$(GUEST_DIR)/debian.erofs.zst"
+	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(GUEST_DIR)/")
+	$(if $(WITH_TIMMY),cp "$(TIMMY)/cli/assets/guest-$(ARCH).erofs.zst" "$(GUEST_DIR)/guest.erofs.zst")
 	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
 	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
 	echo ')' >>"$(GUEST_DIR)/go.work"

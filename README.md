@@ -15,7 +15,7 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 | `task run:arm64` | `capybara:/>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
 | `task run:arm64:base` | `capybara:/>` alone | Capybara only |
 
-`run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
+`run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola and Timmy bring an image for each architecture, and Capybara bundles the one that matches.
 
 At `capybara:/>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
 
@@ -109,7 +109,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 p
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/>` shell.
 3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
-4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
+4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies Bash and system utilities for the target’s architecture. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
 
