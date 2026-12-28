@@ -45,10 +45,15 @@ func (f *guestFrame) load(r *registers) bool {
 	copy(x[10:14], g[12:])
 	r.pc, r.pstate, r.tls, r.gs = f.rip, f.flags&guestFlags|initialFlags, f.fsBase, f.gsBase
 
-	// Build the standard XSAVE layout in trusted memory. Its component
-	// mask and reserved bytes never change. Never take them from a caller.
+	// Build the standard XSAVE layout in trusted memory, and never take its
+	// header from a caller. XSAVE clears the bit of a component that was in
+	// its initial state, and XRSTOR then ignores what the image has of it. So
+	// after the last program every component has to count again.
 	fx := r.fx()
 	image := (*fxImage)(unsafe.Pointer(fx))
+	if useAVX {
+		fx[512] = 7
+	}
 	image.cw, image.sw, image.op = f.cw, f.sw, f.op&0x7ff
 	image.ip, image.dp, image.mxcsr = f.ip, f.dp, mxcsr
 	image.tags = 0

@@ -390,7 +390,55 @@ func processes() {
 	}
 }
 
+// machineCode calls code with a pointer and a count, in AX and BX.
+func machineCode(code []byte) func(*[6]uint64, int) {
+	mem, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	copy(mem, code)
+	check(syscall.Mprotect(mem, syscall.PROT_READ|syscall.PROT_EXEC))
+	call := &[1]uintptr{uintptr(unsafe.Pointer(&mem[0]))}
+	return *(*func(*[6]uint64, int))(unsafe.Pointer(&call))
+}
+
+// idleVectors computes with the x87 and AVX registers in their initial state,
+// which XSAVE notes in its image.
+func idleVectors() {
+	spin := machineCode([]byte{
+		0xdb, 0xe3, 0xc5, 0xf8, 0x77, // FNINIT; VZEROUPPER
+		0x48, 0xff, 0xcb, 0x75, 0xfb, 0xc3, // DEC RBX; JNZ; RET
+	})
+	for start := time.Now(); time.Since(start) < time.Second; {
+		spin(nil, 1<<22)
+	}
+}
+
+// vectors keeps values in these registers while such a process takes turns.
+func vectors() {
+	hold := machineCode([]byte{
+		0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xeb, // FNINIT; FLD1; FLDPI
+		0xc5, 0xf5, 0x76, 0xc9, // VPCMPEQD YMM1, YMM1, YMM1
+		0x48, 0xff, 0xcb, 0x75, 0xfb, // DEC RBX; JNZ
+		0xc5, 0xfe, 0x7f, 0x08, 0xdd, 0x58, 0x20, 0xdd, 0x58, 0x28, // store all three
+		0xc5, 0xf8, 0x77, 0xc3, // VZEROUPPER; RET
+	})
+	other := exec.Command("/proc/self/exe", "idle")
+	other.Stderr = os.Stderr
+	check(other.Start())
+	for start := time.Now(); time.Since(start) < time.Second; {
+		got := new([6]uint64)
+		hold(got, 1<<22)
+		if want := [6]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), 0x400921fb54442d18, 0x3ff0000000000000}; *got != want {
+			panic(fmt.Sprintf("vector registers changed to %#x", *got))
+		}
+	}
+	check(other.Wait())
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "idle" {
+		idleVectors()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "breakpoint" {
 		runtime.Breakpoint()
 		return
@@ -414,6 +462,7 @@ func main() {
 	} else {
 		sameCPU()
 		counterInstructions()
+		vectors()
 	}
 	processes()
 	// Exchange data across exec and architecture changes in one boot.
