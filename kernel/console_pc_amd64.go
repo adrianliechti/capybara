@@ -34,7 +34,7 @@ func initDisplay() {
 		return
 	}
 	setMemoryTypes()
-	base := mapMemory(addr, uintptr(pitch)*uintptr(height), largePage|combining|present|writePage|noExec)
+	base := mapMemory(addr, uintptr(pitch)*uintptr(height), largePage|allSpaces|combining|present|writePage|noExec)
 	if base == 0 {
 		return
 	}

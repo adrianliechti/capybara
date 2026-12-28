@@ -14,6 +14,7 @@ const (
 	userAccess = 4
 	uncached   = 1 << 4
 	largePage  = 1 << 7
+	allSpaces  = 1 << 8  // stays cached when CR3 changes, see initSpaces
 	aliased    = 1 << 9  // ignored by the CPU
 	sharedPage = 1 << 10 // owned by sharedMemory
 	filePage   = 1 << 11 // read-only page of a file snapshot
@@ -39,7 +40,7 @@ func initMemory() {
 	bootTable(kernelRAM)[0] = kernelImage | present | writePage
 	bootTable(kernelRAM)[1] = kernelTail | present | writePage
 	for addr := text; addr < ram+4<<20; addr += pageSize {
-		flags := uint64(present)
+		flags := uint64(present | allSpaces)
 		if addr >= data&^pageMask {
 			flags |= writePage
 		}
@@ -53,7 +54,7 @@ func initMemory() {
 		bootTable(table)[addr/pageSize&511] = uint64(addr) | flags
 	}
 	for i := 3; i < 512; i++ { // entry 2 is the stack guard
-		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
+		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | allSpaces | present | writePage | noExec
 	}
 	if onPC() {
 		mapPC()
@@ -68,13 +69,13 @@ func initMemory() {
 func mapMicroVM() {
 	// QEMU microvm's GED, VirtIO MMIO and interrupt controllers.
 	for addr := uintptr(0xfea00000); addr < 0xff000000; addr += 2 << 20 {
-		bootTable(kernelIO)[addr>>21&511] = uint64(addr) | largePage | uncached | present | writePage | noExec
+		bootTable(kernelIO)[addr>>21&511] = uint64(addr) | largePage | allSpaces | uncached | present | writePage | noExec
 	}
 	// QEMU places what does not fit below 3 GiB from 4 GiB on.
 	low, high := microVMRAM()
 	for addr := uint64(0); addr < high; addr += 1 << 30 {
 		if addr < low || addr >= 4<<30 {
-			bootTable(directL1)[addr>>30] = addr | largePage | present | writePage | noExec
+			bootTable(directL1)[addr>>30] = addr | largePage | allSpaces | present | writePage | noExec
 		}
 	}
 	bootTable(directL1)[1] = kernelRAM | present | writePage
@@ -147,10 +148,14 @@ type addressSpace struct {
 
 var usePCID, useINVPCID bool
 
-func enablePCID()
+func enableCR4(bits uint64)
 func invalidateOther(asid uintptr, va uint64)
 
-func initPCID() {
+// The kernel's own mappings are the same in all address spaces and never go
+// away, so the CPU may keep them at every switch. No user page is marked so.
+func initSpaces() {
+	const pge, pcide = 1 << 7, 1 << 17
+	enableCR4(pge)
 	_, _, features, _ := x86CPUID(1, 0)
 	if features>>17&1 == 0 {
 		return
@@ -160,7 +165,7 @@ func initPCID() {
 		useINVPCID = features>>10&1 != 0
 	}
 	usePCID = true
-	enablePCID() // CR3 has the kernel's root, with identifier 0
+	enableCR4(pcide) // CR3 has the kernel's root, with identifier 0
 }
 
 func switchAddressSpace(root uintptr) {

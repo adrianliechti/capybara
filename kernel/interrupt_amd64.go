@@ -88,7 +88,7 @@ func initCPUTables() {
 	loadTables(&gdtr, &idtr)
 	setKernelGS(uintptr(unsafe.Pointer(c)))
 	setSyscall()
-	initPCID()
+	initSpaces()
 	if _, _, _, features := x86CPUID(0x80000001, 0); features>>27&1 != 0 {
 		writeMSR(0xc0000103, 0) // what RDTSCP has for the number of the CPU
 	}

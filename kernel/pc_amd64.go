@@ -16,10 +16,10 @@ func hardwareRandom() (value uint64, ok bool)
 // mapPC fills the direct map. The firmware's MTRRs keep the devices next to
 // memory uncached, whatever the page tables say.
 func mapPC() {
-	mapRegions(largePage | present | writePage | noExec)
+	mapRegions(largePage | allSpaces | present | writePage | noExec)
 	for gib := uint64(0); gib < 4; gib++ {
 		if entry := &bootTable(directL1)[gib]; *entry == 0 {
-			*entry = gib<<30 | largePage | uncached | present | writePage | noExec
+			*entry = gib<<30 | largePage | allSpaces | uncached | present | writePage | noExec
 		}
 	}
 	bootTable(directL1)[1] = kernelRAM | present | writePage
@@ -41,7 +41,7 @@ type acpiArch struct {
 	resetValue       byte
 }
 
-const deviceBlock = largePage | uncached | present | writePage | noExec
+const deviceBlock = largePage | allSpaces | uncached | present | writePage | noExec
 
 func parseACPI(table []byte) {
 	switch string(table[:4]) {
