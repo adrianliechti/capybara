@@ -101,6 +101,7 @@ func (f *guestFrame) save(r *registers) {
 	g[8], g[9], g[10], g[11] = x[4], x[5], x[3], x[9]
 	copy(g[12:], x[10:14])
 	f.rip, f.flags = r.pc, r.pstate&guestFlags|initialFlags
+	f.fsBase, f.gsBase = r.tls, r.gs
 	fx := r.fx()
 	saveVectors(fx, &f.zmm)
 	image := (*fxImage)(unsafe.Pointer(fx))

@@ -148,23 +148,31 @@ type addressSpace struct {
 
 var usePCID, useINVPCID bool
 
+// useFSBASE says that the CPU has instructions for the bases of FS and GS,
+// which take much less time than the MSRs. Programs can use them too.
+var useFSBASE bool
+
 func enableCR4(bits uint64)
 func invalidateOther(asid uintptr, va uint64)
 
 // The kernel's own mappings are the same in all address spaces and never go
 // away, so the CPU may keep them at every switch. No user page is marked so.
 func initSpaces() {
-	const pge, pcide = 1 << 7, 1 << 17
+	const pge, fsgsbase, pcide = 1 << 7, 1 << 16, 1 << 17
 	enableCR4(pge)
+	var extended uint32
+	if top, _, _, _ := x86CPUID(0, 0); top >= 7 {
+		_, extended, _, _ = x86CPUID(7, 0)
+	}
+	if extended&1 != 0 {
+		enableCR4(fsgsbase)
+		useFSBASE = true
+	}
 	_, _, features, _ := x86CPUID(1, 0)
 	if features>>17&1 == 0 {
 		return
 	}
-	if top, _, _, _ := x86CPUID(0, 0); top >= 7 {
-		_, features, _, _ := x86CPUID(7, 0)
-		useINVPCID = features>>10&1 != 0
-	}
-	usePCID = true
+	usePCID, useINVPCID = true, extended>>10&1 != 0
 	enableCR4(pcide) // CR3 has the kernel's root, with identifier 0
 }
 

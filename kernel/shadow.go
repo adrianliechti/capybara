@@ -519,8 +519,12 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 		return unsupported, 0
 	}
 	r.setClock(clock, s.clockAt)
+	slot := s.slot()
+	if s.runs%collapseEvery == collapseFirst {
+		p.collapse()
+	}
 	s.running = true
-	event := p.runShadow(s.slot(), r)
+	event := p.runShadow(slot, r)
 	s.running = false
 	// Another thread may have taken the frame away.
 	if p.user(s.ramBase+frameOffset, frameSize, vm.Write) == nil {

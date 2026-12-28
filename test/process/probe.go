@@ -25,6 +25,9 @@ func call(n, a, b, c, d, e, f uintptr) syscall.Errno {
 
 // Pointers that no system call may follow.
 func hostile() error {
+	if err := bases(); err != nil {
+		return err
+	}
 	page, err := syscall.Mmap(-1, 0, 2*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 	if err != nil {
 		return err
@@ -256,6 +259,10 @@ func race(name, large, small string) error {
 			data := make([]byte, part)
 			for n := uintptr(0); !done.Load(); n++ { // which may fail
 				call(syscall.SYS_PWRITE64, shared.Load(), uintptr(unsafe.Pointer(&data[0])), part, n*7%60<<20, 0, 0)
+				// Go cannot interrupt a loop that is in system calls it does not
+				// know about nearly all the time, and there may be as many of
+				// these as CPUs.
+				runtime.Gosched()
 			}
 		})
 	}

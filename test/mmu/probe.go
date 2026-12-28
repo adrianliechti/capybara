@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -434,6 +436,43 @@ func vectors() {
 	check(other.Wait())
 }
 
+// systemCalls checks that a program finds all registers, the flags and the
+// vectors as they were after each of many system calls, with RIP in RCX and
+// the flags in R11: they return to it in more than one way.
+func systemCalls() {
+	// It gives twelve registers other values, sets the carry flag, calls
+	// getppid, and collects what differs in [rax+40]. YMM9 and pi, which it
+	// loads at first, go to [rax] and [rax+32] at the end.
+	code, err := hex.DecodeString(
+		"55415641574883ec204889042448895c240848c744241000000000dbe3d9ebc4" +
+			"413576c9c5f576c9bb11000000bd2200000041bc3300000041bd4400000041be" +
+			"5500000041bf66000000bf77000000be88000000ba9900000041b8aa00000041" +
+			"b9bb00000041bacc000000b86e000000f90f054c89d89c415b4c31d825d50800" +
+			"0049f7d34183e3014c09d84c8d1de1ffffff4c31d94809c8488d0c2b4c01e14c" +
+			"01e94c01f14c01f94801f94801f14801d14c01c14c01c94c01d14881e92e0500" +
+			"004809c8480944241048ff4c24080f8554ffffff488b0424c535dbc9c57e7f08" +
+			"dd5820488b4c241048894828c5f877c4410057ff4883c420415f415e5dc3")
+	check(err)
+	// Linux does not have the call that Capybara has for Roomette, and leaves
+	// the registers alone in it, too.
+	private := bytes.Replace(code, []byte{0xb8, 110, 0, 0, 0}, []byte{0xb8, 0x42, 0x43, 0, 0}, 1)
+	private = bytes.Replace(private, []byte{0xbf, 0x77, 0, 0, 0}, []byte{0xbf, 2, 0, 0, 0}, 1)
+	private = bytes.Replace(private, []byte{0x2e, 5, 0, 0}, []byte{0xb9, 4, 0, 0}, 1) // the sum
+	calls := []func(*[6]uint64, int){machineCode(code), machineCode(private)}
+	other := exec.Command("/proc/self/exe", "idle")
+	check(other.Start())
+	for start := time.Now(); time.Since(start) < time.Second; {
+		for i, keep := range calls {
+			got := new([6]uint64)
+			keep(got, 1000)
+			if want := [6]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), 0x400921fb54442d18, 0}; *got != want {
+				panic(fmt.Sprintf("registers changed in system call %d: %#x", i, *got))
+			}
+		}
+	}
+	check(other.Wait())
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "idle" {
 		idleVectors()
@@ -463,6 +502,7 @@ func main() {
 		sameCPU()
 		counterInstructions()
 		vectors()
+		systemCalls()
 	}
 	processes()
 	// Exchange data across exec and architecture changes in one boot.

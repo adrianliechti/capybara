@@ -30,10 +30,12 @@ noAVX:
 	RET
 
 TEXT ·setSyscall(SB),NOSPLIT|NOFRAME,$0
-	// STAR selects kernel CS 8, SS 16. All returns use IRETQ.
+	// STAR selects kernel CS 8, SS 16, and user CS 0x23, SS 0x1b for SYSRET:
+	// 16 and 8 more than what it has. An AMD CPU takes the privilege level of
+	// SS from there, too, and IRETQ wants it to be 3.
 	MOVL $0xc0000081, CX
 	XORL AX, AX
-	MOVL $0x00100008, DX
+	MOVL $0x00130008, DX
 	WRMSR
 	INCL CX
 	LEAQ userCall<>(SB), AX
@@ -302,11 +304,36 @@ save:
 synchronous:
 	MOVQ 8(SP), BX
 	MOVQ BX, 184(AX)
+	CMPB ·useFSBASE(SB), $0
+	JE ownBases
+	// A program can have set these itself.
+	RDFSBASEQ BX
+	MOVQ BX, 144(AX)
+	RDGSBASEQ BX
+	MOVQ BX, 152(AX)
+ownBases:
 	CPU(BX)
 	MOVQ cpuRSP0(BX), SP
 	MOVQ 8(SP), BX
 	CMPB ·useAVX(SB), $0
 	JE fxSave
+	// Go keeps nothing in vector registers across a system call. For the one
+	// that runs a Linux application, which is frequent, they count as unused:
+	// all but MXCSR come back in their initial state.
+	MOVQ 0(SP), AX
+	CMPQ 64(AX), $0x4342 // sysShadow
+	JNE xSave
+	CMPQ 0(AX), $2 // shadowRun
+	JNE xSave
+	CMPQ 160(AX), $256
+	JNE xSave
+	CMPQ clockScale(AX), $0 // the application itself, with a call of its own
+	JNE xSave
+	STMXCSR 24(BX)
+	MOVQ $0, 512(BX) // XSTATE_BV
+	VZEROUPPER
+	JMP saved
+xSave:
 	MOVL $7, AX
 	XORL DX, DX
 	XSAVE64 (BX)
@@ -315,13 +342,22 @@ synchronous:
 fxSave:
 	FXSAVE64 (BX)
 saved:
-	BYTE $0xdb; BYTE $0xe3  // FNINIT
-	LDMXCSR mxcsr<>(SB)
+	LDMXCSR mxcsr<>(SB) // the kernel has no x87 code
 	XORPS X15, X15
 	// Go's ABI0 wrappers reload g from FS:-8.
-	MOVL $0xc0000100, CX
 	CPU(AX)
 	ADDQ $cpuTLS, AX
+	CMPB ·useFSBASE(SB), $0
+	JE slowTLS
+	WRFSBASEQ AX
+	MOVQ 0(SP), BX
+	CMPQ 152(BX), $0
+	JEQ zeroGS
+	XORL AX, AX
+	WRGSBASEQ AX
+	JMP zeroGS
+slowTLS:
+	MOVL $0xc0000100, CX
 	MOVQ AX, DX
 	SHRQ $32, DX
 	WRMSR
@@ -348,6 +384,16 @@ TEXT ·enterX86(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ BP, 24(SP)
 	CPU(AX)
 	MOVQ SP, cpuRSP0(AX)
+	CMPB ·useFSBASE(SB), $0
+	JE slowBases
+	MOVQ 144(BX), AX
+	WRFSBASEQ AX
+	MOVQ 152(BX), AX
+	TESTQ AX, AX
+	JEQ sameGS
+	WRGSBASEQ AX
+	JMP sameGS
+slowBases:
 	MOVL $0xc0000100, CX
 	MOVQ 144(BX), AX
 	MOVQ AX, DX
@@ -372,6 +418,33 @@ sameGS:
 fxRestore:
 	FXRSTOR64 (DI)
 restored:
+	// SYSCALL left RIP in RCX and the flags in R11. Where they are still the
+	// same, SYSRET does what IRETQ does, in less time. enter has checked that
+	// RIP is canonical.
+	MOVQ 128(BX), CX
+	CMPQ CX, 56(BX)
+	JNE slowReturn
+	MOVQ 136(BX), R11
+	CMPQ R11, 72(BX)
+	JNE slowReturn
+	TESTL $0x10100, R11 // TF and RF
+	JNE slowReturn
+	MOVQ 0(BX), DI
+	MOVQ 8(BX), SI
+	MOVQ 16(BX), DX
+	MOVQ 24(BX), R10
+	MOVQ 32(BX), R8
+	MOVQ 40(BX), R9
+	MOVQ 64(BX), AX
+	MOVQ 80(BX), R12
+	MOVQ 88(BX), R13
+	MOVQ 96(BX), R14
+	MOVQ 104(BX), R15
+	MOVQ 112(BX), BP
+	MOVQ 120(BX), SP
+	MOVQ 48(BX), BX
+	BYTE $0x48; SYSRET
+slowReturn:
 	SUBQ $40, SP
 	MOVQ 128(BX), AX
 	MOVQ AX, 0(SP)
