@@ -4,6 +4,8 @@ Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a seri
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
+For a **cloud server**, see [Capybara on a Hetzner Cloud server](docs/hetzner.md).
+
 ## Run in QEMU
 
 The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose an image.
