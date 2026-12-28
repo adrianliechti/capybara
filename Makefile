@@ -61,9 +61,12 @@ QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
 HOST := $(shell uname -sm)
+# The kernel is started with a GICv3, which KVM cannot offer on a host that has
+# a GICv2, such as a Raspberry Pi 4 or 5.
+HOST_KVM = $(shell test -r /dev/kvm -a -w /dev/kvm && ! grep -qwE 'GICv2|GIC-[0-9]' /proc/interrupts && echo +kvm)
 ifeq ($(HOST),Darwin arm64)
 ACCEL ?= hvf
-else ifeq ($(HOST)$(shell test -r /dev/kvm -a -w /dev/kvm && echo +kvm),Linux aarch64+kvm)
+else ifeq ($(HOST)$(HOST_KVM),Linux aarch64+kvm)
 ACCEL ?= kvm
 else
 ACCEL ?= tcg

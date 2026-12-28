@@ -81,7 +81,7 @@ MMU=shadow task run:amd64
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).
 
-**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On ARM64 Linux, `task run:arm64` uses KVM if you can open `/dev/kvm`. The host needs a GICv3 interrupt controller. If QEMU fails to start on a CPU with two kinds of cores, hold it to one kind with `taskset`. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64`. On Apple Silicon, AMD64 runs in software.
+**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On ARM64 Linux, `task run:arm64` uses KVM if you can open `/dev/kvm`. A Raspberry Pi 4 or 5 as the host uses TCG, because KVM needs a GICv3 interrupt controller here. If QEMU fails to start on a CPU with two kinds of cores, hold it to one kind with `taskset`. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64`. On Apple Silicon, AMD64 runs in software.
 
 **`MMU` selects how Roomette runs Linux applications.** Every combination with `ACCEL` works. `ACCEL` only chooses the default: `shadow` for ARM64 with HVF or KVM, and `software` otherwise.
 
