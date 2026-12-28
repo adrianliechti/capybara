@@ -298,11 +298,58 @@ func latency() {
 	fmt.Println("mean", (sum / calls).Microseconds(), "worst", worst.Microseconds())
 }
 
+// replace has one thread replace a page again and again. After it has done
+// so, no other thread may still see or change what was there.
+func replace(more func() bool) error {
+	n := runtime.GOMAXPROCS(0)
+	failed := make(chan error, 1)
+	var all sync.WaitGroup
+	page, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	word := (*uint32)(unsafe.Pointer(&page[0]))
+	var generation, stop atomic.Uint32
+	for range max(n-1, 1) {
+		all.Go(func() {
+			for stop.Load() == 0 {
+				before := generation.Load()
+				got := atomic.LoadUint32(word)
+				if after := generation.Load(); before&1 == 0 && after == before && got != before {
+					select {
+					case failed <- fmt.Errorf("generation %d: stale value %d", before, got):
+					default:
+					}
+					return
+				}
+			}
+		})
+	}
+	for g := uint32(2); more(); g += 2 {
+		generation.Store(g - 1) // odd while it changes
+		if errno := call(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(word)), 4096, syscall.MADV_DONTNEED, 0, 0, 0); errno != 0 {
+			return errno
+		}
+		if got := atomic.LoadUint32(word); got != 0 {
+			return fmt.Errorf("a discarded page has %d", got)
+		}
+		atomic.StoreUint32(word, g)
+		generation.Store(g)
+	}
+	stop.Store(1)
+	all.Wait()
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
+}
+
 // crowd has threads on all CPUs share memory while it comes and goes.
 func crowd(rounds int) error {
 	const pages = 64
 	n := runtime.GOMAXPROCS(0)
-	failed := make(chan error, 4*n)
 	var all sync.WaitGroup
 	// Everybody touches the same new pages at once, and nobody's write is
 	// lost. Then they go away, and so must every CPU's translation.
@@ -336,42 +383,10 @@ func crowd(rounds int) error {
 			return err
 		}
 	}
-	// One thread replaces a page again and again. After it has done so, no
-	// other thread may still see or change what was there.
-	page, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
-	if err != nil {
+	done := 0
+	if err := replace(func() bool { done++; return done < rounds*10 }); err != nil {
 		return err
 	}
-	word := (*uint32)(unsafe.Pointer(&page[0]))
-	var generation, stop atomic.Uint32
-	for range max(n-1, 1) {
-		all.Go(func() {
-			for stop.Load() == 0 {
-				before := generation.Load()
-				got := atomic.LoadUint32(word)
-				if after := generation.Load(); before&1 == 0 && after == before && got != before {
-					select {
-					case failed <- fmt.Errorf("generation %d: stale value %d", before, got):
-					default:
-					}
-					return
-				}
-			}
-		})
-	}
-	for g := uint32(2); g < uint32(rounds)*20; g += 2 {
-		generation.Store(g - 1) // odd while it changes
-		if errno := call(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(word)), 4096, syscall.MADV_DONTNEED, 0, 0, 0); errno != 0 {
-			return errno
-		}
-		if got := atomic.LoadUint32(word); got != 0 {
-			return fmt.Errorf("a discarded page has %d", got)
-		}
-		atomic.StoreUint32(word, g)
-		generation.Store(g)
-	}
-	stop.Store(1)
-	all.Wait()
 	// Threads wake each other in turn.
 	a, b := make(chan int), make(chan int)
 	all.Go(func() {
@@ -389,12 +404,7 @@ func crowd(rounds int) error {
 	if v != rounds*20 {
 		return fmt.Errorf("counted to %d", v)
 	}
-	select {
-	case err := <-failed:
-		return err
-	default:
-		return nil
-	}
+	return nil
 }
 
 // watch reads the clocks on every CPU until the wall clock has moved against
@@ -610,6 +620,13 @@ func main() {
 				fmt.Println("FAIL:", err)
 			} else {
 				fmt.Println("crowd agrees on", runtime.GOMAXPROCS(0))
+			}
+		case "replace":
+			end := time.Now().Add(2 * time.Second)
+			if err := replace(func() bool { return time.Now().Before(end) }); err != nil {
+				fmt.Println("FAIL:", err)
+			} else {
+				fmt.Println("replaced")
 			}
 		case "all": // the work below on every CPU
 			var all sync.WaitGroup

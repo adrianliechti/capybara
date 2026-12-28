@@ -144,9 +144,12 @@ else
 MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaults
 endif
 endif
-# Direct execution pays where the CPU is a real one. The UEFI loader of a PC
-# does not turn it on.
-MMU ?= $(if $(filter qemu-hvf qemu-kvm,$(PLATFORM)-$(ACCEL)),shadow,software)
+# Direct execution pays where the CPU is a real one. The UEFI loader always
+# turns it on.
+MMU ?= $(if $(filter qemu-hvf qemu-kvm pc-%,$(PLATFORM)-$(ACCEL)),shadow,software)
+ifeq ($(PLATFORM)-$(MMU),pc-software)
+$(error PLATFORM=pc supports MMU=shadow only)
+endif
 ifeq ($(PLATFORM),pc)
 # The firmware starts from a disk that the kernel does not know, so that it
 # leaves the tests alone.
@@ -412,7 +415,9 @@ $(DISK): | $(BUILD)/disk
 BUILD_ABS := $(abspath $(BUILD))
 SHADOW_FLAG := -device loader,addr=0x41fff010,data=1,data-len=4
 ifeq ($(MMU),shadow)
+ifneq ($(PLATFORM),pc)
 QEMUFLAGS += $(SHADOW_FLAG)
+endif
 # Roomette then finds Capybara's shadow MMU and runs matching programs with it.
 else ifneq ($(MMU),software)
 $(error MMU must be software or shadow)

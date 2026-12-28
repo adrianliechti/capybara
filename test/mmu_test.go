@@ -21,11 +21,12 @@ func TestGuestMMU(t *testing.T) {
 	t.Logf("%s\n%s", mode, log)
 	result := regexp.MustCompile(`(?m)^MMU (arm64|amd64) ok checksum=125829120 elapsed_us=[1-9][0-9]*$`)
 	matches := result.FindAllStringSubmatch(log, -1)
-	// With the shadow MMU: programs that change sides, then all direct.
+	// With the shadow MMU: programs that change sides, then all direct, first
+	// with the CPU's own counter and then with one that traps.
 	guests := 1
 	if mode == "shadow" {
-		guests = 2
-		if strings.Count(log, "newcode ok\n") != guests {
+		guests = 3
+		if strings.Count(log, "newcode ok\n") != 2 {
 			t.Error("programs ran code that had changed")
 		}
 	}
@@ -38,7 +39,7 @@ func TestGuestMMU(t *testing.T) {
 		!strings.Contains(log, "MMU sequence complete\nRoomette exited with status 0\n") {
 		t.Fatal("failed ARM64 → AMD64 → ARM64 memory checks")
 	}
-	active := regexp.MustCompile(os.Getenv("TEST_ARCH") + ` shadow MMU: runs=[1-9]\d* maps=[1-9]\d* resets=[1-9]\d* calls=[1-9]\d* ticks=[1-9]\d* aborts=[1-9]\d*`)
+	active := regexp.MustCompile(os.Getenv("TEST_ARCH") + ` shadow MMU: runs=[1-9]\d* maps=[1-9]\d* resets=[1-9]\d* calls=[1-9]\d* ticks=[1-9]\d* aborts=[1-9]\d* steps=\d+ clocks=[1-9]`)
 	if active.MatchString(log) != (mode == "shadow") {
 		t.Fatal("unexpected guest execution path")
 	}

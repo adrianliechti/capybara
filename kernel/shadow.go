@@ -21,6 +21,9 @@ const (
 	// What programs see of the CPU, as bits. AMD64 has shadowHidesCPUID. A
 	// kernel without this call returns an error.
 	shadowFeatures = 3
+	// Programs read the CPU's own counter from now on, on AMD64. It returns
+	// nanoseconds per tick, times 1<<32, which make this kernel's time of it.
+	shadowCounter = 4
 
 	exitTimer        = 0
 	exitSyscall      = 1
@@ -71,6 +74,7 @@ type shadowMMU struct {
 	free, fresh uint16 // released pages, and the first that was never used
 
 	clock, clockAt uint64 // Linux's clock and the CPU's counter at the last entry
+	ownCounter     bool   // applications read the CPU's counter, see shadowCounter
 
 	runs, mappings, resets, syscalls, timerExits, faults, steps, clocks uint64
 }
@@ -448,6 +452,12 @@ func (p *process) shadowCall(t *thread) uint64 {
 		return shadowVersion
 	case shadowFeatures:
 		return shadowFeatureBits()
+	case shadowCounter:
+		if !canShareCounter || p.shadow.running || p.shadow.guest.RAMSize == 0 {
+			return unsupported
+		}
+		p.shadow.ownCounter = true
+		return system.scale
 	case shadowOpen:
 		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid
@@ -529,6 +539,9 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 	}
 	deadline := min(s.clockAt+p.hz/1000, thisCPU().nextTimer)
 	armTimer(deadline)
+	if !s.ownCounter {
+		trapCounter(true)
+	}
 	enterShadow(s.root(slot) | s.guestASID(slot))
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
@@ -568,6 +581,9 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		break
 	}
 	leaveShadow(p.root | p.asid)
+	if !s.ownCounter {
+		trapCounter(false)
+	}
 	s.clocks += r.takeClocks()
 	if event == exitInterpretOne {
 		s.steps++

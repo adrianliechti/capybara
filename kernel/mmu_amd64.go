@@ -125,27 +125,96 @@ func permissions(prot uint64) uint64 {
 	return flags
 }
 
-// With PCID disabled, reloading CR3 drops all user translations. A page
-// that the running application only gained needs no invalidation at all.
-func processASID(slot int) uintptr    { return 0 }
-func switchAddressSpace(root uintptr) { switchRoot(root) }
-func invalidateSpace(asid uintptr) {
-	invalidate()
-	invalidateOthers()
+// Every address space has an identifier (PCID), numbered as on ARM64, so that
+// its translations survive while others run. The kernel's own root uses 0. A
+// CPU without them drops all translations at each switch.
+//
+// Nothing invalidates another CPU's translations from here. Each CPU knows
+// which address spaces it may still have valid translations of, and drops the
+// rest of one when it next switches to it. That is the default, so a new CPU
+// needs no preparation. A page that the running application only gained needs
+// no invalidation at all.
+func processASID(slot int) uintptr { return uintptr(1 + slot*(1+shadowSpaces)) }
+
+const addressSpaces = 256
+
+var _ [addressSpaces - 1 - maxProcesses*(1+shadowSpaces)]byte
+
+type addressSpace struct {
+	loaded uintptr // identifier of the one in CR3
+	valid  [addressSpaces / 64]uint64
 }
+
+var usePCID, useINVPCID bool
+
+func enablePCID()
+func invalidateOther(asid uintptr, va uint64)
+
+func initPCID() {
+	_, _, features, _ := x86CPUID(1, 0)
+	if features>>17&1 == 0 {
+		return
+	}
+	if top, _, _, _ := x86CPUID(0, 0); top >= 7 {
+		_, features, _, _ := x86CPUID(7, 0)
+		useINVPCID = features>>10&1 != 0
+	}
+	usePCID = true
+	enablePCID() // CR3 has the kernel's root, with identifier 0
+}
+
+func switchAddressSpace(root uintptr) {
+	c, asid := thisCPU(), root&(addressSpaces-1)
+	c.loaded = asid
+	if !usePCID {
+		switchRoot(root &^ pageMask)
+		return
+	}
+	const keep = 1 << 63 // the translations with this identifier
+	word, bit := &c.valid[asid/64], uint64(1)<<(asid%64)
+	if *word&bit != 0 {
+		root |= keep
+	}
+	*word |= bit
+	switchRoot(root)
+}
+
+func (c *processor) forget(asid uintptr) {
+	c.valid[asid/64%(addressSpaces/64)] &^= 1 << (asid % 64)
+}
+
+func invalidateSpace(asid uintptr) {
+	if c := thisCPU(); c.loaded == asid {
+		invalidate()
+	} else {
+		c.forget(asid)
+	}
+	invalidateOthers(asid)
+}
+
 func invalidatePage(asid uintptr, va uint64) {
-	invalidateLocal(va)
-	invalidateOthers()
+	if c := thisCPU(); c.loaded == asid {
+		invalidateLocal(va)
+	} else if useINVPCID {
+		invalidateOther(asid, va)
+	} else {
+		c.forget(asid)
+	}
+	invalidateOthers(asid)
 }
 func invalidateLocal(va uint64)
 
-// invalidateOthers returns when no other CPU has old translations of the
-// process that this one works for. A CPU in the kernel drops them once it
-// gets the lock, see lock. One in user mode has to enter the kernel first.
-func invalidateOthers() {
+// invalidateOthers returns when no other CPU can use old translations of an
+// address space. A CPU in the kernel drops them once it gets the lock, see
+// lock. One in user mode has to enter the kernel first.
+func invalidateOthers(asid uintptr) {
 	self := thisCPU()
 	for i, c := range cpus[:cpuCount] {
-		if c == self || c.active == nil || c.active != self.active {
+		if c == self {
+			continue
+		}
+		c.forget(asid)
+		if c.loaded != asid {
 			continue
 		}
 		c.flush = true

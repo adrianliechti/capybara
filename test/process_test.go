@@ -418,6 +418,21 @@ func TestProcessOnSeveralCPUs(t *testing.T) {
 	if os.Getenv("TEST_ARCH") == runtime.GOARCH && speedup < float64(cpus)/2 {
 		t.Errorf("speedup %.2f with %d CPUs", speedup, cpus)
 	}
+	// While another process has a part of every CPU's time, the CPUs come back
+	// to this one, and to pages that it has replaced meanwhile.
+	m.send("start all")
+	m.until(prompt)
+	m.attach(1, probe)
+	m.send("spinall")
+	m.until("spinning")
+	m.detach()
+	m.send("start all")
+	m.until(prompt)
+	m.attach(2, probe)
+	m.ask(probe, "replace", "replaced\n")
+	m.detach()
+	m.expect("kill 1", "")
+	m.expect("kill 2", "")
 	// Two such processes at a time end on all CPUs at once.
 	for i := range 20 {
 		for id := range 2 {

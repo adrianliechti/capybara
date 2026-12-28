@@ -47,6 +47,7 @@ type archCPU struct {
 	virt   x86Virtualization
 
 	hidesCPUID bool // see hideCPUID
+	addressSpace
 }
 
 var _ [8]byte = [unsafe.Offsetof(archCPU{}.tss)]byte{}
@@ -87,6 +88,10 @@ func initCPUTables() {
 	loadTables(&gdtr, &idtr)
 	setKernelGS(uintptr(unsafe.Pointer(c)))
 	setSyscall()
+	initPCID()
+	if _, _, _, features := x86CPUID(0x80000001, 0); features>>27&1 != 0 {
+		writeMSR(0xc0000103, 0) // what RDTSCP has for the number of the CPU
+	}
 	initX86KVM(c)
 	features := initXState()
 	if c.index == 0 {

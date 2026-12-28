@@ -124,6 +124,7 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	info->guest_size = p->launcher_size;
 	info->guests = p->guests;
 	info->platform = 1;
+	info->shadow = 1; // its CPU runs programs faster than Roomette's code
 	info->rsdp = configured(st, (struct guid)ACPI);
 	if (!info->rsdp)
 		return fail(st, u"no ACPI tables");

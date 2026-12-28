@@ -51,6 +51,10 @@ TEXT ·setKernelGS(SB),NOSPLIT|NOFRAME,$0-8
 	MOVL base+4(FP), DX
 	MOVL $0xc0000102, CX
 	WRMSR
+	DECL CX // and the user's, which the firmware may have used
+	XORL AX, AX
+	XORL DX, DX
+	WRMSR
 	RET
 
 TEXT ·thisCPU(SB),NOSPLIT|NOFRAME,$0-8
@@ -244,6 +248,19 @@ TEXT ·invalidateLocal(SB),NOSPLIT|NOFRAME,$0-8
 	INVLPG (AX)
 	RET
 
+TEXT ·enablePCID(SB),NOSPLIT|NOFRAME,$0
+	MOVQ CR4, AX
+	ORQ $0x20000, AX
+	MOVQ AX, CR4
+	RET
+
+// The arguments are INVPCID's descriptor. Type 0 is one address.
+TEXT ·invalidateOther(SB),NOSPLIT|NOFRAME,$0-16
+	XORL AX, AX
+	LEAQ asid+0(FP), CX
+	INVPCID (CX), AX
+	RET
+
 TEXT ·publishPage(SB),NOSPLIT|NOFRAME,$0
 	MFENCE
 	RET
@@ -257,8 +274,8 @@ TEXT ·zeroPages(SB),NOSPLIT|NOFRAME,$0-16
 	RET
 
 // Let Roomette supply the guest's virtual 1 GHz RDTSC/RDTSCP clock.
-TEXT ·trapTSC(SB),NOSPLIT|NOFRAME,$0-8
-	MOVQ trap+0(FP), CX
+TEXT ·trapCounter(SB),NOSPLIT|NOFRAME,$0-1
+	MOVBLZX trap+0(FP), CX
 	SHLQ $2, CX
 	MOVQ CR4, AX
 	ANDQ $-5, AX

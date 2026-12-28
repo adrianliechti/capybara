@@ -129,20 +129,20 @@ func (f *guestFrame) save(r *registers) {
 
 func cleanCode(page uintptr) {}
 func syncGuestCode()         {} // CR3 switches serialize instruction fetch.
-func trapTSC(trap uint64)
 
-// enterShadow switches to a Linux application's tables, and keeps the CPU's
-// own counter from it, whose clock differs.
+// trapCounter keeps the CPU's own counter from a Linux application, whose
+// clock differs, unless Roomette makes the time of it (shadowCounter).
+func trapCounter(trap bool)
+
+const canShareCounter = true
+
+// enterShadow switches to a Linux application's tables.
 func enterShadow(root uintptr) {
 	hideCPUID()
-	trapTSC(1)
 	switchAddressSpace(root)
 }
 
-func leaveShadow(root uintptr) {
-	switchAddressSpace(root)
-	trapTSC(0)
-}
+func leaveShadow(root uintptr) { switchAddressSpace(root) }
 
 // setClock has the exception handler answer the application's reads of the
 // counter without a way through Go, with the arithmetic of guestClock. What it

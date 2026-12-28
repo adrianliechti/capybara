@@ -325,9 +325,14 @@ saved:
 	MOVQ AX, DX
 	SHRQ $32, DX
 	WRMSR
+	MOVQ 0(SP), BX
+	CMPQ 152(BX), $0
+	JEQ zeroGS
 	INCL CX
 	XORL AX, AX
+	XORL DX, DX
 	WRMSR
+zeroGS:
 	MOVQ 16(SP), R14
 	MOVQ 24(SP), BP
 	ADDQ $32, SP
@@ -348,11 +353,16 @@ TEXT ·enterX86(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ AX, DX
 	SHRQ $32, DX
 	WRMSR
-	INCL CX
+	// The base of GS is zero in the kernel and in almost all programs, which
+	// cannot set another themselves. Writing it takes long.
 	MOVQ 152(BX), AX
+	TESTQ AX, AX
+	JEQ sameGS
+	INCL CX
 	MOVQ AX, DX
 	SHRQ $32, DX
 	WRMSR
+sameGS:
 	CMPB ·useAVX(SB), $0
 	JE fxRestore
 	MOVL $7, AX

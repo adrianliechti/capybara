@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -79,18 +80,21 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		boot(newCodeScript)
-		boot(initScript)
+		boot(newCodeScript, roomette.Bundle)
+		boot(initScript, roomette.Bundle)
 		os.Setenv("ROOMETTE_ACCEL", "on")
 		os.Setenv("ROOMETTE_DEBUG", "direct=1")
-		boot(newCodeScript)
+		boot(newCodeScript, roomette.Bundle)
+		boot(initScript, roomette.Bundle)
 	}
-	boot(initScript)
+	// A kernel that does not offer to make the time of the CPU's own counter,
+	// as in older versions of Roomette, has Capybara trap reads of it.
+	boot(initScript, bytes.Replace(roomette.Bundle, []byte(" kw.tsc="), []byte(" no.tsc="), 1))
 }
 
-func boot(script string) {
+func boot(script string, kernel []byte) {
 	err := roomette.Run(context.Background(), roomette.Config{
-		Kernel: roomette.Bundle, Memory: 128 << 20, Console: os.Stdout,
+		Kernel: kernel, Memory: 128 << 20, Console: os.Stdout,
 		InitFiles: map[string][]byte{
 			"init":        []byte(script),
 			"newcode":     newCode,

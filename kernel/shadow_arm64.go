@@ -91,6 +91,11 @@ func (p *process) readSystem(slot int, r *registers) bool {
 	return true
 }
 
+// enterShadow and leaveShadow do this here.
+func trapCounter(bool) {}
+
+const canShareCounter = false
+
 // ARM64 traps what differs from the translator's CPU, see enterShadow.
 func initShadow()                            {}
 func shadowFeatureBits() uint64              { return 0 }
