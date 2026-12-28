@@ -77,20 +77,20 @@ MMU=shadow task run:amd64
 | Capybara target | QEMU machine | Default accelerator | `uname -m` in Timmy |
 | --- | --- | --- | --- |
 | `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB, 4 CPUs | HVF on Apple Silicon, KVM on ARM64 Linux, TCG elsewhere | `aarch64` |
-| `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | TCG | `x86_64` |
+| `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | KVM on x86-64 Linux, TCG elsewhere | `x86_64` |
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).
 
-**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On ARM64 Linux, `task run:arm64` uses KVM if you can open `/dev/kvm`. A Raspberry Pi 4 or 5 as the host uses TCG, because KVM needs a GICv3 interrupt controller here. If QEMU fails to start on a CPU with two kinds of cores, hold it to one kind with `taskset`. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64`. On Apple Silicon, AMD64 runs in software.
+**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On ARM64 Linux, `task run:arm64` uses KVM if you can open `/dev/kvm`. A Raspberry Pi 4 or 5 as the host uses TCG, because KVM needs a GICv3 interrupt controller here. If QEMU fails to start on a CPU with two kinds of cores, hold it to one kind with `taskset`. On x86-64 Linux, `task run:amd64` uses KVM if you can open `/dev/kvm`. For `PLATFORM=pc`, set `ACCEL=kvm` yourself. On Apple Silicon, AMD64 runs in software.
 
-**`MMU` selects how Roomette runs Linux applications.** Every combination with `ACCEL` works. `ACCEL` only chooses the default: `shadow` for ARM64 with HVF or KVM, and `software` otherwise.
+**`MMU` selects how Roomette runs Linux applications.** Every combination with `ACCEL` works. `ACCEL` only chooses the default: `shadow` with HVF or KVM, and `software` with TCG. `PLATFORM=pc` always uses `software`.
 
 | Mode | What runs the application | Required Roomette checkout |
 | --- | --- | --- |
 | `MMU=software` | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
-| `MMU=shadow` | Capybara runs matching applications directly on its virtual CPU using separate page tables. On ARM64 with HVF or KVM, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
+| `MMU=shadow` | Capybara runs matching applications directly on its virtual CPU using separate page tables. With HVF or KVM, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
 
-For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF or KVM, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. There they appear only if a program computed for a while, as Roomette translates the others.
+For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. With HVF or KVM, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. There they appear only if a program computed for a while, as Roomette translates the others.
 
 ## How it fits together
 

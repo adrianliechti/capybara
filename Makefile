@@ -56,11 +56,11 @@ RECOVERY := $(filter-out %_test.go,$(wildcard internal/recovery/*.go))
 IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) $(RECOVERY)
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
 
+HOST := $(shell uname -sm)
 ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
-HOST := $(shell uname -sm)
 # The kernel is started with a GICv3, which KVM cannot offer on a host that has
 # a GICv2, such as a Raspberry Pi 4 or 5.
 HOST_KVM = $(shell test -r /dev/kvm -a -w /dev/kvm && ! grep -qwE 'GICv2|GIC-[0-9]' /proc/interrupts && echo +kvm)
@@ -83,7 +83,11 @@ QEMU ?= qemu-system-x86_64
 AMD64_CC ?= clang -target x86_64-unknown-none-elf
 BOOT := $(BUILD)/boot.rom
 BOOTFLAGS := -m $(MEMORY) -bios $(BOOT) -device loader,file=$(BUILD)/kernel.elf
+ifeq ($(PLATFORM) $(HOST)$(shell test -r /dev/kvm -a -w /dev/kvm && echo +kvm),qemu Linux x86_64+kvm)
+ACCEL ?= kvm
+else
 ACCEL ?= tcg
+endif
 ifeq ($(ACCEL),tcg)
 MACHINE := -accel tcg -cpu max
 else ifeq ($(ACCEL),kvm)
@@ -104,9 +108,9 @@ else
 MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaults
 endif
 endif
-# Direct execution pays where the CPU is a real one. On AMD64 Roomette cannot
-# go back to translating a program that mostly makes system calls.
-MMU ?= $(if $(filter arm64-hvf arm64-kvm,$(ARCH)-$(ACCEL)),shadow,software)
+# Direct execution pays where the CPU is a real one. The UEFI loader of a PC
+# does not turn it on.
+MMU ?= $(if $(filter qemu-hvf qemu-kvm,$(PLATFORM)-$(ACCEL)),shadow,software)
 ifeq ($(PLATFORM),pc)
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \

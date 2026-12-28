@@ -633,6 +633,9 @@ func (p *process) run() {
 		if reason != 0 && (p.fault(t.far, reason) || t.pageAbort() && p.resolved(t.far, reason)) {
 			continue
 		}
+		if reason == 0 && p.emulate(&t.registers) {
+			continue
+		}
 		// A launcher can install handlers for faults in generated code.
 		// Keep the kernel's diagnostics for accesses to privileged ranges
 		// and for exhaustion of the application's physical memory budget.

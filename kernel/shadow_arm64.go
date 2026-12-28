@@ -90,3 +90,8 @@ func (p *process) readSystem(slot int, r *registers) bool {
 	r.pc += 4
 	return true
 }
+
+// ARM64 traps what differs from the translator's CPU, see enterShadow.
+func initShadow()                            {}
+func shadowFeatureBits() uint64              { return 0 }
+func (p *process) emulate(r *registers) bool { return false }

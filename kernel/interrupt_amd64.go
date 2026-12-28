@@ -44,6 +44,8 @@ type archCPU struct {
 	userSP uint64
 	tss    [104]byte
 	gdt    [7]uint64
+
+	hidesCPUID bool // see hideCPUID
 }
 
 var _ [8]byte = [unsafe.Offsetof(archCPU{}.tss)]byte{}
@@ -86,6 +88,7 @@ func initCPUTables() {
 	setSyscall()
 	features := initXState()
 	if c.index == 0 {
+		initShadow()
 		checksum.Configure(useAVX, features&(1<<1) != 0) // AVX and PCLMULQDQ
 	}
 	// Enable the local APIC, which the reset ROM leaves off.

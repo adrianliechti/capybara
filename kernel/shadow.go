@@ -18,6 +18,10 @@ const (
 	shadowOpen  = 1 // RAM address, RAM size
 	shadowRun   = 2 // CPU offset, frame offset, clock, flushes, count -> exit, address
 
+	// What programs see of the CPU, as bits. AMD64 has shadowHidesCPUID. A
+	// kernel without this call returns an error.
+	shadowFeatures = 3
+
 	exitTimer        = 0
 	exitSyscall      = 1
 	exitReadFault    = 2 // fault address in the second return register
@@ -442,6 +446,8 @@ func (p *process) shadowCall(t *thread) uint64 {
 	switch x[0] {
 	case shadowProbe:
 		return shadowVersion
+	case shadowFeatures:
+		return shadowFeatureBits()
 	case shadowOpen:
 		if !vm.Valid(x[1], x[2]) || x[2] > 1<<32 {
 			return invalid

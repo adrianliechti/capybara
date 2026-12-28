@@ -134,6 +134,7 @@ func trapTSC(trap uint64)
 // enterShadow switches to a Linux application's tables, and keeps the CPU's
 // own counter from it, whose clock differs.
 func enterShadow(root uintptr) {
+	hideCPUID()
 	trapTSC(1)
 	switchAddressSpace(root)
 }
@@ -143,9 +144,15 @@ func leaveShadow(root uintptr) {
 	trapTSC(0)
 }
 
-// Every read of the counter comes to readSystem.
-func (r *registers) setClock(now, at uint64) {}
-func (r *registers) takeClocks() uint64      { return 0 }
+// setClock has the exception handler answer the application's reads of the
+// counter without a way through Go, with the arithmetic of guestClock. What it
+// leaves comes to readSystem, such as one at the end of a page.
+func (r *registers) setClock(now, at uint64) {
+	r.clock, r.clockAt, r.clockScale, r.clocks = now, at, system.scale, 0
+}
+
+// takeClocks returns how many reads the handler answered.
+func (r *registers) takeClocks() uint64 { return r.clocks }
 
 // readSystem emulates RDTSC and RDTSCP, which count nanoseconds for Linux
 // programs. CR4.TSD turns them into a general protection fault.
@@ -168,5 +175,58 @@ func (p *process) readSystem(slot int, r *registers) bool {
 	}
 	now := p.guestClock()
 	r.x[8], r.x[2] = now&(1<<32-1), now>>32
+	return true
+}
+
+// A Linux program must find the same CPU when Roomette translates it as when
+// it runs here. CPUID is no privileged instruction, but some CPUs can have it
+// fault in user mode, and KVM has its guests see such a CPU on any host. The
+// fault then goes to Roomette's interpreter, which answers as its translator.
+const (
+	msrPlatform = 0xce  // bit 31: CPUID can fault
+	msrFeatures = 0x140 // bit 0: it does
+
+	shadowHidesCPUID = 1 // see shadowFeatures
+)
+
+var canHideCPUID bool
+
+func probeMSR(register uint32) uint64
+func cpuid(leaf, sub uint32) (a, b, c, d uint32)
+
+func initShadow() {
+	canHideCPUID = probeMSR(msrPlatform)>>31&1 != 0
+}
+
+func shadowFeatureBits() uint64 {
+	if canHideCPUID {
+		return shadowHidesCPUID
+	}
+	return 0
+}
+
+// hideCPUID has CPUID fault on this CPU from now on. Changing it at each
+// entry would cost an exit to the hypervisor, so emulate answers for all
+// other programs.
+func hideCPUID() {
+	if c := thisCPU(); canHideCPUID && !c.hidesCPUID {
+		c.hidesCPUID = true
+		writeMSR(msrFeatures, readMSR(msrFeatures)|1)
+	}
+}
+
+// emulate runs a CPUID that faulted in a program of Capybara's own, which
+// sees the CPU as it is.
+func (p *process) emulate(r *registers) bool {
+	if r.esr != 13 || r.code != 0 || !thisCPU().hidesCPUID {
+		return false
+	}
+	code := p.user(r.pc, 2, vm.Read)
+	if code == nil || code[0] != 0x0f || code[1] != 0xa2 {
+		return false
+	}
+	a, b, c, d := cpuid(uint32(r.x[8]), uint32(r.x[7]))
+	r.x[8], r.x[6], r.x[7], r.x[2] = uint64(a), uint64(b), uint64(c), uint64(d)
+	r.pc += 2
 	return true
 }
