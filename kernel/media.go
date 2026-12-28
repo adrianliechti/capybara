@@ -43,7 +43,7 @@ func (m *external) key(uuid bool) []byte {
 func (u *unit) mountMedia(ro, automatic bool) fs.Result {
 	var parts [mediaPerUnit]media.Partition
 	logical := uint64(block.SectorSize)
-	if !u.isSATA() {
+	if !u.isFixed() {
 		logical = u.stick.LogicalSectorSize()
 	}
 	n, r := media.Partitions(&u.sharedDisk, logical, diskBuffer(), parts[:])

@@ -41,21 +41,23 @@ type unitDisk interface {
 	Close()
 }
 
-const usbUnits = 4 // the others are for SATA
+const (
+	usbUnits  = 4 // the first ones
+	sataUnits = 5 // the next ones. The others are for SCSI.
+)
 
 var (
 	units    []unit // none without USB
 	mainUnit = -1   // the one that is the main disk
 )
 
-var _ [blockSize - maxUnits*unsafe.Sizeof(unit{})]byte
-
 func initUnits() {
-	memory := frames.Block()
+	const size = uint64(maxUnits * unsafe.Sizeof(unit{}))
+	memory := frames.Run(int((size + blockSize - 1) / blockSize))
 	if memory == 0 {
 		panicText("no memory")
 	}
-	b := physicalMemory(memory, blockSize)
+	b := physicalMemory(memory, size)
 	clear(b)
 	units = unsafe.Slice((*unit)(unsafe.Pointer(&b[0])), maxUnits)
 }
@@ -63,10 +65,13 @@ func initUnits() {
 // findUnit returns the disk with a number from one on, if it can be used.
 func findUnit(n int) *unit {
 	i := n - 1
-	if n > 10 {
-		i += usbUnits - 10
-	} else if n > usbUnits {
+	switch {
+	case n > 20:
+		i += usbUnits + sataUnits - 20
+	case n > 10+sataUnits || n > usbUnits && n <= 10:
 		return nil
+	case n > 10:
+		i += usbUnits - 10
 	}
 	if i < 0 || i >= len(units) {
 		return nil
@@ -113,7 +118,7 @@ func unitStarts() bool {
 }
 
 func (u *unit) name() []byte {
-	const names = "usb  usb2 usb3 usb4 sata sata2sata3sata4sata5"
+	const names = "usb  usb2 usb3 usb4 sata sata2sata3sata4sata5scsi scsi2scsi3scsi4"
 	i := (uintptr(unsafe.Pointer(u)) - uintptr(unsafe.Pointer(&units[0]))) / unsafe.Sizeof(*u)
 	n := 5
 	for names[5*int(i)+n-1] == ' ' {
@@ -122,14 +127,18 @@ func (u *unit) name() []byte {
 	return unsafe.Slice(unsafe.StringData(names[5*i:]), n)
 }
 
-func (u *unit) isSATA() bool { return u.name()[0] == 's' }
+// isFixed is for a disk that is not on USB.
+func (u *unit) isFixed() bool { return u.name()[0] == 's' }
 
 // announce starts a message about the disk.
 func (u *unit) announce(line *eventLine) {
-	if u.isSATA() {
-		line.text("SATA disk ")
-	} else {
+	switch name := u.name(); {
+	case !u.isFixed():
 		line.text("USB disk ")
+	case name[1] == 'c':
+		line.text("SCSI disk ")
+	default:
+		line.text("SATA disk ")
 	}
 	line.bytes(u.name())
 	line.text(": ")
@@ -278,7 +287,7 @@ func (u *unit) arrive() bool {
 		line.text(", ")
 		u.mount(&line)
 	} else {
-		if !u.isSATA() {
+		if !u.isFixed() {
 			u.reserved = true
 			u.mountMedia(false, true)
 			u.reserved = false

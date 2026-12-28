@@ -214,9 +214,6 @@ func (p *process) control(t *thread) uint64 {
 	}
 	switch x[0] {
 	case controlShell:
-		if !hostTarget {
-			return unsupported
-		}
 		if p.asks || !p.admin {
 			return accessDenied
 		}

@@ -224,6 +224,25 @@ func TestPCUSB(t *testing.T) {
 	}
 }
 
+// The console of a cloud's server has its keyboard where the first PCs had it.
+func TestPCPS2(t *testing.T) {
+	socket := controlSocket(t)
+	m, banner := bootPC(t, "-qmp", "unix:"+socket+",server=on,wait=off", "-device", "VGA")
+	if !strings.Contains(banner, "\n0 USB devices, PS/2 keyboard (US layout)\n") {
+		t.Fatal(banner)
+	}
+	command := control(t, socket)
+	pressKeys(command, "h", "e", "l", "p", "x", "backspace", "ret")
+	if got := m.until(prompt); !strings.Contains(got, "\n  ls [DIR]") {
+		t.Fatal(got)
+	}
+	pressKeys(command, "up", "ret")
+	if got := m.until(prompt); !strings.Contains(got, "\n  ls [DIR]") {
+		t.Fatal(got)
+	}
+	m.stop()
+}
+
 // Debian keeps its changes on the first volume. A whole disk is none, even if
 // it starts with zeros as a new volume does.
 func TestPCWhole(t *testing.T) {
@@ -308,7 +327,7 @@ func TestPCDevices(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, ""))
 		m, banner := bootPC(t)
-		if !strings.Contains(banner, "\nno NVMe or SATA disk\n0 USB devices, no keyboard (US layout)\nno supported network controller\n") {
+		if !strings.Contains(banner, "\nno NVMe, SATA or SCSI disk\n0 USB devices, PS/2 keyboard (US layout)\nno supported network controller\n") {
 			t.Fatal(banner)
 		}
 		m.expect("disk", "no disks\n")
@@ -317,11 +336,65 @@ func TestPCDevices(t *testing.T) {
 	})
 }
 
+// The disks of a cloud's server are behind VirtIO's SCSI controller. Those that
+// Capybara has not prepared stay as they are.
+func TestPCSCSI(t *testing.T) {
+	// Hetzner has all volumes at the first target.
+	for name, place := range map[string]string{"units": "scsi-id=0,lun=1", "targets": "scsi-id=3"} {
+		t.Run(name, func(t *testing.T) { testSCSI(t, place) })
+	}
+}
+
+func testSCSI(t *testing.T, place string) {
+	dir := t.TempDir()
+	foreign, blank := filepath.Join(dir, "foreign.img"), filepath.Join(dir, "blank.img")
+	unchanged := partitioned(t, foreign, 1<<30)
+	if err := os.WriteFile(blank, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(blank, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		strange = "SCSI disk scsi: 1024 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n"
+		first   = "scsi    1024 MiB, QEMU QEMU HARDDISK, "
+		second  = "scsi2   1024 MiB, QEMU QEMU HARDDISK, "
+	)
+	m, banner := bootPC(t, join([]string{"-device", "pcie-root-port,id=scsiport", "-device", "virtio-scsi-pci,id=scsi,bus=scsiport",
+		"-device", "scsi-cd,bus=scsi.0,scsi-id=1"},
+		usbNode("foreign", foreign, ""), []string{"-device", "scsi-hd,bus=scsi.0,scsi-id=0,drive=foreign-data"},
+		usbNode("blank", blank, ""), []string{"-device", "scsi-hd,bus=scsi.0,drive=blank-data," + place})...)
+	if !strings.Contains(banner, "\nno disk is Capybara's, see disk\n") {
+		t.Fatal(banner)
+	}
+	m.appears(strange)
+	m.appears("SCSI disk scsi2: 1024 MiB, QEMU QEMU HARDDISK, not Capybara's, see disk\n")
+	m.drives(first+"not Capybara's", second+"not Capybara's")
+	m.expect("disk format scsi3", "error: no such disk\n")
+	m.expect("disk format scsi", "scsi has 1024 MiB and is not empty:\n  1023 MiB\n"+
+		"Everything on it would be lost. If that is right: disk format scsi erase\n")
+	formatSecondary(t, m, "scsi2", "")
+	m.expect("write /mnt/archive/note kept", "")
+	m.send("reboot")
+	if got := m.until(prompt); !strings.Contains(got, "\nSCSI disk  /  WFS2 mounted, volumes 1015 MiB, free 1014\n") {
+		t.Fatal(got)
+	}
+	m.appears(strange)
+	m.expect("cat note", "kept\n")
+	m.drives(first+"not Capybara's", second+"Capybara's disk, in use")
+	m.stop()
+	unchanged()
+	if got := image(t, "check", blank); !strings.HasPrefix(got, "WFS2 OK") {
+		t.Fatal(got)
+	}
+}
+
 // The controllers that the emulator has. The one of Realtek only shares a part
 // with those in PCs, and has no interrupt that the kernel can use.
 func TestPCNetwork(t *testing.T) {
 	flags := os.Getenv("QEMUFLAGS")
-	for device, name := range map[string]string{"e1000e": "Intel 82574L", "igb": "Intel 82576", "rtl8139": "Realtek RTL8139"} {
+	for device, name := range map[string]string{"e1000e": "Intel 82574L", "igb": "Intel 82576", "rtl8139": "Realtek RTL8139",
+		"virtio-net-pci": "VirtIO network", "virtio-net-pci,disable-legacy=on,vectors=0": "VirtIO network"} {
 		t.Run(device, func(t *testing.T) {
 			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device "+device+",netdev=net0"))
 			m, banner := bootPC(t)

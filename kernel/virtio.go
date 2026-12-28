@@ -8,7 +8,8 @@ import (
 	"github.com/adrianliechti/capybara/internal/block"
 )
 
-// VirtIO 1.x MMIO transport with split virtqueues. The kernel's identity
+// VirtIO 1.x with split virtqueues. The registers are those of the MMIO
+// transport, which virtio_amd64.go translates for a device behind PCI. The kernel's identity
 // map gives DMA addresses. Block and RNG use submit for one request at a
 // time. Network RX keeps a ring of writable buffers posted, and TX returns
 // before the device has read a frame.
@@ -57,6 +58,7 @@ type descriptor struct {
 type queue struct {
 	desc         [queueSize]descriptor // first, for 16-byte DMA alignment
 	base         uintptr
+	far          transport // of a device behind PCI, or nil
 	features     uint32
 	number, size uint16
 	avail        struct {
@@ -71,6 +73,11 @@ type queue struct {
 	}
 }
 
+type transport interface {
+	read(reg uintptr) uint32
+	write(reg uintptr, value uint32)
+}
+
 type virtioDisk struct {
 	queue
 	sectors  uint64
@@ -83,8 +90,21 @@ type virtioDisk struct {
 	dma    uint64 // physical address in the reserved disk block
 }
 
-func (d *queue) read(reg uintptr) uint32         { return load32(d.base + reg) }
-func (d *queue) write(reg uintptr, value uint32) { store32(d.base+reg, value) }
+func (d *queue) read(reg uintptr) uint32 {
+	if d.far != nil {
+		return d.far.read(reg)
+	}
+	return load32(d.base + reg)
+}
+
+func (d *queue) write(reg uintptr, value uint32) {
+	if d.far != nil {
+		d.far.write(reg, value)
+		return
+	}
+	store32(d.base+reg, value)
+}
+
 func (d *queue) address(reg uintptr, p unsafe.Pointer) {
 	d.write(reg, uint32(uintptr(p)))
 	d.write(reg+4, uint32(uintptr(p)>>32))

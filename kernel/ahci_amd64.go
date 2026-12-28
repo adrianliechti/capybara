@@ -13,7 +13,7 @@ import (
 // each. The controller stays as the firmware has set it up, and only its ports
 // start again. What a disk does is in internal/sata.
 const (
-	maxUnits = usbUnits + 5
+	maxUnits = usbUnits + sataUnits + scsiUnits
 
 	ahciPorts  = 16
 	ahciMemory = blockSize / ahciPorts // for each: the lists below and a buffer
@@ -74,7 +74,7 @@ func (a *ahciState) found() bool {
 	return false
 }
 
-func usesSATA() bool { return mainUnit >= usbUnits }
+func usesSATA() bool { return mainUnit >= usbUnits && mainUnit < usbUnits+sataUnits }
 
 func startSATA() {
 	for _, d := range pciDevices() {
@@ -262,7 +262,7 @@ func takeSATA() {
 		if p.ignore = p.ignore && linked; p.taken || p.ignore || !linked {
 			continue
 		}
-		for j := usbUnits; j < len(units); j++ {
+		for j := usbUnits; j < usbUnits+sataUnits; j++ {
 			if u := &units[j]; u.Device == nil {
 				p.taken = true
 				p.Reset()
@@ -276,12 +276,12 @@ func takeSATA() {
 }
 
 func findSATADisk() bool {
-	return ahci.count != 0 && findMain(usbUnits, len(units), 300, takeSATA)
+	return (ahci.count != 0 || scsi.count != 0) && findMain(usbUnits, len(units), 300, takeSATA)
 }
 
 // pollSATA runs on CPU 0. Others can have the kernel while it waits for disks.
 func pollSATA(now uint64) {
-	if ahci.count == 0 || now < ahci.next {
+	if ahci.count == 0 && scsi.count == 0 || now < ahci.next {
 		return
 	}
 	letGo()

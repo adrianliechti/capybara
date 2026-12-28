@@ -146,7 +146,8 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	u64 at = RAM;
 	if (p->launcher_size > LIMIT - END)
 		return fail(st, u"the guests are too large");
-	if (bs->allocate_pages(2, 2, (END - RAM + p->launcher_size + 4095) >> 12, &at))
+	// The kernel unpacks what comes with the launcher in all of its window.
+	if (bs->allocate_pages(2, 2, ((p->launcher_size ? LIMIT : END) - RAM) >> 12, &at))
 		return fail(st, u"the memory at 1 GiB is not free");
 	u64 low = 0x9ffff; // for code
 	if (bs->allocate_pages(1, 1, 1, &low))

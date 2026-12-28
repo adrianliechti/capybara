@@ -48,11 +48,16 @@ var link controller
 func milliseconds() uint64 { return counter() / (frequency() / 1000) }
 
 func (d *virtioNet) init() string {
-	r := &d.rx
-	if msg := r.negotiate(1, netMAC); msg != "" {
+	if msg := d.rx.negotiate(1, netMAC); msg != "" {
 		return msg
 	}
-	d.tx.base = r.base
+	return d.start()
+}
+
+// start goes on once the features are negotiated.
+func (d *virtioNet) start() string {
+	r := &d.rx
+	d.tx.base, d.tx.far = r.base, r.far
 	if r.features&netMAC == 0 || !r.configure(0, queueSize, true) || !d.tx.configure(1, queueSize, false) {
 		r.fail()
 		return "VirtIO network setup failed"
@@ -65,7 +70,9 @@ func (d *virtioNet) init() string {
 	}
 	r.ready()
 	r.notify()
-	enableNetworkIRQ(r.base)
+	if r.far == nil {
+		enableNetworkIRQ(r.base)
+	}
 	if msg := attach(d, mac); msg != "" {
 		r.fail()
 		return msg

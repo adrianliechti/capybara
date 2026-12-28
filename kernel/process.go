@@ -239,7 +239,7 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	if !p.native() {
 		p.config.ArgCount, p.config.EnvCount = 0, 0 // a container's, not the launcher's
 	}
-	if hostTarget && (string(cmd) == "terminal" || string(cmd) == "script") {
+	if string(cmd) == "terminal" || string(cmd) == "script" {
 		if !hasHostShell() || !p.initHost(string(cmd) == "terminal") {
 			return "Unable to start the host shell."
 		}

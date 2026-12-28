@@ -12,13 +12,9 @@ import (
 var programs hostboot.Images
 var damagedPrograms bool
 
-// Only the ARM64 boot protocol loads this bundle. Keep the host filesystem
-// and the SSH terminal out of the size-constrained x86 kernel.
-const hostTarget = elfMachine == vm.MachineARM64
+func hasHostShell() bool { return programs[0] != nil }
 
-func hasHostShell() bool { return hostTarget && programs[0] != nil }
-
-func (p *process) hostShell() bool { return hostTarget && p.host != nil }
+func (p *process) hostShell() bool { return p.host != nil }
 
 // Called after the MMU is on, before any frame above elfBase can be used.
 // The allocator reserves the whole expanded region. Only the launcher's
@@ -40,7 +36,7 @@ func unpackPrograms() {
 	}
 	for _, image := range images {
 		var exe vm.Image
-		if !exe.Parse(image) || len(exe.Interpreter) != 0 {
+		if !exe.ParseMachine(image, elfMachine) || len(exe.Interpreter) != 0 {
 			return
 		}
 	}

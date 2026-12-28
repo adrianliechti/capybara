@@ -61,6 +61,7 @@ func initMemory() {
 		mapMicroVM()
 	}
 	switchRoot(rootTable)
+	unpackPrograms()
 	addMemory()
 }
 

@@ -24,7 +24,10 @@ func bootCandidate(i int) (wholeDisk, *sharedDisk) {
 }
 
 func (u *unit) whole() wholeDisk {
-	if disk, ok := u.Device.(*sata.Disk); ok {
+	switch disk := u.Device.(type) {
+	case *sata.Disk:
+		return disk
+	case *scsiDisk:
 		return disk
 	}
 	return &u.stick

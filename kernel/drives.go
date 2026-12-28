@@ -159,7 +159,7 @@ func (u *unit) format(name, confirm []byte) {
 	}
 	u.first = 0
 	// A USB disk replaces a card that is missing, wherever it was prepared.
-	if !prepareDrive(u, volume.Mounted() && u.isSATA()) {
+	if !prepareDrive(u, volume.Mounted() && u.isFixed()) {
 		return
 	}
 	var line eventLine

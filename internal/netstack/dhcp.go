@@ -317,7 +317,9 @@ func (s *Stack) inputDHCP(src, dst IP, udp []byte) bool {
 	if o.mask == 0 || ^o.mask&(^o.mask+1) != 0 {
 		return false
 	}
-	if !unicast(o.router) || o.router&o.mask != ip&o.mask {
+	// A cloud often gives its hosts a /32. The router is outside of it then, but
+	// on the link nevertheless.
+	if !unicast(o.router) || o.router&o.mask != ip&o.mask && ^o.mask != 0 {
 		o.router = 0
 	}
 	if !unicast(o.dns) {

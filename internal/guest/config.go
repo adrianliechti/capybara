@@ -256,8 +256,8 @@ func (c *Config) HasEnv(key []byte) bool {
 }
 
 // WholeDisk returns a number for the name of a disk, or zero. The USB disks usb,
-// usb2 and so on have those from 1 on, and the SATA disks sata, sata2 and so on
-// those from 11 on.
+// usb2 and so on have those from 1 on, the SATA disks sata, sata2 and so on
+// those from 11 on, and the SCSI disks of a virtual machine those from 21 on.
 func WholeDisk(name []byte) int {
 	number := 1
 	if n := len(name) - 1; n > 0 && name[n] >= '2' && name[n] <= '9' {
@@ -268,6 +268,8 @@ func WholeDisk(name []byte) int {
 		return number
 	case "sata":
 		return 10 + number
+	case "scsi":
+		return 20 + number
 	}
 	return 0
 }

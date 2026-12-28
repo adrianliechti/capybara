@@ -339,8 +339,20 @@ EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/BOOTX64.EFI
 $(EFI_BASE) $(EFI_DEFAULT): kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
 $(EFI_BASE):
 	$(BUILD_EFI)
+# Optional directory of static x86-64 binaries, as PI_TOOLS is for a Pi.
+PC_TOOLS ?=
+ifneq ($(strip $(PC_TOOLS)),)
+PC_GUESTS := $(BUILD)/programs.bin
+$(PC_GUESTS): guests $(BUILD)/piimage
+	$(BUILD)/piimage tools $(BUILD)/guests.elf "$(PC_TOOLS)" $@
+$(BUILD)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
+	go build -trimpath -o $@ ./cmd/piimage
+$(EFI_DEFAULT): $(PC_GUESTS)
+else
+PC_GUESTS := $(BUILD)/guests.elf
+endif
 $(EFI_DEFAULT): guests
-	$(BUILD_EFI) $(GUEST_NAMES) $(BUILD)/guests.elf
+	$(BUILD_EFI) $(GUEST_NAMES) $(PC_GUESTS)
 
 # The drive of a PC that starts by itself and takes updates.
 .PHONY: pc pc-base pc-default
@@ -457,11 +469,20 @@ test: all $(BUILD)/disk
 
 .PHONY: host-tools test-host-shell
 host-tools: $(BUILD)/disk
-	DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
+	HOST_ARCH=$(if $(filter amd64,$(ARCH)),x86_64,aarch64) DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
 
-ifneq ($(ARCH),arm64)
+ifeq ($(PLATFORM),pc)
+ifneq ($(strip $(PC_TOOLS)),)
+test-host-shell: all $(BUILD)/disk $(EFI_DEFAULT)
+	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(DEFAULT_FLAGS)" \
+		go test -count=1 -timeout 4m -tags=integration -v -run '^TestHostShell$$' ./test
+else
 test-host-shell:
-	@echo "The host tools require ARCH=arm64"; exit 1
+	@echo "Set PC_TOOLS to the directory with the static x86-64 host tools"; exit 1
+endif
+else ifneq ($(ARCH),arm64)
+test-host-shell:
+	@echo "The host tools require ARCH=arm64 or PLATFORM=pc"; exit 1
 else
 ifneq ($(strip $(PI_TOOLS)),)
 test-host-shell: all $(BUILD)/disk $(PI)/programs.bin

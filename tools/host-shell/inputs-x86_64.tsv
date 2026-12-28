@@ -1,0 +1,11 @@
+file	sha256	url
+findutils.tar.xz	e27232099ede5166efe22c5c84a3880ac7278a56ce46a51a732d647eae846bdb	https://github.com/uutils/findutils/releases/download/0.11.0/findutils-x86_64-unknown-linux-musl.tar.xz
+musl-dev.apk	4919412b97031273abfb67a863b51a93b3cdbd7e76e8740d73a9409660c4843d	https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/musl-dev-1.2.6-r7.apk
+zsh-build/ncurses-dev.apk	0e08fe4ce3e14ffd9185d286fb7d58be339e92881b833d70bd9d59cf25f06b24	https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/ncurses-dev-6.6_p20261114-r0.apk
+zsh-build/ncurses-static.apk	2f8e8d7d60a88dfdd2dd5b1987a0a566b2b9eb3ad1724995a674542ded2a5a48	https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/ncurses-static-6.6_p20261114-r0.apk
+zsh-build/linux-headers.apk	45e0d4df3e4002122c953d0af6e208f1e8369fc6c88c67138400b87f871fd54b	https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-headers-7.2.1-r0.apk
+zsh-build/zsh-5.9.3.tar.xz	460a07591097aab196da8befad6941e9495bd8412d1470e2fc3fac6b74d40c26	https://www.zsh.org/pub/zsh-5.9.3.tar.xz
+rust-std.tar.xz	9d5211bc7b40195f9700a6f9133831832a32f50d0e2a2c0ae8af801e7656de5c	https://static.rust-lang.org/dist/rust-std-1.100.0-x86_64-unknown-linux-musl.tar.xz
+awk-src.tar.gz	0fca601342d18aba14c7af4041ac302fffce1d420f5fae755054ce9e2ec678e5	https://codeload.github.com/uutils/awk/tar.gz/09051b7b540435f02e28f4930baa52529a9e1c9f
+tar-src.tar.gz	edaec223d26f6759d5cd982eaac1bcecc35e8081bb25b4ecfa2cfa6493734d7f	https://codeload.github.com/uutils/tar/tar.gz/a2a84aada0b75f64d4ee28aa1d00fe7fe6e4f061
+sed-src.tar.gz	d879d292ff93f4f769f299fb183be69d3ea6bcedeb2a698d944595ebc3a8dd6c	https://codeload.github.com/uutils/sed/tar.gz/refs/tags/0.3.0

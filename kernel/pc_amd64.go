@@ -227,6 +227,10 @@ func pollDevices(now uint64, deadline *uint64) {
 			*deadline = min(*deadline, now+frequency()/125)
 		}
 		pollSATA(now)
+		if devices.PS2.Found {
+			pollPS2()
+			*deadline = min(*deadline, now+frequency()/125)
+		}
 		if nicPolled && link != nil {
 			*deadline = min(*deadline, now+frequency()/1000)
 		}

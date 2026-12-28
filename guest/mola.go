@@ -60,5 +60,5 @@ func startMola(o options, cfg roomette.Config) error {
 
 func wholeDisk(name string) bool {
 	kind := strings.TrimRight(name, "23456789")
-	return kind == "usb" || kind == "sata"
+	return kind == "usb" || kind == "sata" || kind == "scsi"
 }

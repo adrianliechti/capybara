@@ -46,7 +46,9 @@ func startUSB() {
 func printUSB() {
 	printNumber(uint64(devices.Count))
 	printText(" USB devices, ")
-	if devices.Keyboard == nil {
+	if devices.Keyboard == nil && devices.PS2.Found {
+		printText("PS/2 ")
+	} else if devices.Keyboard == nil {
 		printText("no ")
 	}
 	printText("keyboard (")

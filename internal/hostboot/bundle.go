@@ -1,5 +1,5 @@
-// Package hostboot unpacks the optional static ARM64 tools shipped alongside
-// the guest launcher. The loader supplies exactly the same bytes on Pi and virt.
+// Package hostboot unpacks the optional static tools shipped alongside the
+// guest launcher. The loader supplies the same bytes on a Pi, a PC and virt.
 // Plain launcher ELFs remain valid for cards built without the extra tools.
 package hostboot
 

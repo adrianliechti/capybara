@@ -9,7 +9,7 @@ func initStorage() (block.Device, string) {
 		return &virtioBlock, virtioBlock.init()
 	}
 	initUnits()
-	problem := "no NVMe or SATA disk"
+	problem := "no NVMe, SATA or SCSI disk"
 	if pci := pciFind(nvmeClass); pci != 0 {
 		if problem = drive.init(pci.open(16<<10), 0); problem == "" {
 			drive.place = uint32(uintptr(pci)-acpi.ecam)>>12 + 1
@@ -17,13 +17,14 @@ func initStorage() (block.Device, string) {
 		}
 	}
 	startSATA()
+	startSCSI()
 	if problem == "" {
 		return &drive, ""
 	}
 	if findSATADisk() || findUSBDisk() {
 		return units[mainUnit].Device, ""
 	}
-	if ahci.found() {
+	if ahci.found() || scsi.count != 0 {
 		problem = "no disk is Capybara's, see disk"
 	}
 	return &drive, problem
@@ -34,6 +35,7 @@ func initLink() string {
 		return nic.init()
 	}
 	startUSB()
+	startPS2()
 	printUSB()
 	return startNIC()
 }
@@ -70,6 +72,9 @@ func diskName() string {
 	}
 	if usesSATA() {
 		return "SATA disk"
+	}
+	if usesSCSI() {
+		return "SCSI disk"
 	}
 	if usesUSB() {
 		return "USB disk"

@@ -388,7 +388,7 @@ func TestNoDisk(t *testing.T) {
 	m := boot(t)
 	missing := "no VirtIO block device"
 	if onNVMe() || onSATA() {
-		missing = "no NVMe or SATA disk"
+		missing = "no NVMe, SATA or SCSI disk"
 	}
 	if got := m.until(prompt); !strings.Contains(got, missing) {
 		t.Fatal(got)

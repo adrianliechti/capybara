@@ -9,12 +9,17 @@ type pcNIC struct {
 	name    string
 	kind    byte
 	realtek bool
+	virtio  bool
 }
 
 // recognize takes the two numbers of a PCI device. Those of Intel are in groups
 // that a driver treats alike, see e1000_amd64.go.
 func recognizeNIC(vendor, device uint32) (n pcNIC) {
 	switch vendor {
+	case virtioVendor:
+		if device == 0x1000 || device == 0x1041 {
+			n = pcNIC{name: "VirtIO network", virtio: true}
+		}
 	case 0x8086:
 		switch device {
 		case 0x10d3, 0x10f6:
@@ -79,6 +84,11 @@ func startNIC() string {
 			put('\n')
 			continue
 		}
+		if n.virtio {
+			// There is one in a virtual machine, where the link is always up.
+			chosen, model = d, n
+			break
+		}
 		at := d.firstMemory(128 << 10)
 		if at == 0 {
 			continue
@@ -95,6 +105,14 @@ func startNIC() string {
 		return "no supported network controller"
 	}
 	pcNICName = model.name
+	if model.virtio {
+		problem := nic.open(chosen)
+		if problem != "" {
+			link = nil
+			printText("VirtIO network: ")
+		}
+		return problem
+	}
 	memory := frames.Block()
 	if memory == 0 {
 		return "no memory for the network"
