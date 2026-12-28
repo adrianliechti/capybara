@@ -85,10 +85,10 @@ Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` sel
 
 **`MMU` selects how Roomette runs Linux applications.** Every combination with `ACCEL` works. `ACCEL` only chooses the default: `shadow` with HVF or KVM, and `software` with TCG. `PLATFORM=pc` always uses `software`.
 
-| Mode | What runs the application | Required Roomette checkout |
-| --- | --- | --- |
-| `MMU=software` | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
-| `MMU=shadow` | Capybara runs matching applications directly on its virtual CPU using separate page tables. With HVF or KVM, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
+| Mode | What runs the application |
+| --- | --- |
+| `MMU=software` | Roomette translates ARM64 and AMD64 instructions. |
+| `MMU=shadow` | Capybara runs matching applications directly on its virtual CPU using separate page tables. With HVF or KVM, Roomette translates them while they mostly make system calls. It always translates the other architecture. |
 
 For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. With HVF or KVM, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. There they appear only if a program computed for a while, as Roomette translates the others.
 
