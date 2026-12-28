@@ -131,14 +131,21 @@ func cleanCode(page uintptr) {}
 func syncGuestCode()         {} // CR3 switches serialize instruction fetch.
 func trapTSC(trap uint64)
 
-// trapReads keeps the CPU's own counter from a guest, whose clock differs.
-func (p *process) trapReads(trap bool) {
-	if trap {
-		trapTSC(1)
-	} else {
-		trapTSC(0)
-	}
+// enterShadow switches to a Linux application's tables, and keeps the CPU's
+// own counter from it, whose clock differs.
+func enterShadow(root uintptr) {
+	trapTSC(1)
+	switchAddressSpace(root)
 }
+
+func leaveShadow(root uintptr) {
+	switchAddressSpace(root)
+	trapTSC(0)
+}
+
+// Every read of the counter comes to readSystem.
+func (r *registers) setClock(now, at uint64) {}
+func (r *registers) takeClocks() uint64      { return 0 }
 
 // readSystem emulates RDTSC and RDTSCP, which count nanoseconds for Linux
 // programs. CR4.TSD turns them into a general protection fault.

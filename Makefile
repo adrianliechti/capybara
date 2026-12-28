@@ -20,7 +20,6 @@ NETWORK ?= on
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
 MEMORY ?= 2048
-MMU ?= software
 CPUS ?= $(if $(filter arm64,$(ARCH)),4,2)
 CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /opt/homebrew/etc/ca-certificates/cert.pem /usr/local/etc/ca-certificates/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
 ROOMETTE ?= ../roomette
@@ -61,17 +60,20 @@ ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
-ifeq ($(shell uname -sm),Darwin arm64)
+HOST := $(shell uname -sm)
+ifeq ($(HOST),Darwin arm64)
 ACCEL ?= hvf
+else ifeq ($(HOST)$(shell test -r /dev/kvm -a -w /dev/kvm && echo +kvm),Linux aarch64+kvm)
+ACCEL ?= kvm
 else
 ACCEL ?= tcg
 endif
-ifeq ($(ACCEL),hvf)
-MACHINE := -accel hvf -machine virt,gic-version=3 -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
+ifneq ($(filter hvf kvm,$(ACCEL)),)
+MACHINE := -accel $(ACCEL) -machine virt,gic-version=3 -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
 else ifeq ($(ACCEL),tcg)
 MACHINE := -accel tcg -machine virt,gic-version=2 -cpu cortex-a72
 else
-$(error ACCEL must be hvf or tcg)
+$(error ARM64 supports ACCEL=tcg, ACCEL=hvf on Apple silicon or ACCEL=kvm on ARM64 Linux)
 endif
 else
 QEMU ?= qemu-system-x86_64
@@ -99,6 +101,9 @@ else
 MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaults
 endif
 endif
+# Direct execution pays where the CPU is a real one. On AMD64 Roomette cannot
+# go back to translating a program that mostly makes system calls.
+MMU ?= $(if $(filter arm64-hvf arm64-kvm,$(ARCH)-$(ACCEL)),shadow,software)
 ifeq ($(PLATFORM),pc)
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \

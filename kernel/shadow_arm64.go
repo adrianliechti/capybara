@@ -17,8 +17,12 @@ type guestFrame struct {
 var _ [800]byte = [unsafe.Sizeof(guestFrame{})]byte{}
 var _ [288]byte = [unsafe.Offsetof(guestFrame{}.v)]byte{}
 
-func trapGuestReads()
-func allowReads()
+// enterShadow switches to a Linux application's tables, and keeps the CPU's
+// own counter and cache type from it: its clock differs, and programs change
+// between CPU and translator. leaveShadow undoes both for the VMM. The code
+// that changes tables has the barriers that they need.
+func enterShadow(root uintptr)
+func leaveShadow(root uintptr)
 func syncGuestCode()
 func cleanData(addr, line uintptr)
 func cacheType() uint64
@@ -37,15 +41,14 @@ func (f *guestFrame) save(r *registers) {
 	f.nzcv, f.fpcr, f.fpsr = uint32(r.pstate)&0xf0000000, uint32(r.fpcr), uint32(r.fpsr)
 }
 
-// trapReads keeps the CPU's own counter and cache type from a guest, whose
-// clock differs and whose programs change between CPU and translator.
-func (p *process) trapReads(trap bool) {
-	if trap {
-		trapGuestReads()
-	} else {
-		allowReads()
-	}
+// setClock has userSync answer the application's reads of the counter
+// without a way through Go, with the arithmetic of guestClock.
+func (r *registers) setClock(now, at uint64) {
+	r.clock, r.clockAt, r.clockScale, r.clocks = now, at, system.scale, 0
 }
+
+// takeClocks returns how many reads userSync answered.
+func (r *registers) takeClocks() uint64 { return r.clocks }
 
 // cleanCode writes a page back to where instruction fetches see it, if
 // they do not see the data cache anyway (CTR_EL0.IDC). The VMM fills code
@@ -56,8 +59,8 @@ func cleanCode(page uintptr) {
 	}
 }
 
-// readSystem emulates MRS of CNTVCT_EL0 and CNTFRQ_EL0, which count
-// nanoseconds for Linux programs, and of CTR_EL0, which is that of
+// readSystem emulates MRS of CNTFRQ_EL0, as the counter has nanoseconds for
+// Linux programs, of CNTVCT_EL0 where userSync did not, and of CTR_EL0, which is that of
 // Roomette's translator: lines of 64 bytes that need cleaning. The CPU's
 // may be longer, never shorter, or need none.
 func (p *process) readSystem(slot int, r *registers) bool {

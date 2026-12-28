@@ -106,6 +106,82 @@ func tags() {
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64
 
+// counterRegisters reads the counter into each register while all others hold
+// a known value. Capybara answers these reads in its exception handler.
+func counterRegisters() {
+	const size = 4096
+	code, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	var words []uint32
+	add := func(w ...uint32) { words = append(words, w...) }
+	// STR and LDR of a register at an offset in words of 8 bytes from a base.
+	const store, load, sp = 0xf9000000, 0xf9400000, 31
+	at := func(op, reg, base, slot int) uint32 { return uint32(op | slot<<10 | base<<5 | reg) }
+	const slots = 32
+	var entry [31]int
+	for target := range entry {
+		entry[target] = len(words) * 4
+		add(0xd10803ff) // SUB $512, SP
+		for i := range 31 {
+			add(at(store, i, sp, slots+i))
+		}
+		for i := range 31 {
+			add(0xd2800000 | uint32(0xa500+i)<<5 | uint32(i)) // MOVZ
+		}
+		add(0xd53be040 | uint32(target)) // MRS CNTVCT_EL0
+		for i := range 31 {
+			add(at(store, i, sp, i))
+		}
+		add(at(load, 0, sp, slots)) // the argument
+		for i := range 31 {
+			add(at(load, 1, sp, i), at(store, 1, 0, i))
+		}
+		for i := range 31 {
+			add(at(load, i, sp, slots+i))
+		}
+		add(0x910803ff, 0xd65f03c0) // ADD $512, SP and RET
+	}
+	need := len(words) * 4
+	if need > size {
+		check(syscall.Munmap(code))
+		code, err = syscall.Mmap(-1, 0, (need+size-1)&^(size-1), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+		check(err)
+	}
+	copy(code, unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), need))
+	check(syscall.Mprotect(code, syscall.PROT_READ|syscall.PROT_EXEC))
+
+	// A signal must not find Go's own registers changed.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	all, old := ^uint64(0), uint64(0)
+	mask := func(set, was *uint64) {
+		if _, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 2, uintptr(unsafe.Pointer(set)), uintptr(unsafe.Pointer(was)), 8, 0, 0); errno != 0 {
+			panic(errno)
+		}
+	}
+	mask(&all, &old)
+	var seen [31][31]uint64
+	for target := range seen {
+		pc := uintptr(unsafe.Pointer(&code[entry[target]]))
+		fn := &pc
+		(*(*func(*[31]uint64))(unsafe.Pointer(&fn)))(&seen[target])
+	}
+	mask(&old, nil)
+	last := uint64(0)
+	for target, regs := range seen {
+		for i, value := range regs {
+			if i != target && value != uint64(0xa500+i) {
+				panic(fmt.Sprintf("a read of the counter into X%d changed X%d to %#x", target, i, value))
+			}
+		}
+		if regs[target] < last || regs[target] == uint64(0xa500+target) {
+			panic(fmt.Sprintf("the counter in X%d went from %d to %d", target, last, regs[target]))
+		}
+		last = regs[target]
+	}
+	check(syscall.Munmap(code))
+}
+
 // Linux and its programs count the same nanoseconds. The vDSO reads the
 // CPU's counter, the system call asks the kernel.
 func clocks() {
@@ -216,6 +292,9 @@ func main() {
 	mappings()
 	tags()
 	clocks()
+	if runtime.GOARCH == "arm64" {
+		counterRegisters()
+	}
 	processes()
 	// Exchange data across exec and architecture changes in one boot.
 	if len(os.Args) == 2 {

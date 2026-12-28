@@ -502,6 +502,7 @@ func (p *process) enterGuest(cpuOffset, frameOffset, clock, flushes, count uint6
 	if !frame.load(r) {
 		return unsupported, 0
 	}
+	r.setClock(clock, s.clockAt)
 	s.running = true
 	event := p.runShadow(s.slot(), r)
 	s.running = false
@@ -520,11 +521,9 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		p.mapGuest(slot, space.fault, space.access)
 		space.access = 0
 	}
-	deadline := min(counter()+p.hz/1000, thisCPU().nextTimer)
+	deadline := min(s.clockAt+p.hz/1000, thisCPU().nextTimer)
 	armTimer(deadline)
-	p.trapReads(true)
-	root := s.root(slot) | s.guestASID(slot)
-	switchAddressSpace(root)
+	enterShadow(s.root(slot) | s.guestASID(slot))
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
 		resume(r)
@@ -562,8 +561,8 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 		}
 		break
 	}
-	switchAddressSpace(p.root | p.asid)
-	p.trapReads(false)
+	leaveShadow(p.root | p.asid)
+	s.clocks += r.takeClocks()
 	if event == exitInterpretOne {
 		s.steps++
 	}

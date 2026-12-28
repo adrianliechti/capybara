@@ -31,11 +31,15 @@ type registers struct {
 	fpcr, fpsr          uint64
 	esr, far, irq       uint64
 	v                   [32][2]uint64
+
+	// Only the shadow MMU's frame has a scale, see setClock.
+	clock, clockAt, clockScale, clocks uint64
 }
 
 // Keep the assembly's scalar and vector save areas in sync.
 var _ [248]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
 var _ [320]byte = [unsafe.Offsetof(registers{}.v)]byte{}
+var _ [832]byte = [unsafe.Offsetof(registers{}.clock)]byte{}
 
 var cpuFeatures vm.ARM64Features
 
