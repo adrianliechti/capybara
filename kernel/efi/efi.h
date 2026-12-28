@@ -3,7 +3,11 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long long u64;
+#ifdef __aarch64__
+#define EFI
+#else
 #define EFI __attribute__((ms_abi))
+#endif
 
 struct table { u64 signature; u32 revision, size, crc, reserved; };
 struct output { void *reset; u64 (EFI *print)(struct output *, const u16 *); };

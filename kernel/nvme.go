@@ -35,14 +35,12 @@ type nvmeQueue struct {
 }
 
 type nvmeDrive struct {
+	block.Span
 	base       uintptr // of the registers
 	memory     uint64  // where the drive sees the pages below
 	admin, io  nvmeQueue
-	first      uint64 // sector of the disk, on a drive with partitions
 	place      uint32 // where a PC has it: bus, device and function, plus one
-	sectors    uint64
-	readOnly   bool
-	most       int // bytes in one request
+	most       int    // bytes in one request
 	identified *[4096]byte
 	prps       *[512]uint64
 	buffer     *[block.MaxTransfer]byte
@@ -108,7 +106,7 @@ func (d *nvmeDrive) init(registers uintptr, bus uint64) string {
 	if format>>16&0xff != 9 || format&0xffff != 0 {
 		return "the NVMe drive does not have sectors of 512 bytes"
 	}
-	d.sectors, d.readOnly = field64(id, 0), id[99]&1 != 0 // write protected
+	d.Init(d, field64(id, 0), id[99]&1 != 0) // write protected
 	return ""
 }
 
@@ -117,7 +115,7 @@ func (d *nvmeDrive) init(registers uintptr, bus uint64) string {
 func (d *nvmeDrive) find() string {
 	switch {
 	case d.behindBoot():
-	case d.sectors == 0:
+	case d.Sectors() == 0:
 		return "NVMe I/O failed"
 	case !volume.Found(d):
 		return "the NVMe drive is not Capybara's and stays as it is, see disk"
@@ -179,47 +177,31 @@ func (d *nvmeDrive) command(q *nvmeQueue, words [6]uint32, prp1, prp2 uint64) bo
 	return status>>17 == 0 && status&0xffff == id
 }
 
-func (d *nvmeDrive) Sectors() uint64 { return d.sectors }
-func (d *nvmeDrive) ReadOnly() bool  { return d.readOnly }
 func (d *nvmeDrive) Flush() bool {
-	return !d.readOnly && d.command(&d.io, [6]uint32{nvmeFlush, 1}, 0, 0)
-}
-
-func (d *nvmeDrive) Read(sector uint64, dst []byte) bool {
-	return block.Valid(d.sectors, sector, len(dst)) && d.read(d.first+sector, dst)
-}
-
-func (d *nvmeDrive) Write(sector uint64, src []byte) bool {
-	return !d.readOnly && block.Valid(d.sectors, sector, len(src)) && d.write(d.first+sector, src)
-}
-
-// Size and Whole also have what is in front of the disk.
-func (d *nvmeDrive) Size() uint64 { return d.first + d.sectors }
-
-func (d *nvmeDrive) Whole(sector uint64, data []byte, write bool) bool {
-	switch {
-	case !block.Valid(d.Size(), sector, len(data)):
-		return false
-	case write:
-		return !d.readOnly && d.write(sector, data)
-	}
-	return d.read(sector, data)
+	return !d.ReadOnly() && d.command(&d.io, [6]uint32{nvmeFlush, 1}, 0, 0)
 }
 
 // behindBoot leaves out the boot files of a drive with the image of a card or
 // of a PC's disk.
 func (d *nvmeDrive) behindBoot() bool {
 	var sector [block.SectorSize]byte
-	if !d.Read(0, sector[:]) {
-		d.sectors = 0 // nobody should format it now
+	if d.Sectors() == 0 || !d.Move(0, sector[:], false) {
+		d.Init(d, 0, true) // nobody should format it now
 		return false
 	}
 	first := block.CardStart(sector[:])
-	if first == 0 || first >= d.sectors {
+	if first == 0 || first >= d.Sectors() {
 		return false
 	}
-	d.first, d.sectors = first, d.sectors-first
+	d.Narrow(first)
 	return true
+}
+
+func (d *nvmeDrive) Move(sector uint64, data []byte, write bool) bool {
+	if write {
+		return d.write(sector, data)
+	}
+	return d.read(sector, data)
 }
 
 func (d *nvmeDrive) read(sector uint64, dst []byte) bool {

@@ -4,9 +4,13 @@ package main
 
 import "github.com/adrianliechti/capybara/internal/block"
 
-// QEMU's virt machine has VirtIO devices, a Raspberry Pi its own.
+// QEMU's virt machine has VirtIO devices, and a Raspberry Pi its own. Those of a
+// server are on PCI, see server_arm64.go.
 
 func initStorage() (block.Device, string) {
+	if onPC() {
+		return initPCIStorage()
+	}
 	if board == pi5 && chooseNVMe() {
 		return &drive, ""
 	}
@@ -21,13 +25,20 @@ func initStorage() (block.Device, string) {
 }
 
 // needsDisk tells whether a USB disk of Capybara would be the main one.
-func needsDisk() bool { return onPi() && !volume.Mounted() && card.Sectors() == 0 }
+func needsDisk() bool {
+	if onPC() {
+		return needsPCIDisk()
+	}
+	return onPi() && !volume.Mounted() && card.Sectors() == 0
+}
 
 // fixedDrive returns the name of a drive that is part of the machine. It has no
 // sectors if it is not there.
 func fixedDrive(i int) (string, block.Device) {
 	switch {
-	case !onPi() && i == 0:
+	case onPC() && i == 0:
+		return "nvme", &drive
+	case !onPi() && !onPC() && i == 0:
 		return "virtio", &virtioBlock
 	case onPi() && i == 0:
 		if card.base == 0 {
@@ -41,13 +52,12 @@ func fixedDrive(i int) (string, block.Device) {
 }
 
 func initLink() string {
-	if onPi() {
+	if onPi() || onPC() {
 		startUSB()
-		if devices.Errors == 0 {
-			bootDetail(printUSB)
-		} else {
-			printUSB()
-		}
+		tellUSB()
+	}
+	if onPC() {
+		return startNIC()
 	}
 	switch board {
 	case pi4:
@@ -67,20 +77,7 @@ func initLink() string {
 // newCard says whether this is the first start from an SD card or a drive with
 // its image. The image brings the shell's files, but it cannot know the size
 // of the card.
-func newCard() bool { return onPi() && store.Blank(disk) }
-
-func diskName() string {
-	if usesNVMe() {
-		return "NVMe"
-	}
-	if usesUSB() {
-		return "USB disk"
-	}
-	if onPi() {
-		return "SD card"
-	}
-	return "VirtIO block"
-}
+func newCard() bool { return onPC() && newPCIDisk() || onPi() && store.Blank(disk) }
 
 // describeDrive adds how a drive runs, if there is something to say.
 func describeDrive(d block.Device) {
@@ -99,9 +96,18 @@ func nicName() string {
 	return "VirtIO network"
 }
 
-func wantedCPUs() int { return int(load32(bootCPUs)) }
+func wantedCPUs() int {
+	if onPC() {
+		return acpi.cpus
+	}
+	return int(load32(bootCPUs))
+}
 
 func startRandom() {
+	if onPC() {
+		startPCIRandom()
+		return
+	}
 	if !onPi() {
 		rng.init(4, 0)
 		return

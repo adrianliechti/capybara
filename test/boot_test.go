@@ -142,6 +142,9 @@ func (m *machine) until(end string) string {
 func (m *machine) send(command string) {
 	m.t.Helper()
 	m.early = ""
+	if command == "reboot" {
+		m.bootedZsh = false // it may start again, see until
+	}
 	if _, err := fmt.Fprintln(m.in, command); err != nil {
 		m.t.Fatal(err)
 	}

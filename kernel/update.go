@@ -78,7 +78,7 @@ var updates struct {
 	try     uint32 // the slot that the coming start is to try
 }
 
-// bootUnit is for a USB or SATA disk that a machine can start from.
+// bootUnit is for a disk in a unit that a machine can start from.
 func bootUnit(i int) (wholeDisk, *sharedDisk) {
 	if i >= len(units) {
 		return nil, nil
@@ -87,7 +87,7 @@ func bootUnit(i int) (wholeDisk, *sharedDisk) {
 	if u.Device == nil || !u.ready || u.disk.Gone() || u.reserved {
 		return nil, nil
 	}
-	return u.whole(), u.share()
+	return u.whole, u.share()
 }
 
 // share returns what the CPUs take turns with.

@@ -59,20 +59,17 @@ type scsiController struct {
 var scsi scsiController
 
 type scsiDisk struct {
+	block.Span
 	target  byte
 	lun     byte
 	ready   bool
 	problem string
 	name    [25]byte // vendor and model, with spaces
-	first   uint64   // sector of the part that is in use
-	total   uint64   // sectors
 }
-
-func usesSCSI() bool { return mainUnit >= usbUnits+sataUnits }
 
 func startSCSI() {
 	for _, d := range pciDevices() {
-		if id := d.read(0) >> 16; d.vendor() != virtioVendor || id != 0x1048 && id != 0x1004 {
+		if !d.isVirtIO(0x1004, 0x1048) {
 			continue
 		}
 		if msg := scsi.start(d); msg != "" {
@@ -108,8 +105,8 @@ func (s *scsiController) start(d pciDevice) string {
 			if !disk {
 				continue
 			}
-			u := &units[usbUnits+sataUnits+s.count]
-			u.disk, u.Device, u.slow = k, k, true
+			u := freeUnit(scsiDisks)
+			u.disk, u.Device, u.whole, u.slow = k, k, k, true
 			s.count++
 		}
 	}
@@ -226,17 +223,16 @@ func (k *scsiDisk) meet() (there, disk bool) {
 		k.problem = "it does not have sectors of 512 bytes"
 		return true, true
 	}
-	k.total, k.ready = last+1, true
+	k.Init(k, last+1, false)
+	k.ready = true
 	return true, true
 }
 
-func (k *scsiDisk) Start() bool     { return k.Ready() }
-func (k *scsiDisk) Ready() bool     { return k.ready && k.Problem() == "" }
-func (k *scsiDisk) Gone() bool      { return false }
-func (k *scsiDisk) Model() []byte   { return k.name[:] }
-func (k *scsiDisk) Close()          {}
-func (k *scsiDisk) Sectors() uint64 { return k.total - k.first }
-func (k *scsiDisk) ReadOnly() bool  { return false }
+func (k *scsiDisk) Start() bool   { return k.Ready() }
+func (k *scsiDisk) Ready() bool   { return k.ready && k.Problem() == "" }
+func (k *scsiDisk) Gone() bool    { return false }
+func (k *scsiDisk) Model() []byte { return k.name[:] }
+func (k *scsiDisk) Close()        {}
 func (k *scsiDisk) Problem() string {
 	if k.problem == "" && scsi.base == 0 {
 		return "it does not answer any more"
@@ -244,22 +240,7 @@ func (k *scsiDisk) Problem() string {
 	return k.problem
 }
 
-// Narrow leaves out what is before a sector. Size and Whole also have that.
-func (k *scsiDisk) Narrow(first uint64) { k.first = first }
-func (k *scsiDisk) Size() uint64        { return k.total }
-
-func (k *scsiDisk) Read(sector uint64, dst []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(dst)) && k.Whole(k.first+sector, dst, false)
-}
-
-func (k *scsiDisk) Write(sector uint64, src []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(src)) && k.Whole(k.first+sector, src, true)
-}
-
-func (k *scsiDisk) Whole(sector uint64, data []byte, write bool) bool {
-	if !block.Valid(k.total, sector, len(data)) {
-		return false
-	}
+func (k *scsiDisk) Move(sector uint64, data []byte, write bool) bool {
 	command := [16]byte{scsiRead}
 	if write {
 		command[0] = scsiWrite

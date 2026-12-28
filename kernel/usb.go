@@ -33,13 +33,20 @@ var (
 	usbScan    uint64
 )
 
-func usesUSB() bool { return mainUnit >= 0 && mainUnit < usbUnits }
-
 // startUSB looks for the controllers and for what is connected.
 func startUSB() {
 	if !usbStarted {
 		usbStarted = true
 		usbReady = startControllers()
+	}
+}
+
+// tellUSB says what was found. It is only news if something is wrong.
+func tellUSB() {
+	if devices.Errors == 0 {
+		bootDetail(printUSB)
+	} else {
+		printUSB()
 	}
 }
 
@@ -138,7 +145,7 @@ func takeSticks() {
 				u.routeSize = n
 			}
 			u.stick.Open(d)
-			u.disk, u.Device, u.slow = &u.stick, &u.stick, true
+			u.disk, u.Device, u.whole, u.slow = &u.stick, &u.stick, &u.stick, true
 		}
 	}
 }

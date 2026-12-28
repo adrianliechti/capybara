@@ -6,10 +6,12 @@ const (
 	ioBase       = directMap // for rp1.go
 	xMemory      = directMap + xhciMemory
 	xControllers = 2
-	maxUnits     = usbUnits
 )
 
 func startControllers() bool {
+	if onPC() {
+		return startPCIControllers()
+	}
 	initUnits()
 	for i := range controllers {
 		controllers[i].bulk = directMap + diskMemory + uintptr(i)*xSlots*xBulk

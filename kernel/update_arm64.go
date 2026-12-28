@@ -2,8 +2,6 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/block"
-
 const (
 	updateMachine  = "pi"
 	bootCandidates = 2 + maxUnits
@@ -18,7 +16,7 @@ func bootCandidate(i int) (wholeDisk, *sharedDisk) {
 	switch i {
 	case 0:
 		fixedDrive(0) // which it may have to start
-		if card.size != 0 {
+		if card.Size() != 0 {
 			return &card, shareOf(&card)
 		}
 	case 1:
@@ -29,14 +27,6 @@ func bootCandidate(i int) (wholeDisk, *sharedDisk) {
 		return bootUnit(i - 2)
 	}
 	return nil, nil
-}
-
-func (u *unit) whole() wholeDisk { return &u.stick }
-
-func (d *sdCard) Size() uint64 { return d.size }
-
-func (d *sdCard) Whole(sector uint64, data []byte, write bool) bool {
-	return block.Valid(d.size, sector, len(data)) && !(write && d.readOnly) && d.transfer(sector, data, write)
 }
 
 // tellFirmware has the firmware start the other partition next time, whatever

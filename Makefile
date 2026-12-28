@@ -1,5 +1,6 @@
 .DEFAULT_GOAL := all
-# microvm and virt are QEMU's own machines. PLATFORM=pc is an x86 PC.
+# microvm and virt are QEMU's own machines. PLATFORM=pc is one that starts
+# through UEFI and has its devices on PCI: a PC, or with ARCH=arm64 a server.
 PLATFORM ?= qemu
 ARCH ?= $(if $(filter pc,$(PLATFORM)),amd64,arm64)
 ifeq ($(ARCH),arm64)
@@ -45,6 +46,16 @@ WITH_TIMMY := $(wildcard $(TIMMY)/go.mod)
 GUEST_NAMES := mola$(if $(WITH_TIMMY),$(comma)timmy)
 GUEST_BITS := $(if $(WITH_TIMMY),3,1)
 
+# Optional directory with static tools for the same CPU, which make host-tools
+# builds. The default images of a Pi and of a PC then start Zsh, and share the
+# launcher's place in the image with it.
+HOST_TOOLS ?=
+override HOST_TOOLS := $(strip $(HOST_TOOLS))
+$(foreach old,PI_TOOLS PC_TOOLS,$(if $(strip $($(old))),$(error $(old) is HOST_TOOLS now)))
+BOOT_GUESTS := $(BUILD)/$(if $(HOST_TOOLS),programs.bin,guests.elf)
+TELL_TOOLS := $(if $(HOST_TOOLS),echo "With Zsh and the host tools from $(HOST_TOOLS)",\
+	echo "Without Zsh and the yellow console. For these: make host-tools$(comma) then add HOST_TOOLS=$(BUILD)/host-tools/bin")
+
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s kernel/hyp_$(ARCH).s
@@ -85,13 +96,19 @@ endif
 ifneq ($(filter hvf kvm,$(ACCEL)),)
 MACHINE := -accel $(ACCEL) -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
 else ifeq ($(ACCEL),tcg)
-ifeq ($(EL2),on)
-MACHINE := -accel tcg -machine virt,gic-version=3,virtualization=on -cpu cortex-a76 -device loader,addr=0x41fff00c,data=3,data-len=4
+ifneq ($(filter on,$(EL2))$(filter pc,$(PLATFORM)),)
+MACHINE := -accel tcg -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu cortex-a76 -device loader,addr=0x41fff00c,data=3,data-len=4
 else
 MACHINE := -accel tcg -machine virt,gic-version=2 -cpu cortex-a72
 endif
 else
 $(error ACCEL must be hvf, kvm or tcg)
+endif
+ifeq ($(PLATFORM),pc)
+EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-aarch64-code.fd /usr/local/share/qemu/edk2-aarch64-code.fd /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw))
+BOOT := $(BUILD)/efi/EFI/BOOT/BOOTAA64.EFI
+MEMORY := 4096
+MACHINE += -nodefaults
 endif
 else
 QEMU ?= qemu-system-x86_64
@@ -117,9 +134,6 @@ ifeq ($(PLATFORM),pc)
 # A PC that boots through UEFI, with an NVMe drive and an Intel 82574L.
 EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
 BOOT := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
-# The firmware starts from a disk that the kernel does not know, so that it
-# leaves the tests alone.
-EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device virtio-blk-pci,drive=efi,bootindex=0
 MEMORY := 4096
 MACHINE += -machine q35 -nodefaults
 else
@@ -127,9 +141,13 @@ MACHINE += -machine microvm,pic=on,pit=on,rtc=on,isa-serial=on,acpi=on -nodefaul
 endif
 endif
 ifeq ($(PLATFORM),pc)
+# The firmware starts from a disk that the kernel does not know, so that it
+# leaves the tests alone.
+EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device virtio-blk-pci,drive=efi,bootindex=0
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
-	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK)
+	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK) \
+	$(if $(filter arm64,$(ARCH)),-device virtio-rng-pci)
 else
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
@@ -151,7 +169,7 @@ HOSTFWD := $(subst $(space),,\
     $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
 QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 ifeq ($(PLATFORM),pc)
-NIC ?= e1000e
+NIC ?= $(if $(filter arm64,$(ARCH)),virtio-net-pci,e1000e)
 QEMUFLAGS += -device $(NIC),netdev=net0
 else
 QEMUFLAGS += -device virtio-net-device,netdev=net0 \
@@ -201,21 +219,13 @@ ifneq ($(ARCH),arm64)
 pi-base pi-default:
 	@echo "A Raspberry Pi needs ARCH=arm64"; exit 1
 else
-pi-default: guests
 pi-base: PI_GUESTS :=
-# Optional directory of static ARM64 binaries. Boot tools share the update
-# slot with the launcher, without depending on user disks or volume names.
-ifneq ($(strip $(PI_TOOLS)),)
-pi-default: $(PI)/programs.bin
-$(PI)/programs.bin: guests $(PI)/piimage
-	$(PI)/piimage tools $(BUILD)/guests.elf "$(PI_TOOLS)" $@
-pi-default: PI_GUESTS := $(GUEST_NAMES) $(PI)/programs.bin $(wildcard $(PI_TOOLS)/NOTICE.txt)
-else
-pi-default: PI_GUESTS := $(GUEST_NAMES) $(BUILD)/guests.elf
-endif
-pi-base pi-default: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
-	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
+pi-default: $(BOOT_GUESTS)
+pi-default: PI_GUESTS := $(GUEST_NAMES) $(BOOT_GUESTS) $(if $(HOST_TOOLS),$(wildcard $(HOST_TOOLS)/NOTICE.txt))
+pi-base pi-default: all $(BUILD)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
+	$(BUILD)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
 	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
+	@$(if $(filter pi-default,$@),$(TELL_TOOLS),:)
 
 # The boards as far as QEMU has them. Only a modified one has a Pi 5, see
 # docs/raspberry-pi.md. The firmware is not part of this.
@@ -233,7 +243,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
 PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestVolumeTransfers|TestComposeRemote|TestTimmyLogin|TestSSH.*|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
-ifneq ($(strip $(PI_TOOLS)),)
+ifneq ($(HOST_TOOLS),)
 PI_TESTS := $(PI_TESTS)|TestHostShellUSB$(if $(PI_PREVIOUS),|TestHostShellUpdate)
 endif
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
@@ -245,13 +255,9 @@ test-pi4 test-pi5: PI_IMAGE := base
 test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
-		TEST_HOST_SHELL=$(if $(strip $(PI_TOOLS)),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
+		TEST_HOST_SHELL=$(if $(HOST_TOOLS),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
-
-$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
-	mkdir -p $(PI)
-	go build -trimpath -o $@ ./cmd/piimage
 
 $(PI_FIRMWARE)/start4.elf: SHA256 := 560ead37044d849325755d3684ac1f74654b3ce6450604a42df6dd832cda9ede
 $(PI_FIRMWARE)/fixup4.dat: SHA256 := d181d5055daebac22513d6904fa9ce21d1e99b852cc391af095ade6f0b45c400
@@ -330,41 +336,40 @@ $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
 	go run ./cmd/bootrom $(BUILD)/reset.o $(BUILD)/kernel.elf $@
 
-BUILD_EFI = mkdir -p $(@D); $(EFI_CC) -o $(BUILD)/efi.o kernel/amd64/efi.c; \
+BUILD_EFI = mkdir -p $(@D); $(EFI_CC) -o $(BUILD)/efi.o kernel/efi/efi.c; \
 	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
-EFI_CC = $(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
+EFI_CPU = $(if $(filter arm64,$(ARCH)),$(ARM64_CC) -mgeneral-regs-only -mcmodel=tiny -mstrict-align -fno-jump-tables,$(AMD64_CC) -mno-red-zone -mno-sse)
+ARM64_CC ?= clang -target aarch64-unknown-none-elf
+EFI_CC = $(EFI_CPU) -c -Os -ffreestanding -fno-stack-protector -fpic -fvisibility=hidden \
 	-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar
-EFI_BASE := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
-EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/BOOTX64.EFI
-$(EFI_BASE) $(EFI_DEFAULT): kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
+EFI_NAME := $(if $(filter arm64,$(ARCH)),BOOTAA64,BOOTX64).EFI
+EFI_BASE := $(BUILD)/efi/EFI/BOOT/$(EFI_NAME)
+EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/$(EFI_NAME)
+EFI_SOURCES := $(wildcard kernel/efi/efi.? kernel/efi/start_*.h)
+$(EFI_BASE) $(EFI_DEFAULT): $(EFI_SOURCES) cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
 $(EFI_BASE):
 	$(BUILD_EFI)
-# Optional directory of static x86-64 binaries, as PI_TOOLS is for a Pi.
-PC_TOOLS ?=
-ifneq ($(strip $(PC_TOOLS)),)
-PC_GUESTS := $(BUILD)/programs.bin
-$(PC_GUESTS): guests $(BUILD)/piimage
-	$(BUILD)/piimage tools $(BUILD)/guests.elf "$(PC_TOOLS)" $@
-$(BUILD)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
-	go build -trimpath -o $@ ./cmd/piimage
-$(EFI_DEFAULT): $(PC_GUESTS)
-else
-PC_GUESTS := $(BUILD)/guests.elf
-endif
-$(EFI_DEFAULT): guests
-	$(BUILD_EFI) $(GUEST_NAMES) $(PC_GUESTS)
+# Always, since HOST_TOOLS may be another than for the image that is there.
+$(EFI_DEFAULT): guests $(BOOT_GUESTS)
+	$(BUILD_EFI) $(GUEST_NAMES) $(BOOT_GUESTS)
+	@$(TELL_TOOLS)
 
 # The drive of a PC that starts by itself and takes updates.
 .PHONY: pc pc-base pc-default
 pc: pc-base pc-default
+ifeq ($(ARCH),arm64)
+pc-base pc-default:
+	@echo "Only an x86-64 PC has an image of a disk. For ARM64, build $(EFI_DEFAULT)"; exit 1
+else
 pc-base pc-default: pc-%: $(BUILD)/capybara-pc-%.img
+endif
 $(BUILD)/capybara-pc-base.img: $(EFI_BASE)
 $(BUILD)/capybara-pc-default.img: $(EFI_DEFAULT)
-$(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE)
-	$(EFI_CC) -o $(BUILD)/choose.o kernel/amd64/choose.c
+$(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/efi/choose.c kernel/efi/efi.h $(IMAGE)
+	$(EFI_CC) -o $(BUILD)/choose.o kernel/efi/choose.c
 	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(filter %.EFI,$^) $@
 
-$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) internal/block/block.go $(FS) $(CHECKSUM) $(VM) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) $(BLOCK) $(FS) $(CHECKSUM) $(VM) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
 
 # Only public CA certificates enter the image. Use the build machine's
@@ -467,31 +472,27 @@ TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
 
+$(BUILD)/guests.elf: guests
+$(BUILD)/programs.bin: guests $(BUILD)/piimage
+	$(BUILD)/piimage tools $(BUILD)/guests.elf "$(HOST_TOOLS)" $@
+$(BUILD)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) $(BLOCK) go.mod $(TOOLCHAIN) | $(BUILD)
+	go build -trimpath -o $@ ./cmd/piimage
+
 .PHONY: host-tools test-host-shell
 host-tools: $(BUILD)/disk
 	HOST_ARCH=$(if $(filter amd64,$(ARCH)),x86_64,aarch64) DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
 
-ifeq ($(PLATFORM),pc)
-ifneq ($(strip $(PC_TOOLS)),)
-test-host-shell: all $(BUILD)/disk $(EFI_DEFAULT)
-	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(DEFAULT_FLAGS)" \
+ifeq ($(HOST_TOOLS),)
+test-host-shell:
+	@echo "Set HOST_TOOLS to the directory with the static host tools"; exit 1
+else ifneq ($(filter pc-amd64 pc-arm64 qemu-arm64,$(PLATFORM)-$(ARCH)),)
+test-host-shell: HOST_SHELL_FLAGS = $(if $(filter pc,$(PLATFORM)),$(DEFAULT_FLAGS),$(QEMUFLAGS) $(call program_flags,$(BOOT_GUESTS),$(GUEST_BITS)))
+test-host-shell: all $(BUILD)/disk $(if $(filter pc,$(PLATFORM)),$(EFI_DEFAULT),$(BOOT_GUESTS))
+	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(HOST_SHELL_FLAGS)" \
 		go test -count=1 -timeout 4m -tags=integration -v -run '^TestHostShell$$' ./test
 else
-test-host-shell:
-	@echo "Set PC_TOOLS to the directory with the static x86-64 host tools"; exit 1
-endif
-else ifneq ($(ARCH),arm64)
 test-host-shell:
 	@echo "The host tools require ARCH=arm64 or PLATFORM=pc"; exit 1
-else
-ifneq ($(strip $(PI_TOOLS)),)
-test-host-shell: all $(BUILD)/disk $(PI)/programs.bin
-	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(QEMUFLAGS) $(call program_flags,$(PI)/programs.bin,$(GUEST_BITS))" \
-		go test -count=1 -timeout 4m -tags=integration -v -run '^TestHostShell$$' ./test
-else
-test-host-shell:
-	@echo "Set PI_TOOLS to the directory with the static ARM64 host tools"; exit 1
-endif
 endif
 
 # The same verified workload over a memory device and an xHCI USB disk.
@@ -1007,6 +1008,11 @@ test-addresses: guest-mola all $(BUILD)/disk
 .PHONY: test-pc
 test-pc:
 	$(MAKE) PLATFORM=pc test test-timmy test-compose test-ssh test-storage test-management test-addresses
+
+# The same for a server with an ARM64 CPU.
+.PHONY: test-server
+test-server:
+	$(MAKE) PLATFORM=pc ARCH=arm64 test test-timmy test-compose test-ssh test-storage test-management test-addresses
 
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.

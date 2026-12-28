@@ -302,7 +302,7 @@ func (d *sdCard) startDMA() {
 	buffer := bytesOf(d.memory, block.MaxTransfer)
 	sample := bytesOf(d.memory+sdSample, block.MaxTransfer)
 	got := bytesOf(d.memory+sdCopy, block.MaxTransfer)
-	if !d.transfer(0, sample, false) {
+	if !d.Move(0, sample, false) {
 		return
 	}
 	for i := range buffer {

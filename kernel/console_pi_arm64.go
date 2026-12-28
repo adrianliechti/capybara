@@ -16,11 +16,16 @@ func serialNotify(on bool) {
 	store32(uart+0x38, mask)
 }
 
-func queuesSerial() bool { return onPi() }
+func queuesSerial() bool { return onPi() || onPC() }
 
 // pollDevices serves what has no interrupt here, on CPU 0. It may bring the
 // scheduler's next look forward.
 func pollDevices(now uint64, deadline *uint64) {
+	if onPC() {
+		sendSerial()
+		pollPCI(now, deadline)
+		updateScreen(now, deadline)
+	}
 	if !onPi() {
 		return
 	}

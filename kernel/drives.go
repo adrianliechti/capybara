@@ -270,6 +270,20 @@ func (d *sharedDisk) tellErrors() {
 	}
 }
 
+// diskName is what the main disk is connected to.
+func diskName() string {
+	if mainUnit >= 0 {
+		return units[mainUnit].kind.title
+	}
+	switch drives.Device {
+	case &virtioBlock:
+		return "VirtIO block"
+	case &drive:
+		return "NVMe"
+	}
+	return "SD card"
+}
+
 func listDrives() bool {
 	some := false
 	fill := func(name int) {
