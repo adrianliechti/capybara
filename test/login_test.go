@@ -45,8 +45,9 @@ func trustRegistry(t *testing.T, cert []byte) {
 	dest := filepath.Join(t.TempDir(), filepath.Base(src))
 	t.Setenv("QEMUFLAGS", strings.Replace(flags, match[1], dest, 1))
 	if filepath.Base(src) == "efi-default" {
-		src = filepath.Join(src, "EFI/BOOT/BOOTX64.EFI")
-		dest = filepath.Join(dest, "EFI/BOOT/BOOTX64.EFI")
+		name := map[string]string{"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[os.Getenv("TEST_ARCH")]
+		src = filepath.Join(src, "EFI/BOOT", name)
+		dest = filepath.Join(dest, "EFI/BOOT", name)
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 			t.Fatal(err)
 		}

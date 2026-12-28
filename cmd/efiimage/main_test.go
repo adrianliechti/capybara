@@ -11,20 +11,29 @@ import (
 )
 
 func TestImage(t *testing.T) {
+	t.Run("amd64", func(t *testing.T) {
+		testImage(t, "amd64", pe.IMAGE_FILE_MACHINE_AMD64, "x86_64-unknown-none-elf", "-mno-red-zone", "-mno-sse")
+	})
+	t.Run("arm64", func(t *testing.T) {
+		testImage(t, "arm64", pe.IMAGE_FILE_MACHINE_ARM64, "aarch64-unknown-none-elf", "-mgeneral-regs-only", "-mcmodel=tiny", "-mstrict-align", "-fno-jump-tables")
+	})
+}
+
+func testImage(t *testing.T, arch string, machine uint16, target string, flags ...string) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(source, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	object := filepath.Join(dir, "efi.o")
-	cmd := exec.Command("clang", "-target", "x86_64-unknown-none-elf", "-c", "-Os", "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
-		"-mno-sse", "-fpic", "-fvisibility=hidden", "-fshort-wchar", "-o", object, "../../kernel/amd64/efi.c")
+	cmd := exec.Command("clang", append([]string{"-target", target, "-c", "-Os", "-ffreestanding", "-fno-stack-protector",
+		"-fpic", "-fvisibility=hidden", "-fshort-wchar", "-o", object, "../../kernel/efi/efi.c"}, flags...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("no Clang for x86-64: %v %s", err, out)
+		t.Skipf("no Clang for %s: %v %s", arch, err, out)
 	}
 	kernel := filepath.Join(dir, "kernel.elf")
 	cmd = exec.Command("go", "build", "-ldflags=-T 0x40081000", "-o", kernel, source)
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
@@ -42,7 +51,7 @@ func TestImage(t *testing.T) {
 	if _, err := build(program, program, nil, nil, 0); err == nil {
 		t.Error("accepted a program as the loader")
 	}
-	linked, err := link(code)
+	linked, _, err := link(code)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +69,7 @@ func TestImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := f.OptionalHeader.(*pe.OptionalHeader64)
-	if f.Machine != pe.IMAGE_FILE_MACHINE_AMD64 || h.Subsystem != pe.IMAGE_SUBSYSTEM_EFI_APPLICATION ||
+	if f.Machine != machine || h.Subsystem != pe.IMAGE_SUBSYSTEM_EFI_APPLICATION ||
 		len(f.Sections) != 2 || int(h.SizeOfImage) != len(image) {
 		t.Fatalf("%+v", h)
 	}

@@ -46,11 +46,6 @@ func startNVMe() string {
 	return drive.init(directMap+slotCPU+slotRegisters, linkRAM)
 }
 
-// nvmeInUse tells whether Capybara's disk is the drive.
-var nvmeInUse bool
-
-func usesNVMe() bool { return nvmeInUse }
-
 // chooseNVMe takes a drive instead of the SD card if it is Capybara's. Any
 // other stays as it is.
 func chooseNVMe() bool {
@@ -62,14 +57,15 @@ func chooseNVMe() bool {
 	if msg == "" {
 		msg = drive.find()
 	}
-	if nvmeInUse = msg == ""; nvmeInUse {
+	found := msg == ""
+	if found {
 		msg = "NVMe drive"
 	}
 	detail := func() {
 		printText(msg)
 		put('\n')
 	}
-	if nvmeInUse || msg == "nothing connected" {
+	if found || msg == "nothing connected" {
 		bootDetail(detail)
 	} else {
 		// A warning needs the heading that the serial line got earlier.
@@ -80,5 +76,5 @@ func chooseNVMe() bool {
 		}
 		detail()
 	}
-	return nvmeInUse
+	return found
 }

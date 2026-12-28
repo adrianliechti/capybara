@@ -46,15 +46,12 @@ const (
 )
 
 type sdCard struct {
-	base     uintptr
-	clock    uint32 // of the host
-	mode     uint32 // of sdControl
-	address  uint32
-	size     uint64 // of the card, in sectors
-	bytes    bool   // an old card that counts bytes
-	readOnly bool
-	first    uint64 // of the partition for Capybara, behind the boot files
-	sectors  uint64 // of the partition
+	block.Span
+	base    uintptr
+	clock   uint32 // of the host
+	mode    uint32 // of sdControl
+	address uint32
+	bytes   bool // an old card that counts bytes
 	sdSpeed
 }
 
@@ -197,11 +194,16 @@ func (d *sdCard) identify() bool {
 	}
 	// The host drops the last byte of the 128 bits, the checksum.
 	r1, r2, r3 := d.reg(sdResponse+4), d.reg(sdResponse+8), d.reg(sdResponse+12)
+	var sectors uint64
 	if r3>>22&3 == 0 {
 		size := (r2&3)<<10 | r1>>22
-		d.size = uint64(size+1) << (r1>>7&7 + 2) << (r2 >> 8 & 15) >> 9
+		sectors = uint64(size+1) << (r1>>7&7 + 2) << (r2 >> 8 & 15) >> 9
 	} else {
-		d.size = (uint64(r1>>8&0x3fffff) + 1) << 10
+		sectors = (uint64(r1>>8&0x3fffff) + 1) << 10
+	}
+	if d.Size() != sectors { // at the first start
+		d.Init(d, sectors, false)
+		d.Narrow(sectors) // until there is a partition
 	}
 	if !d.command(7, d.address, sdBusy) || !d.command(16, sdSector, sdShort) {
 		return false
@@ -289,7 +291,7 @@ func (d *sdCard) stop() {
 	d.command(12, 0, sdBusy|sdAbort)
 }
 
-func (d *sdCard) transfer(sector uint64, data []byte, write bool) bool {
+func (d *sdCard) Move(sector uint64, data []byte, write bool) bool {
 	for !d.gone {
 		for range 3 {
 			working() // a failure can take seconds, and there are not many
@@ -407,26 +409,15 @@ func (d *sdCard) ready() bool {
 
 func (d *sdCard) partition() string {
 	var sector [sdSector]byte
-	if !d.transfer(0, sector[:], false) {
+	if !d.Move(0, sector[:], false) {
 		return "SD card I/O failed"
 	}
-	d.first = block.CardStart(sector[:])
-	if d.first == 0 || d.first >= d.size {
+	first := block.CardStart(sector[:])
+	if first == 0 || first >= d.Size() {
 		return "SD card without a partition for Capybara"
 	}
-	d.sectors = d.size - d.first
+	d.Narrow(first)
 	return ""
-}
-
-func (d *sdCard) Sectors() uint64 { return d.sectors }
-func (d *sdCard) ReadOnly() bool  { return d.readOnly }
-
-func (d *sdCard) Read(sector uint64, dst []byte) bool {
-	return block.Valid(d.sectors, sector, len(dst)) && d.transfer(d.first+sector, dst, false)
-}
-
-func (d *sdCard) Write(sector uint64, src []byte) bool {
-	return block.Valid(d.sectors, sector, len(src)) && !d.readOnly && d.transfer(d.first+sector, src, true)
 }
 
 // Flush has nothing to do. Write returns once the card has the data.

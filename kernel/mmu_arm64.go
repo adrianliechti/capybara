@@ -79,12 +79,20 @@ func initMemory() {
 		return
 	}
 	bootTable(directL1)[0] = device
+	if onPC() {
+		mapRegions(normal | noExec | 1)
+		bootTable(directL1)[511] = kernelIO | tableDesc
+	}
 	bootTable(directL1)[1] = kernelRAM | tableDesc
-	for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {
+	for addr := uint64(ram + 1<<30); !onPC() && addr < ram+ramSize(); addr += 1 << 30 {
 		bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
 	}
 	enableMMU(rootTable, directRoot)
 	unpackPrograms()
+	if onPC() {
+		addRegions()
+		return
+	}
 	frames.addRAM(ram, ram+ramSize())
 }
 

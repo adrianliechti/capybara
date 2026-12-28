@@ -20,6 +20,16 @@ func bootPC(t *testing.T, opts ...string) (*machine, string) {
 	if !strings.Contains(os.Getenv("QEMUFLAGS"), "-machine q35") {
 		t.Skip("run make test-pc")
 	}
+	return bootUEFI(t, opts...)
+}
+
+// bootUEFI also starts a server with an ARM64 CPU, which has less of a PC's
+// devices.
+func bootUEFI(t *testing.T, opts ...string) (*machine, string) {
+	t.Helper()
+	if !strings.Contains(os.Getenv("QEMUFLAGS"), "if=pflash") {
+		t.Skip("run make test-pc or test-server")
+	}
 	m := boot(t, opts...)
 	banner := m.until(prompt)
 	checkKernel(t, banner)
@@ -243,6 +253,26 @@ func TestPCPS2(t *testing.T) {
 	m.stop()
 }
 
+// The screen of a server whose graphics card has no picture of the firmware's,
+// with a USB keyboard.
+func TestPCGraphics(t *testing.T) {
+	socket := controlSocket(t)
+	m, _ := bootUEFI(t, "-qmp", "unix:"+socket+",server=on,wait=off", "-device", "virtio-gpu-pci",
+		"-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0")
+	command := control(t, socket)
+	time.Sleep(500 * time.Millisecond)
+	before := brightPixels(t, command)
+	pressKeys(command, "h", "e", "l", "p", "ret")
+	if got := m.until(prompt); !strings.Contains(got, "\n  ls [DIR]") {
+		t.Fatal(got)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if after := brightPixels(t, command); before < 200 || after < 2*before {
+		t.Fatalf("%d bright pixels before help, %d after", before, after)
+	}
+	m.stop()
+}
+
 // Debian keeps its changes on the first volume. A whole disk is none, even if
 // it starts with zeros as a new volume does.
 func TestPCWhole(t *testing.T) {
@@ -291,7 +321,7 @@ func TestPCWhole(t *testing.T) {
 func TestPCUSBMain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "main.img")
 	image(t, "create", path, "1024")
-	m, banner := bootPC(t, join(usbNode("stick", path, ""), []string{"-device", "qemu-xhci,id=usb", "-device", "usb-storage,drive=stick-data,bus=usb.0"})...)
+	m, banner := bootUEFI(t, join(usbNode("stick", path, ""), []string{"-device", "qemu-xhci,id=usb", "-device", "usb-storage,drive=stick-data,bus=usb.0"})...)
 	if !strings.Contains(banner, "\nUSB disk  /  WFS2 mounted, volumes 1015 MiB, free 1014\n") {
 		t.Fatal(banner)
 	}
@@ -360,7 +390,7 @@ func testSCSI(t *testing.T, place string) {
 		first   = "scsi    1024 MiB, QEMU QEMU HARDDISK, "
 		second  = "scsi2   1024 MiB, QEMU QEMU HARDDISK, "
 	)
-	m, banner := bootPC(t, join([]string{"-device", "pcie-root-port,id=scsiport", "-device", "virtio-scsi-pci,id=scsi,bus=scsiport",
+	m, banner := bootUEFI(t, join([]string{"-device", "pcie-root-port,id=scsiport", "-device", "virtio-scsi-pci,id=scsi,bus=scsiport",
 		"-device", "scsi-cd,bus=scsi.0,scsi-id=1"},
 		usbNode("foreign", foreign, ""), []string{"-device", "scsi-hd,bus=scsi.0,scsi-id=0,drive=foreign-data"},
 		usbNode("blank", blank, ""), []string{"-device", "scsi-hd,bus=scsi.0,drive=blank-data," + place})...)
@@ -397,7 +427,11 @@ func TestPCNetwork(t *testing.T) {
 		"virtio-net-pci": "VirtIO network", "virtio-net-pci,disable-legacy=on,vectors=0": "VirtIO network"} {
 		t.Run(device, func(t *testing.T) {
 			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device "+device+",netdev=net0"))
-			m, banner := bootPC(t)
+			start := bootPC
+			if name == "VirtIO network" {
+				start = bootUEFI
+			}
+			m, banner := start(t)
 			if !strings.Contains(banner, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(banner)
 			}

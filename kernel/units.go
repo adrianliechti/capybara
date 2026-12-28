@@ -11,13 +11,15 @@ import (
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
-// USB and SATA slots are temporary handles for discovery and formatting.
+// USB, SATA and SCSI slots are temporary handles for discovery and formatting.
 // Prepared disks and external filesystems appear under /mnt.
 type unit struct {
+	unitSlot
 	route      [len(guest.USBPath) + 35]byte
 	routeSize  int
-	sharedDisk          // without a device if there is no disk
-	disk       unitDisk // the same one
+	sharedDisk           // without a device if there is no disk
+	disk       unitDisk  // the same one
+	whole      wholeDisk // and again, as the kernel cannot convert interfaces
 	alias      [fs.MaxLabel]byte
 	stick      usb.Disk // what it is for USB
 	volume     fs.Volume
@@ -28,6 +30,14 @@ type unit struct {
 	main       bool   // it is the main disk, with the names of that
 	reserved   bool   // it gets another format
 	told       bool   // that it is gone or has a problem
+}
+
+// unitSlot stays when the disk goes.
+type unitSlot struct {
+	kind     *diskKind
+	number   int     // for guest.WholeDisk
+	label    [5]byte // like sata2
+	labelEnd int
 }
 
 type unitDisk interface {
@@ -41,10 +51,28 @@ type unitDisk interface {
 	Close()
 }
 
-const (
-	usbUnits  = 4 // the first ones
-	sataUnits = 5 // the next ones. The others are for SCSI.
+// diskKind is what a disk is connected to. Each has its own units, whose names
+// are numbers for guest.WholeDisk.
+type diskKind struct {
+	name, title  string
+	first, count int // units
+	number       int // of the first one
+}
+
+const usbUnits = 4
+
+var (
+	usbDisks  = &diskKinds[0]
+	sataDisks = &diskKinds[1]
+	scsiDisks = &diskKinds[2]
+	diskKinds = [...]diskKind{
+		{"usb", "USB disk", 0, usbUnits, 1},
+		{"sata", "SATA disk", usbUnits, sataUnits, 11},
+		{"scsi", "SCSI disk", usbUnits + sataUnits, scsiUnits, 21},
+	}
 )
+
+const maxUnits = usbUnits + sataUnits + scsiUnits
 
 var (
 	units    []unit // none without USB
@@ -60,24 +88,35 @@ func initUnits() {
 	b := physicalMemory(memory, size)
 	clear(b)
 	units = unsafe.Slice((*unit)(unsafe.Pointer(&b[0])), maxUnits)
+	for i := range diskKinds {
+		for slot := range diskKinds[i].count {
+			kind := &diskKinds[i]
+			u := &units[kind.first+slot]
+			u.kind, u.number = kind, kind.number+slot
+			u.labelEnd = copy(u.label[:], kind.name)
+			if slot != 0 {
+				u.labelEnd += decimal(u.label[u.labelEnd:], uint64(slot+1))
+			}
+		}
+	}
+}
+
+// freeUnit returns one without a disk, or nil if all of the kind have one.
+func freeUnit(kind *diskKind) *unit {
+	for i := range kind.count {
+		if u := &units[kind.first+i]; u.Device == nil {
+			return u
+		}
+	}
+	return nil
 }
 
 // findUnit returns the disk with a number from one on, if it can be used.
 func findUnit(n int) *unit {
-	i := n - 1
-	switch {
-	case n > 20:
-		i += usbUnits + sataUnits - 20
-	case n > 10+sataUnits || n > usbUnits && n <= 10:
-		return nil
-	case n > 10:
-		i += usbUnits - 10
-	}
-	if i < 0 || i >= len(units) {
-		return nil
-	}
-	if u := &units[i]; u.usable() {
-		return u
+	for i := range units {
+		if u := &units[i]; u.number == n && u.usable() {
+			return u
+		}
 	}
 	return nil
 }
@@ -117,29 +156,15 @@ func unitStarts() bool {
 	return false
 }
 
-func (u *unit) name() []byte {
-	const names = "usb  usb2 usb3 usb4 sata sata2sata3sata4sata5scsi scsi2scsi3scsi4"
-	i := (uintptr(unsafe.Pointer(u)) - uintptr(unsafe.Pointer(&units[0]))) / unsafe.Sizeof(*u)
-	n := 5
-	for names[5*int(i)+n-1] == ' ' {
-		n--
-	}
-	return unsafe.Slice(unsafe.StringData(names[5*i:]), n)
-}
-
 // isFixed is for a disk that is not on USB.
-func (u *unit) isFixed() bool { return u.name()[0] == 's' }
+func (u *unit) isFixed() bool { return u.kind != usbDisks }
+
+func (u *unit) name() []byte { return u.label[:u.labelEnd] }
 
 // announce starts a message about the disk.
 func (u *unit) announce(line *eventLine) {
-	switch name := u.name(); {
-	case !u.isFixed():
-		line.text("USB disk ")
-	case name[1] == 'c':
-		line.text("SCSI disk ")
-	default:
-		line.text("SATA disk ")
-	}
+	line.text(u.kind.title)
+	line.text(" ")
 	line.bytes(u.name())
 	line.text(": ")
 }
@@ -370,7 +395,9 @@ func (u *unit) leave() bool {
 	u.releaseMedia()
 	forgetUpdates(&u.sharedDisk)
 	u.disk.Close()
+	slot := u.unitSlot
 	clear(bytesOf(uintptr(unsafe.Pointer(u)), unsafe.Sizeof(*u)))
+	u.unitSlot = slot
 	return true
 }
 

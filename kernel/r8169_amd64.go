@@ -206,12 +206,3 @@ func (d *r8169) receive() bool {
 
 // Accesses to registers that are smaller than 32 bits. The compiler must not
 // leave them out or combine them.
-
-//go:noinline
-func load8at(addr uintptr) byte { return *(*byte)(unsafe.Pointer(addr)) }
-
-//go:noinline
-func load16at(addr uintptr) uint16 { return *(*uint16)(unsafe.Pointer(addr)) }
-
-//go:noinline
-func store16(addr uintptr, value uint16) { *(*uint16)(unsafe.Pointer(addr)) = value }

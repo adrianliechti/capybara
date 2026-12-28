@@ -27,7 +27,7 @@ import (
 // kernel. Use the machine's displayed host key and a new, disposable disk.
 func TestHostShell(t *testing.T) {
 	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") != "" {
-		t.Skip("run make test-host-shell PI_TOOLS=... or PLATFORM=pc PC_TOOLS=...")
+		t.Skip("run make test-host-shell HOST_TOOLS=...")
 	}
 	if os.Getenv("NETWORK") != "on" {
 		t.Fatal("test-host-shell needs NETWORK=on")
@@ -518,7 +518,7 @@ func TestBoardHostLaunchers(t *testing.T) {
 // UUID and WFS2 node numbers. A descriptor from the previous mount is stale.
 func TestHostShellUSB(t *testing.T) {
 	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") == "" {
-		t.Skip("run on a Pi card with PI_TOOLS")
+		t.Skip("run on a Pi card with HOST_TOOLS")
 	}
 	path := filepath.Join(t.TempDir(), "stick.img")
 	usbImage(t, path, "1024")

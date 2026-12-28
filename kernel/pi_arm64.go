@@ -8,8 +8,7 @@ import "unsafe"
 // apart. Both have a GIC-400, a PL011 and the firmware's mailbox. Everything
 // else is in files of its own.
 const (
-	bootPlatform = bootInfo + 28 // 2 for a Raspberry Pi
-	bootStates   = bootInfo + 64 // of the other CPUs, for piSecondary
+	bootStates = bootInfo + 64 // of the other CPUs, for piSecondary
 
 	// The first GiB. Devices share the uncached part with the CPUs, and the
 	// GPU has its end. The firmware of a Pi 4 waits in the first page, and

@@ -13,6 +13,27 @@ var serialQueue struct {
 	broken     bool
 }
 
+// serialRoom is how many bytes the UART's FIFO surely takes. The kernel reads
+// only once for each 16 whether it is empty, which every one has room for.
+var serialRoom int
+
+// serialWrite also shows the byte on a screen. QEMU's own machines have none,
+// and a line that takes everything at once.
+func serialWrite(ch byte) {
+	if queuesSerial() {
+		showText(ch)
+		queueSerial(ch)
+		return
+	}
+	if serialRoom == 0 {
+		for !serialEmpty() {
+		}
+		serialRoom = 16
+	}
+	serialRoom--
+	serialSend(ch)
+}
+
 func queueSerial(ch byte) {
 	q := &serialQueue
 	if q.broken {
@@ -44,12 +65,31 @@ func sendSerial() {
 	q := &serialQueue
 	for q.head != q.tail && !serialFull() {
 		serialSend(q.buffer[q.head%uint32(len(q.buffer))])
+		serialRoom-- // which only some UARTs look at
 		q.head++
 	}
 	if waiting := q.head != q.tail; waiting != q.waiting {
 		q.waiting = waiting
 		serialNotify(waiting)
 	}
+}
+
+// showConsole has the output so far arrive, before something takes long.
+func showConsole() {
+	if queuesSerial() {
+		flushConsole()
+	}
+}
+
+// stay ends the machine after a message, which would go with it from a screen.
+func stay() {
+	if keepsScreen() {
+		flushConsole()
+		for {
+			waitIRQ()
+		}
+	}
+	power(systemOff)
 }
 
 // flushConsole shows everything before the machine stops.

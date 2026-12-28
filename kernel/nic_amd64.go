@@ -65,7 +65,6 @@ func recognizeNIC(vendor, device uint32) (n pcNIC) {
 
 var (
 	pcNICName string
-	nicPolled bool // it has no interrupt that the kernel can use
 )
 
 // startNIC takes the first controller that is connected, or just the first.
@@ -106,12 +105,7 @@ func startNIC() string {
 	}
 	pcNICName = model.name
 	if model.virtio {
-		problem := nic.open(chosen)
-		if problem != "" {
-			link = nil
-			printText("VirtIO network: ")
-		}
-		return problem
+		return startVirtIONIC(chosen)
 	}
 	memory := frames.Block()
 	if memory == 0 {

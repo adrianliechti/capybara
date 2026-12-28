@@ -93,11 +93,7 @@ func addMemory() {
 		frames.addRAM(4<<30, high)
 		return
 	}
-	for i := range min(int(load32(bootRegions)), maxRegions) {
-		if start, end := bootRAM(i); start < end {
-			frames.addRAM(start, end)
-		}
-	}
+	addRegions()
 }
 
 func initRoot(root, l1 uintptr) {

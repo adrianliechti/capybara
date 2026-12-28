@@ -1,8 +1,8 @@
 # Capybara on a Hetzner Cloud server
 
-This guide starts Capybara on an x86-64 server next to its Debian. Debian stays on the server's own disk, and Capybara keeps its files on a separate volume. A reboot returns to Debian.
+This guide starts Capybara on a server next to its Debian. Debian stays on the server's own disk, and Capybara keeps its files on a separate volume. A reboot returns to Debian.
 
-It was tried on a server with 4 AMD CPUs, 16 GB and Debian 13. ARM64 servers have not been tried.
+It was tried with Debian 13 on two servers: x86-64 with 4 AMD CPUs and 16 GB, and ARM64 with 2 Ampere CPUs and 4 GB.
 
 | | |
 | --- | --- |
@@ -27,11 +27,19 @@ VOLUME=/dev/disk/by-id/scsi-0HC_Volume_12345678
 
 ```sh
 HOST_TOOLS_FETCH=1 RUST_TOOLCHAIN=1.100.0 make PLATFORM=pc host-tools
-make PLATFORM=pc PC_TOOLS=$PWD/build/amd64/host-tools/bin build/amd64/efi-default/EFI/BOOT/BOOTX64.EFI
+make PLATFORM=pc HOST_TOOLS=build/amd64/host-tools/bin build/amd64/efi-default/EFI/BOOT/BOOTX64.EFI
 build/amd64/disk create build/hetzner.img 10240
 ```
 
-The image has about 100 MB. **Without `PC_TOOLS` it has neither Zsh nor the yellow console**, and a later build without it replaces the file. `10240` is the size of the volume in MiB.
+For an **ARM64** server, use these commands instead. In the steps below, the image is then `build/efi-default/EFI/BOOT/BOOTAA64.EFI`, and on the server `BOOTAA64.EFI` in place of `BOOTX64.EFI`.
+
+```sh
+HOST_TOOLS_FETCH=1 RUST_TOOLCHAIN=1.100.0 make host-tools
+make PLATFORM=pc ARCH=arm64 HOST_TOOLS=build/host-tools/bin build/efi-default/EFI/BOOT/BOOTAA64.EFI build/disk
+build/disk create build/hetzner.img 10240
+```
+
+The image has about 100 MB. **Without `HOST_TOOLS` it has neither Zsh nor the yellow console**, and a later build without it replaces the file. The build says which one it made. `10240` is the size of the volume in MiB.
 
 ## Prepare the volume
 
@@ -60,7 +68,7 @@ ssh root@$SERVER 'cat > /boot/efi/EFI/capybara/NEW.EFI && sync && sha256sum /boo
 shasum -a 256 build/amd64/efi-default/EFI/BOOT/BOOTX64.EFI
 ```
 
-If both checksums are the same, continue **in Debian**. Check with `findmnt /boot/efi` that the partition is `/dev/sda15`, and change `-d` and `-p` if it is another.
+If both checksums are the same, continue **in Debian**. Check with `findmnt /boot/efi` that the partition is `/dev/sda15`, and change `-d` and `-p` if it is another. With a volume attached, it can be `/dev/sdb15`.
 
 ```sh
 mv /boot/efi/EFI/capybara/NEW.EFI /boot/efi/EFI/capybara/BOOTX64.EFI
@@ -104,7 +112,7 @@ To remove Capybara, delete `/boot/efi/EFI/capybara` in Debian and then the volum
 | Problem | Check |
 | --- | --- |
 | Debian starts instead | The boot entry applies once. Set it again |
-| `zsh` needs an image with host tools | The image was built without `PC_TOOLS` |
+| `zsh` needs an image with host tools | The image was built without `HOST_TOOLS` |
 | No SSH | Has a password been chosen in the console? Does a Hetzner firewall allow port 22? |
 | `system disk` does not show Capybara's disk | Is the volume attached? Capybara looks for volumes only when it starts |
 | The disk `scsi` is "not Capybara's" | That is Debian's disk. Capybara leaves it alone |

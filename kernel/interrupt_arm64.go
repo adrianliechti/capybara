@@ -6,16 +6,14 @@ import "github.com/adrianliechti/capybara/internal/checksum"
 
 // QEMU virt uses a GICv2 CPU interface with the portable machine and a
 // GICv3 redistributor and system registers with Apple's Hypervisor.framework.
-const (
-	gicR    = deviceMap + 0x080a0000 // redistributors
-	kickSGI = 0
-)
+const kickSGI = 0
 
 // A Raspberry Pi has its GICv2 elsewhere.
 var (
 	gic       uintptr = deviceMap + 0x08000000
 	gicCPU    uintptr = deviceMap + 0x08010000
-	serialSPI uint32  = 33 // PL011
+	gicR      uintptr = deviceMap + 0x080a0000 // redistributors
+	serialSPI uint32  = 33                     // PL011
 )
 
 func initGICv3CPU()
@@ -31,7 +29,7 @@ func initInterrupts() {
 	}
 	caps, _ := hwcap()
 	checksum.Configure(true, caps&(1<<4) != 0) // PMULL
-	gicv3 = load32(bootGICVersion) == 3
+	gicv3 = load32(bootGICVersion) == 3 || onPC() && acpi.redistributors
 	if gicv3 {
 		wakeRedistributor(0)
 		store32(gic+0x84, 0xffffffff) // group 1 SPIs 32..63

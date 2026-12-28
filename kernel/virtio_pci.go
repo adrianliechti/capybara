@@ -63,32 +63,6 @@ func (v *virtioPCI) find(d pciDevice) bool {
 	return v.common != 0 && v.notify != 0 && v.config != 0
 }
 
-// interrupt has the first queue use a vector on CPU 0. It returns false if that
-// is not possible.
-func (v *virtioPCI) interrupt(d pciDevice, vector uint32) bool {
-	at := d.capability(pciMSIX)
-	if at == 0 {
-		return false
-	}
-	place := d.read(at + 4)
-	if place&7 > 5 {
-		return false
-	}
-	offset := uintptr(place &^ 7)
-	table := d.registers(0x10+uintptr(place&7)*4, offset+16)
-	if table == 0 {
-		return false
-	}
-	table += offset
-	d.write(at, d.read(at)&^(1<<30)|1<<31)
-	store32(table, 0xfee00000|acpi.apicIDs[0]<<12)
-	store32(table+4, 0)
-	store32(table+8, vector)
-	store32(table+12, 0) // no mask
-	v.vector = true
-	return true
-}
-
 func (v *virtioPCI) read(reg uintptr) uint32 {
 	c := v.common
 	switch reg {
@@ -161,14 +135,32 @@ func (d *queue) openVirtIO(v *virtioPCI, p pciDevice, wanted uint32) string {
 	return ""
 }
 
-var nicPCI virtioPCI
+var (
+	nicPCI    virtioPCI
+	nicPolled bool // it has no interrupt that the kernel can use
+)
 
 func (d *virtioNet) open(p pciDevice) string {
 	if msg := d.rx.openVirtIO(&nicPCI, p, netMAC); msg != "" {
 		return msg
 	}
-	nicPolled = !nicPCI.interrupt(p, networkVector)
+	nicPolled = !nicPCI.interrupt(p)
 	msg := d.start()
-	nicPolled = !nicPCI.vector
+	nicPolled = nicPolled || !nicPCI.vector
 	return msg
+}
+
+// startVirtIONIC takes the network controller of a virtual machine.
+func startVirtIONIC(d pciDevice) string {
+	problem := nic.open(d)
+	if problem != "" {
+		link = nil
+		printText("VirtIO network: ")
+	}
+	return problem
+}
+
+func (d pciDevice) isVirtIO(old, id uint32) bool {
+	n := d.read(0)
+	return n&0xffff == virtioVendor && (n>>16 == old || n>>16 == id)
 }
