@@ -166,6 +166,16 @@ TEXT ·readMSR(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ AX, ret+8(FP)
 	RET
 
+TEXT ·cpuid(SB),NOSPLIT|NOFRAME,$0-24
+	MOVL leaf+0(FP), AX
+	MOVL sub+4(FP), CX
+	CPUID
+	MOVL AX, a+8(FP)
+	MOVL BX, b+12(FP)
+	MOVL CX, c+16(FP)
+	MOVL DX, d+20(FP)
+	RET
+
 TEXT ·writeMSR(SB),NOSPLIT|NOFRAME,$0-16
 	MOVL register+0(FP), CX
 	MOVL value+8(FP), AX

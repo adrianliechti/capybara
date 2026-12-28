@@ -60,6 +60,125 @@ TEXT ·enter(SB),NOSPLIT|NOFRAME,$0-8
 
 TEXT userSync(SB),NOSPLIT|NOFRAME,$0
 	STP (R0, R1), (RSP)
+	MRS ESR_EL1, R1
+	MOVD $0x6234f801, R0 // MRS of CNTVCT_EL0
+	BIC $0x3e0, R1       // to any register
+	CMP R0, R1
+	BNE other
+	B readCounter<>(SB)
+other:
+	MOVD ZR, R1
+	B saveUser<>(SB)
+
+// readCounter answers a Linux application with its own clock and returns to
+// it, with all other registers as they were. Reads are frequent, and saving
+// the thread for Go takes several times as long. It is clock.nanoseconds of
+// the ticks since the entry. X0 and X1 are on the stack, X2 and X3 go to
+// where saveUser would put them. The assembler takes R27 for offsets that an
+// instruction has no room for, so there must be none here.
+TEXT readCounter<>(SB),NOSPLIT|NOFRAME,$0
+	MOVD 16(RSP), R0
+	STP (R2, R3), 16(R0)
+	MOVD 848(R0), R1 // clockScale
+	CBZ R1, slow
+	MRS CNTVCT_EL0, R2
+	MOVD 840(R0), R3 // clockAt
+	SUB R3, R2
+	UMULH R1, R2, R3
+	MUL R1, R2, R2
+	EXTR $32, R2, R3, R2
+	MOVD 832(R0), R1 // clock
+	ADD R1, R2
+	MOVD 856(R0), R1 // clocks
+	ADD $1, R1
+	MOVD R1, 856(R0)
+	MRS ELR_EL1, R1
+	ADD $4, R1
+	MSR R1, ELR_EL1
+	MRS ESR_EL1, R1
+	UBFX $5, R1, $5, R1
+	CMP $4, R1
+	BLO low
+	// The other registers hold the application's values. Each case below has
+	// two instructions.
+	SUB $4, R1
+	ADR cases, R3
+	ADD R1<<3, R3
+	JMP (R3)
+low:
+	CMP $2, R1
+	BLO stack
+	ADD R1<<3, R0, R3
+	MOVD R2, (R3) // X2 or X3
+	B answered
+stack:
+	ADD $0, RSP, R3
+	ADD R1<<3, R3
+	MOVD R2, (R3) // X0 or X1
+	B answered
+cases:
+	MOVD R2, R4
+	B answered
+	MOVD R2, R5
+	B answered
+	MOVD R2, R6
+	B answered
+	MOVD R2, R7
+	B answered
+	MOVD R2, R8
+	B answered
+	MOVD R2, R9
+	B answered
+	MOVD R2, R10
+	B answered
+	MOVD R2, R11
+	B answered
+	MOVD R2, R12
+	B answered
+	MOVD R2, R13
+	B answered
+	MOVD R2, R14
+	B answered
+	MOVD R2, R15
+	B answered
+	MOVD R2, R16
+	B answered
+	MOVD R2, R17
+	B answered
+	MOVD R2, R18_PLATFORM
+	B answered
+	MOVD R2, R19
+	B answered
+	MOVD R2, R20
+	B answered
+	MOVD R2, R21
+	B answered
+	MOVD R2, R22
+	B answered
+	MOVD R2, R23
+	B answered
+	MOVD R2, R24
+	B answered
+	MOVD R2, R25
+	B answered
+	MOVD R2, R26
+	B answered
+	MOVD R2, R27
+	B answered
+	MOVD R2, g
+	B answered
+	MOVD R2, R29
+	B answered
+	MOVD R2, R30
+	B answered
+	MOVD R2, ZR
+	B answered
+answered:
+	LDP 16(R0), (R2, R3)
+	LDP (RSP), (R0, R1)
+	ERET
+slow:
+	LDP 16(R0), (R2, R3)
 	MOVD ZR, R1
 	B saveUser<>(SB)
 
@@ -137,22 +256,26 @@ disable:
 	ISB $15
 	RET
 
-// trapGuestReads has EL0 trap on its counters and on CTR_EL0 (SCTLR_EL1.UCT).
-TEXT ·trapGuestReads(SB),NOSPLIT|NOFRAME,$0-0
+// enterShadow has EL0 trap on its counters and on CTR_EL0 (SCTLR_EL1.UCT).
+TEXT ·enterShadow(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD root+0(FP), R0
+	MRS SCTLR_EL1, R1
+	BIC $0x8000, R1
 	MSR ZR, CNTKCTL_EL1
-	MRS SCTLR_EL1, R0
-	BIC $0x8000, R0
-	MSR R0, SCTLR_EL1
+	MSR R1, SCTLR_EL1
+	MSR R0, TTBR0_EL1
 	ISB $15
 	RET
 
-// allowReads gives the VMM the virtual counter and CTR_EL0.
-TEXT ·allowReads(SB),NOSPLIT|NOFRAME,$0-0
-	MOVD $2, R0
-	MSR R0, CNTKCTL_EL1
-	MRS SCTLR_EL1, R0
-	ORR $0x8000, R0
-	MSR R0, SCTLR_EL1
+// leaveShadow gives the VMM the virtual counter and CTR_EL0.
+TEXT ·leaveShadow(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD root+0(FP), R0
+	MRS SCTLR_EL1, R1
+	ORR $0x8000, R1
+	MOVD $2, R2
+	MSR R2, CNTKCTL_EL1
+	MSR R1, SCTLR_EL1
+	MSR R0, TTBR0_EL1
 	ISB $15
 	RET
 

@@ -31,11 +31,16 @@ type registers struct {
 	sp, pc, pstate, tls, gs uint64
 	esr, far, irq, code     uint64
 	fp                      [832 + 88]byte // see fx
+
+	// Only the shadow MMU's frame has a scale, see setClock.
+	clock, clockAt, clockScale, clocks uint64
+	_                                  [4]uint64 // for the size of a thread
 }
 
 // Offsets used by the interrupt and SYSCALL stubs in user_amd64.s.
 var _ [120]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
 var _ [184]byte = [unsafe.Offsetof(registers{}.code)]byte{}
+var _ [1112]byte = [unsafe.Offsetof(registers{}.clock)]byte{}
 
 func hwcap() (uint64, uint64)            { return 0, 0 } // Go probes x86 features with CPUID.
 func (r *registers) result(value uint64) { r.x[8] = value }

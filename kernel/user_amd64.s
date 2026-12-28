@@ -111,6 +111,11 @@ TEXT spurious<>(SB),NOSPLIT|NOFRAME,$0
 #define cpuIRQs 48
 #define cpuUserSP 56
 #define cpuRSP0 68
+// Offsets in registers.
+#define clockNow 1112
+#define clockAt 1120
+#define clockScale 1128
+#define clockReads 1136
 DATA mxcsr<>+0(SB)/4, $0x1f80
 GLOBL mxcsr<>(SB), RODATA, $4
 
@@ -151,6 +156,21 @@ TEXT trap<>(SB),NOSPLIT|NOFRAME,$0
 	ADDQ $16, SP
 	IRETQ
 fatal:
+	// What is not there reads as zero, see probeMSR and readCounter. Both
+	// instructions have two bytes.
+	LEAQ probed<>(SB), AX
+	CMPQ AX, 16(SP)
+	JEQ skip
+	LEAQ fetch<>(SB), AX
+	CMPQ AX, 16(SP)
+	JNE broken
+skip:
+	ADDQ $2, 16(SP)
+	XORL AX, AX
+	XORL DX, DX
+	ADDQ $16, SP
+	IRETQ
+broken:
 	MOVQ 0(SP), AX
 	MOVQ 16(SP), BX
 	MOVQ CR2, CX
@@ -184,7 +204,63 @@ room:
 	XORPS X15, X15
 	CALL ·fault(SB)
 	UD2
+	// A Linux application's RDTSC or RDTSCP faults (CR4.TSD). Answer with its
+	// own clock and return to it with all other registers as they were. Reads
+	// are frequent, and saving the thread for Go takes much longer. It is
+	// clock.nanoseconds of the ticks since the entry. AX is at 24(SP).
+readCounter:
+	SUBQ $32, SP
+	MOVQ BX, 0(SP)
+	MOVQ CX, 8(SP)
+	MOVQ DX, 16(SP)
+	CPU(BX)
+	MOVQ cpuRSP0(BX), BX
+	MOVQ 0(BX), BX
+	CMPQ clockScale(BX), $0
+	JEQ other
+	CMPQ 40(SP), $0 // the error code
+	JNE other
+	MOVQ 48(SP), AX
+	MOVL AX, CX
+	ANDL $0xfff, CX
+	CMPL CX, $0xffc // the next page may be missing
+	JHI other
+	CALL fetch<>(SB)
+	MOVQ 8(SP), CX
+	CMPW AX, $0x310f // RDTSC
+	JEQ short
+	ANDL $0xffffff, AX
+	CMPL AX, $0xf9010f // RDTSCP, which also has the number of the CPU
+	JNE other
+	XORL CX, CX
+	INCQ 48(SP)
+short:
+	ADDQ $2, 48(SP)
+	LFENCE
+	RDTSC
+	SHLQ $32, DX
+	ORQ DX, AX
+	SUBQ clockAt(BX), AX
+	MULQ clockScale(BX)
+	SHRQ $32, DX, AX
+	ADDQ clockNow(BX), AX
+	INCQ clockReads(BX)
+	MOVQ AX, DX
+	SHRQ $32, DX
+	MOVL AX, AX
+	MOVQ 0(SP), BX
+	ADDQ $48, SP
+	IRETQ
+other:
+	MOVQ 0(SP), BX
+	MOVQ 8(SP), CX
+	MOVQ 16(SP), DX
+	ADDQ $32, SP
+	JMP save
 fromUser:
+	CMPQ 0(SP), $13
+	JEQ readCounter
+save:
 	CPU(AX)
 	MOVQ cpuRSP0(AX), AX
 	MOVQ 0(AX), AX
@@ -311,6 +387,26 @@ restored:
 	MOVQ 112(BX), BP
 	MOVQ 48(BX), BX
 	IRETQ
+
+// fetch reads code of a Linux application, whose page another CPU can take
+// away meanwhile. It is zero then.
+TEXT fetch<>(SB),NOSPLIT|NOFRAME,$0
+	MOVL (AX), AX
+	RET
+
+TEXT probed<>(SB),NOSPLIT|NOFRAME,$0
+	RDMSR
+	RET
+
+// probeMSR is readMSR for a register that the CPU may not have, which reads
+// as zero.
+TEXT ·probeMSR(SB),NOSPLIT|NOFRAME,$0-16
+	MOVL register+0(FP), CX
+	CALL probed<>(SB)
+	SHLQ $32, DX
+	ORQ DX, AX
+	MOVQ AX, ret+8(FP)
+	RET
 
 // The guest's frame has 64-byte vector slots. An XSAVE image splits the
 // halves of a YMM register. A CPU without AVX ignores the upper ones here
