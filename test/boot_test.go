@@ -142,6 +142,9 @@ func (m *machine) until(end string) string {
 func (m *machine) send(command string) {
 	m.t.Helper()
 	m.early = ""
+	if command == "reboot" {
+		m.bootedZsh = false // it may start again, see until
+	}
 	if _, err := fmt.Fprintln(m.in, command); err != nil {
 		m.t.Fatal(err)
 	}
@@ -422,7 +425,7 @@ func TestNoDisk(t *testing.T) {
 	m := boot(t)
 	missing := "no VirtIO block device"
 	if onNVMe() || onSATA() {
-		missing = "no NVMe or SATA disk"
+		missing = "no NVMe, SATA or SCSI disk"
 	}
 	if got := m.until(prompt); !strings.Contains(got, missing) {
 		t.Fatal(got)

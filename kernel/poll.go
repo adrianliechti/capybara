@@ -319,13 +319,7 @@ func (p *process) event(f *description, addr, size uint64, write bool) uint64 {
 		if ^uint64(0)-f.pos <= src[0] {
 			return again
 		}
-		f.pos += src[0]
-		// Linux wakes readers on each eventfd write. An edge-triggered
-		// loop may rely on a new notification without draining it.
-		p.retainEvents(f, p.events(f)&^netstack.Readable)
-		for i := range p.threads[:p.threadEnd] {
-			p.wakePoll(&p.threads[i])
-		}
+		p.signalEvent(f, src[0])
 	} else {
 		if f.pos == 0 {
 			return again
@@ -342,6 +336,19 @@ func (p *process) event(f *description, addr, size uint64, write bool) uint64 {
 		p.retainEvents(f, p.events(f)&^netstack.Writable)
 	}
 	return 8
+}
+
+func (p *process) signalEvent(f *description, value uint64) {
+	f.pos += value
+	if f.pos != 0 && p.hyp.irqEvent(f) {
+		f.pos = 0
+	}
+	// Linux wakes readers on each eventfd write. An edge-triggered
+	// loop may rely on a new notification without draining it.
+	p.retainEvents(f, p.events(f)&^netstack.Readable)
+	for i := range p.threads[:p.threadEnd] {
+		p.wakePoll(&p.threads[i])
+	}
 }
 
 // A pollfd is an int32 and two shorts on both architectures. Never

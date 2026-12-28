@@ -20,19 +20,13 @@ func power(function uint32) {
 		card.park()
 		piPower(function)
 	}
-	callFirmware(uintptr(function), 0, 0, 0)
-}
-
-// stay ends the machine after a message. A Raspberry Pi stays on, because its
-// display would go dark.
-func stay() {
-	if onPi() {
-		flushConsole()
-		for {
-			waitIRQ()
+	if onPC() {
+		if function == systemOff {
+			parkSATA()
 		}
+		flushConsole()
 	}
-	power(systemOff)
+	callFirmware(uintptr(function), 0, 0, 0)
 }
 
 // resetNow is power without anything that could wait or fail.
@@ -43,18 +37,13 @@ func resetNow() {
 	callFirmware(systemReset, 0, 0, 0)
 }
 
-// showConsole has the output so far arrive, before something takes long.
-func showConsole() {
-	if onPi() {
-		flushConsole()
-	}
-}
-
 func initConsole() {
 	clock := uint32(24000000)
 	if onPi() {
 		initPiPins()
 		clock = piUARTClock()
+	} else if onPC() {
+		initACPI()
 	}
 	// PL011 with 115200 8N1 and FIFOs. The divisor has six fractional bits.
 	// A received byte asserts the level interrupt, at the latest after a
@@ -73,30 +62,17 @@ func initConsole() {
 	initInterrupts()
 	if onPi() {
 		initDisplay()
+	} else if onPC() {
+		startGPU()
 	}
 }
 
+// keepsScreen tells whether a display would go dark without the machine.
+func keepsScreen() bool { return pixels.base != 0 || onPi() }
+
+func serialEmpty() bool { return load32(uart+0x18)&(1<<7) != 0 }
 func serialReady() bool { return load32(uart+0x18)&(1<<4) == 0 }
 func serialRead() byte  { return byte(load32(uart)) }
-
-// serialRoom is how many bytes the transmit FIFO surely takes. Read the
-// status only once for each 16, which every PL011 has room for when empty.
-var serialRoom int
-
-func serialWrite(ch byte) {
-	if onPi() {
-		showText(ch)
-		queueSerial(ch)
-		return
-	}
-	if serialRoom == 0 {
-		for load32(uart+0x18)&(1<<7) == 0 {
-		}
-		serialRoom = 16
-	}
-	serialRoom--
-	store32(uart, uint32(ch))
-}
 
 func wallTime() uint64 {
 	if onPi() {

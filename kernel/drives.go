@@ -159,7 +159,7 @@ func (u *unit) format(name, confirm []byte) {
 	}
 	u.first = 0
 	// A USB disk replaces a card that is missing, wherever it was prepared.
-	if !prepareDrive(u, volume.Mounted() && u.isSATA()) {
+	if !prepareDrive(u, volume.Mounted() && u.isFixed()) {
 		return
 	}
 	var line eventLine
@@ -268,6 +268,20 @@ func (d *sharedDisk) tellErrors() {
 		printText(", the last at sector ")
 		printNumber(d.bad)
 	}
+}
+
+// diskName is what the main disk is connected to.
+func diskName() string {
+	if mainUnit >= 0 {
+		return units[mainUnit].kind.title
+	}
+	switch drives.Device {
+	case &virtioBlock:
+		return "VirtIO block"
+	case &drive:
+		return "NVMe"
+	}
+	return "SD card"
 }
 
 func listDrives() bool {

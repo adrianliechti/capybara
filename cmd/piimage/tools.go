@@ -21,6 +21,7 @@ func tools(launcher, dir, output string) error {
 	header := make([]byte, hostboot.Header)
 	copy(header, hostboot.Magic)
 	var body bytes.Buffer
+	var machine uint64 // of the launcher, and so of all
 	for i, name := range hostboot.Names {
 		path := filepath.Join(dir, name)
 		if i == 0 {
@@ -30,9 +31,12 @@ func tools(launcher, dir, output string) error {
 		if err != nil {
 			return err
 		}
+		if i == 0 && len(data) >= 20 {
+			machine = uint64(binary.LittleEndian.Uint16(data[18:]))
+		}
 		var elf vm.Image
-		if r := elf.CheckMachine(data, vm.MachineARM64); r != vm.ImageOK || len(elf.Interpreter) != 0 {
-			return fmt.Errorf("%s must be a static ARM64 ELF (check %s, interpreter %q)", path, r.String(), elf.Interpreter)
+		if r := elf.CheckMachine(data, machine); r != vm.ImageOK || len(elf.Interpreter) != 0 {
+			return fmt.Errorf("%s must be a static ELF for the same CPU as the launcher (check %s, interpreter %q)", path, r.String(), elf.Interpreter)
 		}
 		binary.LittleEndian.PutUint32(header[len(hostboot.Magic)+4*i:], uint32(len(data)))
 		body.Write(data)

@@ -128,6 +128,7 @@ type Bus struct {
 	Keyboard, Ethernet *Device
 	HID                KeyboardStats
 	keys               Keyboard
+	PS2                PS2
 	report             [64]byte
 	next, nextProbe    uint32
 	jammed             bool // the keyboard's endpoint has stopped

@@ -292,7 +292,7 @@ func (s *Stack) inputARP(frame []byte) bool {
 		return s.arp(0, mac, 2)
 	}
 	if (op != 1 && op != 2) || mac != MAC(frame[6:12]) || mac[0]&1 != 0 || mac == (MAC{}) ||
-		src == s.Address || src&s.Mask != s.Address&s.Mask || (op == 2 && MAC(b[18:24]) != s.MAC) {
+		src == s.Address || src&s.Mask != s.Address&s.Mask && (src != s.Gateway || src == 0) || (op == 2 && MAC(b[18:24]) != s.MAC) {
 		return false
 	}
 	s.learn(src, mac)

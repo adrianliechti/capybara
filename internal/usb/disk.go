@@ -6,17 +6,15 @@ import "github.com/adrianliechti/capybara/internal/block"
 // bulk-only transport: a wrapper with the command, then its data, then a wrapper
 // with the status. The caller has it do one thing at a time, on any CPU.
 type Disk struct {
+	block.Span
 	Name [24]byte // vendor and model, with spaces
 
 	device   *Device
 	problem  problem
 	tag      uint32
-	first    uint64 // sector of the part that is in use
-	total    uint64 // in units of block.SectorSize
 	logical  uint64 // bytes per SCSI sector
-	readOnly bool
-	patience int  // seconds until a transfer has failed
-	greeted  bool // it has told its name
+	patience int    // seconds until a transfer has failed
+	greeted  bool   // it has told its name
 	ready    bool
 	uncached bool // see Flush
 	noRest   bool // it miscounts the bytes that are missing
@@ -174,19 +172,19 @@ func (k *Disk) Start() bool {
 		return false
 	}
 	k.logical = size
-	k.total = (last + 1) * (size / block.SectorSize)
 	// MODE SENSE(6) of all pages, like Linux. Many a stick refuses this.
 	clear(b)
 	mode := k.command([16]byte{0x1a, 2: 0x3f, 4: byte(len(b))}, b, true, 3)
-	k.readOnly = mode && b[2]>>7 != 0
+	readOnly := mode && b[2]>>7 != 0
 	cached := mode && writeCache(b)
-	if !k.readOnly && !k.flush() {
+	if !readOnly && !k.flush() {
 		// Only an unsupported opcode is evidence that a stick has no
 		// synchronization command. A real I/O failure, or an advertised
 		// write-back cache that cannot be flushed, must not bypass barriers.
 		k.uncached = !cached && k.sense == 5<<16|0x20<<8
-		k.readOnly = !k.uncached
+		readOnly = !k.uncached
 	}
+	k.Init(k, (last+1)*(size/block.SectorSize), readOnly)
 	k.patience = 30
 	k.ready = !k.Gone()
 	return k.ready
@@ -218,25 +216,12 @@ func (k *Disk) turn() {
 	}
 }
 
-// Narrow leaves out what is before a sector.
-func (k *Disk) Narrow(first uint64) { k.first = first }
-
-func (k *Disk) Sectors() uint64           { return k.total - k.first }
-func (k *Disk) ReadOnly() bool            { return k.readOnly }
 func (k *Disk) LogicalSectorSize() uint64 { return k.logical }
-
-func (k *Disk) Read(sector uint64, dst []byte) bool {
-	return block.Valid(k.Sectors(), sector, len(dst)) && k.move(0x28, k.first+sector, dst)
-}
-
-func (k *Disk) Write(sector uint64, src []byte) bool {
-	return !k.readOnly && block.Valid(k.Sectors(), sector, len(src)) && k.move(0x2a, k.first+sector, src)
-}
 
 // Flush empties the disk's cache. Most sticks do not know the command, and are
 // taken to have no cache, as Linux does: what they have answered is written.
 func (k *Disk) Flush() bool {
-	return !k.readOnly && !k.Gone() && (k.uncached || k.flush())
+	return !k.ReadOnly() && !k.Gone() && (k.uncached || k.flush())
 }
 
 func (k *Disk) flush() bool {
@@ -246,21 +231,14 @@ func (k *Disk) flush() bool {
 	return ok
 }
 
-// Size and Whole also have what Narrow leaves out.
-func (k *Disk) Size() uint64 { return k.total }
-
-func (k *Disk) Whole(sector uint64, data []byte, write bool) bool {
+// The block interface counts in 512 bytes. SCSI counts in logical sectors.
+// Only the two partial edges need a scratch sector. The caller serializes
+// the entire transfer, including the read before a partial write.
+func (k *Disk) Move(sector uint64, data []byte, write bool) bool {
 	op := byte(0x28)
 	if write {
 		op = 0x2a
 	}
-	return !(write && k.readOnly) && block.Valid(k.total, sector, len(data)) && k.move(op, sector, data)
-}
-
-// The block interface counts in 512 bytes. SCSI counts in logical sectors.
-// Only the two partial edges need a scratch sector. The caller serializes
-// the entire transfer, including the read before a partial write.
-func (k *Disk) move(op byte, sector uint64, data []byte) bool {
 	per := k.logical / block.SectorSize
 	at := sector / per
 	skip := int(sector%per) * block.SectorSize
@@ -279,7 +257,7 @@ func (k *Disk) move(op byte, sector uint64, data []byte) bool {
 			return false
 		}
 		n := min(len(data), width-skip)
-		if op == 0x28 {
+		if !write {
 			copy(data[:n], buf[skip:])
 		} else {
 			copy(buf[skip:], data[:n])

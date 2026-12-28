@@ -4,13 +4,12 @@ package main
 
 import "unsafe"
 
-// The first 2 MiB of RAM hold the ELF, followed by the translation
-// tables, an unmapped guard region, and the kernel stack.
+// The kernel ELF is followed by the translation tables, an unmapped
+// guard region and the kernel stack.
 const (
-	ram       = 0x40000000
-	rootTable = ram + 2<<20
-	pageSize  = 4096
-	pageMask  = pageSize - 1
+	ram      = 0x40000000
+	pageSize = 4096
+	pageMask = pageSize - 1
 
 	// The CPU's page tables hold 48-bit physical addresses.
 	physMask = 1<<48 - pageSize
@@ -44,6 +43,9 @@ func bootTable(addr uintptr) *table {
 
 // Tables of the kernel itself, from rootTable on.
 const (
+	rootTable   = ram + 2560<<10
+	kernelTail  = rootTable + 9*pageSize
+	kernelEnd   = kernelTail + pageSize
 	kernelL1    = rootTable + 1*pageSize // physical addresses
 	kernelIO    = rootTable + 2*pageSize
 	kernelRAM   = rootTable + 3*pageSize // the GiB with the kernel
@@ -52,12 +54,11 @@ const (
 	directL1    = rootTable + 6*pageSize
 	kernelLow   = rootTable + 7*pageSize // for a Raspberry Pi
 	kernelHigh  = rootTable + 8*pageSize
-	kernelEnd   = rootTable + 9*pageSize
 
 	// Use the space after the boot tables for the serial transmit buffer.
-	// No loader writes to the second MiB, so the record of a crash can stay.
+	// The crash record starts 3 MiB into RAM, beyond the loaded image.
 	// A Raspberry Pi has its own place for that.
-	freeTables = rootTable + 1<<20
+	freeTables = ram + 3<<20
 )
 
 var _ [freeTables - kernelEnd - serialSize]byte

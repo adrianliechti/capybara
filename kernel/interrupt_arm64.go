@@ -6,16 +6,14 @@ import "github.com/adrianliechti/capybara/internal/checksum"
 
 // QEMU virt uses a GICv2 CPU interface with the portable machine and a
 // GICv3 redistributor and system registers with Apple's Hypervisor.framework.
-const (
-	gicR    = deviceMap + 0x080a0000 // redistributors
-	kickSGI = 0
-)
+const kickSGI = 0
 
 // A Raspberry Pi has its GICv2 elsewhere.
 var (
 	gic       uintptr = deviceMap + 0x08000000
 	gicCPU    uintptr = deviceMap + 0x08010000
-	serialSPI uint32  = 33 // PL011
+	gicR      uintptr = deviceMap + 0x080a0000 // redistributors
+	serialSPI uint32  = 33                     // PL011
 )
 
 func initGICv3CPU()
@@ -23,11 +21,15 @@ func ackGICv3() uint32
 func endGICv3(id uint32)
 
 var gicv3 bool // set before other CPUs start
+var hasEL2 uint32
 
 func initInterrupts() {
+	if hasEL2 != 0 {
+		printText("Capybara EL2\n")
+	}
 	caps, _ := hwcap()
 	checksum.Configure(true, caps&(1<<4) != 0) // PMULL
-	gicv3 = load32(bootGICVersion) == 3
+	gicv3 = load32(bootGICVersion) == 3 || onPC() && acpi.redistributors
 	if gicv3 {
 		wakeRedistributor(0)
 		store32(gic+0x84, 0xffffffff) // group 1 SPIs 32..63
@@ -64,6 +66,9 @@ func initCPUInterrupts(cpu int) {
 	store32(base+0x400, 0x80808080)
 	store32(base+0x418, 0x80808080)
 	store32(base+0x100, 1<<27|1<<kickSGI)
+	if hasEL2 != 0 {
+		store32(base+0x100, 1<<26|1<<30)
+	}
 }
 
 type archCPU struct{}

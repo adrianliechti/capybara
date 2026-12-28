@@ -31,7 +31,10 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("run=ghcr.io/a/b:1@sha256:0 arg=-v env=A=1")); err != "" || string(c.Run) != "ghcr.io/a/b:1@sha256:0" || c.ArgCount != 1 || c.EnvCount != 1 {
 		t.Fatal(err, c)
 	}
-	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+	if err := c.Parse([]byte("guest=native hypervisor=on")); err != "" || !c.Hypervisor {
+		t.Fatal("hypervisor", err)
+	}
+	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Hypervisor || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 		t.Fatal("defaults", err)
 	}
 	for text, want := range map[string]string{
@@ -50,6 +53,8 @@ func TestParse(t *testing.T) {
 		"files=usb":                          "one volume",
 		"files=home":                         "guest=native",
 		"guest=mola arg=one":                 "guest=native",
+		"guest=mola hypervisor=on":           "guest=native",
+		"guest=native hypervisor=yes":        "on or off",
 		"image=timmy env=A=1":                "require run",
 		"guest=mola run=nginx":               "guest=timmy",
 		"guest=native run=nginx":             "guest=timmy",
@@ -95,7 +100,7 @@ func TestParse(t *testing.T) {
 func TestWholeDisk(t *testing.T) {
 	for name, want := range map[string]int{
 		"usb": 1, "usb2": 2, "usb9": 9, "": 0, "us": 0, "usb1": 0, "usb0": 0, "usb10": 0, "usba": 0, "data": 0, "usb:x": 0,
-		"usb22": 0, "sata": 11, "sata2": 12, "sata9": 19, "sata1": 0, "sat": 0, "2": 0,
+		"usb22": 0, "sata": 11, "sata2": 12, "sata9": 19, "scsi": 21, "scsi4": 24, "scsi1": 0, "sata1": 0, "sat": 0, "2": 0,
 	} {
 		if got := WholeDisk([]byte(name)); got != want {
 			t.Errorf("%q is disk %d, not %d", name, want, got)

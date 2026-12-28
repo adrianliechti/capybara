@@ -51,11 +51,20 @@ func findPrint(out string) string {
 	return regexp.MustCompile("SHA256:[A-Za-z0-9+/]{43}").FindString(out)
 }
 
-// A machine with a new disk asks for a password before anything else, and at
-// each start until it has one.
+// A machine with the network utility and a new disk asks for a password
+// before anything else, and at each start until it has one.
 func TestFirstStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path)
+	if os.Getenv("NETWORK") == "off" {
+		// The offline image omits the utility that asks the question.
+		m := boot(t, diskArgs(path)...)
+		if out := m.until(prompt); strings.Contains(out, question) {
+			t.Fatal(out)
+		}
+		m.stop()
+		return
+	}
 	t.Setenv("TEST_ASKS", "1")
 	m := boot(t, diskArgs(path)...)
 	if got := m.until(question); !strings.Contains(got, "Welcome to Capybara OS. This machine has no password yet.") || strings.Contains(got, "Type help") {

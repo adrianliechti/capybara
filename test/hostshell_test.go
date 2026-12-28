@@ -23,11 +23,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// The actual SSH server and the native processes share an emulated ARM64
+// The actual SSH server and the native processes share an emulated
 // kernel. Use the machine's displayed host key and a new, disposable disk.
 func TestHostShell(t *testing.T) {
 	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") != "" {
-		t.Skip("run make test-host-shell PI_TOOLS=...")
+		t.Skip("run make test-host-shell HOST_TOOLS=...")
 	}
 	if os.Getenv("NETWORK") != "on" {
 		t.Fatal("test-host-shell needs NETWORK=on")
@@ -57,7 +57,7 @@ func TestHostShell(t *testing.T) {
 	require("echo $USER $SHELL; whoami", "root /bin/zsh\nroot\n")
 	require("echo shell-private-marker", "shell-private-marker\n")
 	events := h.run("system logs")
-	if !strings.Contains(events, "Capybara OS  /  arm64") || !strings.Contains(events, "WFS2 mounted") ||
+	if !strings.Contains(events, "Capybara OS  /  "+os.Getenv("TEST_ARCH")) || !strings.Contains(events, "WFS2 mounted") ||
 		strings.Contains(events, secret) || strings.Contains(events, "shell-private-marker") {
 		t.Fatal("missing system events or unexpected console input in the log")
 	}
@@ -518,7 +518,7 @@ func TestBoardHostLaunchers(t *testing.T) {
 // UUID and WFS2 node numbers. A descriptor from the previous mount is stale.
 func TestHostShellUSB(t *testing.T) {
 	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") == "" {
-		t.Skip("run on a Pi card with PI_TOOLS")
+		t.Skip("run on a Pi card with HOST_TOOLS")
 	}
 	path := filepath.Join(t.TempDir(), "stick.img")
 	usbImage(t, path, "1024")

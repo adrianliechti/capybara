@@ -2,12 +2,13 @@
 
 #include "textflag.h"
 
-// QEMU virt enters the ELF at EL1h. Use a fixed Go stack with
+// QEMU virt enters the ELF at EL1h or, with virtualization=on, EL2h. Use a fixed Go stack with
 // a minimal g (stack.lo, stack.hi, stackguard0, stackguard1).
 // CPU 0's is at the start of its stack, like the other CPUs' (see cpu.go).
 TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
 	MSR $1, SPSel
+	CALL hostEL1(SB)
 	MOVD $0x40800000, R0
 	MOVD R0, RSP
 	MOVD ZR, R29
@@ -37,10 +38,11 @@ TEXT initCPU<>(SB),NOSPLIT|NOFRAME,$0
 TEXT secondary(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
 	MSR $1, SPSel
+	CALL hostEL1(SB)
 	MOVD R0, R19
 	CALL initCPU<>(SB)
-	MOVD $0x40200000, R0 // rootTable
-	MOVD $0x40205000, R1 // directRoot
+	MOVD $0x40280000, R0 // rootTable
+	MOVD $0x40285000, R1 // directRoot
 	CALL startMMU<>(SB)
 	MOVD $0xffff000000000000, R0
 	ADD R0, R19, g
@@ -61,7 +63,13 @@ TEXT ·callFirmware(SB),NOSPLIT|NOFRAME,$0-40
 	MOVD b+16(FP), R2
 	MOVD c+24(FP), R3
 	DSB $15
+	MOVWU ·hasEL2(SB), R4
+	CBNZ R4, secure
 	HVC $0
+	B called
+secure:
+	SMC $0
+called:
 	MOVD R0, ret+32(FP)
 	RET
 
@@ -270,9 +278,10 @@ TEXT ·publishPage(SB),NOSPLIT|NOFRAME,$0
 	ISB $15
 	RET
 
-TEXT ·zeroPage(SB),NOSPLIT|NOFRAME,$0-8
+TEXT ·zeroPages(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD addr+0(FP), R0
-	ADD $4096, R0, R1
+	MOVD size+8(FP), R1
+	ADD R0, R1
 	MRS DCZID_EL0, R2
 	TBNZ $4, R2, zero
 	MOVD $4, R3

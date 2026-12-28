@@ -31,6 +31,7 @@ const (
 	reading
 	descriptorWait
 	controlWait
+	kvmWait
 )
 
 type thread struct {
@@ -181,9 +182,7 @@ func launch(name, config, cmd, arg []byte) *process {
 		return nil
 	}
 	p := (*process)(unsafe.Pointer(direct(block)))
-	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
-		zeroPage(direct(block) + at)
-	}
+	zeroPages(direct(block), (unsafe.Sizeof(*p)+pageMask)&^pageMask)
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
 	p.inspect = string(cmd) == "inspect"
@@ -244,7 +243,7 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	if !p.native() {
 		p.config.ArgCount, p.config.EnvCount = 0, 0 // a container's, not the launcher's
 	}
-	if hostTarget && (string(cmd) == "terminal" || string(cmd) == "script") {
+	if string(cmd) == "terminal" || string(cmd) == "script" {
 		if !hasHostShell() || !p.initHost(string(cmd) == "terminal") {
 			return "Unable to start the host shell."
 		}
@@ -392,7 +391,7 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if hostTarget && p.guestPID != 0 {
+	if p.guestPID != 0 {
 		if q := byPID(p.guestPID); q != nil {
 			q.streaming = false // Ctrl-T, closed SSH channel or killed launcher
 		}

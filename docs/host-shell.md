@@ -1,6 +1,6 @@
-# Zsh on the Pi host
+# Zsh on the host
 
-The optional ARM64 host tools add a static Zsh 5.9.3 shell, selected Rust utilities and Go management commands to the default Pi image. Zsh runs Mola and Timmy directly. See the [command and provider table](host-commands.md).
+The optional host tools for ARM64 and x86-64 add a static Zsh 5.9.3 shell, selected Rust utilities and Go management commands to the default image of a Pi or a PC. Zsh runs Mola and Timmy directly. See the [command and provider table](host-commands.md).
 
 ## Connect
 
@@ -110,18 +110,20 @@ Follow the [Pi prerequisites](raspberry-pi.md#choose-and-build-a-card), includin
 
 ```sh
 HOST_TOOLS_FETCH=1 RUST_TOOLCHAIN=1.100.0 make host-tools
-make pi-default PI_TOOLS=build/host-tools/bin
+make pi-default HOST_TOOLS=build/host-tools/bin
 ```
+
+For a PC, add `PLATFORM=pc` to `make host-tools`, and `PLATFORM=pc HOST_TOOLS=build/amd64/host-tools/bin` to `make pc`. The build says whether the image has Zsh.
 
 If the stable toolchain is already Rust 1.100.0, omit `RUST_TOOLCHAIN`. The [build recipe](../tools/host-shell/build.sh) uses [pinned archives](../tools/host-shell/inputs.tsv), verifies SHA-256 and reads exact revisions from `../scratch/coreutils` and `../scratch/grep` when available. Set `HOST_TOOLS_SCRATCH` for another parent directory. With fetching enabled it can obtain missing revisions from the upstream repositories. Omit `HOST_TOOLS_FETCH` for offline rebuilds with populated `HOST_TOOLS_CACHE` and `CARGO_HOME`. Defaults are under `build/host-tools`.
 
-The eight ARM64 executables, their upstream notices and the checksums are in `build/host-tools`. The packer checks each ELF, compresses the guest launcher and tools, and runs the boot decoder against the original bytes. Both the card image and the update include the additional notices in the boot partition's `notice.txt`. Use `build/pi/capybara-default.img` for a new card and `build/pi/capybara-default.update` for an existing installation. Keep specifying `PI_TOOLS` for future builds that should include Zsh. Omitting it preserves the Go-only build. The base card stays independent of the guest and shell checkouts.
+The eight ARM64 executables, their upstream notices and the checksums are in `build/host-tools`. The packer checks each ELF, compresses the guest launcher and tools, and runs the boot decoder against the original bytes. Both the card image and the update include the additional notices in the boot partition's `notice.txt`. Use `build/pi/capybara-default.img` for a new card and `build/pi/capybara-default.update` for an existing installation. Keep specifying `HOST_TOOLS` for future builds that should include Zsh. Omitting it preserves the Go-only build. The base card stays independent of the guest and shell checkouts.
 
 ## Test
 
 ```sh
-make test-host-shell PI_TOOLS=build/host-tools/bin
-make test-pi5 PI_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
+make test-host-shell HOST_TOOLS=build/host-tools/bin
+make test-pi5 HOST_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
   PI_TESTS='TestBoardGuests|TestBoardTimmy|TestBoardHostLaunchers|TestHostShellUSB'
 ```
 
@@ -132,6 +134,6 @@ The USB test also removes a stick while the shell has files open, remounts it an
 To test a complete upgrade, keep a previous working `.img` and `.update` together outside the output directory. Give their common path without the extension. The harness works on a copy and waits through the trial period.
 
 ```sh
-make test-pi5 PI_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
+make test-pi5 HOST_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
   PI_PREVIOUS="$PWD/previous/capybara-default" PI_TESTS=TestHostShellUpdate
 ```

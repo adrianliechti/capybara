@@ -50,7 +50,10 @@ func initMemory() {
 	bootTable(rootTable)[0] = kernelL1 | tableDesc
 	bootTable(kernelL1)[1] = kernelRAM | tableDesc
 	bootTable(kernelRAM)[0] = kernelImage | tableDesc
-	for addr := text; addr < end; addr += pageSize {
+	bootTable(kernelRAM)[1] = kernelTail | tableDesc
+	// Preserve the page permissions across the 2 MiB boundary. The
+	// translation tables, serial buffer and crash record follow the ELF.
+	for addr := text; addr < ram+4<<20; addr += pageSize {
 		flags := uint64(normal | uxn | 3)
 		if addr < data&^pageMask {
 			flags |= readOnly
@@ -58,12 +61,14 @@ func initMemory() {
 		if addr >= rodata {
 			flags |= pxn
 		}
-		bootTable(kernelImage)[(addr-ram)/pageSize] = uint64(addr) | flags
-	}
-	for i := 1; i < 512; i++ {
-		if i != 2 { // stack guard
-			bootTable(kernelRAM)[i] = uint64(ram+i<<21) | normal | noExec | 1
+		table := uintptr(kernelImage)
+		if addr >= ram+2<<20 {
+			table = kernelTail
 		}
+		bootTable(table)[addr/pageSize&511] = uint64(addr) | flags
+	}
+	for i := 3; i < 512; i++ { // entry 2 is the stack guard
+		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | normal | noExec | 1
 	}
 	bootTable(directRoot)[0] = directL1 | tableDesc
 	if onPi() {
@@ -74,12 +79,20 @@ func initMemory() {
 		return
 	}
 	bootTable(directL1)[0] = device
+	if onPC() {
+		mapRegions(normal | noExec | 1)
+		bootTable(directL1)[511] = kernelIO | tableDesc
+	}
 	bootTable(directL1)[1] = kernelRAM | tableDesc
-	for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {
+	for addr := uint64(ram + 1<<30); !onPC() && addr < ram+ramSize(); addr += 1 << 30 {
 		bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
 	}
 	enableMMU(rootTable, directRoot)
 	unpackPrograms()
+	if onPC() {
+		addRegions()
+		return
+	}
 	frames.addRAM(ram, ram+ramSize())
 }
 

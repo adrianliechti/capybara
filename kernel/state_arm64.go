@@ -14,6 +14,9 @@ func machineName() string {
 	case pi5:
 		return "Raspberry Pi 5"
 	}
+	if onPC() {
+		return "ARM server"
+	}
 	return "QEMU virt"
 }
 

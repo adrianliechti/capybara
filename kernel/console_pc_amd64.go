@@ -34,7 +34,7 @@ func initDisplay() {
 		return
 	}
 	setMemoryTypes()
-	base := mapMemory(addr, uintptr(pitch)*uintptr(height), combining)
+	base := mapMemory(addr, uintptr(pitch)*uintptr(height), largePage|combining|present|writePage|noExec)
 	if base == 0 {
 		return
 	}
@@ -54,7 +54,7 @@ func initSerial() {
 func queuesSerial() bool { return onPC() }
 
 func serialFull() bool {
-	if serialRoom == 0 && inb(serial+5)&0x20 != 0 {
+	if serialRoom == 0 && serialEmpty() {
 		serialRoom = 16
 	}
 	return serialRoom == 0
@@ -62,10 +62,7 @@ func serialFull() bool {
 
 func serialIdle() bool { return inb(serial+5)&0x40 != 0 }
 
-func serialSend(ch byte) {
-	serialRoom--
-	outb(serial, ch)
-}
+func serialSend(ch byte) { outb(serial, ch) }
 
 // serialNotify asks for the interrupt that says there is room.
 func serialNotify(on bool) {

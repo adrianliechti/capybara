@@ -28,7 +28,11 @@ const (
 
 func switchRoot(addr uintptr)
 func invalidate()
-func zeroPage(addr uintptr)
+
+// zeroPages requires a non-empty page-aligned extent. Large guest RAM
+// faults set up the architecture's clearing loop just once per block.
+func zeroPages(addr, size uintptr)
+func zeroPage(addr uintptr) { zeroPages(addr, pageSize) }
 func publishPage()
 
 func ramSize() uint64 { return max(1<<30, uint64(load32(bootRAMSize))<<20) }
@@ -69,6 +73,7 @@ type memory struct {
 	interp  *guestImage // snapshot supplying the interpreter's demand-paged segments
 	space   vm.Space
 	shadow  shadowMMU
+	hyp     hypervisor
 	root    uintptr
 	asid    uintptr
 
@@ -151,6 +156,7 @@ func (m *memory) load(image []byte, slot int, limit uint64) uint64 {
 
 // release returns all frames. No CPU may use the address space any more.
 func (m *memory) release() {
+	m.hyp.release(m)
 	m.shadow.release(m)
 	if m.image != nil {
 		m.image.release()
@@ -270,9 +276,7 @@ func (m *memory) faultBlock(va, prot uint64) bool {
 	if pa == 0 {
 		return false
 	}
-	for page := pa; page < pa+blockSize; page += pageSize {
-		zeroPage(direct(page))
-	}
+	zeroPages(direct(pa), blockSize)
 	publish(entry, uint64(pa)|toBlock(permissions(prot)))
 	return true
 }
@@ -462,7 +466,7 @@ func (p *process) remap(addr, oldSize, newSize, flags uint64) uint64 {
 		return badAddress
 	}
 	end := addr + old
-	if p.shadow.blocks[0] != 0 {
+	if p.shadow.blocks[0] != 0 || p.hyp.pinned(addr, end) {
 		return noOperation
 	}
 	if p.overlap(addr, end) {

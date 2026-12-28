@@ -37,7 +37,8 @@ func initMemory() {
 	bootTable(rootTable)[256] = directL1 | present | writePage
 	bootTable(kernelL1)[1] = kernelRAM | present | writePage
 	bootTable(kernelRAM)[0] = kernelImage | present | writePage
-	for addr := text; addr < end; addr += pageSize {
+	bootTable(kernelRAM)[1] = kernelTail | present | writePage
+	for addr := text; addr < ram+4<<20; addr += pageSize {
 		flags := uint64(present)
 		if addr >= data&^pageMask {
 			flags |= writePage
@@ -45,12 +46,14 @@ func initMemory() {
 		if addr >= rodata {
 			flags |= noExec
 		}
-		bootTable(kernelImage)[(addr-ram)/pageSize] = uint64(addr) | flags
-	}
-	for i := 1; i < 512; i++ {
-		if i != 2 { // stack guard
-			bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
+		table := uintptr(kernelImage)
+		if addr >= ram+2<<20 {
+			table = kernelTail
 		}
+		bootTable(table)[addr/pageSize&511] = uint64(addr) | flags
+	}
+	for i := 3; i < 512; i++ { // entry 2 is the stack guard
+		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | present | writePage | noExec
 	}
 	if onPC() {
 		mapPC()
@@ -58,6 +61,7 @@ func initMemory() {
 		mapMicroVM()
 	}
 	switchRoot(rootTable)
+	unpackPrograms()
 	addMemory()
 }
 
@@ -89,11 +93,7 @@ func addMemory() {
 		frames.addRAM(4<<30, high)
 		return
 	}
-	for i := range min(int(load32(bootRegions)), maxRegions) {
-		if start, end := bootRAM(i); start < end {
-			frames.addRAM(start, end)
-		}
-	}
+	addRegions()
 }
 
 func initRoot(root, l1 uintptr) {

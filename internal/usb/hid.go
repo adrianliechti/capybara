@@ -123,7 +123,7 @@ var layouts = [...]layout{
 func (b *Bus) SetLayout(name []byte) bool {
 	for i := range layouts {
 		if layouts[i].name == string(name) {
-			b.keys.layout = i
+			b.keys.layout, b.PS2.keys.layout = i, i
 			return true
 		}
 	}

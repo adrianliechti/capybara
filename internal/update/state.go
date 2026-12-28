@@ -6,7 +6,7 @@ import "github.com/adrianliechti/capybara/internal/block"
 // the firmware of a Raspberry Pi finds the partition to start from, and the
 // other one for a start that the kernel has asked for with the flag tryboot.
 // The first line is for Capybara and for the loader of a PC, in
-// kernel/amd64/choose.c. It has each letter at a fixed place.
+// kernel/efi/choose.c. It has each letter at a fixed place.
 type State struct {
 	Start int // the slot that starts
 	Once  int // the one that the loader of a PC starts instead, only once

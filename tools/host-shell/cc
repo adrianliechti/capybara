@@ -9,7 +9,8 @@ done
 if test "$link" = yes; then
     set -- --ld-path="$HOST_BUILD/ld.lld" -static -nostdlib -Wl,--gc-sections \
         -L"$lib" "$lib/crt1.o" "$lib/crti.o" "$@" -lm -lc \
-        "$HOST_BUILD"/sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/libcompiler_builtins-*.rlib "$lib/crtn.o"
+        "$HOST_BUILD"/sysroot/lib/rustlib/"$HOST_TARGET"/lib/libcompiler_builtins-*.rlib "$lib/crtn.o"
 fi
-exec clang --target=aarch64-unknown-linux-musl --sysroot="$HOST_BUILD/zsh-root" \
-    -mno-outline-atomics -fno-stack-protector -std=gnu17 -Wno-error=implicit-function-declaration "$@"
+case "$HOST_TARGET" in aarch64-*) set -- -mno-outline-atomics "$@";; esac
+exec clang --target="$HOST_TARGET" --sysroot="$HOST_BUILD/zsh-root" \
+    -fno-stack-protector -std=gnu17 -Wno-error=implicit-function-declaration "$@"

@@ -192,7 +192,6 @@ const (
 var canHideCPUID bool
 
 func probeMSR(register uint32) uint64
-func cpuid(leaf, sub uint32) (a, b, c, d uint32)
 
 func initShadow() {
 	canHideCPUID = probeMSR(msrPlatform)>>31&1 != 0
@@ -215,17 +214,27 @@ func hideCPUID() {
 	}
 }
 
+// showCPUID ends that before a virtual machine runs on this CPU. The fault
+// would come before the exit to the kernel, and so reach the machine's own
+// kernel, which did not ask for it.
+func showCPUID() {
+	if c := thisCPU(); c.hidesCPUID {
+		c.hidesCPUID = false
+		writeMSR(msrFeatures, readMSR(msrFeatures)&^1)
+	}
+}
+
 // emulate runs a CPUID that faulted in a program of Capybara's own, which
 // sees the CPU as it is.
 func (p *process) emulate(r *registers) bool {
-	if r.esr != 13 || r.code != 0 || !thisCPU().hidesCPUID {
+	if r.esr != 13 || r.code != 0 || !canHideCPUID {
 		return false
 	}
 	code := p.user(r.pc, 2, vm.Read)
 	if code == nil || code[0] != 0x0f || code[1] != 0xa2 {
 		return false
 	}
-	a, b, c, d := cpuid(uint32(r.x[8]), uint32(r.x[7]))
+	a, b, c, d := x86CPUID(uint32(r.x[8]), uint32(r.x[7]))
 	r.x[8], r.x[6], r.x[7], r.x[2] = uint64(a), uint64(b), uint64(c), uint64(d)
 	r.pc += 2
 	return true

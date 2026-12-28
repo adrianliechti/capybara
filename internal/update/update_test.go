@@ -213,7 +213,7 @@ func (m *machine) reset() {
 	}
 }
 
-// loader does what kernel/amd64/choose.c does.
+// loader does what kernel/efi/choose.c does.
 func (m *machine) loader() (int, []byte) {
 	var b sector
 	var s State

@@ -68,7 +68,7 @@ func serviceConsole() {
 // route hands input to whom it is for, also during guest startup.
 func route(ch byte) {
 	p := attached
-	if hostTarget && ch != 0 && hdmi.panel.mode == firstPrompt {
+	if ch != 0 && hdmi.panel.mode == firstPrompt {
 		hdmi.panel.mode = compact
 		screen.Changed = true
 	}
@@ -122,7 +122,7 @@ func (p *process) consoleLimit(n uint64) uint64 {
 	if attached == p {
 		n = min(n, uint64(consoleRoom()/2))
 	}
-	if hostTarget && p.streaming {
+	if p.streaming {
 		n = min(n, consoleOutput-min(consoleOutput, p.logged-p.delivered))
 	}
 	return n
@@ -151,7 +151,7 @@ func (p *process) emitStream(ch byte, diagnostic bool) {
 		}
 		return
 	}
-	if hostTarget && p.streaming {
+	if p.streaming {
 		word := &p.diagnostics[p.logged%consoleOutput/64]
 		mask := uint64(1) << (p.logged % 64)
 		if diagnostic {

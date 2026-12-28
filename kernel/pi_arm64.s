@@ -17,7 +17,7 @@ TEXT piStart(SB),NOSPLIT|NOFRAME,$0
 	MRS MPIDR_EL1, R0
 	TST $0xffff, R0
 	BNE park
-	CALL leaveEL2<>(SB)
+	CALL leaveEL2(SB)
 
 	// The watchdog looks after this too, see watchdog_arm64.go.
 	MRS MIDR_EL1, R0
@@ -121,7 +121,7 @@ done:
 	RET
 
 // leaveEL2 returns at EL1h. Go's assembler does not name EL2's registers.
-TEXT leaveEL2<>(SB),NOSPLIT|NOFRAME,$0
+TEXT leaveEL2(SB),NOSPLIT|NOFRAME,$0
 	MRS CurrentEL, R9
 	CMP $8, R9
 	BNE left
@@ -154,7 +154,7 @@ left:
 // in a table that startPiCPU wrote through to memory.
 TEXT piSecondary<>(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
-	CALL leaveEL2<>(SB)
+	CALL leaveEL2(SB)
 	MRS MPIDR_EL1, R0
 	ORR R0>>8, R0 // A72 counts in the low byte, A76 in the next
 	AND $3, R0

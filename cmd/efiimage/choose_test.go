@@ -16,7 +16,7 @@ import (
 
 // The loader is in C and has its own copy of the layout.
 func TestLoaderConstants(t *testing.T) {
-	source, err := os.ReadFile("../../kernel/amd64/choose.c")
+	source, err := os.ReadFile("../../kernel/efi/choose.c")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestLoaderConstants(t *testing.T) {
 func TestDrive(t *testing.T) {
 	object := filepath.Join(t.TempDir(), "choose.o")
 	cmd := exec.Command("clang", "-target", "x86_64-unknown-none-elf", "-c", "-Os", "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
-		"-mno-sse", "-fpic", "-fvisibility=hidden", "-fshort-wchar", "-o", object, "../../kernel/amd64/choose.c")
+		"-mno-sse", "-fpic", "-fvisibility=hidden", "-fshort-wchar", "-o", object, "../../kernel/efi/choose.c")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("no Clang for x86-64: %v %s", err, out)
 	}

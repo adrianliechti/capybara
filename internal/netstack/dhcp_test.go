@@ -96,6 +96,63 @@ func TestDHCP(t *testing.T) {
 	}
 }
 
+// A server in a cloud has a network of its own, and the router is outside.
+func TestDHCPRouterOutside(t *testing.T) {
+	const server, addr, router, far = IP(0xac1f0101), IP(0xc6336407), IP(0xac1f0101), IP(0x01010101)
+	for _, mask := range []uint32{0xffffffff, 0xffffff00} {
+		s, w := new(Stack), new(wire)
+		s.Attach(make([]Socket, MaxSockets))
+		s.StartDHCP(w, MAC{2, 3, 4, 5, 6, 7}, 123, 1000)
+		for _, kind := range []byte{2, 5} {
+			b := dhcpReply(w.take(t, etherIP), kind, server, addr)
+			put32(b[42+251:], mask)
+			put32(b[42+257:], uint32(router))
+			put16(b[40:], 0) // no checksum
+			s.Input(b)
+		}
+		if !s.Up() || s.Address != addr || s.Mask != IP(mask) {
+			t.Fatalf("wrong config %+v", s.Config)
+		}
+		if mask != 0xffffffff {
+			if s.Gateway != 0 {
+				t.Fatal("accepted a router outside of a subnet")
+			}
+			continue
+		}
+		if s.Gateway != router {
+			t.Fatalf("wrong router %x", s.Gateway)
+		}
+		i := open(t, s, UDP)
+		if err := s.Connect(i, Endpoint{far, 53}); err != 0 {
+			t.Fatalf("could not connect: %d", err)
+		}
+		s.Write(i, []byte("query"), Endpoint{})
+		ask := w.take(t, etherARP)
+		if IP(u32(ask[38:])) != router {
+			t.Fatalf("asked for %x", ask[38:42])
+		}
+		answer := func(from IP) {
+			b, mac := bytes.Clone(ask), MAC{2, 9, 9, 9, 9, 9}
+			copy(b, s.MAC[:])
+			copy(b[6:], mac[:])
+			put16(b[20:], 2)
+			copy(b[22:], mac[:])
+			put32(b[28:], uint32(from))
+			copy(b[32:], s.MAC[:])
+			put32(b[38:], uint32(addr))
+			s.Input(b)
+		}
+		answer(router + 1)
+		if len(w.frames) != 0 {
+			t.Fatal("took the answer of another host")
+		}
+		answer(router)
+		if query := w.take(t, etherIP); IP(u32(query[30:])) != far || MAC(query[:6]) != (MAC{2, 9, 9, 9, 9, 9}) {
+			t.Fatal("the query did not go to the router")
+		}
+	}
+}
+
 func TestLostCarrier(t *testing.T) {
 	s, w := new(Stack), new(wire)
 	s.Attach(make([]Socket, MaxSockets))

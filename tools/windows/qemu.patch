@@ -1,0 +1,14 @@
+--- a/ui/qemu-pixman.c
++++ b/ui/qemu-pixman.c
+@@ -281,3 +281,5 @@
+ #else
+-    return qemu_memfd_alloc(name, size, 0, handle, errp);
++    /* This build only uses process-local surfaces for VNC. */
++    *handle = -1;
++    return g_malloc0(size);
+ #endif
+@@ -292,3 +294,3 @@
+ #else
+-    qemu_memfd_free(ptr, size, handle);
++    g_free(ptr);
+ #endif

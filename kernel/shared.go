@@ -21,23 +21,34 @@ func (p *process) mapShared(addr, length, prot, flags uint64) uint64 {
 		return invalid
 	}
 	size := vm.Length(length)
+	s := p.newShared(size)
+	if s == nil {
+		return noMemory
+	}
+	at := p.mapBacked(addr, size, prot, flags, fileMapping{shared: s})
+	if int64(at) < 0 {
+		s.release()
+	}
+	return at
+}
+
+// A shared object can also outlive any particular mapping, for instance
+// the kvm_run page retained by a vCPU.
+func (p *process) newShared(size uint64) *sharedMemory {
 	key := max(p.app.nextKey, uint64(vm.Limit))
 	if size == 0 || key+size < key {
-		return noMemory
+		return nil
 	}
 	for i := range p.app.shared {
 		s := &p.app.shared[i]
 		if s.users != 0 {
 			continue
 		}
-		at := p.mapBacked(addr, size, prot, flags, fileMapping{shared: s})
-		if int64(at) >= 0 {
-			*s = sharedMemory{account: p.app, users: 1, key: key}
-			p.app.nextKey = key + size
-		}
-		return at
+		*s = sharedMemory{account: p.app, users: 1, key: key}
+		p.app.nextKey = key + size
+		return s
 	}
-	return noMemory
+	return nil
 }
 
 func (s *sharedMemory) page(offset, limit uint64) uintptr {

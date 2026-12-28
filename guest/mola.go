@@ -13,7 +13,7 @@ import (
 
 func init() { products["mola"] = startMola }
 
-// Mola's Debian.
+// Mola's Debian for the architecture that Capybara is built for.
 //
 //go:embed debian.erofs.zst
 var debian string
@@ -60,5 +60,5 @@ func startMola(o options, cfg roomette.Config) error {
 
 func wholeDisk(name string) bool {
 	kind := strings.TrimRight(name, "23456789")
-	return kind == "usb" || kind == "sata"
+	return kind == "usb" || kind == "sata" || kind == "scsi"
 }

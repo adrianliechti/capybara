@@ -25,7 +25,7 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	JMP halt
 secondary:
 	// Its stack is in the direct map, which only the kernel's tables have.
-	MOVQ $0x40200000, AX
+	MOVQ $0x40280000, AX
 	MOVQ AX, CR3
 	MOVQ $0xffff800000000000, AX
 	ADDQ AX, R14
@@ -166,16 +166,6 @@ TEXT ·readMSR(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ AX, ret+8(FP)
 	RET
 
-TEXT ·cpuid(SB),NOSPLIT|NOFRAME,$0-24
-	MOVL leaf+0(FP), AX
-	MOVL sub+4(FP), CX
-	CPUID
-	MOVL AX, a+8(FP)
-	MOVL BX, b+12(FP)
-	MOVL CX, c+16(FP)
-	MOVL DX, d+20(FP)
-	RET
-
 TEXT ·writeMSR(SB),NOSPLIT|NOFRAME,$0-16
 	MOVL register+0(FP), CX
 	MOVL value+8(FP), AX
@@ -258,9 +248,10 @@ TEXT ·publishPage(SB),NOSPLIT|NOFRAME,$0
 	MFENCE
 	RET
 
-TEXT ·zeroPage(SB),NOSPLIT|NOFRAME,$0-8
+TEXT ·zeroPages(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ addr+0(FP), DI
-	MOVQ $512, CX
+	MOVQ size+8(FP), CX
+	SHRQ $3, CX
 	XORQ AX, AX
 	REP; STOSQ
 	RET

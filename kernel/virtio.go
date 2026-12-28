@@ -8,7 +8,8 @@ import (
 	"github.com/adrianliechti/capybara/internal/block"
 )
 
-// VirtIO 1.x MMIO transport with split virtqueues. The kernel's identity
+// VirtIO 1.x with split virtqueues. The registers are those of the MMIO
+// transport, which virtio_pci.go translates for a device behind PCI. The kernel's identity
 // map gives DMA addresses. Block and RNG use submit for one request at a
 // time. Network RX keeps a ring of writable buffers posted, and TX returns
 // before the device has read a frame.
@@ -57,6 +58,7 @@ type descriptor struct {
 type queue struct {
 	desc         [queueSize]descriptor // first, for 16-byte DMA alignment
 	base         uintptr
+	far          transport // of a device behind PCI, or nil
 	features     uint32
 	number, size uint16
 	avail        struct {
@@ -71,11 +73,15 @@ type queue struct {
 	}
 }
 
+type transport interface {
+	read(reg uintptr) uint32
+	write(reg uintptr, value uint32)
+}
+
 type virtioDisk struct {
 	queue
-	sectors  uint64
-	readOnly bool
-	header   struct {
+	block.Span
+	header struct {
 		op, reserved uint32
 		sector       uint64
 	}
@@ -83,8 +89,21 @@ type virtioDisk struct {
 	dma    uint64 // physical address in the reserved disk block
 }
 
-func (d *queue) read(reg uintptr) uint32         { return load32(d.base + reg) }
-func (d *queue) write(reg uintptr, value uint32) { store32(d.base+reg, value) }
+func (d *queue) read(reg uintptr) uint32 {
+	if d.far != nil {
+		return d.far.read(reg)
+	}
+	return load32(d.base + reg)
+}
+
+func (d *queue) write(reg uintptr, value uint32) {
+	if d.far != nil {
+		d.far.write(reg, value)
+		return
+	}
+	store32(d.base+reg, value)
+}
+
 func (d *queue) address(reg uintptr, p unsafe.Pointer) {
 	d.write(reg, uint32(uintptr(p)))
 	d.write(reg+4, uint32(uintptr(p)>>32))
@@ -95,12 +114,12 @@ func (d *virtioDisk) init() string {
 		return msg
 	}
 	// A writable volume needs durable barriers for copy-on-write commits.
-	d.readOnly = d.features&blkReadOnly != 0 || d.features&blkFlush == 0
+	readOnly := d.features&blkReadOnly != 0 || d.features&blkFlush == 0
 	for i := 0; i < 8; i++ {
 		gen := d.read(configGeneration)
 		lo, hi := d.read(capacity), d.read(capacity+4)
 		if d.read(configGeneration) == gen {
-			d.sectors = uint64(hi)<<32 | uint64(lo)
+			d.Init(d, uint64(hi)<<32|uint64(lo), readOnly)
 			return ""
 		}
 	}
@@ -197,20 +216,19 @@ func (d *queue) ready() {
 	d.write(deviceStatus, acknowledge|driver|featuresOK|driverOK)
 }
 
-func (d *virtioDisk) Sectors() uint64 { return d.sectors }
-func (d *virtioDisk) ReadOnly() bool  { return d.readOnly }
-func (d *virtioDisk) Read(sector uint64, dst []byte) bool {
-	return d.request(reqRead, sector, dst)
+func (d *virtioDisk) Move(sector uint64, data []byte, write bool) bool {
+	if write {
+		return d.request(reqWrite, sector, data)
+	}
+	return d.request(reqRead, sector, data)
 }
-func (d *virtioDisk) Write(sector uint64, src []byte) bool {
-	return !d.readOnly && d.request(reqWrite, sector, src)
-}
+
 func (d *virtioDisk) Flush() bool {
-	return !d.readOnly && d.request(reqFlush, 0, nil)
+	return !d.ReadOnly() && d.request(reqFlush, 0, nil)
 }
 
 func (d *virtioDisk) request(op uint32, sector uint64, data []byte) bool {
-	if d.base == 0 || (op != reqFlush && !block.Valid(d.sectors, sector, len(data))) {
+	if d.base == 0 {
 		return false
 	}
 	d.header.op, d.header.sector = op, sector

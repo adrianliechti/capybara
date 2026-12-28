@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Build the optional Pi 5 shell in the project's build tree. The git
+# Build the optional host shell for a Pi or, with HOST_ARCH=x86_64, a PC in the
+# project's build tree. The git
 # checkouts are only read with git archive, even if their trees are dirty.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 here="$root/tools/host-shell"
-out="$root/build/host-tools"
+arch=${HOST_ARCH:-aarch64}
+case "$arch" in
+    aarch64) machine=arm64 out="$root/build/host-tools" inputs="$here/inputs.tsv";;
+    x86_64) machine=amd64 out="$root/build/amd64/host-tools" inputs="$here/inputs-x86_64.tsv";;
+    *) echo "HOST_ARCH must be aarch64 or x86_64" >&2; exit 1;;
+esac
 cache=${HOST_TOOLS_CACHE:-$out/downloads}
 scratch=${HOST_TOOLS_SCRATCH:-$root/../scratch}
 export CARGO_HOME=${CARGO_HOME:-$out/cargo-home}
 export CARGO_TARGET_DIR="$out/target"
-target=aarch64-unknown-linux-musl
+target=$arch-unknown-linux-musl
+triple=${target//-/_}
+cargo_target=CARGO_TARGET_$(echo "$triple" | tr '[:lower:]' '[:upper:]')
 fetch=${HOST_TOOLS_FETCH:-0}
 mkdir -p "$out/bin" "$out/licenses" "$cache"
 work=$(mktemp -d "$out/work.XXXXXXXX")
@@ -31,7 +39,7 @@ while read -r file hash url; do
         exit 1
     fi
     echo "$hash  $dst" | shasum -a 256 -c -
-done < "$here/inputs.tsv"
+done < "$inputs"
 
 source_at() {
     local project=$1 rev=$2 repo="$scratch/$1"
@@ -73,12 +81,13 @@ version=$(rustc --version)
 host=$(rustc -vV | awk '/^host: / {print $2}')
 sys=$(rustc --print sysroot)
 export DYLD_FALLBACK_LIBRARY_PATH="$sys/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$sys/lib/rustlib/$host/bin/rust-lld"
+linker="$sys/lib/rustlib/$host/bin/rust-lld"
+export "${cargo_target}_LINKER=$linker"
 tar -xf "$cache/rust-std.tar.xz" -C "$work/sysroot" --strip-components 2 "rust-std-1.100.0-$target/rust-std-$target"
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="--sysroot $work/sysroot"
+export "${cargo_target}_RUSTFLAGS=--sysroot $work/sysroot"
 if [[ $fetch == 1 ]]; then
     for tool in coreutils grep sed awk tar; do
-        (cd "$work/$tool" && cargo fetch --locked --target "$target")
+        (cd "$work/$tool" && cargo fetch --locked) # also what the build computer needs
     done
 fi
 applets=$(go run ./cmd/piimage applets)
@@ -86,8 +95,8 @@ applets=$(go run ./cmd/piimage applets)
     -p coreutils -p uucore --bin coreutils --no-default-features --features "blake3/pure $applets")
 cp "$out/target/$target/release-small/coreutils" "$work/bin/"
 tar -xf "$cache/musl-dev.apk" -C "$work/sysroot" usr/include
-export CC_aarch64_unknown_linux_musl=clang AR_aarch64_unknown_linux_musl=llvm-ar
-export CFLAGS_aarch64_unknown_linux_musl="--target=$target --sysroot=$work/sysroot"
+export "CC_$triple=clang" "AR_$triple=llvm-ar"
+export "CFLAGS_$triple=--target=$target --sysroot=$work/sysroot"
 export CARGO_PROFILE_RELEASE_STRIP=true CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_DEBUG=0
 for tool in grep sed awk tar; do
@@ -103,12 +112,12 @@ done
 mkdir "$work/zsh"
 tar -xf "$cache/zsh-build/zsh-5.9.3.tar.xz" -C "$work/zsh" --strip-components 1
 cp "$work/zsh/LICENCE" "$work/licenses/zsh.txt"
-ln -s "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER" "$work/ld.lld"
+ln -s "$linker" "$work/ld.lld"
 (
     cd "$work/zsh"
-    export HOST_BUILD="$work" CC="$here/cc" AR=llvm-ar RANLIB=llvm-ranlib STRIP=llvm-strip
+    export HOST_BUILD="$work" HOST_TARGET="$target" CC="$here/cc" AR=llvm-ar RANLIB=llvm-ranlib STRIP=llvm-strip
     export CFLAGS="-Os -fdata-sections -ffunction-sections"
-    ./configure --prefix=/usr --bindir=/bin --build="$(./config.guess)" --host=aarch64-linux-musl \
+    ./configure --prefix=/usr --bindir=/bin --build="$(./config.guess)" --host="$arch-linux-musl" \
         --disable-dynamic --disable-gdbm --disable-pcre --disable-cap --enable-libc-musl \
         --enable-multibyte --with-term-lib=ncursesw
     make -C Src -j"${JOBS:-6}"
@@ -116,7 +125,7 @@ ln -s "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER" "$work/ld.lld"
 )
 chmod 755 "$work/bin/"*
 for file in "$work/bin/"*; do
-    "${DISK_TOOL:-$root/build/disk}" check-image "$file" arm64
+    "${DISK_TOOL:-$root/build/disk}" check-image "$file" "$machine"
 done
 mv "$work/bin/"* "$out/bin/"
 mv "$work/licenses/"* "$out/licenses/"

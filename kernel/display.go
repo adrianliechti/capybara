@@ -24,6 +24,7 @@ type displayPixels struct {
 	scale         int
 	left, top     int
 	half, swapped bool
+	first, last   int                                                  // lines that a card must copy, see gpu.go
 	next          uint64                                               // time of the next update
 	cells         [terminal.MaxRows][terminal.MaxColumns]terminal.Cell // on the display
 }
@@ -65,6 +66,7 @@ func (p *displayPixels) clear() {
 }
 
 func (p *displayPixels) fill(first, last int, rgb uint32) {
+	p.changed(first, last)
 	c := p.color(rgb)
 	at, end := uintptr(first*p.pitch), uintptr(last*p.pitch)
 	for ; at+4 <= end; at += 4 {
@@ -79,7 +81,7 @@ func (p *displayPixels) fill(first, last int, rgb uint32) {
 func showText(ch byte) {
 	if pixels.base != 0 && !hdmi.serialOnly {
 		screen.Put(ch)
-		if hostTarget && (hdmi.panel.mode != firstPrompt || screen.Row != 0) {
+		if hdmi.panel.mode != firstPrompt || screen.Row != 0 {
 			hdmi.panel.mode = compact
 		}
 	}
@@ -131,10 +133,16 @@ func (p *displayPixels) color(c uint32) uint32 {
 // drawScreen brings the display up to date, a part of it at a time. It says
 // whether there is more to do.
 func drawScreen() bool {
-	p, budget := &pixels, 200
-	if p.base == 0 {
+	if pixels.base == 0 {
 		return false
 	}
+	more := pixels.drawCells()
+	pixels.present()
+	return more
+}
+
+func (p *displayPixels) drawCells() bool {
+	budget := 200
 	rows := screen.Rows
 	if hasHostShell() {
 		p.drawPanel()
@@ -175,7 +183,7 @@ func (p *displayPixels) draw(row, column int, c terminal.Cell) {
 	}
 	x := p.left + column*terminal.CellWidth*p.scale
 	y := p.top + row*terminal.CellHeight*p.scale
-	if hostTarget && hdmi.drawn.mode == firstPrompt {
+	if hdmi.drawn.mode == firstPrompt {
 		x = p.width/16 + column*terminal.CellWidth*p.scale
 		y = p.height - 4*terminal.CellHeight*p.scale
 		ink, paper = displayPaper, amber
@@ -190,6 +198,7 @@ func (p *displayPixels) glyph(x, y, scale int, ch byte, ink, paper uint32) {
 	if x < 0 || y < 0 || x+terminal.CellWidth*scale > p.width || y+terminal.CellHeight*scale > p.height {
 		return
 	}
+	p.changed(y, y+terminal.CellHeight*scale)
 	ink, paper = p.color(ink), p.color(paper)
 	if ch < ' ' || ch > '~' {
 		ch = '?'

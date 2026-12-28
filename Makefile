@@ -1,5 +1,6 @@
 .DEFAULT_GOAL := all
-# microvm and virt are QEMU's own machines. PLATFORM=pc is an x86 PC.
+# microvm and virt are QEMU's own machines. PLATFORM=pc is one that starts
+# through UEFI and has its devices on PCI: a PC, or with ARCH=arm64 a server.
 PLATFORM ?= qemu
 ARCH ?= $(if $(filter pc,$(PLATFORM)),amd64,arm64)
 ifeq ($(ARCH),arm64)
@@ -16,7 +17,19 @@ DISK ?= data.img
 DISK_SIZE ?= 65536
 comma := ,
 space := $(subst ,, )
-NETWORK ?= on
+LINUX_RUN := $(filter run-linux test-linux,$(MAKECMDGOALS))
+NETWORK ?= $(if $(LINUX_RUN),off,on)
+WINDOWS_PORT ?= 15901
+WINDOWS_RUN := $(filter run-windows test-windows,$(MAKECMDGOALS))
+ifneq ($(WINDOWS_RUN),)
+MEMORY ?= 7168
+endif
+ifneq ($(LINUX_RUN),)
+# The console and single vCPU can share one CPU. The AMD64 kernel
+# starts at the 1 GiB mark and needs some space above that.
+MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,1280)
+CPUS ?= 1
+endif
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
 MEMORY ?= 2048
@@ -32,9 +45,19 @@ WITH_TIMMY := $(wildcard $(TIMMY)/go.mod)
 GUEST_NAMES := mola$(if $(WITH_TIMMY),$(comma)timmy)
 GUEST_BITS := $(if $(WITH_TIMMY),3,1)
 
+# Optional directory with static tools for the same CPU, which make host-tools
+# builds. The default images of a Pi and of a PC then start Zsh, and share the
+# launcher's place in the image with it.
+HOST_TOOLS ?=
+override HOST_TOOLS := $(strip $(HOST_TOOLS))
+$(foreach old,PI_TOOLS PC_TOOLS,$(if $(strip $($(old))),$(error $(old) is HOST_TOOLS now)))
+BOOT_GUESTS := $(BUILD)/$(if $(HOST_TOOLS),programs.bin,guests.elf)
+TELL_TOOLS := $(if $(HOST_TOOLS),echo "With Zsh and the host tools from $(HOST_TOOLS)",\
+	echo "Without Zsh and the yellow console. For these: make host-tools$(comma) then add HOST_TOOLS=$(BUILD)/host-tools/bin")
+
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
-ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
+ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s kernel/hyp_$(ARCH).s
 TEXT_ADDR := 0x40020000
 KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
@@ -54,13 +77,17 @@ UPDATE := $(filter-out %_test.go,$(wildcard internal/update/*.go))
 # What the tools for images need.
 RECOVERY := $(filter-out %_test.go,$(wildcard internal/recovery/*.go))
 IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) $(RECOVERY)
-VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
+VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go internal/vm/x86.go
 
 HOST := $(shell uname -sm)
 ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
 BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
+# Only the VM targets need nested virtualization. Ordinary virt and Pi
+# boots continue to work on machines that cannot expose EL2.
+EL2 ?= $(if $(filter test-kvm,$(MAKECMDGOALS))$(WINDOWS_RUN)$(LINUX_RUN),on,off)
+TEST_HYPERVISOR := $(EL2)
 # The kernel is started with a GICv3, which KVM cannot offer on a host that has
 # a GICv2, such as a Raspberry Pi 4 or 5.
 HOST_KVM = $(shell test -r /dev/kvm -a -w /dev/kvm && ! grep -qwE 'GICv2|GIC-[0-9]' /proc/interrupts && echo +kvm)
@@ -72,24 +99,36 @@ else
 ACCEL ?= tcg
 endif
 ifneq ($(filter hvf kvm,$(ACCEL)),)
-MACHINE := -accel $(ACCEL) -machine virt,gic-version=3 -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
+MACHINE := -accel $(ACCEL) -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
 else ifeq ($(ACCEL),tcg)
+ifneq ($(filter on,$(EL2))$(filter pc,$(PLATFORM)),)
+MACHINE := -accel tcg -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu cortex-a76 -device loader,addr=0x41fff00c,data=3,data-len=4
+else
 MACHINE := -accel tcg -machine virt,gic-version=2 -cpu cortex-a72
+endif
 else
 $(error ARM64 supports ACCEL=tcg, ACCEL=hvf on Apple silicon or ACCEL=kvm on ARM64 Linux)
+endif
+ifeq ($(PLATFORM),pc)
+EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-aarch64-code.fd /usr/local/share/qemu/edk2-aarch64-code.fd /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw))
+BOOT := $(BUILD)/efi/EFI/BOOT/BOOTAA64.EFI
+MEMORY := 4096
+MACHINE += -nodefaults
 endif
 else
 QEMU ?= qemu-system-x86_64
 AMD64_CC ?= clang -target x86_64-unknown-none-elf
+SVM ?= on
+TEST_HYPERVISOR := $(SVM)
 BOOT := $(BUILD)/boot.rom
 BOOTFLAGS := -m $(MEMORY) -bios $(BOOT) -device loader,file=$(BUILD)/kernel.elf
-ifeq ($(PLATFORM) $(HOST)$(shell test -r /dev/kvm -a -w /dev/kvm && echo +kvm),qemu Linux x86_64+kvm)
-ACCEL ?= kvm
+ifeq ($(HOST)$(shell test -r /dev/kvm -a -w /dev/kvm && echo +kvm),Linux x86_64+kvm)
+ACCEL ?= $(if $(filter qemu,$(PLATFORM))$(LINUX_RUN)$(filter test-kvm,$(MAKECMDGOALS)),kvm,tcg)
 else
 ACCEL ?= tcg
 endif
 ifeq ($(ACCEL),tcg)
-MACHINE := -accel tcg -cpu max
+MACHINE := -accel tcg -cpu max$(if $(filter off,$(SVM)),$(comma)svm=off)
 else ifeq ($(ACCEL),kvm)
 MACHINE := -accel kvm -cpu host
 else
@@ -99,9 +138,6 @@ ifeq ($(PLATFORM),pc)
 # A PC that boots through UEFI, with an NVMe drive and an Intel 82574L.
 EFI_CODE ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd))
 BOOT := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
-# The firmware starts from a disk that the kernel does not know, so that it
-# leaves the tests alone.
-EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device virtio-blk-pci,drive=efi,bootindex=0
 MEMORY := 4096
 MACHINE += -machine q35 -nodefaults
 else
@@ -112,9 +148,13 @@ endif
 # does not turn it on.
 MMU ?= $(if $(filter qemu-hvf qemu-kvm,$(PLATFORM)-$(ACCEL)),shadow,software)
 ifeq ($(PLATFORM),pc)
+# The firmware starts from a disk that the kernel does not know, so that it
+# leaves the tests alone.
+EFI_STICK := -drive if=none,id=efi,format=raw,readonly=on,file=fat:$(BUILD)/efi -device virtio-blk-pci,drive=efi,bootindex=0
 QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none \
-	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK)
+	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK) \
+	$(if $(filter arm64,$(ARCH)),-device virtio-rng-pci)
 else
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
@@ -130,12 +170,13 @@ FORWARD ?=
 UDP_FORWARD ?=
 hostfwd = $(comma)hostfwd=$(1):127.0.0.1:$(2)-:$(3)
 HOSTFWD := $(subst $(space),,\
+    $(if $(WINDOWS_RUN),$(call hostfwd,tcp,$(WINDOWS_PORT),5901))\
     $(if $(SSH_PORT),$(call hostfwd,tcp,$(SSH_PORT),22))\
     $(foreach p,$(FORWARD),$(call hostfwd,tcp,$(p),$(p)))\
     $(foreach p,$(UDP_FORWARD),$(call hostfwd,udp,$(p),$(p))))
 QEMUFLAGS += -netdev user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 ifeq ($(PLATFORM),pc)
-NIC ?= e1000e
+NIC ?= $(if $(filter arm64,$(ARCH)),virtio-net-pci,e1000e)
 QEMUFLAGS += -device $(NIC),netdev=net0
 else
 QEMUFLAGS += -device virtio-net-device,netdev=net0 \
@@ -158,7 +199,7 @@ all: $(BOOT) $(NETTOOL) check-size
 # kernel/mmu.go.
 .PHONY: check-size
 check-size: $(BUILD)/kernel.elf
-	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40200000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
+	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40280000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
 
 run: all guests $(DISK)
 	$(QEMU) $(DEFAULT_FLAGS) $(DRIVE)
@@ -167,7 +208,12 @@ run-base: all $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(DRIVE)
 
 clean:
+ifneq ($(wildcard build/vm/windows.img build/vm/windows-net.img),)
+	@echo "Keeping Windows installations under build/vm/"
+	find build -mindepth 1 ! -path build/vm ! -path build/vm/windows.img ! -path build/vm/windows-net.img -delete
+else
 	rm -rf build
+endif
 
 # Cards for a Raspberry Pi 4 or 5. The firmware of a Pi 4 has to be on the card.
 # It may be distributed for use on a Raspberry Pi, with its licence.
@@ -180,21 +226,13 @@ ifneq ($(ARCH),arm64)
 pi-base pi-default:
 	@echo "A Raspberry Pi needs ARCH=arm64"; exit 1
 else
-pi-default: guests
 pi-base: PI_GUESTS :=
-# Optional directory of static ARM64 binaries. Boot tools share the update
-# slot with the launcher, without depending on user disks or volume names.
-ifneq ($(strip $(PI_TOOLS)),)
-pi-default: $(PI)/programs.bin
-$(PI)/programs.bin: guests $(PI)/piimage
-	$(PI)/piimage tools $(BUILD)/guests.elf "$(PI_TOOLS)" $@
-pi-default: PI_GUESTS := $(GUEST_NAMES) $(PI)/programs.bin $(wildcard $(PI_TOOLS)/NOTICE.txt)
-else
-pi-default: PI_GUESTS := $(GUEST_NAMES) $(BUILD)/guests.elf
-endif
-pi-base pi-default: all $(PI)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
-	$(PI)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
+pi-default: $(BOOT_GUESTS)
+pi-default: PI_GUESTS := $(GUEST_NAMES) $(BOOT_GUESTS) $(if $(HOST_TOOLS),$(wildcard $(HOST_TOOLS)/NOTICE.txt))
+pi-base pi-default: all $(BUILD)/piimage $(addprefix $(PI_FIRMWARE)/,start4.elf fixup4.dat broadcom.txt)
+	$(BUILD)/piimage card "$(VERSION)" $(BUILD)/kernel.elf $(BUILD)/nettool.elf $(PI_FIRMWARE) $(PI)/capybara-$(@:pi-%=%).img $(PI_GUESTS)
 	@echo "SD card image: $(PI)/capybara-$(@:pi-%=%).img"
+	@$(if $(filter pi-default,$@),$(TELL_TOOLS),:)
 
 # The boards as far as QEMU has them. Only a modified one has a Pi 5, see
 # docs/raspberry-pi.md. The firmware is not part of this.
@@ -212,7 +250,7 @@ run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
 PI_TESTS ?= TestBoard.*|TestCRUD|TestDirectories|TestLongFileAfterPowerLoss|TestNetwork|TestTime|TestStorage|TestManagement|TestVolumeTransfers|TestComposeRemote|TestTimmyLogin|TestSSH.*|TestCrash|TestHang|TestGuestAddresses|TestTemperature|TestPowerButton|TestUpdate.*
-ifneq ($(strip $(PI_TOOLS)),)
+ifneq ($(HOST_TOOLS),)
 PI_TESTS := $(PI_TESTS)|TestHostShellUSB$(if $(PI_PREVIOUS),|TestHostShellUpdate)
 endif
 .PHONY: run-pi4 run-pi5 test-pi4 test-pi5
@@ -224,13 +262,9 @@ test-pi4 test-pi5: PI_IMAGE := base
 test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
 	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
-		TEST_HOST_SHELL=$(if $(strip $(PI_TOOLS)),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
+		TEST_HOST_SHELL=$(if $(HOST_TOOLS),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
 		go test -tags=integration -run '^($(PI_TESTS))$$' -count=1 -timeout=$(if $(TEST_LONG),120m,75m) -v ./test
-
-$(PI)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) internal/block/block.go go.mod $(TOOLCHAIN)
-	mkdir -p $(PI)
-	go build -trimpath -o $@ ./cmd/piimage
 
 $(PI_FIRMWARE)/start4.elf: SHA256 := 560ead37044d849325755d3684ac1f74654b3ce6450604a42df6dd832cda9ede
 $(PI_FIRMWARE)/fixup4.dat: SHA256 := d181d5055daebac22513d6904fa9ce21d1e99b852cc391af095ade6f0b45c400
@@ -309,29 +343,40 @@ $(BUILD)/boot.rom: kernel/amd64/reset.S cmd/bootrom/main.go $(BUILD)/kernel.elf
 	$(AMD64_CC) -c $< -o $(BUILD)/reset.o
 	go run ./cmd/bootrom $(BUILD)/reset.o $(BUILD)/kernel.elf $@
 
-BUILD_EFI = mkdir -p $(@D); $(EFI_CC) -o $(BUILD)/efi.o kernel/amd64/efi.c; \
+BUILD_EFI = mkdir -p $(@D); $(EFI_CC) -o $(BUILD)/efi.o kernel/efi/efi.c; \
 	go run ./cmd/efiimage $(BUILD)/efi.o $(BUILD)/kernel.elf $(BUILD)/nettool.elf $@
-EFI_CC = $(AMD64_CC) -c -Os -ffreestanding -fno-stack-protector -mno-red-zone -mno-sse -fpic -fvisibility=hidden \
+EFI_CPU = $(if $(filter arm64,$(ARCH)),$(ARM64_CC) -mgeneral-regs-only -mcmodel=tiny -mstrict-align -fno-jump-tables,$(AMD64_CC) -mno-red-zone -mno-sse)
+ARM64_CC ?= clang -target aarch64-unknown-none-elf
+EFI_CC = $(EFI_CPU) -c -Os -ffreestanding -fno-stack-protector -fpic -fvisibility=hidden \
 	-Wall -Wno-parentheses -Wno-microsoft -fshort-wchar
-EFI_BASE := $(BUILD)/efi/EFI/BOOT/BOOTX64.EFI
-EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/BOOTX64.EFI
-$(EFI_BASE) $(EFI_DEFAULT): kernel/amd64/efi.c kernel/amd64/efi.h cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
+EFI_NAME := $(if $(filter arm64,$(ARCH)),BOOTAA64,BOOTX64).EFI
+EFI_BASE := $(BUILD)/efi/EFI/BOOT/$(EFI_NAME)
+EFI_DEFAULT := $(BUILD)/efi-default/EFI/BOOT/$(EFI_NAME)
+EFI_SOURCES := $(wildcard kernel/efi/efi.? kernel/efi/start_*.h)
+$(EFI_BASE) $(EFI_DEFAULT): $(EFI_SOURCES) cmd/efiimage/main.go $(IMAGE) $(BUILD)/kernel.elf $(BUILD)/nettool.elf
 $(EFI_BASE):
 	$(BUILD_EFI)
-$(EFI_DEFAULT): guests
-	$(BUILD_EFI) $(GUEST_NAMES) $(BUILD)/guests.elf
+# Always, since HOST_TOOLS may be another than for the image that is there.
+$(EFI_DEFAULT): guests $(BOOT_GUESTS)
+	$(BUILD_EFI) $(GUEST_NAMES) $(BOOT_GUESTS)
+	@$(TELL_TOOLS)
 
 # The drive of a PC that starts by itself and takes updates.
 .PHONY: pc pc-base pc-default
 pc: pc-base pc-default
+ifeq ($(ARCH),arm64)
+pc-base pc-default:
+	@echo "Only an x86-64 PC has an image of a disk. For ARM64, build $(EFI_DEFAULT)"; exit 1
+else
 pc-base pc-default: pc-%: $(BUILD)/capybara-pc-%.img
+endif
 $(BUILD)/capybara-pc-base.img: $(EFI_BASE)
 $(BUILD)/capybara-pc-default.img: $(EFI_DEFAULT)
-$(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/amd64/choose.c kernel/amd64/efi.h $(IMAGE)
-	$(EFI_CC) -o $(BUILD)/choose.o kernel/amd64/choose.c
+$(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-default.img: kernel/efi/choose.c kernel/efi/efi.h $(IMAGE)
+	$(EFI_CC) -o $(BUILD)/choose.o kernel/efi/choose.c
 	go run ./cmd/efiimage disk "$(VERSION)" $(BUILD)/choose.o $(filter %.EFI,$^) $@
 
-$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) internal/block/block.go $(FS) $(CHECKSUM) $(VM) go.mod Makefile $(TOOLCHAIN)
+$(BUILD)/disk: $(filter-out %_test.go,$(wildcard cmd/disk/*.go)) $(BLOCK) $(FS) $(CHECKSUM) $(VM) go.mod Makefile $(TOOLCHAIN)
 	go build -trimpath -o $@ ./cmd/disk
 
 # Only public CA certificates enter the image. Use the build machine's
@@ -386,8 +431,10 @@ GUEST_MODULES := $(CURDIR) $(abspath $(ROOMETTE)) $(if $(WITH_TIMMY),$(abspath $
 
 launcher: | $(BUILD)
 	mkdir -p "$(GUEST_DIR)"
-	cp guest/main.go guest/ports.go guest/mola.go "$(MOLA)/shell/assets/debian.erofs.zst" "$(GUEST_DIR)/"
-	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(TIMMY)/cli/assets/guest.erofs.zst" "$(GUEST_DIR)/")
+	cp guest/main.go guest/ports.go guest/mola.go "$(GUEST_DIR)/"
+	cp "$(MOLA)/shell/assets/debian-$(ARCH).erofs.zst" "$(GUEST_DIR)/debian.erofs.zst"
+	$(if $(WITH_TIMMY),cp guest/timmy.go guest/login.go guest/share.go guest/compose.go guest/services.go guest/exec.go "$(TIMMY)/cli/exec.sh" "$(GUEST_DIR)/")
+	$(if $(WITH_TIMMY),cp "$(TIMMY)/cli/assets/guest-$(ARCH).erofs.zst" "$(GUEST_DIR)/guest.erofs.zst")
 	printf 'go %s\nuse (\n' "$$(awk '$$1 == "go" { print $$2 }' "$(if $(WITH_TIMMY),$(TIMMY),$(ROOMETTE))/go.mod")" >"$(GUEST_DIR)/go.work"
 	printf '\t"%s"\n' $(foreach dir,$(GUEST_MODULES),"$(dir)") >>"$(GUEST_DIR)/go.work"
 	echo ')' >>"$(GUEST_DIR)/go.work"
@@ -434,22 +481,27 @@ TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
 
+$(BUILD)/guests.elf: guests
+$(BUILD)/programs.bin: guests $(BUILD)/piimage
+	$(BUILD)/piimage tools $(BUILD)/guests.elf "$(HOST_TOOLS)" $@
+$(BUILD)/piimage: $(filter-out %_test.go,$(wildcard cmd/piimage/*.go)) internal/hostboot/bundle.go $(VM) $(IMAGE) $(FS) $(CHECKSUM) $(BLOCK) go.mod $(TOOLCHAIN) | $(BUILD)
+	go build -trimpath -o $@ ./cmd/piimage
+
 .PHONY: host-tools test-host-shell
 host-tools: $(BUILD)/disk
-	DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
+	HOST_ARCH=$(if $(filter amd64,$(ARCH)),x86_64,aarch64) DISK_TOOL="$(BUILD_ABS)/disk" bash tools/host-shell/build.sh
 
-ifneq ($(ARCH),arm64)
+ifeq ($(HOST_TOOLS),)
 test-host-shell:
-	@echo "The host tools require ARCH=arm64"; exit 1
-else
-ifneq ($(strip $(PI_TOOLS)),)
-test-host-shell: all $(BUILD)/disk $(PI)/programs.bin
-	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(QEMUFLAGS) $(call program_flags,$(PI)/programs.bin,$(GUEST_BITS))" \
+	@echo "Set HOST_TOOLS to the directory with the static host tools"; exit 1
+else ifneq ($(filter pc-amd64 pc-arm64 qemu-arm64,$(PLATFORM)-$(ARCH)),)
+test-host-shell: HOST_SHELL_FLAGS = $(if $(filter pc,$(PLATFORM)),$(DEFAULT_FLAGS),$(QEMUFLAGS) $(call program_flags,$(BOOT_GUESTS),$(GUEST_BITS)))
+test-host-shell: all $(BUILD)/disk $(if $(filter pc,$(PLATFORM)),$(EFI_DEFAULT),$(BOOT_GUESTS))
+	$(TEST_ENV) TEST_HOST_SHELL=1 QEMUFLAGS="$(HOST_SHELL_FLAGS)" \
 		go test -count=1 -timeout 4m -tags=integration -v -run '^TestHostShell$$' ./test
 else
 test-host-shell:
-	@echo "Set PI_TOOLS to the directory with the static ARM64 host tools"; exit 1
-endif
+	@echo "The host tools require ARCH=arm64 or PLATFORM=pc"; exit 1
 endif
 
 # The same verified workload over a memory device and an xHCI USB disk.
@@ -494,6 +546,128 @@ native-test-program: all
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
+
+$(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S test/kvm/amd64.c
+	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/kvm
+	touch "$@"
+
+.PHONY: test-kvm
+test-kvm: all $(BUILD)/disk $(BUILD)/kvm.elf
+	$(TEST_ENV) TEST_KVM="$(BUILD_ABS)/kvm.elf" TEST_HYPERVISOR="$(TEST_HYPERVISOR)" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestKVM$$' -count=1 -v ./test
+
+# One VirtIO console. The native VMM contains the boot payload.
+LINUX_ELF := $(BUILD)/linux/linux.elf
+LINUX_DISK := $(BUILD)/linux/demo.img
+LINUX_TEST_COUNT ?= 1
+$(LINUX_ELF): $(filter-out tools/linux/linux.vm,$(wildcard tools/linux/*))
+	docker buildx build --platform linux/$(ARCH) --target vm --output type=local,dest=$(@D) tools/linux
+	touch $@
+
+$(LINUX_DISK): $(LINUX_ELF) $(BUILD)/disk tools/linux/linux.vm
+	$(BUILD)/disk create "$@.tmp" 64
+	$(BUILD)/disk import-image "$@.tmp" program "$(LINUX_ELF)"
+	$(BUILD)/disk put "$@.tmp" tools/linux/linux.vm linux.vm
+	mv "$@.tmp" "$@"
+
+.PHONY: linux-demo run-linux test-linux
+linux-demo: $(LINUX_DISK)
+run-linux: all $(LINUX_DISK)
+	@echo 'Outer $(ARCH) CPU uses QEMU $(ACCEL)$(if $(filter tcg,$(ACCEL)), (software emulation),). Guest CPU runs through Capybara /dev/kvm.'
+	@echo 'At the Capybara prompt type "attach linux". Exit the guest shell to shut it down.'
+	$(QEMU) $(QEMUFLAGS) -snapshot -drive if=none,id=d0,format=raw,file="$(LINUX_DISK)" -device $(DISK_DEVICE),drive=d0
+
+test-linux: all $(BUILD)/disk $(LINUX_ELF)
+	@echo 'Testing Linux on $(ARCH) with outer QEMU $(ACCEL), $(CPUS) CPU(s) and $(MEMORY) MiB'
+	$(TEST_ENV) TEST_LINUX="$(BUILD_ABS)/linux/linux.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestLinuxGuest$$' -count=$(LINUX_TEST_COUNT) -v ./test
+
+# Bochs can expose Intel VMX on a development machine without an Intel CPU.
+ifeq ($(origin BOCHS),undefined)
+BOCHS := build/amd64/bochs-host/bochs
+$(BOCHS): test/kvm/bochs/build.sh
+	sh $< $@
+test-vmx: $(BOCHS)
+endif
+.PHONY: test-vmx
+test-vmx:
+	$(MAKE) ARCH=amd64 build/amd64/disk build/amd64/kvm.elf build/amd64/linux/linux.elf
+	$(MAKE) -f test/kvm/bochs/Makefile ARCH=amd64 build/amd64/bochs/boot.rom
+	python3 test/kvm/bochs/run.py "$(BOCHS)"
+
+# A native VMM runs in Capybara. The outer QEMU exposes EL2 through HVF.
+# Keep the persistent machine out of the build tree. Tests get a separate
+# installer disk and write only to a temporary outer QEMU snapshot.
+WINDOWS_STORAGE ?= nvme
+WINDOWS_BOOT ?= auto
+WINDOWS_TEST_DISK = build/vm/setup-$(WINDOWS_STORAGE)$(if $(VIRTIO_ISO),-net).img
+WINDOWS_DISK ?= $(if $(filter test-windows,$(MAKECMDGOALS)),$(WINDOWS_TEST_DISK),windows.img)
+WINDOWS_SOURCE ?= $(firstword $(wildcard build/vm/windows-net.img build/vm/windows.img))
+QEMU_SOURCE := build/vm/release/qemu-10.1.5.tar.xz
+$(QEMU_SOURCE):
+	mkdir -p $(@D)
+	curl -fL --retry 3 --proto '=https' -o "$@.tmp" "https://download.qemu.org/$(@F)"
+	mv "$@.tmp" "$@"
+
+.PHONY: windows-vmm windows-demo run-windows test-windows view-windows test-windows-viewer
+windows-vmm: $(QEMU_SOURCE)
+	docker buildx build --platform linux/arm64 --build-context release=build/vm/release \
+		--output type=local,dest=build/vm/vmm tools/windows
+
+windows-demo: $(BUILD)/disk
+	@test "$(ARCH)" = arm64 || { echo 'windows-demo requires ARCH=arm64'; exit 1; }
+	@test -f "$(WINDOWS_ISO)" || { echo 'Set WINDOWS_ISO to the Windows 11 ARM64 ISO'; exit 1; }
+	@test ! -e "$(WINDOWS_DISK)" || { echo 'Disk exists. Use run-windows or a fresh WINDOWS_DISK.'; exit 1; }
+	$(MAKE) windows-vmm
+	sh tools/windows/image.sh "$(WINDOWS_DISK)" "$(WINDOWS_ISO)" "$(VIRTIO_ISO)" "$(WINDOWS_STORAGE)"
+
+.PHONY: windows-upgrade
+windows-upgrade: $(BUILD)/disk
+	@test "$(ARCH)" = arm64 || { echo 'windows-upgrade requires ARCH=arm64'; exit 1; }
+	@test -f "$(WINDOWS_SOURCE)" || { echo 'Set WINDOWS_SOURCE to a shut down Windows disk'; exit 1; }
+	@test ! -e "$(WINDOWS_DISK)" || { echo 'Choose a fresh WINDOWS_DISK.'; exit 1; }
+	$(MAKE) windows-vmm
+	sh tools/windows/image.sh "$(WINDOWS_DISK)" "" "$(VIRTIO_ISO)" "" "$(WINDOWS_SOURCE)"
+
+# The guest VNC server uses RFB None on loopback. macOS Screen Sharing
+# can prompt for a password even when the server offers no such option.
+WINDOWS_VIEWER ?= on
+VIEWER_BIN := build/vm/windows-viewer
+VIEWER_CC := clang -fobjc-arc -Wall -Wextra -O2 -framework Cocoa
+$(VIEWER_BIN): tools/windows/viewer.m
+	@mkdir -p $(@D)
+	$(VIEWER_CC) -o $@.tmp $<
+	mv $@.tmp $@
+
+build/vm/viewer-test: tools/windows/viewer_test.m tools/windows/viewer.m
+	@mkdir -p $(@D)
+	$(VIEWER_CC) -o $@ $<
+
+test-windows-viewer: build/vm/viewer-test
+	$<
+	python3 -B tools/windows/run_test.py
+
+view-windows: $(VIEWER_BIN)
+	python3 tools/windows/run.py --port $(WINDOWS_PORT) --viewer $(VIEWER_BIN)
+
+ifeq ($(WINDOWS_VIEWER)/$(ACCEL),on/hvf)
+run-windows: $(VIEWER_BIN)
+run-windows: VIEWER_FLAGS := --viewer $(VIEWER_BIN)
+endif
+run-windows test-windows: all $(BUILD)/disk
+	@test "$(ARCH)/$(ACCEL)/$(EL2)/$(NETWORK)" = arm64/hvf/on/on || \
+		{ echo 'The Windows demo requires ARM64 HVF with EL2=on and NETWORK=on'; exit 1; }
+	@if ! test -f "$(WINDOWS_DISK)"; then \
+		if test "$@" = run-windows && test -z "$(WINDOWS_ISO)" && test -f "$(WINDOWS_SOURCE)"; then \
+			$(MAKE) windows-upgrade WINDOWS_DISK="$(WINDOWS_DISK)"; \
+		else \
+			$(MAKE) windows-demo WINDOWS_DISK="$(WINDOWS_DISK)"; \
+		fi; \
+	fi
+	python3 tools/windows/run.py --port $(WINDOWS_PORT) --machine "$(WINDOWS_DISK)" --boot $(WINDOWS_BOOT) \
+		$(if $(filter test-windows,$@),--test build/vm/setup.png,$(VIEWER_FLAGS)) -- \
+		$(QEMU) $(QEMUFLAGS) $(if $(filter test-windows,$@),-snapshot) \
+		-drive if=none,id=d0,format=raw,file="$(WINDOWS_DISK)" -device virtio-blk-device,drive=d0
 
 # Optional. Install the matching rust-std component with rustup target add.
 RUSTC ?= rustc
@@ -843,6 +1017,11 @@ test-addresses: guest-mola all $(BUILD)/disk
 .PHONY: test-pc
 test-pc:
 	$(MAKE) PLATFORM=pc test test-timmy test-compose test-ssh test-storage test-management test-addresses
+
+# The same for a server with an ARM64 CPU.
+.PHONY: test-server
+test-server:
+	$(MAKE) PLATFORM=pc ARCH=arm64 test test-timmy test-compose test-ssh test-storage test-management test-addresses
 
 # Updates of a PC that starts from its own drive. The boards of test-pi4 and
 # test-pi5 have the same tests.

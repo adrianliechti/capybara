@@ -208,7 +208,7 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 }
 
 func (p *process) canFork() bool {
-	if p.tool && !p.hostShell() || p.admin || p.shadow.blocks[0] != 0 || p.exited {
+	if p.tool && !p.hostShell() || p.admin || p.shadow.blocks[0] != 0 || p.hyp.active() || p.exited {
 		return false
 	}
 	for i := range p.volumes {

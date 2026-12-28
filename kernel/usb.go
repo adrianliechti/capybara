@@ -33,8 +33,6 @@ var (
 	usbScan    uint64
 )
 
-func usesUSB() bool { return mainUnit >= 0 && mainUnit < usbUnits }
-
 // startUSB looks for the controllers and for what is connected.
 func startUSB() {
 	if !usbStarted {
@@ -43,10 +41,21 @@ func startUSB() {
 	}
 }
 
+// tellUSB says what was found. It is only news if something is wrong.
+func tellUSB() {
+	if devices.Errors == 0 {
+		bootDetail(printUSB)
+	} else {
+		printUSB()
+	}
+}
+
 func printUSB() {
 	printNumber(uint64(devices.Count))
 	printText(" USB devices, ")
-	if devices.Keyboard == nil {
+	if devices.Keyboard == nil && devices.PS2.Found {
+		printText("PS/2 ")
+	} else if devices.Keyboard == nil {
 		printText("no ")
 	}
 	printText("keyboard (")
@@ -136,7 +145,7 @@ func takeSticks() {
 				u.routeSize = n
 			}
 			u.stick.Open(d)
-			u.disk, u.Device, u.slow = &u.stick, &u.stick, true
+			u.disk, u.Device, u.whole, u.slow = &u.stick, &u.stick, &u.stick, true
 		}
 	}
 }
@@ -157,13 +166,16 @@ func pollWaiting() {
 // F2 is a shortcut only at the idle overview. It must never interrupt a
 // running command, setup, or a guest that owns the keyboard.
 func readKeys(brief bool) {
-	key := devices.Keys(uint32(milliseconds()), routeKey, brief)
-	if hostTarget && key == 2 {
+	if key := devices.Keys(uint32(milliseconds()), routeKey, brief); key != 0 {
 		lock()
-		if hdmi.panel.mode == firstPrompt && attached != nil && attached.hostShell() {
-			route(keyStop)
-		}
+		functionKey(key)
 		unlock()
+	}
+}
+
+func functionKey(key byte) {
+	if key == 2 && hdmi.panel.mode == firstPrompt && attached != nil && attached.hostShell() {
+		route(keyStop)
 	}
 }
 

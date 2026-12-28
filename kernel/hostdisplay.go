@@ -8,7 +8,7 @@ import (
 	"github.com/adrianliechti/capybara/internal/terminal"
 )
 
-// The Pi's host console has a large heading on the overview. The first line
+// The host console has a large heading on the overview. The first line
 // belongs to the real terminal, even before the first keystroke. Moving it
 // to the top changes neither Zsh's window size nor the input it receives.
 type displayMode byte
@@ -27,7 +27,7 @@ type hostPanel struct {
 }
 
 var hdmi struct {
-	model, memory, mhz  uint64
+	memory, mhz         uint64
 	serialOnly, painted bool
 	next                uint64
 	panel, drawn        hostPanel
@@ -124,8 +124,7 @@ func (p *displayPixels) drawPanel() {
 	var build, machine, access eventLine
 	build.text("Build ")
 	build.text(version)
-	machine.text("Raspberry Pi ")
-	machine.number(hdmi.model)
+	machine.text(machineName())
 	title := d.access(&access)
 	if d.mode == compact {
 		p.fill(0, 3*h, amber)

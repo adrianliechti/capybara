@@ -478,6 +478,7 @@ const usage = `usage: disk create IMAGE [MIB]
        disk check-image FILE [arm64|amd64 [INTERPRETER]]
        disk --native create IMAGE MIB DIRECTORY
        disk volumes IMAGE
+       disk create-volume IMAGE NAME MIB
        disk [--native] {ls|check} IMAGE
        disk [--native] cat IMAGE NAME
        disk [--native] mkdir IMAGE NAME
@@ -535,13 +536,13 @@ func run(args []string) error {
 	case (op == "uuid" || op == "label") && (len(args) == 2 || len(args) == 3),
 		(op == "ls" || op == "check" || op == "volumes") && len(args) == 2,
 		(op == "cat" || op == "mkdir") && len(args) == 3,
-		(op == "export" || op == "put") && len(args) == 4:
+		(op == "create-volume" || op == "export" || op == "put") && len(args) == 4:
 	default:
 		return errors.New(usage)
 	}
 	path := args[1]
 	flags := os.O_RDONLY
-	if op == "mkdir" || op == "put" || (op == "label" || op == "uuid") && len(args) == 3 {
+	if op == "create-volume" || op == "mkdir" || op == "put" || (op == "label" || op == "uuid") && len(args) == 3 {
 		flags = os.O_RDWR
 	}
 	f, err := os.OpenFile(path, flags, 0)
@@ -555,6 +556,20 @@ func run(args []string) error {
 	}
 	if op == "volumes" {
 		return listVolumes(d)
+	}
+	if op == "create-volume" {
+		mib, err := strconv.ParseUint(args[3], 10, 32)
+		if err != nil {
+			return err
+		}
+		s, err := mount(d)
+		if err != nil {
+			return err
+		}
+		if result := s.Create([]byte(args[2]), fs.DiskVolume, mib<<20); result != fs.OK {
+			return fmt.Errorf("%s: %s", args[2], result)
+		}
+		return nil
 	}
 	if op == "export" {
 		return exportVolume(d, args[2], args[3])

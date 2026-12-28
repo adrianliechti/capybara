@@ -1,11 +1,12 @@
 // Command efiimage writes a UEFI program that contains the compiled loader
-// kernel/amd64/efi.c, the kernel and the network utility, and the image of a
+// kernel/efi/efi.c, the kernel and the network utility, and the image of a
 // drive with it. Like cmd/bootrom it needs no host linker.
 package main
 
 import (
 	"bytes"
 	"debug/elf"
+	"debug/pe"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -27,14 +28,15 @@ const (
 func align(n, to int) int { return (n + to - 1) &^ (to - 1) }
 
 // link lays out the sections of the object, .text.start first, and applies
-// its relocations, which are all relative to the instruction.
-func link(object []byte) ([]byte, error) {
+// its relocations, which are all relative to the instruction. It also returns
+// the CPU that the object is for.
+func link(object []byte) ([]byte, elf.Machine, error) {
 	f, err := elf.NewFile(bytes.NewReader(object))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if f.Machine != elf.EM_X86_64 || f.Type != elf.ET_REL {
-		return nil, fmt.Errorf("the loader is not an x86-64 object")
+	if f.Machine != elf.EM_X86_64 && f.Machine != elf.EM_AARCH64 || f.Type != elf.ET_REL {
+		return nil, 0, fmt.Errorf("the loader is not an x86-64 or ARM64 object")
 	}
 	address := map[int]int{}
 	var image []byte
@@ -45,11 +47,11 @@ func link(object []byte) ([]byte, error) {
 				continue
 			}
 			if s.Flags&elf.SHF_WRITE != 0 {
-				return nil, fmt.Errorf("the loader has writable data in %s", s.Name)
+				return nil, 0, fmt.Errorf("the loader has writable data in %s", s.Name)
 			}
 			data, err := s.Data()
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			image = append(image, make([]byte, align(len(image), max(int(s.Addralign), 1))-len(image))...)
 			address[i] = len(image)
@@ -58,7 +60,7 @@ func link(object []byte) ([]byte, error) {
 	}
 	symbols, err := f.Symbols()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, s := range f.Sections {
 		target, ok := address[int(s.Info)]
@@ -67,32 +69,70 @@ func link(object []byte) ([]byte, error) {
 		}
 		data, err := s.Data()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for ; len(data) >= 24; data = data[24:] {
 			offset := binary.LittleEndian.Uint64(data)
 			info := binary.LittleEndian.Uint64(data[8:])
 			addend := int64(binary.LittleEndian.Uint64(data[16:]))
-			kind, symbol := elf.R_X86_64(info&0xffffffff), symbols[info>>32-1]
+			symbol := symbols[info>>32-1]
 			section, ok := address[int(symbol.Section)]
-			if kind != elf.R_X86_64_PC32 && kind != elf.R_X86_64_PLT32 || !ok {
-				return nil, fmt.Errorf("unsupported relocation %v of %q", kind, symbol.Name)
-			}
 			at := target + int(offset)
 			value := int64(section) + int64(symbol.Value) + addend - int64(at)
-			binary.LittleEndian.PutUint32(image[at:], uint32(int32(value)))
+			if !ok || !relocate(f.Machine, uint32(info), image[at:], value) {
+				return nil, 0, fmt.Errorf("unsupported relocation %d of %q", uint32(info), symbol.Name)
+			}
 		}
 	}
-	return image, nil
+	return image, f.Machine, nil
 }
 
-func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
+// relocate enters a distance into an instruction or a word.
+func relocate(machine elf.Machine, kind uint32, b []byte, value int64) bool {
+	word := binary.LittleEndian.Uint32(b)
+	fits := func(bits uint) bool { return value>>(bits-1) == 0 || value>>(bits-1) == -1 }
+	if machine == elf.EM_X86_64 {
+		if k := elf.R_X86_64(kind); k != elf.R_X86_64_PC32 && k != elf.R_X86_64_PLT32 || !fits(32) {
+			return false
+		}
+		word = uint32(value)
+	} else {
+		switch elf.R_AARCH64(kind) {
+		case elf.R_AARCH64_PREL32:
+			if !fits(32) {
+				return false
+			}
+			word = uint32(value)
+		case elf.R_AARCH64_CALL26, elf.R_AARCH64_JUMP26:
+			if value&3 != 0 || !fits(28) {
+				return false
+			}
+			word = word&^(1<<26-1) | uint32(value>>2)&(1<<26-1)
+		case elf.R_AARCH64_LD_PREL_LO19:
+			if value&3 != 0 || !fits(21) {
+				return false
+			}
+			word = word&^((1<<19-1)<<5) | uint32(value>>2)&(1<<19-1)<<5
+		case elf.R_AARCH64_ADR_PREL_LO21:
+			if !fits(21) {
+				return false
+			}
+			word = word&^(3<<29|(1<<19-1)<<5) | uint32(value)&3<<29 | uint32(value>>2)&(1<<19-1)<<5
+		default:
+			return false
+		}
+	}
+	binary.LittleEndian.PutUint32(b, word)
+	return true
+}
+
+func payload(machine elf.Machine, kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 	f, err := elf.NewFile(bytes.NewReader(kernel))
 	if err != nil {
 		return nil, err
 	}
-	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40020000 || f.Entry >= 0x40200000 {
-		return nil, fmt.Errorf("invalid Capybara AMD64 kernel")
+	if f.Machine != machine || f.Entry < 0x40020000 || f.Entry >= 0x40280000 {
+		return nil, fmt.Errorf("no Capybara kernel for the CPU of the loader")
 	}
 	const fields = 7
 	const header = 8*fields + 8*32
@@ -104,7 +144,7 @@ func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
 			continue
 		}
-		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40200000 {
+		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40280000 {
 			return nil, fmt.Errorf("invalid kernel segment at %#x", p.Paddr)
 		}
 		data := make([]byte, p.Filesz)
@@ -132,14 +172,14 @@ func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 }
 
 func build(object, kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
-	code, err := link(object)
+	code, machine, err := link(object)
 	if err != nil {
 		return nil, err
 	}
 	codeSize := align(len(code), page)
 	var data []byte
 	if kernel != nil {
-		if data, err = payload(kernel, tool, launcher, guests); err != nil {
+		if data, err = payload(machine, kernel, tool, launcher, guests); err != nil {
 			return nil, err
 		}
 		var mark [8]byte
@@ -163,7 +203,11 @@ func build(object, kernel, tool, launcher []byte, guests uint32) ([]byte, error)
 	h.Write(make([]byte, 58))
 	w(uint32(64))
 	h.WriteString("PE\x00\x00")
-	w(uint16(0x8664), uint16(2), uint32(0), uint32(0), uint32(0), uint16(240), uint16(0x22))
+	cpu := uint16(pe.IMAGE_FILE_MACHINE_AMD64)
+	if machine == elf.EM_AARCH64 {
+		cpu = pe.IMAGE_FILE_MACHINE_ARM64
+	}
+	w(cpu, uint16(2), uint32(0), uint32(0), uint32(0), uint16(240), uint16(0x22))
 	w(uint16(0x20b), uint16(0), uint32(len(code)), uint32(len(data)), uint32(0), uint32(page), uint32(page))
 	w(uint64(base), uint32(page), uint32(page)) // file and memory layout are the same
 	w(uint32(0), uint32(0), uint32(0), uint32(0))
@@ -183,7 +227,7 @@ func build(object, kernel, tool, launcher []byte, guests uint32) ([]byte, error)
 }
 
 // disk makes the image of a drive for a PC, and the file for an update of one.
-// The loader kernel/amd64/choose.c starts the program in one of two slots.
+// The loader kernel/efi/choose.c starts the program in one of two slots.
 func disk(object []byte, version string, program []byte) (image, slot []byte, err error) {
 	loader, err := build(object, nil, nil, nil, 0)
 	if err != nil {

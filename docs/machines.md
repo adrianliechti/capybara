@@ -66,9 +66,12 @@ With Capybara off, `go run ./cmd/disk` copies volumes from and to files.
 ```sh
 go run ./cmd/disk uuid data.img
 go run ./cmd/disk volumes data.img
+go run ./cmd/disk create-volume data.img scratch 1024
 go run ./cmd/disk import-image data.img mola build/mola.elf
 go run ./cmd/disk export data.img web web.raw
 ```
+
+`create-volume` makes an empty disk volume of the given size in MiB. It allocates storage on first write and refuses to replace an existing volume.
 
 ## Clone a volume
 
@@ -114,6 +117,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a Linux executable directly](native.md) |
 | `run` | The container image for Timmy, such as `nginx` or `ghcr.io/owner/name:tag`. `guest=timmy` goes without saying |
 | `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
+| `hypervisor` | `on` grants a trusted `guest=native` application access to [`/dev/kvm`](linux.md#the-kernel-interface) on ARM64 with EL2 and GICv3 or x86-64 with AMD SVM/NPT or Intel VMX/EPT. Defaults to `off` |
 | `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
 | `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |
@@ -466,7 +470,7 @@ Use `image=mola` in a guest file to run that launcher. The limit is 288 MiB per 
 
 ## Update Capybara
 
-On a [Pi with the Zsh host tools](host-shell.md), keep `PI_TOOLS=build/host-tools/bin` on the `make pi-default` command below. Use the direct SSH commands as shown or enter `ssh -t root@HOST console` to use the Go console.
+On a [Pi with the Zsh host tools](host-shell.md), keep `HOST_TOOLS=build/host-tools/bin` on the `make pi-default` command below. Use the direct SSH commands as shown or enter `ssh -t root@HOST console` to use the Go console.
 
 When upgrading from a release that uses the `capy` account, use that name for the upload and reboot. After the new version starts, sign in as `root` with the same password or authorized key. The SSH host key stays the same.
 
@@ -533,27 +537,30 @@ sudo build/disk update /dev/DEVICE build/pi/capybara-default.update
 
 ## Run on a PC
 
-`make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has only run in QEMU, never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc pc` and copy `build/amd64/efi-default/EFI` to a USB stick with FAT32.
+`make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has run in QEMU and on a [Hetzner Cloud server](hetzner.md), never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc pc` and copy `build/amd64/efi-default/EFI` to a USB stick with FAT32.
 
 A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
-- The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB keyboard, whose layout `keyboard` changes.
+- The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB or PS/2 keyboard, whose layout `keyboard` changes.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 
-| Part of the PC | Works in QEMU | Never run at all |
+`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner.md), and expects a machine like QEMU's `virt`, with its memory from 1 GiB on. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
+
+| Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |
-| Screen | UEFI's picture with 32 bits for each dot | Other formats. The screen then stays dark |
-| Disks | NVMe, SATA through AHCI | Disks that turn, SATA behind a controller in RAID mode |
+| Screen | UEFI's picture with 32 bits for each dot, VirtIO graphics | Other formats. The screen then stays dark |
+| Disks | NVMe, SATA through AHCI, VirtIO SCSI with disks that are there at the start | Disks that turn, SATA behind a controller in RAID mode |
 | USB keyboards and disks | xHCI, the controller for USB 3 | Taking it over from the firmware, ports that an older chipset shares with USB 2 |
-| Network | Intel 82574L, Intel 82576 | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
+| PS/2 keyboard | The controller of QEMU and of the server | One in a physical PC |
+| Network | VirtIO, Intel 82574L, Intel 82576 | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
 
 The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. If there are several, Capybara takes the first with a cable.
 
 ### Disks of a PC
 
-**The main disk is the first that belongs to Capybara:** NVMe, then SATA in the order of the connectors, then USB. Capybara also scans secondary USB disks for [external filesystems](external-disks.md). Use `disk mount sata` to scan a secondary SATA disk manually. `disk` shows them:
+**The main disk is the first that belongs to Capybara:** NVMe, then SATA in the order of the connectors, then SCSI, then USB. Capybara also scans secondary USB disks for [external filesystems](external-disks.md). Use `disk mount sata` to scan a secondary SATA disk manually. `disk` shows them:
 
 ```text
 nvme    244198 MiB, not in use
@@ -562,7 +569,7 @@ sata    476940 MiB, Samsung SSD 860, not Capybara's
 
 `disk format sata` prepares an empty disk, and `disk format sata erase` one that has data, **which is lost**. The first disk that you prepare is the main one from the next start on. An image that `cmd/disk create` made also works.
 
-A SATA disk prepared while there is a main disk stays a secondary disk. Use `disk label sata archive` and refer to it by [name or UUID](#choose-a-stable-disk-path). A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. A CD drive counts too, and the names change if you use other connectors.
+A SATA disk prepared while there is a main disk stays a secondary disk. Use `disk label sata archive` and refer to it by [name or UUID](#choose-a-stable-disk-path). A guest can also have all of a disk that Capybara has not prepared, with `disk=sata`. The next ones are `sata2` to `sata5`. The disks of a VirtIO SCSI controller, which cloud servers have, are `scsi` to `scsi4` and work the same way. Capybara looks for them only when it starts. A CD drive counts too, and the names change if you use other connectors.
 
 - SATA and NVMe drives need 512-byte logical sectors. USB mass storage also accepts 1024, 2048 and 4096-byte sectors.
 - If a request fails, the shell shows it in the list of `disk`, with the sector. A disk that does not answer for 40 seconds is given up until the next start. The rest of the machine goes on.

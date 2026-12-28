@@ -4,6 +4,8 @@ Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a seri
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
+For a **cloud server**, see [Capybara on a Hetzner Cloud server](docs/hetzner.md).
+
 ## Run in QEMU
 
 The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose an image.
@@ -13,7 +15,7 @@ The Go module is `github.com/adrianliechti/capybara`. From its root directory, c
 | `task run:arm64` | `capybara:/>` with Mola and Timmy | `../roomette`, `../mola` and `../timmy` |
 | `task run:arm64:base` | `capybara:/>` alone | Capybara only |
 
-`run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola builds its Debian for ARM64 only, so on AMD64 Roomette translates its programs.
+`run:amd64`, `run:pc`, `run:pi4` and `run:pi5` boot the same on other machines. `task` lists them all. Mola and Timmy bring an image for each architecture, and Capybara bundles the one that matches.
 
 At `capybara:/>`, `mola` opens Debian. `timmy` prints help. To [run a container](docs/machines.md#run-a-container), choose its image. For example, try a shell and then a web server. Start QEMU with `FORWARD=8080 task run:arm64` to reach the server at `http://localhost:8080`.
 
@@ -37,6 +39,16 @@ On the [Pi image with host tools](docs/host-shell.md), run `mola` and `timmy` in
 **The main filesystem is mounted at `/`.** The shell starts there and shows the current directory in the prompt. Host files persist in `data.img`. Only directories and files you [bind explicitly](docs/machines.md#share-files-with-a-container) are shared with a container. For database files, use a [named volume](docs/machines.md#keep-a-database-on-a-named-volume). Changes elsewhere in a temporary guest go away on exit.
 
 For a [Compose project](docs/machines.md#run-a-compose-project), upload `compose.yaml`, change to its directory and run `timmy compose up -d`. Use `timmy compose ps` and `timmy compose logs` to check on it. `timmy login` and `timmy compose login` share registry credentials until logout or reboot.
+
+## Boot a Linux kernel through /dev/kvm
+
+Use `task run:linux` for ARM64 or `task run:linux:amd64` for x86-64. At the Capybara prompt, type `attach linux`. Try `uname -m` and `/bench`, then `exit` to shut down Linux and `poweroff` to close Capybara.
+
+The [Linux demo](docs/linux.md) builds a small native VMM, Linux and a BusyBox shell with Docker. It boots directly into memory and uses a VirtIO console. The CPU backend is ARM EL2, AMD SVM or Intel VMX. On a Mac with Apple silicon, nested HVF can accelerate ARM64. QEMU emulates x86-64 on that machine.
+
+## Boot Windows 11 ARM64
+
+On an Apple silicon Mac with nested virtualization, run `WINDOWS_ISO=/path/to/Win11_Arm64.iso VIRTIO_ISO=/path/to/virtio-win.iso task run:windows`. Reconnect with `task view:windows`. The [Windows prototype](docs/windows.md) runs QEMU as a native Capybara application using a subset of the ARM64 `/dev/kvm` API. Windows 11 Home booted from NVMe, restarted and reached the internet over VirtIO Ethernet. The [KVM test](test/kvm/main.c) runs a tiny guest without Windows media.
 
 ## Run a native application
 
@@ -76,7 +88,7 @@ MMU=shadow task run:amd64
 
 | Capybara target | QEMU machine | Default accelerator | `uname -m` in Timmy |
 | --- | --- | --- | --- |
-| `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB, 4 CPUs | HVF on Apple Silicon, KVM on ARM64 Linux, TCG elsewhere | `aarch64` |
+| `arm64` | `qemu-system-aarch64`, `virt`, 2 GiB, 4 CPUs | HVF on Apple Silicon, KVM on ARM64 Linux, TCG elsewhere | `aarch64` |
 | `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | KVM on x86-64 Linux, TCG elsewhere | `x86_64` |
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).
@@ -97,7 +109,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 p
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/>` shell.
 3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
-4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies ARM64 Bash and system utilities on both targets. The CLI is built for the selected CPU.
+4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies Bash and system utilities for the target’s architecture. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
 
