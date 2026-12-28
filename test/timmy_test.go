@@ -83,6 +83,9 @@ func TestTimmy(t *testing.T) {
 	m.until("it is back\n" + box)
 	t.Logf("another start took %v", time.Since(begin))
 	m.ask(box, "cat mine /etc/motd", "\nkept\nsecond\n")
+	// Roomette translates a shell that waits for input, and runs one that
+	// computes directly.
+	m.ask(box, "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo count $i", "\ncount 200000\n")
 	m.send("exit")
 	exit := m.until("Roomette exited with status 0\n")
 	exit += m.until(prompt)

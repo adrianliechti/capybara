@@ -82,27 +82,27 @@ ARM64 is the default. Set `ARCH=amd64` before any build, run or test command for
 ```sh
 task run:arm64
 task run:amd64
-MMU=shadow task run:arm64
+MMU=software task run:arm64
 MMU=shadow task run:amd64
 ```
 
 | Capybara target | QEMU machine | Default accelerator | `uname -m` in Timmy |
 | --- | --- | --- | --- |
-| `arm64` | `qemu-system-aarch64`, `virt`, 2 GiB, 4 CPUs | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
-| `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | TCG | `x86_64` |
+| `arm64` | `qemu-system-aarch64`, `virt`, 2 GiB, 4 CPUs | HVF on Apple Silicon, KVM on ARM64 Linux, TCG elsewhere | `aarch64` |
+| `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | KVM on x86-64 Linux, TCG elsewhere | `x86_64` |
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).
 
-**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On an x86-64 Linux machine with access to KVM, use `ACCEL=kvm task run:amd64`. On Apple Silicon, AMD64 runs in software.
+**`ACCEL` selects how QEMU runs Capybara.** Use `ACCEL=tcg` for software emulation. On ARM64 Linux, `task run:arm64` uses KVM if you can open `/dev/kvm`. A Raspberry Pi 4 or 5 as the host uses TCG, because KVM needs a GICv3 interrupt controller here. If QEMU fails to start on a CPU with two kinds of cores, hold it to one kind with `taskset`. On x86-64 Linux, `task run:amd64` uses KVM if you can open `/dev/kvm`. For `PLATFORM=pc`, set `ACCEL=kvm` yourself. On Apple Silicon, AMD64 runs in software.
 
-**`MMU` selects how Roomette runs Linux applications.** These modes work independently of `ACCEL`.
+**`MMU` selects how Roomette runs Linux applications.** Every combination with `ACCEL` works. `ACCEL` only chooses the default: `shadow` with HVF or KVM, and `software` with TCG. `PLATFORM=pc` always uses `software`.
 
-| Mode | What runs the application | Required Roomette checkout |
-| --- | --- | --- |
-| `MMU=software` (default) | Roomette translates ARM64 and AMD64 instructions. | Works with the existing software CPU, including revision `9af0843`. |
-| `MMU=shadow` (experimental) | Capybara runs matching applications directly on its virtual CPU using separate page tables. On ARM64 with HVF, Roomette translates them while they mostly make system calls. It always translates the other architecture. | A revision after [`5a9fca0`](https://github.com/adrianliechti/roomette/commit/5a9fca016c3dcda6aaaca8524d311b9d9e677d52), which finds the shadow MMU by itself. An older one translates. |
+| Mode | What runs the application |
+| --- | --- |
+| `MMU=software` | Roomette translates ARM64 and AMD64 instructions. |
+| `MMU=shadow` | Capybara runs matching applications directly on its virtual CPU using separate page tables. With HVF or KVM, Roomette translates them while they mostly make system calls. It always translates the other architecture. |
 
-For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. On ARM64 with HVF, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. On ARM64 with HVF they appear only if a program computed for a while, as Roomette translates the others.
+For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 programs directly on QEMU's **emulated** x86-64 CPU. With HVF or KVM, matching instructions run on hardware. After `exit`, look for the `shadow MMU` counters to confirm that direct execution ran. There they appear only if a program computed for a while, as Roomette translates the others.
 
 ## How it fits together
 
@@ -119,7 +119,7 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 - AMD64 uses Clang for the x86-64 reset ROM and UEFI loader. Set `AMD64_CC` to override it. The tests of Timmy and `make test-busybox` download a static BusyBox and check its pinned hash.
 - [Task](https://taskfile.dev/) provides the shortcuts in [Taskfile.yml](Taskfile.yml). The [Makefile](Makefile) builds the kernel, packages guest images and starts QEMU. The equivalent run targets are `make run` and `make run-base`.
 
-The bare kernel and disk utility use only local packages and the Go toolchain. The management service uses `x/crypto/ssh` and `pkg/sftp`. The launcher builds in a generated Go workspace with the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone. `MMU=shadow` adds the build tag `accel`, with which Roomette uses the backend of the system it runs on.
+The bare kernel and disk utility use only local packages and the Go toolchain. The management service uses `x/crypto/ssh` and `pkg/sftp`. The launcher builds in a generated Go workspace with the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone.
 
 ## Try the network
 
@@ -219,7 +219,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make vet-guests` | Run Go’s static checks on the bundled management service and the guest launcher for the selected architecture |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
 | `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
-| `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm the default run also starts concurrent services with the shadow MMU |
+| `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm, a run with `MMU=software` also starts concurrent services with the shadow MMU |
 | `make test-ssh` | Use OpenSSH and SFTP, verify password and public-key access, attach to guests, forward a local port and upgrade an older management disk |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
 | `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents over SFTP while the published port stays live |

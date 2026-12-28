@@ -68,6 +68,7 @@ func (v *kvmCPU) completeIO() {
 func (p *process) runX86(t *thread, k *kvmVM, v *kvmCPU) uint64 {
 	c, r, x := thisCPU(), v.run, &v.regs
 	v.completeIO()
+	showCPUID()
 	v.s.cr8 = r.cr8 & 15
 	r.reason = exitIntr
 	deadline := min(c.nextTimer, counter()+p.hz/500)

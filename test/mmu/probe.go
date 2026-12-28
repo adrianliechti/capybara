@@ -106,6 +106,199 @@ func tags() {
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64
 
+// counterInstructions runs RDTSC and RDTSCP with known values in all other
+// registers, in the middle and across the end of a page.
+func counterInstructions() {
+	const page = 4096
+	code, err := syscall.Mmap(-1, 0, 3*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(code)
+	// AX has the address of regs. Exchange all registers but SP with it, read
+	// the counter and exchange them again.
+	var swap []byte
+	for i := 1; i < 16; i++ { // XCHG [base+8*i], register i, with the base in RAX
+		if i != 4 {
+			swap = append(swap, byte(0x48|i>>3<<2), 0x87, byte(0x40|i&7<<3), byte(8*i))
+		}
+	}
+	build := func(at int, read ...byte) *[3]uintptr {
+		b := append([]byte{}, swap...)
+		b = append(b, 0x50)    // PUSH RAX
+		b = append(b, read...) // changes AX, DX and maybe CX
+		// XCHG RAX, [RSP] and POP RCX would lose CX, so store the result by RAX.
+		b = append(b, 0x48, 0x87, 0x04, 0x24) // XCHG [RSP], RAX
+		b = append(b, 0x8f, 0x00)             // POP [RAX]
+		b = append(b, swap...)
+		b = append(b, 0xc3)
+		start := at - len(swap) - 1
+		copy(code[start:], b)
+		return &[3]uintptr{uintptr(unsafe.Pointer(&code[start]))}
+	}
+	calls := []*[3]uintptr{
+		build(1000, 0x0f, 0x31), build(2000, 0x0f, 0x01, 0xf9),
+		build(page-1, 0x0f, 0x31), build(2*page-2, 0x0f, 0x01, 0xf9), build(2*page+1000, 0x0f, 0x31),
+	}
+	check(syscall.Mprotect(code, syscall.PROT_READ|syscall.PROT_EXEC))
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	all, old := ^uint64(0), uint64(0)
+	mask := func(set, was *uint64) {
+		if _, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 2, uintptr(unsafe.Pointer(set)), uintptr(unsafe.Pointer(was)), 8, 0, 0); errno != 0 {
+			panic(errno)
+		}
+	}
+	last := uint64(0)
+	for round := range 200 {
+		for n, call := range calls {
+			var regs [16]uint64
+			for i := range regs {
+				regs[i] = 0xa5a5_0000_0000 + uint64(i)
+			}
+			mask(&all, &old)
+			(*(*func(*[16]uint64))(unsafe.Pointer(&call)))(&regs)
+			mask(&old, nil)
+			now := regs[2]<<32 | regs[0]
+			for i, value := range regs {
+				want := 0xa5a5_0000_0000 + uint64(i)
+				if i == 1 && (n == 1 || n == 3) {
+					want = 0 // the CPU's number
+				}
+				if i != 0 && i != 2 && value != want {
+					panic(fmt.Sprintf("counter read %d in round %d left %#x in register %d", n, round, value, i))
+				}
+			}
+			if regs[0]>>32 != 0 || regs[2]>>32 != 0 || now <= last {
+				panic(fmt.Sprintf("the counter went from %d to %d", last, now))
+			}
+			last = now
+		}
+	}
+}
+
+// sameCPU asks what the CPU is while the program computes and while it calls
+// Linux. Roomette runs the one directly and translates the other, if it can,
+// and neither may show.
+func sameCPU() {
+	code, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(code)
+	copy(code, []byte{
+		0x49, 0x89, 0xc1, // MOV R9, RAX: the argument
+		0x41, 0x8b, 0x01, 0x41, 0x8b, 0x49, 0x04, // EAX and ECX from it
+		0x0f, 0xa2, // CPUID
+		0x41, 0x89, 0x01, 0x41, 0x89, 0x59, 0x04, 0x41, 0x89, 0x49, 0x08, 0x41, 0x89, 0x51, 0x0c,
+		0xc3,
+	})
+	check(syscall.Mprotect(code, syscall.PROT_READ|syscall.PROT_EXEC))
+	pc := uintptr(unsafe.Pointer(&code[0]))
+	fn := &pc
+	ask := *(*func(*[4]uint32))(unsafe.Pointer(&fn))
+	leaves := [][2]uint32{{0, 0}, {1, 0}, {7, 0}, {0xd, 0}, {0xd, 1}, {0xd, 2}, {0x80000000, 0}, {0x80000001, 0}}
+	look := func() (all [8][4]uint32) {
+		for i, leaf := range leaves {
+			all[i] = [4]uint32{leaf[0], leaf[1]}
+			ask(&all[i])
+		}
+		all[1][1] &= 0xffffff // the number of the CPU that it runs on
+		return all
+	}
+	first := look()
+	x := uint64(1)
+	for range 4 {
+		for range 3_000_000 {
+			x = x*6364136223846793005 + 1442695040888963407
+		}
+		if now := look(); now != first {
+			panic(fmt.Sprintf("the CPU changed from %x to %x after code that computes", first, now))
+		}
+		for range 3000 {
+			syscall.RawSyscall(syscall.SYS_GETPPID, 0, 0, 0)
+		}
+		if now := look(); now != first {
+			panic(fmt.Sprintf("the CPU changed from %x to %x after system calls", first, now))
+		}
+	}
+	if x == 0 {
+		panic("no result")
+	}
+}
+
+// counterRegisters reads the counter into each register while all others hold
+// a known value. Capybara answers these reads in its exception handler.
+func counterRegisters() {
+	const size = 4096
+	code, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	var words []uint32
+	add := func(w ...uint32) { words = append(words, w...) }
+	// STR and LDR of a register at an offset in words of 8 bytes from a base.
+	const store, load, sp = 0xf9000000, 0xf9400000, 31
+	at := func(op, reg, base, slot int) uint32 { return uint32(op | slot<<10 | base<<5 | reg) }
+	const slots = 32
+	var entry [31]int
+	for target := range entry {
+		entry[target] = len(words) * 4
+		add(0xd10803ff) // SUB $512, SP
+		for i := range 31 {
+			add(at(store, i, sp, slots+i))
+		}
+		for i := range 31 {
+			add(0xd2800000 | uint32(0xa500+i)<<5 | uint32(i)) // MOVZ
+		}
+		add(0xd53be040 | uint32(target)) // MRS CNTVCT_EL0
+		for i := range 31 {
+			add(at(store, i, sp, i))
+		}
+		add(at(load, 0, sp, slots)) // the argument
+		for i := range 31 {
+			add(at(load, 1, sp, i), at(store, 1, 0, i))
+		}
+		for i := range 31 {
+			add(at(load, i, sp, slots+i))
+		}
+		add(0x910803ff, 0xd65f03c0) // ADD $512, SP and RET
+	}
+	need := len(words) * 4
+	if need > size {
+		check(syscall.Munmap(code))
+		code, err = syscall.Mmap(-1, 0, (need+size-1)&^(size-1), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+		check(err)
+	}
+	copy(code, unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), need))
+	check(syscall.Mprotect(code, syscall.PROT_READ|syscall.PROT_EXEC))
+
+	// A signal must not find Go's own registers changed.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	all, old := ^uint64(0), uint64(0)
+	mask := func(set, was *uint64) {
+		if _, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 2, uintptr(unsafe.Pointer(set)), uintptr(unsafe.Pointer(was)), 8, 0, 0); errno != 0 {
+			panic(errno)
+		}
+	}
+	mask(&all, &old)
+	var seen [31][31]uint64
+	for target := range seen {
+		pc := uintptr(unsafe.Pointer(&code[entry[target]]))
+		fn := &pc
+		(*(*func(*[31]uint64))(unsafe.Pointer(&fn)))(&seen[target])
+	}
+	mask(&old, nil)
+	last := uint64(0)
+	for target, regs := range seen {
+		for i, value := range regs {
+			if i != target && value != uint64(0xa500+i) {
+				panic(fmt.Sprintf("a read of the counter into X%d changed X%d to %#x", target, i, value))
+			}
+		}
+		if regs[target] < last || regs[target] == uint64(0xa500+target) {
+			panic(fmt.Sprintf("the counter in X%d went from %d to %d", target, last, regs[target]))
+		}
+		last = regs[target]
+	}
+	check(syscall.Munmap(code))
+}
+
 // Linux and its programs count the same nanoseconds. The vDSO reads the
 // CPU's counter, the system call asks the kernel.
 func clocks() {
@@ -216,6 +409,12 @@ func main() {
 	mappings()
 	tags()
 	clocks()
+	if runtime.GOARCH == "arm64" {
+		counterRegisters()
+	} else {
+		sameCPU()
+		counterInstructions()
+	}
 	processes()
 	// Exchange data across exec and architecture changes in one boot.
 	if len(os.Args) == 2 {
