@@ -159,13 +159,16 @@ func pollWaiting() {
 // F2 is a shortcut only at the idle overview. It must never interrupt a
 // running command, setup, or a guest that owns the keyboard.
 func readKeys(brief bool) {
-	key := devices.Keys(uint32(milliseconds()), routeKey, brief)
-	if hostTarget && key == 2 {
+	if key := devices.Keys(uint32(milliseconds()), routeKey, brief); key != 0 {
 		lock()
-		if hdmi.panel.mode == firstPrompt && attached != nil && attached.hostShell() {
-			route(keyStop)
-		}
+		functionKey(key)
 		unlock()
+	}
+}
+
+func functionKey(key byte) {
+	if key == 2 && hdmi.panel.mode == firstPrompt && attached != nil && attached.hostShell() {
+		route(keyStop)
 	}
 }
 

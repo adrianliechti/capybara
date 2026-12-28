@@ -36,7 +36,11 @@ func initLink() string {
 	}
 	startUSB()
 	startPS2()
-	printUSB()
+	if devices.Errors == 0 {
+		bootDetail(printUSB)
+	} else {
+		printUSB()
+	}
 	return startNIC()
 }
 
@@ -45,6 +49,7 @@ func startRandom() {
 	if !onPC() {
 		rng.init(4, 0)
 	}
+	hdmi.memory, hdmi.mhz = (frames.Total()+1<<30-1)>>30, frequency()/1000000
 }
 
 func randomBytes(b []byte) bool {

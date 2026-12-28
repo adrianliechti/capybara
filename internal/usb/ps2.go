@@ -25,8 +25,14 @@ const (
 	ps2Extra = "\x1c\x58\x35\x54\x47\x4a\x48\x52\x49\x4b\x4b\x50\x4d\x4f\x4f\x4d\x50\x51\x51\x4e\x52\x49\x53\x4c"
 )
 
-// Code takes the next byte.
-func (p *PS2) Code(code byte, now uint32, feed func(byte)) {
+// Code takes the next byte. Like Keys, it returns a newly pressed function key.
+func (p *PS2) Code(code byte, now uint32, feed func(byte)) byte {
+	p.keys.function = 0
+	p.decode(code, now, feed)
+	return p.keys.function
+}
+
+func (p *PS2) decode(code byte, now uint32, feed func(byte)) {
 	switch {
 	case p.skip != 0:
 		p.skip--

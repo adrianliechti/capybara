@@ -84,7 +84,7 @@ func pollPS2() {
 			break
 		}
 		if code := inb(ps2Data); status&ps2Mouse == 0 {
-			devices.PS2.Code(code, now, route)
+			functionKey(devices.PS2.Code(code, now, route))
 		}
 	}
 	devices.PS2.Repeat(now, route)

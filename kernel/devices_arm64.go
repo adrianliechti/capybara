@@ -106,7 +106,7 @@ func startRandom() {
 		rng.init(4, 0)
 		return
 	}
-	hdmi.model, hdmi.memory, hdmi.mhz = uint64(board), piRAM>>30, uint64(fullSpeed())
+	hdmi.memory, hdmi.mhz = piRAM>>30, uint64(fullSpeed())
 	bootDetail(printBoard)
 	// The firmware may have started it already.
 	if base := randomBase(); load32(base)&0x1fff == 0 {

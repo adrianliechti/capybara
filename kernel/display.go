@@ -79,7 +79,7 @@ func (p *displayPixels) fill(first, last int, rgb uint32) {
 func showText(ch byte) {
 	if pixels.base != 0 && !hdmi.serialOnly {
 		screen.Put(ch)
-		if hostTarget && (hdmi.panel.mode != firstPrompt || screen.Row != 0) {
+		if hdmi.panel.mode != firstPrompt || screen.Row != 0 {
 			hdmi.panel.mode = compact
 		}
 	}
@@ -175,7 +175,7 @@ func (p *displayPixels) draw(row, column int, c terminal.Cell) {
 	}
 	x := p.left + column*terminal.CellWidth*p.scale
 	y := p.top + row*terminal.CellHeight*p.scale
-	if hostTarget && hdmi.drawn.mode == firstPrompt {
+	if hdmi.drawn.mode == firstPrompt {
 		x = p.width/16 + column*terminal.CellWidth*p.scale
 		y = p.height - 4*terminal.CellHeight*p.scale
 		ink, paper = displayPaper, amber

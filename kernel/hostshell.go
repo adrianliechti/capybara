@@ -57,7 +57,7 @@ func (p *process) hostLauncher() bool {
 // A foreground launcher owns only its own guest's console. Keep the link
 // by PID, independent of the shell's terminal and of reusable guest slots.
 func (p *process) streamToLauncher() bool {
-	if !hostTarget || caller == nil || !caller.hostLauncher() {
+	if caller == nil || !caller.hostLauncher() {
 		return false
 	}
 	caller.guestPID, p.streaming = p.pid, true

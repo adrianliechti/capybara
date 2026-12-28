@@ -259,7 +259,7 @@ func (p *process) control(t *thread) uint64 {
 	case controlRun:
 		active := updates.job.Op != 0
 		n := p.runCommand(x[1], x[2], x[3], x[4], x[5])
-		if hostTarget && p.guestPID != 0 {
+		if p.guestPID != 0 {
 			t.second(p.guestPID + 2) // status 0, 1 and 2 are reserved
 		} else {
 			t.commandStatus(!active && updates.owner == p.pid)
@@ -315,7 +315,7 @@ func (p *process) control(t *thread) uint64 {
 				return ^uint64(2)
 			}
 		}
-		if hostTarget && q == nil && x[0] == controlRead && p.guestPID != 0 {
+		if q == nil && x[0] == controlRead && p.guestPID != 0 {
 			for i := range remote.ended {
 				e := &remote.ended[i]
 				if e.pid == p.guestPID {
@@ -333,7 +333,7 @@ func (p *process) control(t *thread) uint64 {
 		if x[0] == controlRead {
 			from := x[2]
 			n := p.readOutput(t, &q.log, q.logged, &q.diagnostics)
-			if hostTarget && p.guestPID == q.pid && n <= consoleOutput {
+			if p.guestPID == q.pid && n <= consoleOutput {
 				q.delivered = min(q.logged, max(q.delivered, from+n))
 			}
 			return n
@@ -363,7 +363,7 @@ func (p *process) readOutput(t *thread, log *[consoleOutput]byte, logged uint64,
 	from := max(x[2], logged-min(logged, consoleOutput))
 	n := min(logged-min(logged, from), x[4])
 	var stream uint64
-	if hostTarget && p.guestPID != 0 && n != 0 {
+	if p.guestPID != 0 && n != 0 {
 		stream = diagnostics.at(from)
 		for i := uint64(1); i < n; i++ {
 			if diagnostics.at(from+i) != stream {
@@ -485,7 +485,7 @@ func (p *process) bury() {
 	}
 	e := &remote.ended[slot]
 	e.pid = p.pid
-	if hostTarget && p.streaming {
+	if p.streaming {
 		e.diagnostics = p.diagnostics
 	}
 	e.name, e.logged, e.slot, e.status = p.name, p.logged, 0, byte(p.exitCode)

@@ -298,7 +298,8 @@ func (u *unit) arrive() bool {
 			u.mediaSummary(&line)
 		} else {
 			line.text(", not Capybara's, see disk")
-			line.warning = true
+			// A server can have another system next to Capybara for good.
+			line.warning = !u.isFixed() || !volume.Mounted()
 		}
 	}
 	u.ready = true

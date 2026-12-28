@@ -29,6 +29,12 @@ func TestPS2(t *testing.T) {
 			t.Errorf("%s: %q instead of %q", test.name, got, test.want)
 		}
 	}
+	var f PS2
+	for i, want := range []byte{2, 0, 0, 0, 0, 0, 12} { // F2 held and released, Shift and F2, F12
+		if got := f.Code("\x3c\x3c\xbc\x2a\x3c\xaa\x58"[i], 0, func(byte) { t.Error("a function key is no text") }); got != want {
+			t.Errorf("code %d is F%d instead of F%d", i, got, want)
+		}
+	}
 	var p PS2
 	n := 0
 	count := func(byte) { n++ }
