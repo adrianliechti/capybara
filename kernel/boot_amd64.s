@@ -25,7 +25,7 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	JMP halt
 secondary:
 	// Its stack is in the direct map, which only the kernel's tables have.
-	MOVQ $0x40200000, AX
+	MOVQ $0x40280000, AX
 	MOVQ AX, CR3
 	MOVQ $0xffff800000000000, AX
 	ADDQ AX, R14
@@ -248,9 +248,10 @@ TEXT ·publishPage(SB),NOSPLIT|NOFRAME,$0
 	MFENCE
 	RET
 
-TEXT ·zeroPage(SB),NOSPLIT|NOFRAME,$0-8
+TEXT ·zeroPages(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ addr+0(FP), DI
-	MOVQ $512, CX
+	MOVQ size+8(FP), CX
+	SHRQ $3, CX
 	XORQ AX, AX
 	REP; STOSQ
 	RET

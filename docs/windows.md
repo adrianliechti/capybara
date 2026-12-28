@@ -92,7 +92,7 @@ Access requires `guest=native hypervisor=on`, ARM64 EL2 and GICv3. It is off by 
 
 | Responsibility | Implementation |
 | --- | --- |
-| VM and vCPU file descriptors | [API version 12, capabilities, memory slots, shared run page](../kernel/kvm_arm64.go) and [register access](../kernel/kvm_regs_arm64.go) |
+| VM and vCPU file descriptors | [API version 12, capabilities, memory slots, shared run page](../kernel/kvm.go), [ARM64 ioctls](../kernel/kvm_arm64.go) and [register access](../kernel/kvm_regs_arm64.go) |
 | CPU execution | [Stage 2 and VMIDs](../kernel/hyp_arm64.go), [EL2 entry and exit](../kernel/hyp_arm64.s), [KVM_RUN, MMIO and PSCI](../kernel/kvm_run_arm64.go), [cycle counter](../kernel/kvm_pmu_arm64.go) |
 | Interrupts | [Device ioctls, irqfd, ioeventfd and MSI](../kernel/kvm_device_arm64.go), [GICv3](../kernel/vgic_arm64.go) and [ITS](../kernel/vgic_its_arm64.go) |
 | Guest disk | [Raw volumes](../kernel/volume.go) and [sector transfers](../kernel/disk.go) support requests split across unaligned I/O vectors, including UEFI's GPT reads. |
@@ -139,6 +139,6 @@ These checks cover Setup and an existing installation. They do not establish des
 
 On a supported physical ARM64 machine Capybara could own EL2 directly, removing the outer QEMU and HVF. That needs board-specific boot, timer and interrupt work. The current [Pi boot path](../kernel/pi_arm64.s) drops to EL1 before relocation. Physical Windows hosting has not been demonstrated.
 
-AMD64 could reuse the KVM descriptor model, disk tooling and device code. It still needs Intel VMX/EPT or AMD SVM/NPT, x86 CPU state and interrupt handling, an x86 machine model, OVMF and Windows x64 media. [Nested testing](https://docs.kernel.org/virt/kvm/x86/running-nested-guests.html) needs the outer host to expose the relevant extensions. The current AMD64 kernel has no Windows acceleration backend. Windows x64 media cannot run natively on Apple silicon.
+The [Linux guest](linux.md) exercises AMD SVM/NPT and Intel VMX/EPT through the same descriptor model. The x86-64 interface currently handles one vCPU with a userspace PIC and PIT. Windows x64 still needs a compatible x86 VMM and CPU model, APIC interrupts, firmware, ACPI and TPM integration, plus installation and driver tests. [Nested testing](https://docs.kernel.org/virt/kvm/x86/running-nested-guests.html) needs the outer host to expose the relevant extensions. Apple silicon can only emulate x86-64.
 
 A replacement for the inner QEMU could start with the test VMM and add firmware loading, ACPI, PCIe, TPM, storage, input and display. My rough estimate for one experienced VMM engineer reusing firmware and TPM libraries is **2–4 engineer-months** to reach ARM64 Setup, **6–12 total** for reliable installation, reboot, networking and recovery, and **another 3–6** for initial AMD64 bring-up on suitable hardware. These are planning estimates. Firmware compatibility, drivers and validation on physical machines carry the greatest uncertainty.

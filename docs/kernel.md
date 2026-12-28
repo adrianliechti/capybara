@@ -64,7 +64,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | Shared address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
-| `0x40200000` on AMD64, `0x40280000` on ARM64 | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
+| `0x40280000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
@@ -174,7 +174,7 @@ The loader of a PC and the bootloader of a Pi are not part of an update.
 
 ## Guest memory and execution
 
-For a whole ARM64 machine, a trusted native VMM with `hypervisor=on` can open [`/dev/kvm`](windows.md#the-kernel-interface). The VMM owns guest RAM and emulated devices. Capybara runs the guest kernel at EL1 and its applications at EL0, with a second stage of address translation controlled at EL2. The [KVM test](../test/kvm/main.c) uses the Linux headers directly. The following sections describe the separate Linux application path through Roomette.
+For a whole machine, a trusted native VMM with `hypervisor=on` can open [`/dev/kvm`](linux.md#the-kernel-interface). The VMM supplies guest RAM and devices. On ARM64, Capybara runs the guest kernel at EL1 and its applications at EL0 with a second stage of address translation at EL2. On AMD64, it selects [AMD SVM with NPT](../kernel/svm_amd64.go) or [Intel VMX with EPT](../kernel/vmx_amd64.go) according to CPU features and firmware policy. The [Linux demo](linux.md) uses the Linux headers directly on both architectures. The following sections describe the separate Linux application path through Roomette.
 
 [Capybara's memory manager](../kernel/memory.go) always uses the virtual CPU's MMU, including in the default mode. QEMU's `ACCEL` setting determines how that CPU executes. Under HVF or KVM, the host hypervisor owns the outer mapping into host memory. Under TCG, QEMU emulates the CPU and its MMU.
 

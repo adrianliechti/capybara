@@ -38,6 +38,12 @@ The [Pi image with host tools](docs/host-shell.md) starts Zsh on the physical co
 
 For a [Compose project](docs/machines.md#run-a-compose-project), upload `compose.yaml`, change to its directory and run `timmy compose up -d`. Use `timmy compose ps` and `timmy compose logs` to check on it. `timmy login` and `timmy compose login` share registry credentials until logout or reboot.
 
+## Boot a Linux kernel through /dev/kvm
+
+Use `task run:linux` for ARM64 or `task run:linux:amd64` for x86-64. At the Capybara prompt, type `attach linux`. Try `uname -m` and `/bench`, then `exit` to shut down Linux and `poweroff` to close Capybara.
+
+The [Linux demo](docs/linux.md) builds a small native VMM, Linux and a BusyBox shell with Docker. It boots directly into memory and uses a VirtIO console. The CPU backend is ARM EL2, AMD SVM or Intel VMX. On a Mac with Apple silicon, nested HVF can accelerate ARM64. QEMU emulates x86-64 on that machine.
+
 ## Boot Windows 11 ARM64
 
 On an Apple silicon Mac with nested virtualization, run `WINDOWS_ISO=/path/to/Win11_Arm64.iso VIRTIO_ISO=/path/to/virtio-win.iso task run:windows`. Reconnect with `task view:windows`. The [Windows prototype](docs/windows.md) runs QEMU as a native Capybara application using a subset of the ARM64 `/dev/kvm` API. Windows 11 Home booted from NVMe, restarted and reached the internet over VirtIO Ethernet. The [KVM test](test/kvm/main.c) runs a tiny guest without Windows media.
@@ -80,7 +86,7 @@ MMU=shadow task run:amd64
 
 | Capybara target | QEMU machine | Default accelerator | `uname -m` in Timmy |
 | --- | --- | --- | --- |
-| `arm64` | `qemu-system-aarch64`, `virt`, 1 GiB, 4 CPUs | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
+| `arm64` | `qemu-system-aarch64`, `virt`, 2 GiB, 4 CPUs | HVF on Apple Silicon, TCG elsewhere | `aarch64` |
 | `amd64` | `qemu-system-x86_64`, `microvm`, 2 GiB, 2 CPUs | TCG | `x86_64` |
 
 Set `MEMORY` (MiB) and `CPUS` (up to 8) to change the machine. `PLATFORM=pc` selects an [emulated PC with UEFI](docs/machines.md#run-on-a-pc).

@@ -13,8 +13,6 @@ import (
 // None of those pages are mapped into the VMM.
 const (
 	hypIRQ   = ^uint64(0)
-	maxVMs   = 4 // QEMU creates temporary VMs to probe host CPU features
-	kvmSlots = 32
 	maxIPA   = 40
 	hypState = (2 + maxCPUs) * pageSize
 )
@@ -37,74 +35,30 @@ type hypFrame struct {
 var _ [320]byte = [unsafe.Offsetof(hypFrame{}.vttbr)]byte{}
 var _ [384]byte = [unsafe.Offsetof(hypFrame{}.el1)]byte{}
 var _ [1152]byte = [unsafe.Sizeof(hypFrame{})]byte{}
-var _ [blockSize - hypState - unsafe.Sizeof(kvmVM{})]byte
 var _ [255 - maxProcesses*maxVMs]byte
 
-type hypRegion struct {
-	ipa, va, size uint64
-	readonly      bool
+type kvmArch struct {
+	vtcr, vttbr uint64
+	devices     kvmDevices
 }
 
-type hypervisor struct {
-	machines [maxVMs]*kvmVM
-}
+func kvmAvailable() bool { return hasEL2 != 0 && gicv3 }
 
-type kvmVM struct {
-	owner              *process
-	base               uintptr
-	vtcr, vttbr, limit uint64
-	index, refs        int
-	changing           bool
-	slots              [kvmSlots]hypRegion
-	cpu                [maxCPUs]kvmCPU
-	devices            kvmDevices
-}
-
-func (p *process) canKVM() bool {
-	return hasEL2 != 0 && gicv3 && p.config.Hypervisor && p.native() && !p.tool && !p.admin
-}
-
-func (h *hypervisor) active() bool {
-	for _, m := range h.machines {
-		if m != nil {
-			return true
-		}
+func kvmAddressBits(bits uint64) uint64 {
+	if bits == 0 {
+		return maxIPA
 	}
-	return false
+	if bits < 32 || bits > maxIPA {
+		return 0
+	}
+	return bits
 }
 
-// Never release host frames that stage 2 can still reach.
-func (h *hypervisor) pinned(start, end uint64) bool {
-	for _, m := range h.machines {
-		if m != nil {
-			for _, a := range m.slots {
-				if a.size != 0 && start < a.va+a.size && a.va < end {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func (h *hypervisor) release(m *memory) {
-	for _, k := range h.machines {
-		if k != nil {
-			k.destroy(m)
-		}
-	}
-}
-
-func (k *kvmVM) destroy(m *memory) {
-	k.closeEvents()
-	for i := range k.cpu {
-		if s := k.cpu[i].shared; s != nil {
-			s.release()
-		}
-	}
-	k.clearMappings(m)
-	m.hyp.machines[k.index] = nil
-	m.freeBlock(k.base)
+func (k *kvmVM) initArch(bits uint64) {
+	k.vttbr = uint64(k.base) | uint64(1+k.owner.slot*maxVMs+k.index)<<48
+	// Start at level 1, 4 KiB granule, inner-shareable WBWA.
+	k.vtcr = 0x80003540 | (64 - bits) | min(hypFeatures()&15, 5)<<16
+	hypFlush(k.vttbr)
 }
 
 func (k *kvmVM) root() *[1024]uint64 {
@@ -127,96 +81,6 @@ func (k *kvmVM) clearMappings(m *memory) {
 			k.root()[i] = 0
 		}
 	}
-}
-
-func (p *process) newVM(bits uint64) (*kvmVM, uint64) {
-	if bits == 0 {
-		bits = maxIPA
-	}
-	if bits < 32 || bits > maxIPA {
-		return nil, invalid
-	}
-	if p.shadow.blocks[0] != 0 {
-		return nil, busy
-	}
-	for i, old := range p.hyp.machines {
-		if old != nil {
-			continue
-		}
-		base := p.allocateBlock()
-		if base == 0 {
-			return nil, noMemory
-		}
-		clear(bytesOf(direct(base), hypState+unsafe.Sizeof(kvmVM{})))
-		k := (*kvmVM)(unsafe.Pointer(direct(base + hypState)))
-		k.owner = p
-		k.base, k.index, k.limit = base, i, 1<<bits
-		k.vttbr = uint64(base) | uint64(1+p.slot*maxVMs+i)<<48
-		// Start at level 1, 4 KiB granule, inner-shareable WBWA.
-		k.vtcr = 0x80003540 | (64 - bits) | min(hypFeatures()&15, 5)<<16
-		p.hyp.machines[i] = k
-		hypFlush(k.vttbr)
-		return k, 0
-	}
-	return nil, noSpace
-}
-
-func (p *process) setSlot(k *kvmVM, id uint64, a hypRegion) uint64 {
-	if id >= kvmSlots || a.ipa&pageMask != 0 {
-		return invalid
-	}
-	if k.changing {
-		return busy
-	}
-	old := &k.slots[id]
-	if a.size == 0 && old.size == 0 {
-		return invalid
-	}
-	if a.size != 0 {
-		if a.ipa >= k.limit || a.size > k.limit-a.ipa || !vm.Valid(a.va, a.size) ||
-			!p.space.Uniform(a.va, a.size) || p.overlap(a.va, a.va+a.size) {
-			return invalid
-		}
-		prot := p.space.Protection(a.va)
-		if prot&vm.Read == 0 || !a.readonly && prot&vm.Write == 0 {
-			return invalid
-		}
-		if old.size != 0 && (a.size != old.size || a.va != old.va || a.readonly != old.readonly) {
-			return invalid
-		}
-		for i, b := range k.slots {
-			if uint64(i) != id && b.size != 0 && a.ipa < b.ipa+b.size && b.ipa < a.ipa+a.size {
-				return exists
-			}
-		}
-		p.advise(a.va, a.size)
-	}
-	if old.size != 0 {
-		// Break before make. Prevent re-entry while other vCPUs are
-		// completing their current slice. No user pointers are retained.
-		k.changing = true
-		for i := range k.cpu {
-			v := &k.cpu[i]
-			v.kick()
-			for v.running != 0 {
-				breathe()
-			}
-		}
-		k.clearMappings(&p.memory)
-		k.changing = false
-	}
-	*old = a
-	return 0
-}
-
-func (k *kvmVM) lookup(ipa uint64) *hypRegion {
-	for i := range k.slots {
-		a := &k.slots[i]
-		if ipa-a.ipa < a.size {
-			return a
-		}
-	}
-	return nil
 }
 
 // Resolve stage 2 faults lazily. Aligned 2 MiB runs can be blocks only
@@ -267,16 +131,6 @@ func (p *process) mapHyp(k *kvmVM, ipa uint64, write bool) (bool, uint64) {
 	return true, 0
 }
 
-func (v *kvmCPU) kick() {
-	if t := v.sleeper; t != nil && t.status == kvmWait {
-		t.status = runnable
-		v.sleeper = nil
-	}
-	if v.running != 0 && v.running != thisCPU().index+1 {
-		sendKick(int(v.running - 1))
-	}
-}
-
 func (k *kvmVM) frame(id int) *hypFrame {
 	return (*hypFrame)(unsafe.Pointer(direct(k.base + uintptr(2+id)*pageSize)))
 }
@@ -301,7 +155,13 @@ func (p *process) runHyp(k *kvmVM, f *hypFrame) uint64 {
 	c := thisCPU()
 	for {
 		now := counter()
-		f.until = min(c.nextTimer, now+p.hz/500)
+		// With a virtual GIC, device threads can kick this CPU and the
+		// guest timers interrupt EL2 directly. Use the scheduler's own
+		// deadline instead of adding a 500 Hz userspace polling tick.
+		f.until = c.nextTimer
+		if !k.devices.gic.initialized {
+			f.until = min(f.until, now+p.hz/500)
+		}
 		base := redistributor(int(c.index)) + 0x10000
 		// A timer already presented to the GIC must not immediately
 		// force us back out before the guest can acknowledge it.

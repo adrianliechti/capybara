@@ -66,6 +66,20 @@ protected:
 .code64
 longmode:
     fninit
+    // This virtual machine has no firmware to enable VMX. Configure
+    // IA32_FEATURE_CONTROL only if VMX is exposed and the MSR is
+    // unlocked. A physical PC boots through UEFI and never runs this ROM.
+    movl $1, %eax
+    cpuid
+    testl $0x20, %ecx
+    jz 2f
+    movl $0x3a, %ecx
+    rdmsr
+    testl $1, %eax
+    jnz 2f
+    orl $5, %eax
+    wrmsr
+2:
     jmp *entry(%rip)
 
 .org 0xfff0

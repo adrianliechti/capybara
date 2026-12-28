@@ -5,9 +5,6 @@ package main
 import "github.com/adrianliechti/capybara/internal/vm"
 
 const (
-	rootTable  = ram + 2560<<10
-	kernelTail = rootTable + 9*pageSize
-	kernelEnd  = kernelTail + pageSize
 	nonGlobal  = 1 << 11
 	userAccess = 1 << 6
 	tableDesc  = 3

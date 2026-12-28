@@ -1,0 +1,1 @@
+guest=native image=program cpus=1 memory=256 hypervisor=on autostart=on

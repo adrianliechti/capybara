@@ -28,7 +28,11 @@ const (
 
 func switchRoot(addr uintptr)
 func invalidate()
-func zeroPage(addr uintptr)
+
+// zeroPages requires a non-empty page-aligned extent. Large guest RAM
+// faults set up the architecture's clearing loop just once per block.
+func zeroPages(addr, size uintptr)
+func zeroPage(addr uintptr) { zeroPages(addr, pageSize) }
 func publishPage()
 
 func ramSize() uint64 { return max(1<<30, uint64(load32(bootRAMSize))<<20) }
@@ -272,9 +276,7 @@ func (m *memory) faultBlock(va, prot uint64) bool {
 	if pa == 0 {
 		return false
 	}
-	for page := pa; page < pa+blockSize; page += pageSize {
-		zeroPage(direct(page))
-	}
+	zeroPages(direct(pa), blockSize)
 	publish(entry, uint64(pa)|toBlock(permissions(prot)))
 	return true
 }

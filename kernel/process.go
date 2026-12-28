@@ -178,9 +178,7 @@ func launch(name, config, cmd, arg []byte) *process {
 		return nil
 	}
 	p := (*process)(unsafe.Pointer(direct(block)))
-	for at := uintptr(0); at < unsafe.Sizeof(*p); at += pageSize {
-		zeroPage(direct(block) + at)
-	}
+	zeroPages(direct(block), (unsafe.Sizeof(*p)+pageMask)&^pageMask)
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
 	p.inspect = string(cmd) == "inspect"

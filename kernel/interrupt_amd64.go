@@ -44,6 +44,7 @@ type archCPU struct {
 	userSP uint64
 	tss    [104]byte
 	gdt    [7]uint64
+	virt   x86Virtualization
 }
 
 var _ [8]byte = [unsafe.Offsetof(archCPU{}.tss)]byte{}
@@ -84,6 +85,7 @@ func initCPUTables() {
 	loadTables(&gdtr, &idtr)
 	setKernelGS(uintptr(unsafe.Pointer(c)))
 	setSyscall()
+	initX86KVM(c)
 	features := initXState()
 	if c.index == 0 {
 		checksum.Configure(useAVX, features&(1<<1) != 0) // AVX and PCLMULQDQ

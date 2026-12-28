@@ -43,6 +43,9 @@ func bootTable(addr uintptr) *table {
 
 // Tables of the kernel itself, from rootTable on.
 const (
+	rootTable   = ram + 2560<<10
+	kernelTail  = rootTable + 9*pageSize
+	kernelEnd   = kernelTail + pageSize
 	kernelL1    = rootTable + 1*pageSize // physical addresses
 	kernelIO    = rootTable + 2*pageSize
 	kernelRAM   = rootTable + 3*pageSize // the GiB with the kernel

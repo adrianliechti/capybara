@@ -64,6 +64,14 @@ func (k *kvmVM) closeEvents() {
 func (p *process) deviceIoctl(k *kvmVM, op uint32, arg uint64) uint64 {
 	g := &k.devices.gic
 	switch op {
+	case kvmPreferredTarget:
+		b := p.words(arg, 4, vm.Write)
+		if b == nil {
+			return badAddress
+		}
+		clear(b)
+		b[0] = kvmGenericV8
+		return 0
 	case kvmCreateDevice:
 		buf := p.user(arg, 12, vm.Write)
 		if buf == nil {

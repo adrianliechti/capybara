@@ -16,11 +16,18 @@ DISK ?= data.img
 DISK_SIZE ?= 65536
 comma := ,
 space := $(subst ,, )
-NETWORK ?= on
+LINUX_RUN := $(filter run-linux test-linux,$(MAKECMDGOALS))
+NETWORK ?= $(if $(LINUX_RUN),off,on)
 WINDOWS_PORT ?= 15901
 WINDOWS_RUN := $(filter run-windows test-windows,$(MAKECMDGOALS))
 ifneq ($(WINDOWS_RUN),)
 MEMORY ?= 7168
+endif
+ifneq ($(LINUX_RUN),)
+# The console and single vCPU can share one CPU. The AMD64 kernel
+# starts at the 1 GiB mark and needs some space above that.
+MEMORY ?= $(if $(filter arm64,$(ARCH)),1024,1280)
+CPUS ?= 1
 endif
 # RAM of the virtual machine in MiB. Leave space for Capybara and Roomette
 # beside a 1 GiB container, including an unpacked image in memory.
@@ -40,13 +47,13 @@ GUEST_BITS := $(if $(WITH_TIMMY),3,1)
 
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
-ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s
+ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s kernel/hyp_$(ARCH).s
 TEXT_ADDR := 0x40020000
 KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
 ifeq ($(ARCH),arm64)
 # The same kernel runs on a Raspberry Pi. cmd/piimage fills the page before it.
 KERNEL += kernel/pi/rp1.go kernel/pi/pcie.go
-ASM += kernel/pi_arm64.s kernel/hyp_arm64.s
+ASM += kernel/pi_arm64.s
 TEXT_ADDR := 0x40021000
 endif
 # The build date is where a machine without a clock starts, and no time server
@@ -60,7 +67,7 @@ UPDATE := $(filter-out %_test.go,$(wildcard internal/update/*.go))
 # What the tools for images need.
 RECOVERY := $(filter-out %_test.go,$(wildcard internal/recovery/*.go))
 IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) $(RECOVERY)
-VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go
+VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go internal/vm/x86.go
 
 ifeq ($(ARCH),arm64)
 QEMU ?= qemu-system-aarch64
@@ -68,14 +75,15 @@ BOOT := $(BUILD)/kernel.elf
 BOOTFLAGS := -m $(MEMORY) -kernel $(BOOT)
 # Only the VM targets need nested virtualization. Ordinary virt and Pi
 # boots continue to work on machines that cannot expose EL2.
-EL2 ?= $(if $(filter test-kvm,$(MAKECMDGOALS))$(WINDOWS_RUN),on,off)
+EL2 ?= $(if $(filter test-kvm,$(MAKECMDGOALS))$(WINDOWS_RUN)$(LINUX_RUN),on,off)
+TEST_HYPERVISOR := $(EL2)
 ifeq ($(shell uname -sm),Darwin arm64)
 ACCEL ?= hvf
 else
 ACCEL ?= tcg
 endif
-ifeq ($(ACCEL),hvf)
-MACHINE := -accel hvf -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
+ifneq ($(filter hvf kvm,$(ACCEL)),)
+MACHINE := -accel $(ACCEL) -machine virt,gic-version=3$(if $(filter on,$(EL2)),$(comma)virtualization=on) -cpu host -device loader,addr=0x41fff00c,data=3,data-len=4
 else ifeq ($(ACCEL),tcg)
 ifeq ($(EL2),on)
 MACHINE := -accel tcg -machine virt,gic-version=3,virtualization=on -cpu cortex-a76 -device loader,addr=0x41fff00c,data=3,data-len=4
@@ -83,16 +91,23 @@ else
 MACHINE := -accel tcg -machine virt,gic-version=2 -cpu cortex-a72
 endif
 else
-$(error ACCEL must be hvf or tcg)
+$(error ACCEL must be hvf, kvm or tcg)
 endif
 else
 QEMU ?= qemu-system-x86_64
 AMD64_CC ?= clang -target x86_64-unknown-none-elf
+SVM ?= on
+TEST_HYPERVISOR := $(SVM)
 BOOT := $(BUILD)/boot.rom
 BOOTFLAGS := -m $(MEMORY) -bios $(BOOT) -device loader,file=$(BUILD)/kernel.elf
+ifneq ($(LINUX_RUN)$(filter test-kvm,$(MAKECMDGOALS)),)
+ifeq ($(shell uname -sm),Linux x86_64)
+ACCEL ?= $(shell if test -r /dev/kvm && test -w /dev/kvm; then echo kvm; else echo tcg; fi)
+endif
+endif
 ACCEL ?= tcg
 ifeq ($(ACCEL),tcg)
-MACHINE := -accel tcg -cpu max
+MACHINE := -accel tcg -cpu max$(if $(filter off,$(SVM)),$(comma)svm=off)
 else ifeq ($(ACCEL),kvm)
 MACHINE := -accel kvm -cpu host
 else
@@ -159,7 +174,7 @@ all: $(BOOT) $(NETTOOL) check-size
 # kernel/mmu.go.
 .PHONY: check-size
 check-size: $(BUILD)/kernel.elf
-	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "$(if $(filter arm64,$(ARCH)),40280000,40200000)" { print "the kernel is too large, it ends at " $$1; exit 1 }'
+	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40280000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
 
 run: all guests $(DISK)
 	$(QEMU) $(DEFAULT_FLAGS) $(DRIVE)
@@ -501,15 +516,53 @@ test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
 
-$(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S
-	docker buildx build --platform linux/arm64 --output type=local,dest=$(BUILD) test/kvm
+$(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S test/kvm/amd64.c
+	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/kvm
 	touch "$@"
 
 .PHONY: test-kvm
 test-kvm: all $(BUILD)/disk $(BUILD)/kvm.elf
-	@test "$(ARCH)" = arm64 || { echo 'test-kvm requires ARCH=arm64'; exit 1; }
-	$(TEST_ENV) TEST_KVM="$(BUILD_ABS)/kvm.elf" TEST_EL2="$(EL2)" QEMUFLAGS="$(QEMUFLAGS)" \
+	$(TEST_ENV) TEST_KVM="$(BUILD_ABS)/kvm.elf" TEST_HYPERVISOR="$(TEST_HYPERVISOR)" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestKVM$$' -count=1 -v ./test
+
+# One VirtIO console. The native VMM contains the boot payload.
+LINUX_ELF := $(BUILD)/linux/linux.elf
+LINUX_DISK := $(BUILD)/linux/demo.img
+LINUX_TEST_COUNT ?= 1
+$(LINUX_ELF): $(filter-out tools/linux/linux.vm,$(wildcard tools/linux/*))
+	docker buildx build --platform linux/$(ARCH) --target vm --output type=local,dest=$(@D) tools/linux
+	touch $@
+
+$(LINUX_DISK): $(LINUX_ELF) $(BUILD)/disk tools/linux/linux.vm
+	$(BUILD)/disk create "$@.tmp" 64
+	$(BUILD)/disk import-image "$@.tmp" program "$(LINUX_ELF)"
+	$(BUILD)/disk put "$@.tmp" tools/linux/linux.vm linux.vm
+	mv "$@.tmp" "$@"
+
+.PHONY: linux-demo run-linux test-linux
+linux-demo: $(LINUX_DISK)
+run-linux: all $(LINUX_DISK)
+	@echo 'Outer $(ARCH) CPU uses QEMU $(ACCEL)$(if $(filter tcg,$(ACCEL)), (software emulation),). Guest CPU runs through Capybara /dev/kvm.'
+	@echo 'At the Capybara prompt type "attach linux". Exit the guest shell to shut it down.'
+	$(QEMU) $(QEMUFLAGS) -snapshot -drive if=none,id=d0,format=raw,file="$(LINUX_DISK)" -device $(DISK_DEVICE),drive=d0
+
+test-linux: all $(BUILD)/disk $(LINUX_ELF)
+	@echo 'Testing Linux on $(ARCH) with outer QEMU $(ACCEL), $(CPUS) CPU(s) and $(MEMORY) MiB'
+	$(TEST_ENV) TEST_LINUX="$(BUILD_ABS)/linux/linux.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestLinuxGuest$$' -count=$(LINUX_TEST_COUNT) -v ./test
+
+# Bochs can expose Intel VMX on a development machine without an Intel CPU.
+ifeq ($(origin BOCHS),undefined)
+BOCHS := build/amd64/bochs-host/bochs
+$(BOCHS): test/kvm/bochs/build.sh
+	sh $< $@
+test-vmx: $(BOCHS)
+endif
+.PHONY: test-vmx
+test-vmx:
+	$(MAKE) ARCH=amd64 build/amd64/disk build/amd64/kvm.elf build/amd64/linux/linux.elf
+	$(MAKE) -f test/kvm/bochs/Makefile ARCH=amd64 build/amd64/bochs/boot.rom
+	python3 test/kvm/bochs/run.py "$(BOCHS)"
 
 # A native VMM runs in Capybara. The outer QEMU exposes EL2 through HVF.
 # Keep the persistent machine out of the build tree. Tests get a separate

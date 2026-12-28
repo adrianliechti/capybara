@@ -117,7 +117,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a Linux executable directly](native.md) |
 | `run` | The container image for Timmy, such as `nginx` or `ghcr.io/owner/name:tag`. `guest=timmy` goes without saying |
 | `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
-| `hypervisor` | `on` grants a trusted `guest=native` application access to [`/dev/kvm`](windows.md#the-kernel-interface) on ARM64 with EL2 and GICv3. Defaults to `off` |
+| `hypervisor` | `on` grants a trusted `guest=native` application access to [`/dev/kvm`](linux.md#the-kernel-interface) on ARM64 with EL2 and GICv3 or x86-64 with AMD SVM/NPT or Intel VMX/EPT. Defaults to `off` |
 | `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
 | `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |

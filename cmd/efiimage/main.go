@@ -91,7 +91,7 @@ func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40020000 || f.Entry >= 0x40200000 {
+	if f.Machine != elf.EM_X86_64 || f.Entry < 0x40020000 || f.Entry >= 0x40280000 {
 		return nil, fmt.Errorf("invalid Capybara AMD64 kernel")
 	}
 	const fields = 7
@@ -104,7 +104,7 @@ func payload(kernel, tool, launcher []byte, guests uint32) ([]byte, error) {
 		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
 			continue
 		}
-		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40200000 {
+		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40280000 {
 			return nil, fmt.Errorf("invalid kernel segment at %#x", p.Paddr)
 		}
 		data := make([]byte, p.Filesz)

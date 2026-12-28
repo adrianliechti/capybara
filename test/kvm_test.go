@@ -20,7 +20,7 @@ func TestKVM(t *testing.T) {
 	image(t, "import-image", path, "program", elf)
 	image(t, "create-volume", path, "raw", "8")
 	m := withDisk(t, path)
-	mode := os.Getenv("TEST_EL2")
+	mode := os.Getenv("TEST_HYPERVISOR")
 	want := "KVM ok"
 	if mode == "off" {
 		want = "KVM unavailable"

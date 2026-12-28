@@ -4,13 +4,6 @@ package main
 
 import "unsafe"
 
-const (
-	exitMMIO          = 6
-	exitIntr          = 10
-	exitInternalError = 17
-	exitSystemEvent   = 24
-)
-
 // A read's destination, size and extension come from our saved syndrome.
 // Userspace may modify any byte of kvm_run, including the reported length.
 func (f *hypFrame) completeIO(s uint32, data uint64) {
@@ -86,7 +79,10 @@ func (p *process) kvmRun(t *thread, k *kvmVM, id int) uint64 {
 		if v.stopped || v.waiting && f.lines&3 == 0 && level == 0 {
 			// Sleep in the scheduler, leaving the CPU available to the
 			// VMM's device threads. A timer or injected IRQ wakes us.
-			if v.stopped || until == 0 {
+			if v.stopped {
+				until = 0
+			}
+			if until == 0 && !k.devices.gic.initialized {
 				until = now + p.hz/20
 			}
 			t.status, t.deadline = kvmWait, until
@@ -102,6 +98,9 @@ func (p *process) kvmRun(t *thread, k *kvmVM, id int) uint64 {
 			return interrupted
 		}
 		if f.esr == hypIRQ {
+			if k.devices.gic.initialized && !thisCPU().yield {
+				continue
+			}
 			return interrupted
 		}
 		s := uint32(f.esr)
