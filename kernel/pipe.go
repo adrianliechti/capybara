@@ -155,11 +155,30 @@ func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 
 func (p *process) pipeChanged(f *description) {
 	p.settle(f)
+	cpu := int(thisCPU().index)
 	for _, other := range processes {
-		if other != nil && other.app == p.app {
+		if other != nil && other.app == p.app && other.cpu != cpu && other.waitsForPipe(f.pipe) {
 			other.kick()
 		}
 	}
+}
+
+// A thread can copy data through its own pipe on a different CPU.
+// Interrupt the home CPU only if it might need to wake a waiter.
+func (p *process) waitsForPipe(q *pipe) bool {
+	for i := range p.threads[:p.threadEnd] {
+		t := &p.threads[i]
+		switch t.status {
+		case piping:
+			if t.blocked == q.reader || t.blocked == q.writer {
+				return true
+			}
+		case polling, pollList, selecting, descriptorWait:
+			// A poll or splice can depend on more than one descriptor.
+			return true
+		}
+	}
+	return false
 }
 
 func (p *process) wakePipe(t *thread) {

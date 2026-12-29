@@ -515,7 +515,88 @@ func eventSets() {
 	}
 }
 
+// Use blocking descriptors directly so both the pipe waits and the
+// readiness calls run in the kernel, without Go's nonblocking poller.
+func pipeWaits() {
+	var fds [2]int
+	check(syscall.Pipe2(fds[:], syscall.O_CLOEXEC))
+	rd, wr := fds[0], fds[1]
+	defer syscall.Close(rd)
+	defer syscall.Close(wr)
+	done := make(chan struct{})
+	for _, op := range []string{"read", "select", "ppoll", "epoll", "splice"} {
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			n, err := syscall.Write(wr, []byte{42})
+			check(err)
+			require(n == 1, "short pipe write")
+			done <- struct{}{}
+		}()
+		src := rd
+		switch op {
+		case "select":
+			var set syscall.FdSet
+			set.Bits[rd/64] = 1 << (rd % 64)
+			timeout := syscall.Timeval{Sec: 3}
+			n, err := syscall.Select(rd+1, &set, nil, nil, &timeout)
+			check(err)
+			require(n == 1 && set.Bits[rd/64] != 0, "pipe select")
+		case "ppoll":
+			poll := uint64(rd) | 1<<32
+			timeout := syscall.Timespec{Sec: 3}
+			n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&poll)), 1, uintptr(unsafe.Pointer(&timeout)), 0, 8, 0)
+			require(e == 0 && n == 1 && poll>>48 == 1, "pipe ppoll")
+		case "epoll":
+			ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+			check(err)
+			defer syscall.Close(ep)
+			check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, rd, &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: 42}))
+			var events [1]syscall.EpollEvent
+			n, err := syscall.EpollWait(ep, events[:], 3000)
+			check(err)
+			require(n == 1 && events[0].Fd == 42, "pipe epoll")
+		case "splice":
+			var dst [2]int
+			check(syscall.Pipe2(dst[:], syscall.O_CLOEXEC))
+			defer syscall.Close(dst[0])
+			defer syscall.Close(dst[1])
+			n, err := syscall.Splice(rd, nil, dst[1], nil, 1, 0)
+			check(err)
+			require(n == 1, "pipe splice")
+			src = dst[0]
+		}
+		var b [1]byte
+		n, err := syscall.Read(src, b[:])
+		check(err)
+		require(n == 1 && b[0] == 42, "pipe "+op+" lost data")
+		<-done
+	}
+
+	// Also wake a writer after making space in a full pipe.
+	full := bytes.Repeat([]byte{19}, 4096)
+	n, err := syscall.Write(wr, full)
+	check(err)
+	require(n == len(full), "pipe fill")
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		var b [4096]byte
+		n, err := syscall.Read(rd, b[:])
+		check(err)
+		require(n == len(b) && bytes.Equal(b[:], full), "pipe drain")
+		done <- struct{}{}
+	}()
+	n, err = syscall.Write(wr, []byte{23})
+	check(err)
+	require(n == 1, "blocked pipe write")
+	<-done
+	var b [1]byte
+	n, err = syscall.Read(rd, b[:])
+	check(err)
+	require(n == 1 && b[0] == 23, "lost blocked write")
+}
+
 func pipes() {
+	pipeWaits()
 	r, w, err := os.Pipe()
 	check(err)
 	data := bytes.Repeat([]byte("pipe"), 10000)

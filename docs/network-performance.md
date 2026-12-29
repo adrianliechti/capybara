@@ -44,24 +44,34 @@ make ARCH=amd64 PLATFORM=pc NIC=virtio-net-pci bench-net-pair NET_MIB=32 NET_RUN
 
 ## Reference measurements
 
-These are medians of three fresh boots per configuration on an Apple M4 Max with Go 1.27.5, QEMU 11.2.0 and a Pi 5 build of QEMU 11.1.1. These runs compared `4a27175` plus the benchmark with the driver and TCP changes before the later timer adjustment. Each cell shows verified payload in Mbit/s at the listener. ARM64 virtual machines used HVF. AMD64 PCs and the emulated boards used TCG.
+The table shows median verified payload in Mbit/s over three fresh boots per configuration. The baseline was `341fccf` with just the benchmark added. The second build included the TCP and driver changes. The two builds alternated on the same Apple M4 Max for the host, PCI and gigabit tests. The slower links used separate batches. The host ran Go 1.27.5, QEMU 11.2.0 and a Pi 5 build of QEMU 11.1.1. ARM64 virtual machines used HVF. AMD64 PCs and the emulated boards used TCG.
 
 | Path | MiB | Direction and streams | Baseline | Updated |
 | --- | ---: | --- | ---: | ---: |
-| ARM64 MMIO pair, 100 Mbit/s | 16 | Send ×1 | 94.3 | 94.3 |
-| ARM64 MMIO pair, 100 Mbit/s | 16 | Send ×4 | 35.9 | 94.3 |
-| ARM64 MMIO pair, 100 Mbit/s | 16 | Receive ×4 | 32.8 | 94.3 |
-| ARM64 PCI pair | 128 | Send ×1 | 188.8 | 1,699.5 |
-| ARM64 PCI pair | 128 | Receive ×1 | 178.8 | 1,724.5 |
-| Intel 82576, host path | 16 | Receive ×1 | 18.2 | 792.2 |
-| Intel 82576, host path | 16 | Receive ×4 | 13.1 | 718.6 |
-| RTL8139C+, host path | 16 | Receive ×1 | 11.3 | 1,021.7 |
-| RTL8139C+, host path | 16 | Receive ×4 | 30.6 | 920.4 |
-| Pi 5 GEM, host path | 64 | Receive ×4 | 370.1 | 1,032.2 |
-| Pi 5 GEM, host path | 64 | Receive ×8 | 170.7 | 948.3 |
-| Pi 5 GEM, host path | 64 | Receive ×16 | 222.0 | 1,013.3 |
+| ARM64 MMIO pair, 10 Mbit/s | 4 | Send ×4 | 2.45 | 9.44 |
+| ARM64 MMIO pair, 100 Mbit/s | 16 | Send ×1 | 94.3 | 94.1 |
+| ARM64 MMIO pair, 100 Mbit/s | 16 | Send ×4 | 35.9 | 94.4 |
+| ARM64 MMIO pair, 100 Mbit/s | 16 | Receive ×4 | 34.4 | 94.4 |
+| ARM64 MMIO pair, 1,000 Mbit/s | 64 | Send ×1 | 279.3 | 689.8 |
+| ARM64 MMIO pair, 1,000 Mbit/s | 64 | Send ×4 | 866.3 | 880.5 |
+| ARM64 MMIO pair, 1,000 Mbit/s | 64 | Receive ×4 | 890.7 | 867.4 |
+| ARM64 PCI pair | 128 | Send ×1 | 204.5 | 2,309.1 |
+| ARM64 PCI pair | 128 | Receive ×1 | 204.4 | 2,159.7 |
+| Intel 82576, host path | 16 | Receive ×1 | 17.9 | 794.8 |
+| Intel 82576, host path | 16 | Receive ×4 | 15.3 | 745.5 |
+| RTL8139C+, host path | 16 | Receive ×1 | 8.2 | 710.9 |
+| RTL8139C+, host path | 16 | Receive ×4 | 30.3 | 847.4 |
+| Pi 5 GEM, host path | 64 | Send ×4 | 641.4 | 649.1 |
+| Pi 5 GEM, host path | 64 | Receive ×4 | 411.1 | 1,077.3 |
 
-On the 100 Mbit/s link, the median overflow count for a complete run increased from 44 to 66 frames. Faster recovery keeps the link busy while senders continue to probe its capacity. Slowing window growth only after repeated losses reduced the median from 199 in the first recovery experiment to 66. For comparison, the unrestricted host path on ARM64 MMIO received 3,228 Mbit/s on one stream and 3,407 Mbit/s on four with 512 MiB per transfer.
+The four-stream transfers recovered much faster on the 100 Mbit/s link. The median number of frames the relay discarded across all five transfers rose from 44 to 64. On the gigabit link neither build overflowed the relay. The gain there was largest on a single stream. Four-stream results varied in both directions.
+
+To stress the shared VirtIO ring, run these two commands. Each transfers 5 GiB. In one run per path, the two 16-stream stages accounted for 5,240 retransmissions on MMIO and 4,600 on PCI before the driver limited the combined TCP window on a 128-entry queue. The repeat recorded zero retransmissions at either endpoint across all ten transfers.
+
+```sh
+make bench-net-pair NET_MIB=1024 NET_STREAMS=16
+make ARCH=arm64 PLATFORM=pc bench-net-pair NET_MIB=1024 NET_STREAMS=16
+```
 
 These rates vary with CPU load and the QEMU backend. An emulated controller can transfer faster than a real port. To compare NICs, use the same host, transfer size and stream count. On the shared address, `net` reports both stack counters and any controller misses. The stack's `dropped` count also includes rejected or out-of-order frames and cannot give a wire loss percentage.
 

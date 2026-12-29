@@ -584,6 +584,14 @@ test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
 
+PIPE_RUNS ?= 1
+.PHONY: bench-pipe
+bench-pipe: all $(BUILD)/disk
+	@test "$(PIPE_RUNS)" -gt 0 || { echo "PIPE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/pipebench.elf test/bench/pipe.go
+	$(TEST_ENV) TEST_PIPEBENCH="$(BUILD_ABS)/pipebench.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestPipeThroughput$$' -count=$(PIPE_RUNS) -v ./test
+
 # Take the host's loopback path through QEMU, or connect two NICs directly.
 NET_MIB ?= 64
 NET_RUNS ?= 1

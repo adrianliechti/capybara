@@ -12,6 +12,35 @@ import (
 	"testing"
 )
 
+func TestPipeThroughput(t *testing.T) {
+	program := os.Getenv("TEST_PIPEBENCH")
+	if program == "" {
+		t.Skip("run make bench-pipe")
+	}
+	dir := t.TempDir()
+	disk := filepath.Join(dir, "pipes.img")
+	image(t, "create", disk, "64")
+	image(t, "import-image", disk, "probe", program)
+	vm := filepath.Join(dir, "pipes.vm")
+	if err := os.WriteFile(vm, []byte("guest=native image=probe cpus=4 memory=128"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "put", disk, vm, "pipes.vm")
+	m := withDisk(t, disk)
+	m.send("start pipes")
+	if out := m.until(prompt); !strings.Contains(out, "Started process") {
+		t.Fatal(out)
+	}
+	exit := m.until(prompt)
+	m.send("log pipes")
+	log := m.until(prompt)
+	if !strings.Contains(exit, "pipes exited with status 0") || !strings.Contains(log, "all pipe transfers verified") {
+		t.Fatalf("exit %s\nlog %s", exit, log)
+	}
+	t.Log(log)
+	m.stop()
+}
+
 // The same boot runs twice. The first run is timed by the host's clock. With
 // ACCEL=tcg a second one has the CPU's clock count instructions, 1 ns each,
 // which repeats to a few percent where the times of an emulated CPU do not.

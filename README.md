@@ -199,6 +199,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `make bench-media` | Measure verified file throughput in host RAM, in the kernel and over QEMU USB |
 | `make bench-net`, `make bench-net-pair` | [Measure verified TCP throughput](docs/network-performance.md) against the host or between two isolated QEMU machines |
 | `make bench-net-pi4`, `make bench-net-pi5 PI5_QEMU=…` | Run the same transfers through the emulated GENET or Cadence GEM driver |
+| `make bench-pipe PIPE_RUNS=5` | [Measure independent pipe reads and writes](docs/native.md#pipe-throughput) on up to four CPUs |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | The standard suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |

@@ -362,6 +362,12 @@ The [Go](../test/native/main.go), [Rust](../test/native/main.rs), [BusyBox and B
 
 The kernel shares 12 process slots across all applications, children, utilities and guests. A process family shares its memory accounting, private files and network scope. Resource exhaustion can cause an otherwise supported operation to fail.
 
+## Pipe throughput
+
+Run `make bench-pipe PIPE_RUNS=5` for five fresh ARM64 boots, or `make ARCH=amd64 CPUS=4 bench-pipe PIPE_RUNS=5` for AMD64. The [program](../test/bench/pipe.go) runs one, two and four workers, up to the CPU count visible to the application. Each worker writes 1 KiB to its own pipe, reads it back and checks every byte, 40,000 times. Compare the median aggregate round trips per second on the same machine. Boot and pipe setup are outside the timed loop.
+
+This measures how independent system calls scale. With a private pipe no other thread needs waking. The [pipe implementation](../kernel/pipe.go) still checks for blocked readers and writers in the process family and wakes the home CPU for possible poll and splice waiters. `make test-native` checks blocking reads and writes, select, ppoll, epoll and splice separately. It also checks pipes inherited across exec.
+
 ## Checking a Go release
 
 The runtime audit covers Go 1.26.0 and 1.27.5. Both releases declare the same 33 Linux syscall numbers in the ARM64 runtime assembly and 34 in the AMD64 assembly. All have dispatcher entries. The extra AMD64 call uses `arch_prctl(ARCH_SET_FS)` for thread-local storage. The standard library and application dependencies make additional calls. Check these files under `$(go env GOROOT)/src`.
