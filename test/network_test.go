@@ -26,8 +26,13 @@ func guestURL(server *httptest.Server) string {
 
 // newHostPage returns the URL of a page that says "served by the host".
 func newHostPage(t *testing.T) string {
+	return servePage(t, []byte("served by the host\n"))
+}
+
+func servePage(t *testing.T, content []byte) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "served by the host")
+		w.Write(content)
 	}))
 	t.Cleanup(server.Close)
 	return guestURL(server)
@@ -56,6 +61,8 @@ func TestNetwork(t *testing.T) {
 	m.send("net")
 	if out := m.until(prompt); !strings.Contains(out, "10.0.2.15/24  gateway 10.0.2.2  DNS 10.0.2.3") {
 		t.Fatalf("bad network config: %q", out)
+	} else if os.Getenv("TEST_BOARD") != "" && !strings.Contains(out, "link  1000 Mbit/s full duplex\n") {
+		t.Fatalf("bad emulated Ethernet mode: %q", out)
 	}
 	m.send("ping 10.0.2.2")
 	if out := m.until(prompt); !strings.Contains(out, "32 bytes from 10.0.2.2 in ") {

@@ -17,6 +17,7 @@ import (
 type host struct {
 	netstack.Stack
 	sockets [127]netstack.Socket
+	bulk    netstack.BulkBuffer
 }
 
 const hostBlocks = 10
@@ -46,9 +47,12 @@ func (*wire) Send(frame []byte) bool {
 func attach(d controller, address netstack.MAC) string {
 	type buffers struct {
 		sockets [maxSockets]netstack.Socket
+		bulk    netstack.BulkBuffer
 		queue   [netstack.SwitchFrames]netstack.Frame
 	}
 	const size = uint64(unsafe.Sizeof(buffers{}))
+	// The larger send ring fits in the last block already reserved for networking.
+	const _ = 11*blockSize - size
 	memory := frames.Run(int((size + blockSize - 1) / blockSize))
 	if memory == 0 {
 		return "no memory for the network"
@@ -57,6 +61,7 @@ func attach(d controller, address netstack.MAC) string {
 	clear(b)
 	own := (*buffers)(unsafe.Pointer(&b[0]))
 	network.Attach(own.sockets[:])
+	network.AttachBulk(&own.bulk)
 	lan.Attach(own.queue[:])
 	copy(network.Name[:], "capybara")
 	network.MAC = address
@@ -137,6 +142,7 @@ func (p *process) joinNetwork() string {
 	clear(b)
 	h := (*host)(unsafe.Pointer(&b[0]))
 	h.Attach(h.sockets[:])
+	h.AttachBulk(&h.bulk)
 	h.Name = p.name
 	h.MAC = netstack.DeriveMAC(network.MAC, nameOf(&p.name))
 	if !lan.Join(&h.Stack) {

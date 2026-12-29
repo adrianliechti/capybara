@@ -158,28 +158,38 @@ func (d pciDevice) keepAwake() {
 	}
 }
 
-// The rings of a controller, with the same places in memory for all of them.
+// The 82576 and RTL8139 can exhaust 32 receive descriptors in a single
+// burst, before the kernel drains the ring. Keep room for several TCP
+// windows in the same DMA block. Sending already waits for a free slot.
 const (
-	nicFrames = 32
-	nicBuffer = 2048
-	nicTx     = 0x1000 // the ring for sending. The other is at the start.
-	nicIn     = 0x10000
-	nicOut    = 0x20000
+	nicMaxRx    = 512
+	nicTxFrames = 32
+	nicBuffer   = 2048
+	nicTx       = nicMaxRx * 16 // the receive ring starts at zero
+	nicIn       = 0x10000
+	nicOut      = nicIn + nicMaxRx*nicBuffer
 )
+
+var _ [nicIn - (nicTx + nicTxFrames*16)]byte
+var _ [blockSize - (nicOut + nicTxFrames*nicBuffer)]byte
 
 type nicRings struct {
 	base     uintptr
 	memory   uint64
-	rx, tx   *[nicFrames][2]uint64
-	in, out  *[nicFrames][nicBuffer]byte
+	rx       [][2]uint64
+	tx       *[nicTxFrames][2]uint64
+	in       *[nicMaxRx][nicBuffer]byte
+	out      *[nicTxFrames][nicBuffer]byte
 	rxi, txi uint32
 }
 
-func (d *nicRings) place(base uintptr, memory uint64) {
+func (d *nicRings) place(base uintptr, memory uint64, receive int) {
 	pages := unsafe.Pointer(direct(uintptr(memory)))
 	*d = nicRings{
 		base: base, memory: memory,
-		rx: (*[nicFrames][2]uint64)(pages), tx: (*[nicFrames][2]uint64)(unsafe.Add(pages, nicTx)),
-		in: (*[nicFrames][nicBuffer]byte)(unsafe.Add(pages, nicIn)), out: (*[nicFrames][nicBuffer]byte)(unsafe.Add(pages, nicOut)),
+		rx:  (*[nicMaxRx][2]uint64)(pages)[:receive],
+		tx:  (*[nicTxFrames][2]uint64)(unsafe.Add(pages, nicTx)),
+		in:  (*[nicMaxRx][nicBuffer]byte)(unsafe.Add(pages, nicIn)),
+		out: (*[nicTxFrames][nicBuffer]byte)(unsafe.Add(pages, nicOut)),
 	}
 }

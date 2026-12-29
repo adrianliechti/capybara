@@ -264,11 +264,11 @@ PI_IMAGE ?= default
 PI_CARD = $(PI)/capybara-$(PI_IMAGE)
 PI_NIC := -nic user,id=net0,net=10.0.2.0/24,host=10.0.2.2,dns=10.0.2.3,ipv6=off$(HOSTFWD)
 PI_FLAGS = -smp 4 -display none -chardev stdio,id=tty,signal=off -serial chardev:tty -monitor none $(PI_NIC) -kernel $(PI_CARD)/kernel8.img
-run-pi4 test-pi4 bench-media-pi4: PI_QEMU := qemu-system-aarch64
-run-pi4 test-pi4 bench-media-pi4: PI_MACHINE := -M raspi4b
-run-pi5 test-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
+run-pi4 test-pi4 bench-media-pi4 bench-net-pi4: PI_QEMU := qemu-system-aarch64
+run-pi4 test-pi4 bench-media-pi4 bench-net-pi4: PI_MACHINE := -M raspi4b
+run-pi5 test-pi5 bench-net-pi5: PI_QEMU = $(or $(PI5_QEMU),$(error set PI5_QEMU to a QEMU with a raspi5b machine))
 # The firmware of a real board leaves the link to RP1 down.
-run-pi5 test-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
+run-pi5 test-pi5 bench-net-pi5: PI_MACHINE := -M raspi5b,pcie2-preinit=off -m 4G
 # PI_DISK=nvme has the tests of the storage use a drive on the PCIe connector,
 # and PI_DISK=usb a USB disk.
 PI_DISK ?=
@@ -583,6 +583,25 @@ native-test-program: all
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
+
+# Take the host's loopback path through QEMU, or connect two NICs directly.
+NET_MIB ?= 64
+NET_RUNS ?= 1
+NET_STREAMS ?= 4
+NET_RATE ?= 0
+.PHONY: bench-net bench-net-pair bench-net-pi4 bench-net-pi5
+bench-net bench-net-pair: NET_ENV = $(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)"
+bench-net-pi4 bench-net-pi5: PI_IMAGE := base
+bench-net-pi4 bench-net-pi5: pi-base
+bench-net-pi4 bench-net-pi5: NET_ENV = TEST_ARCH=arm64 TEST_CPUS=4 TEST_BOARD=$(@:bench-net-%=%) \
+	TEST_CARDS="$(CURDIR)/$(PI)" NETWORK=on QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)"
+bench-net bench-net-pair bench-net-pi4 bench-net-pi5: all $(BUILD)/disk
+	@test "$(NETWORK)" = on || { echo "Network benchmarks require NETWORK=on"; exit 1; }
+	@test "$(NET_RUNS)" -gt 0 || { echo "NET_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/netbench.elf ./test/netbench
+	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) \
+		TEST_NET_PAIR=$(if $(filter bench-net-pair,$@),on,off) TEST_NET_RATE=$(NET_RATE) TEST_TIMEOUT=5m TEST_LONG=1 \
+		go test -tags=integration -run '^TestNetworkThroughput$$' -count=$(NET_RUNS) -timeout=30m -v ./test
 
 $(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S test/kvm/amd64.c
 	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/kvm

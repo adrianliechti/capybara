@@ -39,7 +39,7 @@ type controller interface {
 	acknowledge()  // the interrupt
 	receive() bool // hands frames to lan, and says whether there were any
 	filter()       // has it receive what is for the hosts at lan
-	printLosses()  // of received frames, if it counts them
+	printLink()    // link mode and lost frames, if known
 }
 
 // link is the network controller, nil without one.
@@ -54,19 +54,30 @@ func (d *virtioNet) init() string {
 	return d.start()
 }
 
+// Use enough descriptors for data and ACKs in both directions. Older
+// backends can offer smaller rings. Only the receive queue interrupts.
+func (q *queue) configureNetwork(number uint16) bool {
+	for size := uint16(queueSize); size >= 32; size /= 2 {
+		if q.configure(number, size, number == 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // start goes on once the features are negotiated.
 func (d *virtioNet) start() string {
 	r := &d.rx
 	d.tx.base, d.tx.far = r.base, r.far
-	if r.features&netMAC == 0 || !r.configure(0, queueSize, true) || !d.tx.configure(1, queueSize, false) {
+	if r.features&netMAC == 0 || !r.configureNetwork(0) || !d.tx.configureNetwork(1) {
 		r.fail()
 		return "VirtIO network setup failed"
 	}
 	lo, hi := r.read(0x100), r.read(0x104)
 	mac := netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
-	for i := range d.packets.buffers {
+	for i := range r.size {
 		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&d.packets.buffers[i])) - directMap), netBuffer, descWrite, 0}
-		r.publish(uint16(i))
+		r.publish(i)
 	}
 	r.ready()
 	r.notify()
@@ -77,6 +88,9 @@ func (d *virtioNet) start() string {
 		r.fail()
 		return msg
 	}
+	// Parallel senders can fill even a 128-entry ring before their
+	// peer drains it. Leave room for the ACKs in the other direction.
+	lan.LocalTCPBudget = int(min(r.size, d.tx.size)) << 10
 	findAddresses()
 	waitForAddress(4)
 	return ""
@@ -84,19 +98,25 @@ func (d *virtioNet) start() string {
 
 func (d *virtioNet) filter() {}
 
-func (d *virtioNet) printLosses() {}
+func (d *virtioNet) printLink() {}
 
 func (d *virtioNet) Send(frame []byte) bool {
 	if len(frame) > netBuffer-netHeader || d.tx.base == 0 {
 		return false
 	}
-	// The device takes frames in the order of the ring and completes them
-	// that way too. Wait only for the slot that this frame goes into.
+	// The device completes frames in ring order. A full queue can mean
+	// the peer needs us to drain our own receive ring. Give the slot
+	// up to a millisecond, then drop this frame and keep the NIC alive.
 	t := &d.tx
-	if !t.await(t.avail.index - queueSize + 1) {
-		return false
+	if t.avail.index-t.completed() >= t.size {
+		start := counter()
+		for t.avail.index-t.completed() >= t.size {
+			if d.rx.completed() != d.seen || counter()-start > frequency()/1000 {
+				return false
+			}
+		}
 	}
-	slot := t.avail.index % queueSize
+	slot := t.avail.index % t.size
 	// No checksum or segmentation offload. The zero header is permanent.
 	out := &d.packets.out[slot]
 	copy(out[netHeader:], frame)
@@ -122,6 +142,9 @@ func serviceNetwork() {
 	}
 	lan.Poll(milliseconds())
 	received := link.receive()
+	if received && nicPolled {
+		nicLastRX = counter()
+	}
 	if lan.Waiting() || received {
 		handOut(c)
 	}
@@ -157,13 +180,13 @@ func (d *virtioNet) receive() bool {
 		return false
 	}
 	barrier()
-	if end-d.seen > queueSize {
+	if end-d.seen > r.size {
 		r.fail()
 		return false
 	}
 	for d.seen != end {
-		used := r.used.ring[d.seen%queueSize]
-		if used.id >= queueSize {
+		used := r.used.ring[d.seen%r.size]
+		if used.id >= uint32(r.size) {
 			r.fail()
 			return false
 		}
@@ -211,7 +234,7 @@ func printNetwork() {
 	printNumber(network.Retransmits)
 	put('\n')
 	if !wifiCarries() {
-		link.printLosses()
+		link.printLink()
 	}
 	printGuestAddresses()
 }

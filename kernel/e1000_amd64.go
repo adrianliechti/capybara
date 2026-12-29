@@ -58,8 +58,12 @@ func (d *e1000) mac() netstack.MAC {
 }
 
 func (d *e1000) start(kind byte, base uintptr, memory uint64) string {
-	d.place(base, memory)
 	d.kind, d.queues = kind, kind >= intelQueues
+	receive := 32
+	if d.queues {
+		receive = nicMaxRx
+	}
+	d.place(base, memory, receive)
 	d.rxAt, d.txAt = 0x2800, 0x3800
 	if d.queues {
 		d.rxAt, d.txAt = 0xc000, 0xe000
@@ -116,14 +120,16 @@ func (d *e1000) start(kind byte, base uintptr, memory uint64) string {
 
 	for i := range d.rx {
 		d.give(i)
+	}
+	for i := range d.tx {
 		d.tx[i][1] = e1000Done << 32
 	}
 	if d.queues {
 		store32(base+d.rxAt+e1000TxThreshold, 0)
 		store32(base+d.txAt+e1000TxThreshold, 0)
 	}
-	d.ring(d.rxAt, memory)
-	d.ring(d.txAt, memory+nicTx)
+	d.ring(d.rxAt, memory, len(d.rx))
+	d.ring(d.txAt, memory+nicTx, len(d.tx))
 	switch {
 	case d.queues:
 		store32(base+d.rxAt+e1000RxFormat, e1000On|nicBuffer>>10)
@@ -148,7 +154,7 @@ func (d *e1000) start(kind byte, base uintptr, memory uint64) string {
 	store32(base+e1000TxControl, load32(base+e1000TxControl)&^(0x3ff<<12|0xff<<4)|0x40<<12|0x0f<<4|1<<3|1<<1)
 	store32(base+e1000RxControl, 1<<26|1<<15|1<<1) // no CRC, broadcast, on
 	barrier()
-	store32(base+d.rxAt+0x18, nicFrames-1)
+	store32(base+d.rxAt+0x18, uint32(len(d.rx)-1))
 	if msg := attach(d, mac); msg != "" {
 		return msg
 	}
@@ -164,7 +170,7 @@ func (d *e1000) give(i int) {
 	d.rx[i] = [2]uint64{d.memory + nicIn + uint64(i)*nicBuffer, 0}
 }
 
-func (d *e1000) printLosses() {}
+func (d *e1000) printLink() {}
 
 // filter fills the 15 receive addresses. The first stays as it is.
 func (d *e1000) filter() {
@@ -197,10 +203,10 @@ func (d *e1000) filter() {
 
 var _ [15 - netstack.MaxHosts]byte
 
-func (d *e1000) ring(reg uintptr, addr uint64) {
+func (d *e1000) ring(reg uintptr, addr uint64, count int) {
 	store32(d.base+reg, uint32(addr))
 	store32(d.base+reg+4, uint32(addr>>32))
-	store32(d.base+reg+8, nicFrames*16)
+	store32(d.base+reg+8, uint32(count*16))
 	store32(d.base+reg+0x10, 0)
 	store32(d.base+reg+0x18, 0)
 }
@@ -210,7 +216,7 @@ func ringStatus(entry *[2]uint64) uint32 {
 }
 
 func (d *e1000) Send(frame []byte) bool {
-	slot := d.txi % nicFrames
+	slot := d.txi % nicTxFrames
 	if len(frame) > nicBuffer {
 		return false
 	}
@@ -227,7 +233,7 @@ func (d *e1000) Send(frame []byte) bool {
 	d.tx[slot] = [2]uint64{d.memory + nicOut + uint64(slot)*nicBuffer, command}
 	d.txi++
 	barrier()
-	store32(d.base+d.txAt+0x18, d.txi%nicFrames)
+	store32(d.base+d.txAt+0x18, d.txi%nicTxFrames)
 	return true
 }
 
@@ -241,8 +247,8 @@ func (d *e1000) acknowledge() {
 
 func (d *e1000) receive() bool {
 	received := false
-	for range nicFrames {
-		slot := d.rxi % nicFrames
+	for range d.rx {
+		slot := d.rxi % uint32(len(d.rx))
 		entry := &d.rx[slot]
 		status := ringStatus(entry)
 		if d.queues { // the two halves have changed places

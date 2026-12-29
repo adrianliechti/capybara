@@ -9,6 +9,7 @@ import "unsafe"
 // would come as messages through two more controllers, so CPU 0 looks at the
 // rings instead, see pollDevices.
 const (
+	gemSlots = 512
 	gemIn    = ringMemory
 	gemOut   = ringMemory + 0x2000
 	gemEmpty = ringMemory + 0x4000
@@ -34,9 +35,14 @@ const (
 // gemEntry is a descriptor with a 64-bit address.
 type gemEntry struct{ address, status, high, _ uint32 }
 
+// Both descriptor rings and all buffers must fit their reserved areas.
+var _ [gemOut - gemIn - gemSlots*unsafe.Sizeof(gemEntry{})]byte
+var _ [gemEmpty - gemOut - gemSlots*unsafe.Sizeof(gemEntry{})]byte
+var _ [blockSize/2 - gemSlots*etherBuffer]byte
+
 type gem struct {
 	base, bus uintptr // of the registers, and what a device adds to addresses
-	rx, tx    *[etherRing]gemEntry
+	rx, tx    *[gemSlots]gemEntry
 	in        uint32
 	out, sent uint32
 	last      uint64 // when a frame came
@@ -87,12 +93,12 @@ func (d *gem) init(base, bus uintptr) string {
 	d.write(gemAddress, uint32(address[0])|uint32(address[1])<<8|uint32(address[2])<<16|uint32(address[3])<<24)
 	d.write(gemAddress+4, uint32(address[4])|uint32(address[5])<<8)
 
-	d.rx = (*[etherRing]gemEntry)(unsafe.Pointer(direct(gemIn)))
-	d.tx = (*[etherRing]gemEntry)(unsafe.Pointer(direct(gemOut)))
-	for i := range uint32(etherRing) {
+	d.rx = (*[gemSlots]gemEntry)(unsafe.Pointer(direct(gemIn)))
+	d.tx = (*[gemSlots]gemEntry)(unsafe.Pointer(direct(gemOut)))
+	for i := range uint32(gemSlots) {
 		in, out := bus+etherFrame(etherIn, i), bus+etherFrame(etherOut, i)
 		wrapIn, wrapOut := uint32(0), uint32(0)
-		if i == etherRing-1 {
+		if i == gemSlots-1 {
 			wrapIn, wrapOut = 2, gemWrap
 		}
 		d.rx[i] = gemEntry{address: uint32(in) | wrapIn, high: uint32(in >> 32)}
@@ -123,6 +129,8 @@ func (d *gem) init(base, bus uintptr) string {
 	if msg := attach(d, address); msg != "" {
 		return msg
 	}
+	// Leave room for ACKs and short frames between LAN data bursts.
+	lan.LocalTCPBudget = gemSlots << 10
 	waitForAddress(5)
 	return ""
 }
@@ -167,7 +175,7 @@ func (d *gem) setSpeed(mbps uint32, full bool) {
 
 // collect counts the frames that the controller is done with.
 func (d *gem) collect() {
-	for d.sent != d.out && loadEntry(&d.tx[d.sent%etherRing].status)&gemUsed != 0 {
+	for d.sent != d.out && loadEntry(&d.tx[d.sent%gemSlots].status)&gemUsed != 0 {
 		d.sent++
 	}
 }
@@ -176,14 +184,14 @@ func (d *gem) Send(frame []byte) bool {
 	if !cable.up || len(frame) > etherLargest {
 		return false
 	}
-	for start := counter(); d.out-d.sent >= etherRing-1; d.collect() {
+	for start := counter(); d.out-d.sent >= gemSlots-1; d.collect() {
 		if counter()-start > frequency()/100 {
 			return false
 		}
 	}
-	slot := d.out % etherRing
-	status := outgoing(d.out, 0, frame) | 1<<15 // the whole frame
-	if slot == etherRing-1 {
+	slot := d.out % gemSlots
+	status := outgoing(slot, 0, frame) | 1<<15 // the whole frame
+	if slot == gemSlots-1 {
 		status |= gemWrap
 	}
 	barrier()
@@ -203,8 +211,8 @@ func (d *gem) countLosses() {
 	}
 }
 
-// printLosses tells about received frames that never got to the kernel.
-func (d *gem) printLosses() {
+func (d *gem) printLink() {
+	cable.printSpeed()
 	d.countLosses()
 	lost := false
 	for i, n := range d.losses {
@@ -249,8 +257,11 @@ func (d *gem) receive() bool {
 		}
 	}
 	received := false
-	for range 64 {
-		entry := &d.rx[d.in%etherRing]
+	// A single poll can find several full TCP windows queued. Drain
+	// up to half the ring, then let the scheduler run other work.
+	for range gemSlots / 2 {
+		slot := d.in % gemSlots
+		entry := &d.rx[slot]
 		address := loadEntry(&entry.address)
 		if address&1 == 0 {
 			break
@@ -259,7 +270,7 @@ func (d *gem) receive() bool {
 		status := loadEntry(&entry.status)
 		size := uintptr(status & 0x1fff)
 		if status>>14&3 == 3 && size >= 14 && size <= etherLargest {
-			at := direct(etherFrame(etherIn, d.in))
+			at := direct(etherFrame(etherIn, slot))
 			flushData(at, size)
 			lan.Input(bytesOf(at, size))
 		}

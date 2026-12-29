@@ -38,6 +38,7 @@ type Stack struct {
 	neighbors    [8]neighbor
 	pending      [8]pending
 	sockets      []Socket
+	bulk         *BulkBuffer
 	top          int // no socket from here on is in use
 	dhcp         lease
 }
@@ -50,6 +51,12 @@ const (
 	etherIP  = 0x0800
 	etherARP = 0x0806
 )
+
+// BulkBuffer is an optional larger send ring for one busy TCP stream.
+type BulkBuffer [88 << 10]byte
+
+// AttachBulk supplies its storage before the first connection opens.
+func (s *Stack) AttachBulk(b *BulkBuffer) { s.bulk = b }
 
 // Attach supplies the memory for sockets, once and before Init.
 func (s *Stack) Attach(sockets []Socket) { s.sockets = sockets }

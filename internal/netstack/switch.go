@@ -18,6 +18,11 @@ type Frame struct {
 // to another never gets to the wire. It waits in a queue meanwhile, because a
 // Stack cannot take a frame while it sends one.
 type Switch struct {
+	// LocalTCPBudget shares room on a small receive ring among TCP
+	// connections to peers on the wire. Zero uses the full socket buffers.
+	LocalTCPBudget int
+	share          int
+
 	link       Link
 	hosts      [MaxHosts]*Stack
 	count      int
@@ -138,6 +143,7 @@ func (w *Switch) Exchange() {
 
 // Poll advances the timers of all hosts.
 func (w *Switch) Poll(now uint64) {
+	w.share = 0
 	for _, h := range w.hosts {
 		if h != nil {
 			h.Poll(now)

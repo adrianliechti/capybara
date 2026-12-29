@@ -52,6 +52,7 @@ type radioState struct {
 	carries    bool // frames of the machine, rather than the cable
 	head, tail uint32
 	wired      uint64 // when the cable was last seen
+	tcpBudget  int    // TCP budget of the Ethernet receive ring
 
 	loaded  bool // the file
 	saved   wifi.Profile
@@ -192,6 +193,7 @@ func (w *radioState) serve(target wifi.Profile) {
 		w.stopCarrying()
 	} else if !w.carries {
 		w.carries = true
+		w.tcpBudget, lan.LocalTCPBudget = lan.LocalTCPBudget, 0
 		w.renew()
 	}
 	if received || lan.Waiting() {
@@ -203,6 +205,7 @@ func (w *radioState) stopCarrying() {
 	if w.carries {
 		w.carries = false
 		w.head = w.tail
+		lan.LocalTCPBudget = w.tcpBudget
 		w.renew()
 	}
 }

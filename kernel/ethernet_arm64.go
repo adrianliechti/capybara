@@ -7,16 +7,15 @@ import (
 )
 
 // What the Ethernet controllers of the Raspberry Pi 4 (GENET) and 5 (GEM)
-// have in common: rings of 256 buffers and a gigabit PHY at address 1. The
+// have in common: a 2 MiB buffer area and a gigabit PHY at address 1. The
 // buffers are cached, because the kernel reads every byte for checksums.
 // Devices do not see the caches. The kernel drops the lines of a received
 // frame before it reads that, and never writes there.
 const (
-	etherRing    = 256
 	etherBuffer  = 2048
 	bufferMemory = ringMemory + 2<<20
 	etherIn      = bufferMemory
-	etherOut     = bufferMemory + etherRing*etherBuffer
+	etherOut     = bufferMemory + blockSize/2
 	etherLargest = 14 + netstack.MTU
 	etherLeast   = 60 // without the checksum
 
@@ -34,14 +33,15 @@ type mac interface {
 // ethernet follows the cable.
 type ethernet struct {
 	mac
-	up      bool
-	checked uint64
+	up, full bool
+	mbps     uint32
+	checked  uint64
 }
 
 var cable ethernet
 
 func etherFrame(base uintptr, slot uint32) uintptr {
-	return base + uintptr(slot%etherRing)*etherBuffer
+	return base + uintptr(slot)*etherBuffer
 }
 
 // boardMAC is the address on the board's label.
@@ -123,13 +123,29 @@ func (e *ethernet) watch() {
 	ability, _ := e.mdio(false, phyAbility, 0)
 	switch {
 	case gigabit&0xc00 != 0:
-		e.setSpeed(1000, gigabit&0x800 != 0)
+		e.mbps, e.full = 1000, gigabit&0x800 != 0
 	case ability&0x180 != 0:
-		e.setSpeed(100, ability&0x100 != 0)
+		e.mbps, e.full = 100, ability&0x100 != 0
 	default:
-		e.setSpeed(10, ability&0x40 != 0)
+		e.mbps, e.full = 10, ability&0x40 != 0
 	}
+	e.setSpeed(e.mbps, e.full)
 	findAddresses()
+}
+
+// Report the mode we programmed without polling the PHY from the console.
+func (e *ethernet) printSpeed() {
+	if !e.up {
+		printText("link  down\n")
+		return
+	}
+	printText("link  ")
+	printNumber(uint64(e.mbps))
+	if e.full {
+		printText(" Mbit/s full duplex\n")
+	} else {
+		printText(" Mbit/s half duplex\n")
+	}
 }
 
 // outgoing copies a frame to its buffer, behind a header, and has the

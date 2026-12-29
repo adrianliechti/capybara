@@ -9,6 +9,8 @@ package netstack
 const (
 	windowShift = 2
 	plainWindow = 65535 // the largest without that
+	initialRTO  = 500   // milliseconds
+	maxRTO      = 4000
 
 	synSent     = 1
 	established = 2
@@ -40,18 +42,54 @@ type tcp struct {
 	retransmits                              uint32
 	seq, next                                uint32 // first unacknowledged TX byte, next expected RX byte
 	window, advertised, mss, cwnd            int
+	linkWindow                               int  // optional limit for a local peer on the wire
 	scaled                                   bool // both windows count larger units
 	peerShift                                byte // of the other end's unit
 	txHead, txLen, sent                      int
+	tx                                       []byte
+	triedBulk                                bool
+	recovering, threshold, credit            int
+	lossUntil                                uint64
+	repeatedLoss                             bool
 	eof, shutdown, finSent, finAcked, closed bool
 	timer, rto, expires                      uint64
+	sentAt, baseRTO                          uint64
+	timed                                    int // bytes left through the one being timed
+	srtt, rttvar                             int // microseconds
 	retries                                  int
 }
 
+// Count local connections at most once per poll unless a new one opens.
+// Always leave at least a segment for each connection to make progress.
+func (w *Switch) tcpShare() int {
+	if w.share != 0 {
+		return w.share
+	}
+	active := 0
+	for _, h := range w.hosts {
+		if h == nil {
+			continue
+		}
+		for i := range h.sockets[:h.top] {
+			c := &h.sockets[i]
+			if c.proto == TCP && c.linkWindow != 0 && c.err == 0 && (!c.closed || c.txLen != 0) {
+				active++
+			}
+		}
+	}
+	w.share = max(MTU-40, w.LocalTCPBudget/max(1, active))
+	return w.share
+}
+
 func (s *Stack) startTCP(c *Socket, flags byte) {
+	if w := s.lan; w != nil && w.LocalTCPBudget > 0 && c.peer.IP&s.Mask == s.Address&s.Mask && !w.Has(c.peer.IP, s) {
+		// Leave room for concurrent handshakes before the first data ACK.
+		c.linkWindow = min(w.LocalTCPBudget, max(4096, w.LocalTCPBudget/16))
+		w.share = 0
+	}
 	s.sequence += 65537
 	c.seq = s.sequence + uint32(s.now)*250
-	c.rto, c.timer = 500, s.now+500
+	c.baseRTO, c.rto, c.timer = initialRTO, initialRTO, s.now+initialRTO
 	s.segment(c, flags, c.seq, 0, 0)
 }
 
@@ -74,6 +112,9 @@ func (c *Socket) txNext() uint32 {
 // room is the window to advertise.
 func (c *Socket) room() int {
 	free := len(c.rx) - c.used
+	if c.linkWindow > 0 {
+		free = min(free, c.linkWindow)
+	}
 	if !c.scaled {
 		return min(free, plainWindow)
 	}
@@ -138,6 +179,23 @@ func (s *Stack) acknowledge(c *Socket) {
 	s.segment(c, ack, c.txNext(), 0, 0)
 }
 
+// Once the normal send ring limits the congestion window, one busy
+// sender can use a larger ring. Check once per burst. A connection
+// closed by its application can still need its bytes for retransmission.
+func (s *Stack) tryBulk(c *Socket) {
+	c.triedBulk = true
+	for i := range s.sockets[:s.top] {
+		q := &s.sockets[i]
+		if q != c && q.proto == TCP && q.txLen != 0 && q.err == 0 {
+			return
+		}
+	}
+	// Move the entire queue, including the unacknowledged prefix.
+	n := copy(s.bulk[:c.txLen], c.tx[c.txHead:])
+	copy(s.bulk[n:c.txLen], c.tx[:])
+	c.tx, c.txHead = s.bulk[:], 0
+}
+
 func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 	if c.state == knocking || c.state == synReceived {
 		s.answer(c)
@@ -148,6 +206,9 @@ func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 	}
 	if c.shutdown {
 		return 0, BrokenPipe
+	}
+	if s.bulk != nil && !c.triedBulk && c.cwnd >= len(c.tx) && c.window > len(c.tx) && len(data) > len(c.tx)-c.txLen {
+		s.tryBulk(c)
 	}
 	n := min(len(c.tx)-c.txLen, len(data))
 	if n == 0 && len(data) != 0 {
@@ -163,10 +224,17 @@ func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 
 func (s *Stack) flushTCP(c *Socket) {
 	limit := min(c.window, c.cwnd)
+	if c.linkWindow > 0 && c.txLen > 0 {
+		limit = min(limit, s.lan.tcpShare())
+	}
+	before := c.sent
 	for c.sent < min(c.txLen, limit) {
 		n := min(c.mss, limit-c.sent, c.txLen-c.sent)
 		s.segment(c, ack|psh, c.txNext(), c.sent, n)
 		c.sent += n
+	}
+	if c.sent > before && c.timed == 0 && c.recovering == 0 {
+		c.sentAt, c.timed = s.now, c.sent
 	}
 	if c.shutdown && !c.finSent && c.sent == c.txLen && c.sent < limit {
 		s.segment(c, ack|fin, c.txNext(), 0, 0)
@@ -175,6 +243,77 @@ func (s *Stack) flushTCP(c *Socket) {
 	if c.timer == 0 && (c.txLen != 0 || c.shutdown && !c.finAcked) {
 		c.timer = s.now + c.rto
 	}
+}
+
+// Time the last byte of one batch per flight. Retransmitting cancels
+// the measurement because the ACK could be for either transmission.
+func (c *Socket) measureRTT(n int, now uint64) {
+	if c.timed == 0 {
+		return
+	}
+	c.timed = max(0, c.timed-n)
+	if c.timed != 0 {
+		return
+	}
+	// RFC 6298's estimator, with a clock that ticks in milliseconds.
+	r := int(max(1, now-c.sentAt)) * 1000
+	if c.srtt == 0 {
+		c.srtt, c.rttvar = r, r/2
+	} else {
+		diff := max(c.srtt-r, r-c.srtt)
+		c.rttvar = (3*c.rttvar + diff) / 4
+		c.srtt = (7*c.srtt + r) / 8
+	}
+	// During slow start, the queue can double before the average
+	// catches up. Allow twice the latest sample within our timer bounds.
+	us := max(2*r, c.srtt+4*c.rttvar)
+	c.baseRTO = min(maxRTO, max(initialRTO, uint64(us+999)/1000))
+}
+
+// A loss cuts the sending rate once per flight. Count outstanding
+// bytes at that point, excluding FIN and any data sent during recovery.
+// The count works across both sequence number and ring wraparound.
+func (c *Socket) loss(now uint64) {
+	c.timed = 0
+	c.threshold = max(2*c.mss, c.sent/2)
+	c.recovering, c.credit = c.sent, 0
+	c.repeatedLoss, c.lossUntil = now < c.lossUntil, now+initialRTO
+}
+
+// Grow by at most one segment per ACK in slow start. After a loss,
+// grow by one segment per window of acknowledged data. On a short
+// link parallel senders can fill the same queue again within 500 ms.
+// Only then slow the increase to one segment per eight windows.
+func (c *Socket) growWindow(n int, now uint64) {
+	if n == 0 || c.cwnd >= len(c.tx) {
+		return
+	}
+	if c.threshold == 0 || c.cwnd < c.threshold {
+		c.cwnd = min(len(c.tx), c.cwnd+min(n, c.mss))
+		return
+	}
+	target := c.cwnd
+	if c.repeatedLoss && now < c.lossUntil {
+		target *= 8
+	}
+	c.credit += n
+	if c.credit >= target {
+		c.credit %= target
+		c.cwnd = min(len(c.tx), c.cwnd+c.mss)
+	}
+}
+
+// A partial ACK during recovery identifies the next hole (RFC 6582).
+// Send at most one segment from the original flight, never another
+// window of data on each duplicate ACK.
+func (s *Stack) repairTCP(c *Socket) {
+	if c.window == 0 || c.recovering == 0 {
+		return
+	}
+	s.Retransmits++
+	c.retransmits++
+	c.timer = s.now + c.rto
+	s.segment(c, ack|psh, c.seq, 0, min(c.mss, c.recovering, c.window))
 }
 
 func (s *Stack) tickTCP(c *Socket) {
@@ -204,23 +343,32 @@ func (s *Stack) tickTCP(c *Socket) {
 	c.retransmits++
 	c.retries++
 	c.duplicates = 0
-	c.rto = min(4000, c.rto*2)
+	c.rto = min(maxRTO, c.rto*2)
 	c.timer = s.now + c.rto
-	c.cwnd = c.mss
 	switch {
 	case c.state == synSent:
 		s.segment(c, syn, c.seq, 0, 0)
 	case c.state == synReceived:
 		s.segment(c, syn|ack, c.seq, 0, 0)
-	case c.txLen != 0:
-		if c.sent == 0 {
-			c.sent = 1 // probe a zero window
+	case c.txLen != 0 && c.window == 0:
+		// Probe without reducing the congestion window. The peer may
+		// accept the byte or reopen its window without acknowledging it.
+		c.timed = 0
+		c.sent = max(1, c.sent)
+		if c.recovering == 0 {
+			c.recovering = c.sent
 		}
-		s.segment(c, ack|psh, c.seq, 0, min(c.mss, c.sent))
+		s.segment(c, ack|psh, c.seq, 0, 1)
+	case c.txLen != 0:
+		c.loss(s.now)
+		c.cwnd = c.mss
+		s.segment(c, ack|psh, c.seq, 0, min(c.mss, c.sent, c.window))
 	case c.finSent && !c.finAcked:
 		s.segment(c, ack|fin, c.seq, 0, 0)
 	default:
-		s.acknowledge(c)
+		// Only FIN is waiting for space. An in-window ACK would
+		// elicit no reply if the peer's window update was lost.
+		s.segment(c, ack, c.seq-1, 0, 0)
 	}
 }
 
@@ -347,7 +495,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			return false
 		}
 		c.seq, c.cwnd = a, 4*c.mss
-		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		c.state, c.timer, c.rto, c.retries = established, 0, initialRTO, 0
 		c.queuedAt = s.now
 		// The final ACK can carry both data and FIN.
 	case synSent:
@@ -371,7 +519,7 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		c.seq, c.next = a, seq+1
 		c.takeOptions(b[20:h])
 		c.cwnd, c.window = 4*c.mss, int(u16(b[14:]))
-		c.state, c.timer, c.rto, c.retries = established, 0, 500, 0
+		c.state, c.timer, c.rto, c.retries = established, 0, initialRTO, 0
 		c.activeAt(s.now)
 		s.acknowledge(c)
 		return true
@@ -405,23 +553,20 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			c.activeAt(s.now)
 		}
 		window := int(u16(b[14:])) << c.peerShift
-		if advanced == 0 && c.sent > 0 && h == len(b) && flags == ack && c.window == window && window != 0 {
+		previous := c.window
+		c.window = window
+		if advanced == 0 && c.sent > 0 && c.recovering == 0 && h == len(b) && flags == ack && previous == window && window != 0 {
 			// Three duplicate ACKs are evidence of a lost segment. Resend
 			// the hole once without waiting for the retransmission timer.
-			if c.duplicates < 3 {
-				c.duplicates++
-				if c.duplicates == 3 {
-					s.Retransmits++
-					c.retransmits++
-					c.cwnd = max(2*c.mss, c.sent/2)
-					c.timer = s.now + c.rto
-					s.segment(c, ack|psh, c.seq, 0, min(c.sent, c.mss))
-				}
+			c.duplicates++
+			if c.duplicates == 3 {
+				c.loss(s.now)
+				c.cwnd = c.threshold
+				s.repairTCP(c)
 			}
 		} else {
 			c.duplicates = 0
 		}
-		c.window = window
 		if advanced > 0 {
 			n := min(int(advanced), c.sent)
 			if int(advanced) > n {
@@ -430,15 +575,43 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			c.seq = a
 			c.txHead = (c.txHead + n) % len(c.tx)
 			c.txLen -= n
+			if c.txLen == 0 && c.triedBulk {
+				c.tx, c.txHead, c.triedBulk = c.ownTX[:], 0, false
+			}
 			c.sent -= n
-			c.cwnd = min(len(c.tx), c.cwnd+min(n, c.mss))
-			c.timer, c.rto, c.retries = 0, 500, 0
+			c.measureRTT(n, s.now)
+			c.timer, c.rto, c.retries = 0, c.baseRTO, 0
+			if c.recovering == 0 {
+				c.growWindow(n, s.now)
+			} else {
+				c.recovering = max(0, c.recovering-n)
+				s.repairTCP(c)
+			}
+		} else if previous == 0 && (c.txLen != 0 || c.shutdown && !c.finSent) {
+			// A peer answering probes may keep its window closed. Keep
+			// the backoff, but count only unanswered probes as failures.
+			c.retries = 0
+			if window != 0 {
+				c.timer, c.rto = 0, c.baseRTO
+				s.repairTCP(c)
+			}
 		}
 	}
 
 	data := b[h:]
 	if len(data) != 0 || flags&fin != 0 {
+		before := c.next
 		c.receiveTCP(seq, data, flags&fin != 0)
+		if c.linkWindow > 0 && c.next != before {
+			// Grow by at most the amount received. If our share fell,
+			// retire only whole advertised units to preserve the right edge.
+			n := int(c.next - before)
+			consumed := n
+			if c.scaled {
+				consumed = n >> windowShift << windowShift
+			}
+			c.linkWindow = max(c.advertised-consumed, min(c.linkWindow+n, s.lan.tcpShare()))
+		}
 		s.acknowledge(c)
 	}
 	s.flushTCP(c)

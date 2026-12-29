@@ -423,29 +423,43 @@ func testSCSI(t *testing.T, place string) {
 // with those in PCs, and has no interrupt that the kernel can use.
 func TestPCNetwork(t *testing.T) {
 	flags := os.Getenv("QEMUFLAGS")
+	if !strings.Contains(flags, "if=pflash") {
+		t.Skip("run make PLATFORM=pc test")
+	}
+	// More than 700 TCP segments wrap even the largest receive ring.
+	data := make([]byte, 1<<20)
+	for i := range data {
+		data[i] = byte(i*193 + i/251)
+	}
+	url := servePage(t, data)
 	for device, name := range map[string]string{"e1000e": "Intel 82574L", "igb": "Intel 82576", "rtl8139": "Realtek RTL8139",
 		"virtio-net-pci": "VirtIO network", "virtio-net-pci,disable-legacy=on,vectors=0": "VirtIO network"} {
+		// Keep commas from the subtest name out of QEMU's -drive argument.
+		disk := filepath.Join(t.TempDir(), "network.img")
 		t.Run(device, func(t *testing.T) {
 			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device "+device+",netdev=net0"))
 			start := bootPC
 			if name == "VirtIO network" {
 				start = bootUEFI
 			}
-			m, banner := start(t)
+			image(t, "create", disk, "64")
+			m, banner := start(t, diskArgs(disk)...)
 			if !strings.Contains(banner, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(banner)
 			}
-			for range 40 { // more than a ring has room for
-				m.send("ping 10.0.2.2")
-				if got := m.until(prompt); !strings.Contains(got, "32 bytes from 10.0.2.2 in ") {
-					t.Fatal(got)
-				}
+			m.send("ping 10.0.2.2")
+			if got := m.until(prompt); !strings.Contains(got, "32 bytes from 10.0.2.2 in ") {
+				t.Fatal(got)
 			}
+			m.expect("wget "+url+" payload", fmt.Sprintf("saved %d bytes\n", len(data)))
 			m.send("reboot") // the firmware has not reset it
 			if got := m.until(prompt); !strings.Contains(got, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(got)
 			}
 			m.stop()
+			if got := image(t, "cat", disk, "payload"); got != string(data) {
+				t.Fatalf("corrupted TCP transfer, read %d bytes", len(got))
+			}
 		})
 	}
 	t.Run("unknown", func(t *testing.T) {

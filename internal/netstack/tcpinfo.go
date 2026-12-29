@@ -1,7 +1,7 @@
 package netstack
 
 // TCPInfo returns the original 104 bytes of Linux tcp_info on the two
-// little-endian targets. Leave unmeasured fields such as RTT at zero.
+// little-endian targets. Leave unmeasured fields at zero.
 func (s *Stack) TCPInfo(i int) [26]uint32 {
 	c := &s.sockets[i]
 	var b [26]uint32
@@ -23,6 +23,7 @@ func (s *Stack) TCPInfo(i int) [26]uint32 {
 	}
 	b[2] = uint32(c.rto) * 1000 // microseconds
 	b[4], b[15], b[21] = uint32(c.mss), MTU, MTU-40
+	b[17], b[18] = uint32(c.srtt), uint32(c.rttvar)
 	if c.bound == Loopback {
 		b[4] = MTU - 40
 		b[24] = uint32(len(c.rx) - c.used)
@@ -31,6 +32,7 @@ func (s *Stack) TCPInfo(i int) [26]uint32 {
 	}
 	if c.mss != 0 {
 		b[6] = uint32((c.sent + c.mss - 1) / c.mss)
+		b[19] = uint32(c.threshold / c.mss)
 		b[20] = uint32(c.cwnd / c.mss)
 	}
 	b[25] = c.retransmits

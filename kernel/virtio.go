@@ -41,7 +41,7 @@ const (
 	blkReadOnly = 1 << 5
 	blkFlush    = 1 << 9
 
-	queueSize = 32
+	queueSize = 128
 	descNext  = 1
 	descWrite = 2
 	reqRead   = 0

@@ -35,10 +35,11 @@ const (
 
 	// Each direction has 256 descriptors of 12 bytes, 17 rings of 64 bytes
 	// and then the registers for all of them.
+	genetSlots   = 256
 	genetRx      = 0x2000
 	genetTx      = 0x4000
-	genetRing    = etherRing*12 + 16*64
-	genetControl = etherRing*12 + 17*64
+	genetRing    = genetSlots*12 + 16*64
+	genetControl = genetSlots*12 + 17*64
 	genetEntries = 12
 	genetHeader  = 64 // status in front of each frame
 
@@ -94,7 +95,7 @@ func (d *genet) init() string {
 	genetWrite(genetMAC, uint32(address[0])<<24|uint32(address[1])<<16|uint32(address[2])<<8|uint32(address[3]))
 	genetWrite(genetMAC+4, uint32(address[4])<<8|uint32(address[5]))
 
-	for i := range uint32(etherRing) {
+	for i := range uint32(genetSlots) {
 		at := uintptr(i) * genetEntries
 		genetWrite(genetRx+at+4, uint32(etherFrame(etherIn, i)))
 		genetWrite(genetRx+at+8, 0)
@@ -108,7 +109,7 @@ func (d *genet) init() string {
 	d.sent = d.out
 	d.ring(genetRx, d.in, 0x2c, 0x00)
 	genetWrite(genetRx+genetRing+0x0c, d.in)
-	genetWrite(genetRx+genetRing+0x28, 5<<16|etherRing>>4) // flow control
+	genetWrite(genetRx+genetRing+0x28, 5<<16|genetSlots>>4) // flow control
 	d.ring(genetTx, d.out, 0x00, 0x2c)
 	genetWrite(genetTx+genetRing+0x0c, d.out)
 	genetWrite(genetTx+genetRing+0x28, 0)
@@ -129,12 +130,12 @@ func (d *genet) init() string {
 // ring starts one direction at the descriptor that the index stands for.
 func (d *genet) ring(base uintptr, index uint32, read, write uintptr) {
 	r := base + genetRing
-	first := index % etherRing * (genetEntries / 4)
+	first := index % genetSlots * (genetEntries / 4)
 	genetWrite(base+genetControl+0x0c, 8) // burst
-	genetWrite(r+0x10, etherRing<<16|etherBuffer)
+	genetWrite(r+0x10, genetSlots<<16|etherBuffer)
 	genetWrite(r+0x14, 0)
 	genetWrite(r+0x18, 0)
-	genetWrite(r+0x1c, etherRing*genetEntries/4-1)
+	genetWrite(r+0x1c, genetSlots*genetEntries/4-1)
 	genetWrite(r+0x20, 0)
 	genetWrite(r+0x24, 1) // interrupt for each frame
 	genetWrite(r+read, first)
@@ -182,15 +183,16 @@ func (d *genet) Send(frame []byte) bool {
 	if !cable.up || len(frame) > etherLargest {
 		return false
 	}
-	for start := counter(); d.out-d.sent >= etherRing-1; {
+	for start := counter(); d.out-d.sent >= genetSlots-1; {
 		done := genetRead(genetTx + genetRing + 8)
 		d.sent += (done - d.sent) & 0xffff
 		if counter()-start > frequency()/100 {
 			return false
 		}
 	}
-	size := outgoing(d.out, genetHeader, frame)
-	at := uintptr(genetTx) + uintptr(d.out%etherRing)*genetEntries
+	slot := d.out % genetSlots
+	size := outgoing(slot, genetHeader, frame)
+	at := uintptr(genetTx) + uintptr(slot)*genetEntries
 	genetWrite(at, size<<16|1<<14|1<<13|0x3f<<7|1<<6) // whole, with a checksum
 	barrier()
 	d.out++
@@ -198,7 +200,7 @@ func (d *genet) Send(frame []byte) bool {
 	return true
 }
 
-func (d *genet) printLosses() {}
+func (d *genet) printLink() { cable.printSpeed() }
 
 // filter has the controller compare all addresses with a list, which then also
 // needs the broadcast address and its own. Without guests it knows its own
@@ -240,7 +242,7 @@ func (d *genet) receive() bool {
 	}
 	barrier()
 	for range min(waiting, 64) {
-		at := direct(etherFrame(etherIn, d.in))
+		at := direct(etherFrame(etherIn, d.in%genetSlots))
 		flushData(at, genetHeader)
 		status := *(*uint32)(unsafe.Pointer(at))
 		size := uintptr(status >> 16 & 0xfff)

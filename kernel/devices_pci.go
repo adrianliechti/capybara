@@ -43,6 +43,9 @@ func newPCIDisk() bool {
 	return first != 0 && store.Blank(disk)
 }
 
+// Only used when the network controller has no usable interrupt.
+var nicLastRX uint64
+
 // pollPCI serves what has no interrupt.
 func pollPCI(now uint64, deadline *uint64) {
 	if usbReady {
@@ -55,7 +58,14 @@ func pollPCI(now uint64, deadline *uint64) {
 		*deadline = min(*deadline, now+frequency()/125)
 	}
 	if nicPolled && link != nil {
-		*deadline = min(*deadline, now+frequency()/1000)
+		// A millisecond per batch of ACKs stalls a single TCP stream.
+		// Poll at 50 us during a burst, then return to the idle rate.
+		second := frequency()
+		pause := second / 1000
+		if now-nicLastRX < second/500 {
+			pause = second / 20000
+		}
+		*deadline = min(*deadline, now+pause)
 	}
 }
 

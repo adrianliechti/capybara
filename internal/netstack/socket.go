@@ -45,8 +45,8 @@ type Socket struct {
 	err        int
 	head, used int
 	tcp
-	rx [128 << 10]byte
-	tx [32 << 10]byte
+	rx    [128 << 10]byte
+	ownTX [32 << 10]byte
 }
 
 // RX is a byte ring for TCP and a queue of length-prefixed records for
@@ -86,7 +86,7 @@ func (s *Stack) OpenIn(proto byte, scope uint32) (int, int) {
 			c := &s.sockets[i]
 			c.proto, c.port, c.peer, c.err, c.rest = proto, 0, Endpoint{}, 0, false
 			c.bound, c.scope, c.broadcast = 0, scope, false
-			c.head, c.used, c.tcp = 0, 0, tcp{keep: KeepAlive{Idle: 7200, Interval: 75, Count: 9}}
+			c.head, c.used, c.tcp = 0, 0, tcp{tx: c.ownTX[:], keep: KeepAlive{Idle: 7200, Interval: 75, Count: 9}}
 			s.top = max(s.top, i+1)
 			return i, 0
 		}

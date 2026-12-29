@@ -22,6 +22,7 @@ const (
 	realtekCause    = 0x3e
 	realtekTxConfig = 0x40
 	realtekRxConfig = 0x44
+	realtekMissed   = 0x4c // 24 bits on the RTL8139
 	realtekLock     = 0x50
 	realtekPHY      = 0x60
 	realtekLink     = 0x6c
@@ -49,7 +50,7 @@ type r8169 struct {
 var realtek r8169
 
 func (d *r8169) start(kind byte, base uintptr, memory uint64) string {
-	d.place(base, memory)
+	d.place(base, memory, 64) // the most the RTL8139 in C+ mode permits
 	d.old = kind == realtekOld
 	store16(base+realtekMask, 0)
 	store8(base+realtekCommand, 0x10)
@@ -81,10 +82,10 @@ func (d *r8169) start(kind byte, base uintptr, memory uint64) string {
 		}
 	}
 
-	for i := range nicFrames {
+	for i := range d.rx {
 		d.give(i)
 	}
-	d.tx[nicFrames-1][0] = realtekLast
+	d.tx[nicTxFrames-1][0] = realtekLast
 	store8(base+realtekLock, 0xc0)
 	mode := load16at(base+realtekMode) &^ (1 << 6) // keep the tags of VLANs
 	if d.old {
@@ -115,6 +116,11 @@ func (d *r8169) start(kind byte, base uintptr, memory uint64) string {
 	if msg := attach(d, mac); msg != "" {
 		return msg
 	}
+	if d.old {
+		// Bursts of either data or ACKs from concurrent LAN connections
+		// can exhaust the C+ ring before the next poll.
+		lan.LocalTCPBudget = 64 << 10
+	}
 	d.filter()
 	store16(base+realtekCause, 0xffff)
 	store16(base+realtekMask, 1<<5|1<<4|1<<1|1<<0)
@@ -123,7 +129,7 @@ func (d *r8169) start(kind byte, base uintptr, memory uint64) string {
 
 func (d *r8169) give(i int) {
 	flags := uint32(realtekOwn | nicBuffer - 8)
-	if i == nicFrames-1 {
+	if i == len(d.rx)-1 {
 		flags |= realtekLast
 	}
 	at := uintptr(unsafe.Pointer(&d.rx[i]))
@@ -133,7 +139,15 @@ func (d *r8169) give(i int) {
 	store32(at, flags)
 }
 
-func (d *r8169) printLosses() {}
+func (d *r8169) printLink() {
+	if d.old {
+		if n := load32(d.base+realtekMissed) & 0xffffff; n != 0 {
+			printText("lost  ")
+			printNumber(uint64(n))
+			printText(" missed by RTL8139\n")
+		}
+	}
+}
 
 // filter knows only one address, so it takes all for guests with their own. The
 // switch drops what is for others.
@@ -148,7 +162,7 @@ func (d *r8169) filter() {
 }
 
 func (d *r8169) Send(frame []byte) bool {
-	slot := d.txi % nicFrames
+	slot := d.txi % nicTxFrames
 	if len(frame) > nicBuffer {
 		return false
 	}
@@ -164,7 +178,7 @@ func (d *r8169) Send(frame []byte) bool {
 		n = 60
 	}
 	flags := uint32(realtekOwn|realtekWhole) | uint32(n)
-	if slot == nicFrames-1 {
+	if slot == nicTxFrames-1 {
 		flags |= realtekLast
 	}
 	d.tx[slot][1] = d.memory + nicOut + uint64(slot)*nicBuffer
@@ -186,8 +200,8 @@ func (d *r8169) acknowledge() {
 
 func (d *r8169) receive() bool {
 	received := false
-	for range nicFrames {
-		slot := d.rxi % nicFrames
+	for range d.rx {
+		slot := d.rxi % uint32(len(d.rx))
 		status := load32(uintptr(unsafe.Pointer(&d.rx[slot])))
 		if status&realtekOwn != 0 {
 			break
