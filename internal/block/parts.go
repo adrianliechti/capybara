@@ -107,8 +107,16 @@ func little(b []byte, size int) (v uint64) {
 // Blank tells whether the first MiB of a disk has only zeros. That is where
 // every partition table and file system begins.
 func Blank(d Device, buf []byte) bool {
-	for at := uint64(0); at < min(d.Sectors(), 1<<20/SectorSize); {
-		n := min(uint64(len(buf)/SectorSize), 1<<20/SectorSize-at, d.Sectors()-at, MaxTransfer/SectorSize)
+	return BlankRange(d, buf, 0, min(d.Sectors(), 1<<20/SectorSize))
+}
+
+// BlankRange checks that all sectors in [first, end) read as zeros.
+func BlankRange(d Device, buf []byte, first, end uint64) bool {
+	if first > end || end > d.Sectors() || len(buf) < SectorSize {
+		return false
+	}
+	for at := first; at < end; {
+		n := min(uint64(len(buf)/SectorSize), end-at, MaxTransfer/SectorSize)
 		if !d.Read(at, buf[:n*SectorSize]) {
 			return false
 		}

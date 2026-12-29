@@ -133,12 +133,15 @@ func AdminTree(path []byte) bool {
 	return string(path) == ".ssh" || string(path) == "update"
 }
 
+// WifiKey stores the saved network and its key on the main disk.
+const WifiKey = "wifi.key"
+
 // ManagementFile keeps the host's own credentials and settings out of file
 // transfers and Compose. These names are reserved only at the root.
 func ManagementFile(path []byte) bool {
 	switch string(path) {
 	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode",
-		"keyboard", "crash.log", "crash.stop", ".files":
+		"keyboard", WifiKey, "crash.log", "crash.stop", ".files":
 		return true
 	}
 	return false

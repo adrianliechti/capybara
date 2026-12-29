@@ -110,6 +110,10 @@ func describeMachine(w *facts.Writer) {
 	}
 	w.Close('}')
 
+	w.Open("wifi", '{')
+	describeWifi(w)
+	w.Close('}')
+
 	describeHealth(w)
 
 	w.Open("drives", '[')

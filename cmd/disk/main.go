@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -63,8 +64,8 @@ func create(path string, mib uint64) error {
 }
 
 func createImage(path string, mib uint64, root string) error {
-	if root != "" && (mib < 8 || mib > 4096) {
-		return errors.New("native volume size must be between 8 and 4096 MiB")
+	if root != "" && (mib < 8 || mib > fs.MaxNativeSize>>20) {
+		return errors.New("native volume size must be between 8 MiB and 256 GiB")
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".capybara-*")
 	if err != nil {
@@ -381,19 +382,25 @@ func importVolume(path, name, source string, kind fs.VolumeKind) error {
 	}
 	index, _ := s.Find([]byte(name))
 	h := new(fs.Handle)
-	if result := s.Open(h, index, make([]uint32, fs.TableSize(h.Size()+uint64(info.Size())))); result != fs.OK {
+	if result := s.Open(h, index, make([]uint32, fs.TableSize(uint64(info.Size())))); result != fs.OK {
 		return fmt.Errorf("%s: %s", name, result)
 	}
 	buf := make([]byte, block.MaxTransfer)
+	var zeros [block.MaxTransfer]byte
 	for at := uint64(0); at < uint64(info.Size()); at += block.MaxTransfer {
-		clear(buf)
 		n, err := io.ReadFull(src, buf)
 		if err != nil && err != io.ErrUnexpectedEOF {
 			s.Remove([]byte(name))
 			return err
 		}
-		n = (n + block.SectorSize - 1) &^ (block.SectorSize - 1)
-		if result := s.Write(h, at, buf[:n]); result != fs.OK {
+		// Keep sparse disks sparse. Always write the first transfer so
+		// even an all-zero import is distinct from a new, empty volume.
+		if kind == fs.DiskVolume && at != 0 && bytes.Equal(buf[:n], zeros[:n]) {
+			continue
+		}
+		end := (n + block.SectorSize - 1) &^ (block.SectorSize - 1)
+		clear(buf[n:end])
+		if result := s.Write(h, at, buf[:end]); result != fs.OK {
 			s.Remove([]byte(name))
 			return fmt.Errorf("%s: %s", name, result)
 		}

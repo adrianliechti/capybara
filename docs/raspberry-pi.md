@@ -20,12 +20,22 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 `make pi-base` builds only the first and needs none of them.
 
+Two experimental drivers are **off by default**. Enable either or both when building a card or an update. Use the same options on subsequent builds to retain the drivers.
+
+```sh
+make pi-base PI_USB_C=on                     # USB-C host port
+make pi-default PI_WIFI=on                   # supported USB Wi-Fi adapters
+PI_USB_C=on PI_WIFI=on task build:pi         # both drivers on both cards
+```
+
+The standard USB ports, USB keyboards and Ethernet work with the default settings. See [USB-C](#usb-c) for the power requirements and [Wi-Fi](#wi-fi) for supported adapters.
+
 For [Zsh and the host utilities](host-shell.md#build), build the static tools and use `make pi-default HOST_TOOLS=build/host-tools/bin`. This keeps the guest launchers and adds the [host commands](host-commands.md) to the same two-slot layout. After setup, type at the yellow overview to use Zsh. Run `help`, `ls -la`, `mola` or `timmy` at `root@capybara:/#`. Type `exit` to return to the overview. Press F2 there or Ctrl-] in the local shell for the recovery prompt `capybara:/>`. Type `zsh` there to return. Over SSH, use `ssh root@HOST` for Zsh, `ssh console@HOST` for an independent overview or `ssh -t root@HOST console` for recovery.
 
 1. In [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html), choose **Use custom** and open the image. Select a spare card, verify the destination and skip OS customisation. **Writing the image erases that card.**
 2. Insert the card with the Pi powered off. Connect a monitor to [HDMI0](https://www.raspberrypi.com/documentation/computers/getting-started.html#connect-a-display), a wired USB keyboard and a network cable to a router with DHCP. Then connect the power.
 
-You need a board with at least 2 GB of RAM. The models with 1 GB show nothing, because the kernel is above the first GiB. The first start turns the rest of the card into space for volumes.
+The emulated Pi 5 boots both cards with 1 GiB. Physical boards with that memory size remain unverified. The firmware must start the kernel at EL2 so it can [map the kernel into low RAM](../kernel/pi_arm64.s). Large guests may need more memory. The first start turns the rest of the card into space for volumes.
 
 **To update a Pi and keep its files and volumes**, send it the file next to the image, such as `build/pi/capybara-default.update`, [over the network](machines.md#update-capybara). Do not copy files to the card. A computer shows drives called `CAPYBARA` and `CAPYBOOT`, and may offer to format the partition for the second version, which is empty at first. Decline that.
 
@@ -74,7 +84,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 | `SD card without a partition for Capybara` | Write the image to the card. Copied files alone are not enough. |
 | `PCIe  /` is the last line | The PCIe controller stops the board. Remove the adapter and report it. |
 | `PCIe  /  nothing connected` with a drive | See [below](#use-an-nvme-drive-on-a-pi-5). |
-| `no keyboard` | Plug in a keyboard at any time. If it does not appear, plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
+| `no keyboard` | Type `keyboard` over the serial line or SSH for a list of all USB devices. Plug in a keyboard at any time. If it does not appear, plug a wired keyboard directly into another port. Some gaming keyboards need their BIOS mode. |
 | `waiting for DHCP` | Check the cable, and that the router offers DHCP. `net` shows the link and the packets. Capybara keeps trying. |
 | `Warning: too little voltage` | Use the [official power supply](#power-heat-and-the-fan) and its cable. |
 | `Kernel panic` or `Kernel exception` | The board starts again after 5 seconds. Report the file `crash.log`, but [remove secrets from it](machines.md#after-an-error) first. To keep the message on the screen, type [`touch crash.stop`](machines.md#after-an-error). |
@@ -82,7 +92,7 @@ Go through these steps in order. If one fails, the output up to there says the m
 
 A [3.3 V serial adapter](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts) shows the same shell and takes input at 115200 baud, 8N1. The Pi 4 has the line on pins 8 and 10 of the header, the Pi 5 on the connector between the HDMI ports.
 
-There is no Wi-Fi, Bluetooth or audio. Keyboards can have the US, UK, German or Swiss layout, see `keyboard`. A key that waits for the next one elsewhere, such as `^`, gives its character at once. Capybara's own shell takes only ASCII, so letters such as `ü` work in passwords and in guests.
+The Pi's own Wi-Fi, Bluetooth and audio do not work, see below for a [USB adapter](#wi-fi). Keyboards can have the US, UK, German or Swiss layout, see `keyboard`. A key that waits for the next one elsewhere, such as `^`, gives its character at once. Capybara's own shell takes only ASCII, so letters such as `ü` work in passwords and in guests.
 
 The time comes [from the network](machines.md#set-the-clock). A Pi 4 has no clock that runs without power. Until a server answers, its time starts when the kernel was built, which is enough for most certificates. The same holds for a Pi 5 without a battery. After each good answer a Pi 5 sets its own clock, which keeps the time over a reboot, and with a battery also without power.
 
@@ -320,3 +330,27 @@ For [guests with their own address](machines.md#give-a-guest-its-own-address), Q
 ### The earlier shell
 
 `make pi5-shell` builds a small shell for the Pi 5 only, with files in RAM, no guests and no `wget`. If USB fails on a board, `make pi5-usb` builds a variant that keeps printing the USB counters on the screen. Both run on one CPU and share the USB, Ethernet and shell code with the main kernel.
+
+## USB-C
+
+Build with `PI_USB_C=on` to use the USB-C port as a host for a keyboard or disk. The board and device need separate power. Cases such as the Waveshare PocketTerm35 have their keyboard there. The port has [a controller of its own](../kernel/dwc2_arm64.go), for USB 2 only. A slow device, such as most keyboards, does not work behind a fast hub at this port. The keyboard of a PocketTerm35 with a Pi 5 works, and disks in the emulated Pi 4.
+
+`keyboard` lists all USB devices with their IDs and what they are used for. With the driver enabled, the last line shows the state of the USB-C port. Run `make test-pi4 PI_USB_C=on PI_TESTS=TestBoardTypeC` to exercise keyboard hotplug and disk reads and writes in QEMU.
+
+## Wi-Fi
+
+Build with `PI_WIFI=on` for an RTL8188CU USB adapter such as the Edimax EW-7811Un (`7392:7811`). The EW-7811Un V2 uses a different chip and is unsupported. With a compatible adapter and no Ethernet cable, first-boot setup offers a network before the management password. Press Enter to skip Wi-Fi and run `wifi join` later at the local management prompt. On an image with Zsh, press Ctrl-] to reach that prompt.
+
+| Command | Effect |
+|---|---|
+| `wifi` | Shows the network, the signal or the problem |
+| `wifi scan` | Scans locally and interrupts the Wi-Fi connection. SSH and `system wifi scan` show the last results |
+| `wifi join [NAME]` | Locally choose a network and enter its password. Names can include spaces |
+| `wifi forget` | Locally leave the network and remove its saved key |
+
+- Networks need WPA2 with a password (CCMP), or no protection. WPA3 alone, WEP and company logins do not work. The adapter only has 2.4 GHz, and the driver uses the rates of 802.11b and g, up to 54 Mbit/s.
+- Capybara saves the network name and a derived key in `/wifi.key`. Anyone with the card can use this key to join the network.
+- A network cable goes first. Wi-Fi begins five seconds after there is none, with the Ethernet address of the Pi.
+- Guests with an [address of their own](machines.md#give-a-guest-its-own-address) need the cable, as access points accept only one address for each adapter.
+
+The [driver](../internal/wifi/rtl8188/rtl8188.go) follows the one from OpenBSD, and [the station](../internal/wifi/station.go) handles encryption. To try the driver on a Mac or Linux PC, install the libusb development files and `pkg-config`, connect the adapter and run `go run -tags libusb ./tools/wifi scan`. Only this host utility needs libusb.

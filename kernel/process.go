@@ -88,12 +88,13 @@ type process struct {
 	threadEnd    int // bound scheduler scans by the highest occupied slot
 	current      int // thread that ran last
 	exited       bool
+	userStop     bool // explicit Ctrl-], distinct from a program exiting with 130
 	host         *hostSession
 	hostCwd      hostRef
 	tool         bool // the shell waits for it
 	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
-	asks         bool // the password on the console
+	asks         bool // for a password on the console
 	silent       bool // ends without a message
 	output       int
 	saving       *fs.Volume // where the output goes, to a file
@@ -101,6 +102,7 @@ type process struct {
 	hz           uint64
 	started, ran uint64 // counter
 	input        terminal.Input
+	focus        bool // focus reporting requested before detaching
 	window       [4]uint16
 	ttyGroup     uint64
 	log          [consoleOutput]byte
@@ -186,7 +188,7 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
 	p.inspect = string(cmd) == "inspect"
-	p.asks = string(cmd) == "password"
+	p.asks = string(cmd) == "password" || string(cmd) == "wifi"
 	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
@@ -298,7 +300,7 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 		p.image.users++
 	}
 	if p.config.Files != nil && !p.mountFiles() {
-		return "files needs an unused WFS2 or empty volume of 8 to 4096 MiB on the main disk."
+		return "files needs an unused WFS2 or empty volume of 8 MiB to 256 GiB on the main disk."
 	}
 	switch p.loadInterpreter(&p.memory) {
 	case 0:
@@ -699,6 +701,9 @@ func (p *process) finish() {
 		return
 	}
 	again := p.revive()
+	if attached == p && !p.userStop {
+		p.leaveScreen()
+	}
 	if attached == nil {
 		put('\n')
 	}
@@ -729,7 +734,5 @@ func (p *process) finish() {
 		printText(".\n")
 	}
 	p.remove()
-	if again == nil || !again.attach {
-		console.Redraw()
-	}
+	redrawPrompt()
 }

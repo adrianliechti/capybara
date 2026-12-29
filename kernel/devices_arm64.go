@@ -90,6 +90,9 @@ func describeDrive(d block.Device) {
 }
 
 func nicName() string {
+	if wifiCarries() {
+		return "Wi-Fi"
+	}
 	if onPi() {
 		return "Ethernet"
 	}

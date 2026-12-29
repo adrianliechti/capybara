@@ -261,7 +261,7 @@ func (p *process) dirEntry(dir []byte, id int, pos uint64, buf []byte) ([]byte, 
 		if !ok || v.orphan[number] || string(dir) == procFD {
 			break
 		}
-		if standardDir(dir) {
+		if p.standardDir(dir) {
 			n := copy(buf, dir)
 			buf[n] = '/'
 			n++

@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -302,6 +304,176 @@ func TestNative(t *testing.T) {
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("unrecognized disk contents changed %v", err)
 	}
+}
+
+func TestNativeConsole(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	path := filepath.Join(t.TempDir(), "console.img")
+	image(t, "create", path, "128")
+	image(t, "import-image", path, "program", elf)
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(prompt))
+	const ready = "waiting for interrupt\n"
+	const config = "write hold.vm image=program guest=native console=on"
+	m.expect("write second.vm image=program guest=native console=on", "")
+	m.expect(config+" arg=capybara autostart=on restart=always", "")
+	m.send("reboot")
+	if got := m.until(ready); !strings.Contains(got, "Starting hold...") {
+		t.Fatal(got)
+	}
+	m.detach()
+	m.send("ps")
+	if got := m.until(prompt); strings.Count(got, "hold") != 1 || strings.Contains(got, "second") {
+		t.Fatal(got)
+	}
+	m.send("attach hold")
+	m.until(ready)
+	m.key(3) // the test program handles Ctrl-C and exits successfully
+	m.until("after a clean exit.\n")
+	m.send("write unexpected input") // during the delay there is no shell
+	if got := m.until(ready); strings.Contains(got, prompt) {
+		t.Fatal(got)
+	}
+	m.key(stopKey)
+	if got := m.until(prompt); !strings.Contains(got, "Guest stopped.") {
+		t.Fatal(got)
+	}
+	m.send("ls")
+	if got := m.until(prompt); strings.Contains(got, "unexpected") {
+		t.Fatal(got)
+	}
+	const idle = "ID  NAME      CPU ms  MEMORY KiB  CPU  ADDRESS\n"
+	m.expect("ps", idle)
+	// Console ownership alone must allow a clean exit.
+	m.expect(config+" arg=dumb env=TERM=dumb", "")
+	m.send("reboot")
+	m.until(ready)
+	m.key(3)
+	if got := m.until(prompt); !strings.Contains(got, "hold exited with status 0") {
+		t.Fatal(got)
+	}
+	m.expect("ps", idle)
+	m.expect("rm hold.vm", "")
+	m.expect("rm second.vm", "")
+	// These codes have special meanings for the launcher and Ctrl-], but
+	// a native program can return either as an ordinary error.
+	for _, code := range []string{"3", "130"} {
+		m.expect("write status.vm guest=native image=program console=on restart=on arg="+code, "")
+		m.send("reboot")
+		m.until("status exited with status " + code + "\n")
+		m.until("status starts again in 1 s, after an error.\n")
+		if code == "3" {
+			m.key(stopKey)
+			m.until(prompt)
+		} else {
+			m.key(detachKey)
+			m.until(prompt)
+			m.expect("kill status", "")
+		}
+		m.expect("ps", idle)
+	}
+	m.stop()
+}
+
+// A small volume takes the free space of a disk that is much larger, and keeps
+// its files. The memory for its maps comes back.
+func TestNativeGrow(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	path := filepath.Join(t.TempDir(), "apps.img")
+	image(t, "create", path, "32768")
+	image(t, "import-image", path, "program", elf)
+	// A populated 8 MiB volume has only the WFS2 home, no inner store.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "persistent"), []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tiny := filepath.Join(t.TempDir(), "tiny.img")
+	diskTool(t, "--native", "create", tiny, "8", root)
+	image(t, "import", path, "tiny", tiny)
+	home, err := os.ReadFile(tiny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A 10 MiB image has another two MiB of padding, still no store.
+	if err := os.Truncate(tiny, 10<<20); err != nil {
+		t.Fatal(err)
+	}
+	image(t, "import", path, "padded", tiny)
+	// Leave imported data alone, even with valid superblocks or a
+	// valid home followed by a damaged store for larger files.
+	bad := []struct {
+		name string
+		head []byte
+		fill byte
+	}{
+		{"zeros", nil, 0},
+		{"raw", nil, 1},
+		{"damaged", home[:2*fs.BlockSize], 1},
+		{"badstore", home, 1},
+	}
+	raw := filepath.Join(t.TempDir(), "raw.img")
+	for _, disk := range bad {
+		data := bytes.Repeat([]byte{disk.fill}, 16<<20)
+		copy(data, disk.head)
+		if err := os.WriteFile(raw, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		image(t, "import", path, disk.name, raw)
+	}
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(prompt))
+	m.expect("volume create home 96", "")
+	free := m.free()
+	size := func(name string) int {
+		t.Helper()
+		m.send("volume")
+		text := m.until(prompt)
+		match := regexp.MustCompile(name + ` +(\d+) MiB`).FindStringSubmatch(text)
+		if match == nil {
+			t.Fatal(text)
+		}
+		n, _ := strconv.Atoi(match[1])
+		return n
+	}
+	m.expect("write app.vm image=program guest=native files=home cpus=4", "")
+	runNative(t, m, free, "fresh")
+	if n := size("home"); n != 96 {
+		t.Fatalf("%d MiB without grow", n)
+	}
+	m.expect("write app.vm image=program guest=native files=home grow=on cpus=4", "")
+	runNative(t, m, free, "existing")
+	large := size("home")
+	if large < 31<<10 || large > 32<<10-512 {
+		t.Fatalf("grew to %d MiB", large)
+	}
+	runNative(t, m, free, "existing")
+	if n := size("home"); n != large {
+		t.Fatalf("%d MiB, then %d", large, n)
+	}
+	for _, name := range []string{"tiny", "padded"} {
+		m.expect("write app.vm image=program guest=native files="+name+" grow=on cpus=4", "")
+		runNative(t, m, free, "existing")
+		if n := size(name); n < 31<<10 {
+			t.Fatalf("%s grew to %d MiB", name, n)
+		}
+	}
+	for _, disk := range bad {
+		m.expect("write app.vm image=program guest=native files="+disk.name+" grow=on", "")
+		m.send("start app")
+		if text := m.until(prompt); !strings.Contains(text, "files needs an unused") {
+			t.Fatal(text)
+		}
+		if n := size(disk.name); n != 16 {
+			t.Fatalf("changed %s to %d MiB", disk.name, n)
+		}
+	}
+	m.stop()
 }
 
 func TestBusyBox(t *testing.T) {

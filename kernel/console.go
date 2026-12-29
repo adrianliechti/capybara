@@ -10,7 +10,8 @@ func counter() uint64
 
 var sentCR bool
 
-// attached is the guest that has the console. Without one it is the shell's.
+// attached is the guest that has the console. During a restart the pending
+// guest still owns it, even though there is no process.
 // foreground is a utility that the shell waits for.
 var attached, foreground *process
 
@@ -39,9 +40,20 @@ func queueInput(ch byte) {
 	}
 }
 
+func shellReady() bool {
+	return attached == nil && foreground == nil && waitingConsole() == nil
+}
+
 // typed says whether the shell has input to handle.
 func typed() bool {
-	return attached == nil && foreground == nil && pendingInput.head != pendingInput.tail
+	return pendingInput.head != pendingInput.tail && shellReady()
+}
+
+// Redraw after a background message only when the shell can take input.
+func redrawPrompt() {
+	if greeted && shellReady() {
+		console.Redraw()
+	}
 }
 
 // get waits for the shell's next byte and runs the guests meanwhile.
@@ -77,7 +89,20 @@ func route(ch byte) {
 		pendingInput.head = pendingInput.tail
 		printText("^C\n")
 		foreground.exited, foreground.exitCode = true, 130
-	case p == nil || foreground != nil:
+	case p == nil && foreground == nil:
+		if w := waitingConsole(); w == nil {
+			queueInput(ch)
+		} else if ch == keyDetach || ch == keyStop {
+			w.attach = false
+			if ch == keyStop {
+				w.name[0] = 0
+				guestStopped()
+			} else {
+				printText("\nDetached.\n")
+				console.Prompt()
+			}
+		}
+	case foreground != nil:
 		queueInput(ch)
 	case ch == 0 && p.hostShell() && p.logged == 0:
 		// Ignore a leading UART NUL before the local shell's first
@@ -87,12 +112,14 @@ func route(ch byte) {
 		if p.hostShell() {
 			p.host.returnHome = false // explicit request for recovery
 		} else {
+			p.leaveScreen()
 			printText("\nGuest stopped.\n")
 		}
-		p.exited, p.exitCode = true, endedStopped
+		p.exited, p.userStop, p.exitCode = true, true, 130
 		p.kick()
 	case ch == keyDetach && !p.asks && !p.hostShell():
 		attached = nil
+		p.leaveScreen()
 		printText("\nDetached from process ")
 		printNumber(uint64(p.slot + 1))
 		printText(".\n")
@@ -103,6 +130,64 @@ func route(ch byte) {
 		}
 		p.consoleByte(ch)
 		p.kick()
+	}
+}
+
+// A stop can come from SSH. The prompt belongs on the local console.
+func guestStopped() {
+	active := capture.active
+	capture.active = false
+	printText("\nGuest stopped.\n")
+	console.Prompt()
+	capture.active = active
+}
+
+// Restore the local shell even when a full-screen program left its cursor
+// hidden, or was stopped halfway through a control sequence.
+func (p *process) leaveScreen() {
+	if !p.config.Console {
+		return
+	}
+	p.focus = screen.Focus
+	if pixels.base != 0 && (pixels.medium || hasHostShell()) {
+		pixels.layout(false)
+	}
+	// Cancel an unfinished escape sequence. Preserve ordinary line output.
+	const reset = "\x18\x1b[?1049l\x1b[?25h\x1b[?1004l\x1b[?2004l\x1b[0m"
+	for i := range len(reset) {
+		serialPut(reset[i])
+	}
+}
+
+// attachGuest is shared by startup, restart and the attach command.
+func (p *process) attachGuest(replay bool) {
+	if p.config.Console && pixels.base != 0 {
+		pixels.layout(true)
+		if p.native() {
+			p.window[0], p.window[1] = uint16(screen.Rows), uint16(screen.Columns)
+		}
+	}
+	if replay {
+		if p.config.Console {
+			printText("\x1b[2J\x1b[H")
+			screen.Focus = p.focus // the request may have scrolled out of the log
+		}
+		for i := p.logged - min(p.logged, consoleOutput); i < p.logged; i++ {
+			serialPut(p.log[i%consoleOutput])
+		}
+	}
+	p.attach()
+	if replay && attached == p && p.config.Console && pixels.base != 0 {
+		if p.native() {
+			p.consoleSignal(28) // SIGWINCH, redraw at the current size
+		}
+		if screen.Focus {
+			const seen = "\x1b[I"
+			for i := range len(seen) {
+				p.consoleByte(seen[i])
+			}
+			p.kick()
+		}
 	}
 }
 

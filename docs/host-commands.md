@@ -187,7 +187,8 @@ The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `sys
 | `system mem` | Memory | No |
 | `system temp` | Board temperature, fan and power warnings | No |
 | `system date` | UTC clock and time source | No |
-| `system keyboard` | Physical keyboard layout | No |
+| `system keyboard` | Physical keyboard layout and attached USB devices | No |
+| `system wifi`, `system wifi scan` | Adapter status and the last scan on [Pi images with Wi-Fi](raspberry-pi.md#wi-fi) | No |
 
 ## Management console
 
@@ -201,6 +202,7 @@ Press F2 on the yellow overview, press Ctrl-] in local Zsh, or use `ssh -t root@
 | `net`, `ping`, `nslookup`, `wget` | Go network status and network utility |
 | `machine`, `guests`, `ps`, `mem`, `temp`, `usb` | Go host inventory, process and board status |
 | `date`, `date sync`, `keyboard`, `keyboard us`, `keyboard uk`, `keyboard de`, `keyboard ch` | Go clock and keyboard setup |
+| `wifi`, `wifi scan`, `wifi join [NAME]`, `wifi forget` | Optional Pi Wi-Fi. Join and forget are local only. Remote scans use cached results |
 | `password`, `ssh`, `ssh on`, `ssh off` | Go password setup and SSH supervisor. Choose the password locally |
 | `disk`, `disk label`, `disk mount`, `disk unmount`, `disk test`, `disk test ram`, `disk format` | Go disk manager and storage tests |
 | `volume`, `volume create`, `volume clone`, `volume rm`, `volume format` | Go WFS2 volume manager |
@@ -213,4 +215,4 @@ The original console accepts `--json` after `machine`, `guests`, `disk`, `volume
 
 ### Direct SSH commands
 
-`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `keyboard`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. `mola` and `timmy` run through Zsh on cards with host tools. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).
+`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `keyboard`, `wifi`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. `mola` and `timmy` run through Zsh on cards with host tools. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).

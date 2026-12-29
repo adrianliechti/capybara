@@ -293,6 +293,9 @@ func TestExport(t *testing.T) {
 		t.Fatal(result)
 	}
 	index, _ := s.Find([]byte("v"))
+	if _, _, _, used := s.Volume(index); used != 2*fs.ChunkSize {
+		t.Fatalf("sparse volume uses %d bytes", used)
+	}
 	h := new(fs.Handle)
 	if s.Open(h, index, make([]uint32, 4)) != fs.OK || s.Write(h, 0, make([]byte, 512)) != fs.OK || s.Flush() != fs.OK {
 		t.Fatal("write")
@@ -444,6 +447,17 @@ func TestPackNative(t *testing.T) {
 	}
 }
 
+func TestPackLargeNative(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "files.img")
+	if err := run([]string{"--native", "create", path, "8192", t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != 8<<30 {
+		t.Fatal(info, err)
+	}
+}
+
 func TestPackNativeFailure(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	reject := func(dir, size string) {
@@ -457,7 +471,7 @@ func TestPackNativeFailure(t *testing.T) {
 		}
 	}
 	reject(dir, "7")
-	reject(dir, "4097")
+	reject(dir, "262145")
 	reject(root, "8")
 	if err := os.WriteFile(filepath.Join(root, strings.Repeat("a", fs.UnixMaxName+1)), nil, 0600); err != nil {
 		t.Fatal(err)

@@ -56,18 +56,18 @@ func TestCompositeKeyboard(t *testing.T) {
 		9, 4, 0, 0, 1, 3, 1, 2, 0, 7, 5, 0x81, 3, 4, 0, 10,
 		9, 4, 2, 0, 2, 3, 1, 1, 0, 7, 5, 1, 3, 1, 0, 10, 7, 5, 0x82, 3, 8, 0, 10}
 	var d Device
-	if !d.selectConfig(buf) || d.kind != keyboard || d.iface != 2 || d.In.Address != 0x82 {
+	if !d.selectConfig(buf, &reportOptions{}) || d.kind != keyboard || d.iface != 2 || d.In.Address != 0x82 {
 		t.Fatal("wrong keyboard interface")
 	}
 	for i := 9; i < len(buf); i++ {
 		b := bytes.Clone(buf[:i])
 		b[2] = byte(i)
-		if new(Device).selectConfig(b) {
+		if new(Device).selectConfig(b, &reportOptions{}) {
 			t.Fatalf("accepted truncated configuration at %d", i)
 		}
 	}
 	buf[9] = 0
-	if new(Device).selectConfig(buf) {
+	if new(Device).selectConfig(buf, &reportOptions{}) {
 		t.Fatal("accepted zero length descriptor")
 	}
 }
@@ -115,13 +115,13 @@ func TestEthernet(t *testing.T) {
 		9, 4, 0, 0, 0, 2, 6, 0, 0, 5, 0x24, 0x0f, 5, 0,
 		9, 4, 1, 0, 2, 10, 0, 0, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0}
 	cfg[2] = byte(len(cfg))
-	if !d.selectConfig(cfg) || d.kind != ecm {
+	if !d.selectConfig(cfg, &reportOptions{}) || d.kind != ecm {
 		t.Fatal("adapter not selected")
 	}
 	for _, size := range []uint16{0, 17, 128, 511, 513} {
 		bad := bytes.Clone(cfg)
 		bad[36], bad[37] = byte(size), byte(size>>8)
-		if new(Device).selectConfig(bad) {
+		if new(Device).selectConfig(bad, &reportOptions{}) {
 			t.Fatalf("accepted invalid bulk packet size %d", size)
 		}
 	}

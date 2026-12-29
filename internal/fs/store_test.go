@@ -172,6 +172,7 @@ func TestStore(t *testing.T) {
 	check(s.Create([]byte("a"), DiskVolume, ChunkSize), Exists)
 	check(s.Create([]byte("a/b"), DiskVolume, ChunkSize), BadName)
 	check(s.Create([]byte("img"), ImageVolume, 1000), OK)
+	check(s.Grow([]byte("img"), 2*ChunkSize), BadName)
 	a := openStore(t, s, "a")
 	one := bytes.Repeat([]byte{1}, 3*block.SectorSize)
 	check(s.Write(a, 5*ChunkSize-block.SectorSize, one), OK) // two chunks
@@ -845,3 +846,114 @@ func TestPublishPowerLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreGrowMap(t *testing.T) {
+	// One chunk for the original map and just one more to cross 256 GiB.
+	d := newFlaky(2)
+	if err := new(Store).Format(d); err != OK {
+		t.Fatal(err)
+	}
+	s := mountStore(t, d)
+	name := []byte("data")
+	if err := s.Create(name, DiskVolume, ChunkSize); err != OK {
+		t.Fatal(err)
+	}
+	const boundary = mapPlaces * ChunkSize
+	for _, size := range []uint64{boundary, boundary + ChunkSize, boundary + 2*ChunkSize} {
+		if err := s.Grow(name, size); err != OK {
+			t.Fatal(size, err)
+		}
+		s = mountStore(t, d)
+		h := openStore(t, s, "data")
+		if h.Size() != size || s.Mapped(h, size-1) {
+			t.Fatalf("size %d, expected %d and a sparse tail", h.Size(), size)
+		}
+	}
+	if s.Grow(name, 3*boundary) != NoSpace || s.Grow(name, MaxChunks*ChunkSize+1) != TooLarge {
+		t.Fatal("accepted impossible growth")
+	}
+	if err := s.Grow(name, ChunkSize); err != OK || openStore(t, s, "data").Size() != boundary+2*ChunkSize {
+		t.Fatal("volume shrank", err)
+	}
+	s.readOnly = true
+	if err := s.Grow(name, boundary+3*ChunkSize); err != ReadOnly {
+		t.Fatal(err)
+	}
+}
+
+// A volume that has files of its own grows, at any point of a power failure.
+func TestStoreGrow(t *testing.T) {
+	const small, large = 12 << 20, 40 << 20
+	name := []byte("home")
+	data := bytes.Repeat([]byte("contents "), 20000)
+	for budget := 0; ; budget++ {
+		d := newFlaky(60)
+		if err := new(Store).Format(d); err != OK {
+			t.Fatal(err)
+		}
+		s := mountStore(t, d)
+		if err := s.Create(name, DiskVolume, small); err != OK {
+			t.Fatal(err)
+		}
+		inside := func(first bool) (*Volume, *storeDisk) {
+			t.Helper()
+			b := &storeDisk{s: s, h: *openStore(t, s, "home")}
+			if first && (Format(b) != OK || new(Store).Format(b) != OK) {
+				t.Fatal("format")
+			}
+			v, own := new(Volume), mountStore(t, b)
+			n := StoreChunks(b.Sectors())
+			if err := v.Mount(b, make([]byte, Memory)); err != OK {
+				t.Fatal(err)
+			}
+			if err := v.Extend(own, make([]uint64, n*ExtendWords), make([]uint32, n)); err != OK {
+				t.Fatal(err)
+			}
+			return v, b
+		}
+		v, b := inside(true)
+		if err := v.Write([]byte("kept"), data[:MaxSize], false); err != OK {
+			t.Fatal(err)
+		}
+		before := v.FreeBytes()
+		b.Flush()
+		d.budget = budget
+		err := s.Grow(name, large)
+		done := d.budget != 0
+		d.budget = -1
+		if !done {
+			d.powerCycle(rand.New(rand.NewPCG(uint64(budget), 1)))
+		}
+		s = mountStore(t, d)
+		i, _ := s.Find(name)
+		_, _, size, _ := s.Volume(i)
+		if size != small && size != large || done && (err != OK || size != large) {
+			t.Fatalf("budget %d: %v, %d bytes", budget, err, size)
+		}
+		v, _ = inside(false)
+		if got, err := v.Read([]byte("kept")); err != OK || !bytes.Equal(got, data[:MaxSize]) {
+			t.Fatal("lost the file", err)
+		}
+		if size == large && v.FreeBytes() < before+large-small-ChunkSize {
+			t.Fatalf("%d bytes free, %d before", v.FreeBytes(), before)
+		}
+		if done {
+			return
+		}
+	}
+}
+
+type storeDisk struct {
+	s *Store
+	h Handle
+}
+
+func (d *storeDisk) Sectors() uint64 { return d.h.Size() / block.SectorSize }
+func (d *storeDisk) ReadOnly() bool  { return false }
+func (d *storeDisk) Read(at uint64, b []byte) bool {
+	return d.s.Read(&d.h, at*block.SectorSize, b) == OK
+}
+func (d *storeDisk) Write(at uint64, b []byte) bool {
+	return d.s.Write(&d.h, at*block.SectorSize, b) == OK
+}
+func (d *storeDisk) Flush() bool { return d.s.Flush() == OK }

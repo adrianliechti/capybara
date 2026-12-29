@@ -102,7 +102,7 @@ start web
 
 ## Describe a guest
 
-To keep a guest configuration, write a file `/NAME.vm` with words of the form `key=value`. Only guests saved with `autostart=on` start at boot.
+To keep a guest configuration, write a file `/NAME.vm` with words of the form `key=value`. Guests start on demand by default. Use `autostart=on` for a background service or `console=on` for the guest that should have the local screen and keyboard at boot.
 
 ```text
 write web.vm guest=mola disk=web memory=512 forward=8080:80 autostart=on restart=on
@@ -116,7 +116,8 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `image` | Volume with the program that starts the guest. Without it, the one that QEMU's loader supplied |
 | `guest` | `mola` for Debian, `timmy` for [a container](#run-a-container), or `native` to [run a Linux executable directly](native.md) |
 | `run` | The container image for Timmy, such as `nginx` or `ghcr.io/owner/name:tag`. `guest=timmy` goes without saying |
-| `files` | Private filesystem for a native application. Use an empty volume of 8 to 4096 MiB on the main disk to keep changes. Without this key the filesystem is temporary |
+| `files` | Private filesystem for a native application. Use an empty volume of 8 MiB to 256 GiB on the main disk to keep changes. It holds up to 4096 files and directories. Without this key the filesystem is temporary |
+| `grow` | `on` allows the native `files=` volume to grow at launch, up to 256 GiB. The calculation leaves 512 MiB free. The volume stays sparse and never shrinks. Defaults to `off` |
 | `hypervisor` | `on` grants a trusted `guest=native` application access to [`/dev/kvm`](linux.md#the-kernel-interface) on ARM64 with EL2 and GICv3 or x86-64 with AMD SVM/NPT or Intel VMX/EPT. Defaults to `off` |
 | `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
 | `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
@@ -127,8 +128,9 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `forward` | `[IP:]HOST:GUEST` with optional `/tcp` or `/udp`. Repeat up to eight times |
 | `network` | `own` gives the guest [its own address](#give-a-guest-its-own-address), `shared` is the default |
 | `address` | `IP/BITS,GATEWAY`, a fixed address of its own |
-| `autostart` | `on` starts the guest with the machine |
-| `restart` | `on` starts the guest again after an error |
+| `autostart` | `on` starts a guest in the background at boot. Defaults to `off` |
+| `console` | `on` starts the guest in the foreground after first-boot setup. The first valid `.vm` file with this option in alphabetical order wins. It takes precedence over `autostart`. Defaults to `off` |
+| `restart` | `on` restarts after an error. `always` also restarts after a successful exit. Defaults to `off`. See [restart behavior](#after-an-error) |
 
 `ps` lists processes and the addresses of their own, `attach ID` opens a console, `log NAME` shows the last 16 KiB of output, and `kill ID` ends a guest at once, like a power loss. `attach` and `kill` also take the name. On a console, Ctrl-T returns to the shell and leaves the guest running. Ctrl-] stops it.
 
@@ -308,9 +310,9 @@ The settings in a `.vm` file use plain `key=value` words. Without `disk=` the co
 
 ## After an error
 
-With `restart=on`, a guest starts again if its Linux panics or halts, if Roomette fails, or if Capybara ends it because it used too much memory. The first time this takes a second, then two, four and so on, up to a minute. After ten minutes without an error it is a second again. `ps` shows how often this happened and why, and the guests that are about to start. Their `log` goes on.
+With `restart=on`, a guest starts again if its Linux panics or halts, if Roomette or a native app exits with an error, or if Capybara ends it because it used too much memory. Use `restart=always` to include successful exits and a guest's `poweroff`. The first time this takes a second, then two, four and so on, up to a minute. After ten minutes without an error it is a second again. `ps` shows how often this happened and why, and the guests that are about to start. Their `log` goes on.
 
-`poweroff` in the guest, `kill` and Ctrl-] keep it off. `kill NAME` also stops one that is about to start. `reboot` in the guest always starts it again, whatever `restart` says. A container ends with its program, and an exit status other than 0 counts as an error.
+Ctrl-] and `kill NAME` stop the guest even with `restart=always`. Both can cancel a pending console restart. Ctrl-T detaches without cancelling the restart. A Linux guest's `reboot` restarts it regardless of the policy. A container ends with its program, and an exit status other than 0 counts as an error.
 
 If Capybara itself crashes, it shows the message, resets the machine after 5 seconds and starts again. The file `crash.log` has the message and the last lines of the console, the newest crash first, up to 32 KiB. **Read it before you pass it on.** Whatever was on the console is in it, but never the password, which the console does not show. On a Raspberry Pi and some PCs [a watchdog](kernel.md#recovery) does the same if the system hangs. After three crashes within a few minutes, guests do not start by themselves until the next `reboot`, and the shell and `ps` say so.
 
@@ -499,7 +501,7 @@ ssh root@192.168.1.20 'update check' &&
 - `update check` verifies the target machine, length and checksum without writing either boot slot. The checksum detects damage. Packages are unsigned, so use a trusted build.
 - Only an explicit `reboot` from SSH or the local console installs `/update/capybara.update`. A power cycle or crash recovery skips the inbox. A bad file cancels the reboot. Replace it or remove it to restart normally.
 - The kernel checks the package again, writes the inactive slot, consumes the file and verifies the slot before trying it. This can take several minutes. While it works, `update --json` reports `"busy":true`. Other SSH channels can still work with unrelated files. Wait for `Installed` before reconnecting.
-- A reboot ends running guests abruptly. Shut them down first if needed. Guests with `autostart=on` start at boot.
+- A reboot ends running guests abruptly. Shut them down first if needed. Guests follow their [boot settings](#describe-a-guest) on the next start.
 - Reconnect and run `update` or `update --json`. Check the version and wait for `state` to become `kept`. The new version must stay healthy for a minute, including networking and the SSH listener when enabled. A crash, premature restart, power failure during the trial or five minutes without readiness triggers a return to the old slot. `taken_back` and `reason` explain a rollback.
 - `update switch` tries the other installed version without processing the inbox. It also has to pass the trial. Keep a backup before any change that would make a disk incompatible with the previous version.
 

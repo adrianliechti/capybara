@@ -20,6 +20,9 @@ const (
 	tableSector = 8 * chunkSectors // two snapshots of the volume table
 	dataSector  = 9 * chunkSectors
 	MaxChunks   = 1 << 20 // 1 TiB
+	// MaxNativeSize limits the memory for the maps of a private filesystem.
+	// Both the host's image builder and the kernel use this limit.
+	MaxNativeSize = 256 << 30
 
 	// A map has 4 bytes for each MiB of its volume: one plus the physical
 	// chunk, or zero. It takes whole chunks, so 1 MiB for up to 256 GiB.
@@ -402,17 +405,43 @@ func (s *Store) openFiles(h *Handle, chunks []uint32) Result {
 		}
 		return s.openFiles(h, chunks)
 	}
-	if s.table().entry(index).length() < s.Total() && !s.readOnly {
-		r := s.edit().entry(index)
-		put64(r[8:], s.Total())
-		if err := s.reserve(r); err != OK {
-			return err
-		}
-		if err := s.commitTable(); err != OK {
+	if !s.readOnly {
+		if err := s.grow(index, s.Total()); err != OK {
 			return err
 		}
 	}
 	return s.Open(h, index, chunks)
+}
+
+// Grow enlarges a closed disk volume. The new space reads as zeros and
+// costs only the additional map chunks. A smaller size changes nothing.
+func (s *Store) Grow(name []byte, size uint64) Result {
+	i, err := s.Find(name)
+	if err != OK {
+		return err
+	}
+	if VolumeKind(s.table().entry(i)[1]) != DiskVolume {
+		return BadName
+	}
+	return s.grow(i, size)
+}
+
+func (s *Store) grow(i int, size uint64) Result {
+	if size > MaxChunks*ChunkSize {
+		return TooLarge
+	}
+	if size <= s.table().entry(i).length() {
+		return OK
+	}
+	if err := s.Flush(); err != OK {
+		return err
+	}
+	r := s.edit().entry(i)
+	put64(r[8:], size)
+	if err := s.reserve(r); err != OK {
+		return err
+	}
+	return s.commitTable()
 }
 
 // CanCreate checks the table and map space needed for a batch of empty
@@ -590,7 +619,13 @@ func (s *Store) AbortCopy(i int) Result {
 // error leaves behind is free again after the next mount.
 func (s *Store) reserve(r record) Result {
 	n := TableSize(r.length())
-	if s.free < (n+mapPlaces-1)/mapPlaces {
+	missing := 0
+	for at := 0; at < n; at += mapPlaces {
+		if u32(r.mapped(at)) == 0 {
+			missing++
+		}
+	}
+	if s.free < missing {
 		return NoSpace
 	}
 	for at := 0; at < n; at += mapPlaces {

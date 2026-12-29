@@ -297,6 +297,19 @@ log app
 
 Use `ps` and `attach app` for a long-running program. By default Ctrl-C sends `SIGINT` to the terminal's foreground process group and Ctrl-D ends input on an empty line. Programs can change these keys and the input mode with `termios`. Ctrl-T detaches and Ctrl-] stops the process. The log retains the last 16 KiB. The shell's process slot and the Linux PID returned by `getpid` are separate numbers.
 
+To boot directly into an interactive app, save `console=on`. The following example uses the imported executable above. Stop any running copy before restarting the machine.
+
+```text
+write app.vm guest=native image=program console=on restart=always
+reboot
+```
+
+The first eligible [guest configuration](machines.md#describe-a-guest) starts after password setup, ahead of Zsh or the Capybara prompt. The app gets the full local display and keyboard. Ctrl-T returns to the management prompt and `attach app` reconnects. Ctrl-] stops the app, including during a restart delay. Edit the file to remove `console=on` before the next boot to keep the shell.
+
+Omit `restart` for a one-shot app or use `restart=on` to retry only after errors. Use `autostart=on` alone for a background service. Manual `start app` always starts in the background.
+
+Native apps with `console=on` get `TERM=capybara` and `TERMINFO=/etc/terminfo` by default. The read-only terminal entry describes 256 colors, cursor controls and the alternate screen. Set `env=TERM=dumb` for plain output, or supply your own `env=TERM=...` and `env=TERMINFO=...` for an app with its own terminal database.
+
 To pass arguments and keep files across starts, create a dedicated empty volume once. Use an application that accepts the flags in the example.
 
 ```text
@@ -308,7 +321,11 @@ start app
 - Each `arg=WORD` contributes one argument. Each `env=NAME=value` sets one variable. The limit is 32 of each and 1024 bytes for the configuration. Words contain printable ASCII without spaces. There is no shell expansion or quoting. Values can contain `=`. Environment names use letters, digits and underscores and may not start with a digit.
 - The default environment sets `HOME=/`, `PATH=/bin`, `GOMAXPROCS` to the assigned CPU count and `GODEBUG=containermaxprocs=0,updatemaxprocs=0`. Explicit settings override those defaults. The kernel supplies `CAPYBARA_VM` with the configuration text and `CAPYBARA_NETWORK` with the link setting. Keep secrets out of configuration files.
 - For access from the QEMU host, also start QEMU with `make run-base ARCH=arm64 DISK=apps.img FORWARD=8080`. Listen on `0.0.0.0:8080`. A native service on the shared address listens on the first port in `forward=HOST:GUEST`. Use the same number on both sides. Roomette handles any translation to an inner Linux guest.
-- Without `files=` each launch gets a private sparse 64 MiB RAM filesystem. `files=home` mounts a volume on the main disk exclusively for this process family. It can hold 8 to 4096 MiB. Capybara formats a completely unallocated volume on first use and refuses occupied volumes with an unrecognized format. Raw `disk=` attachments use a separate interface and cannot double as `files=`.
+- Without `files=` each launch gets a private sparse 64 MiB RAM filesystem. `files=home` mounts a volume on the main disk exclusively for this process family. Its size can be 8 MiB to 256 GiB. It holds up to 4,096 files and directories, including the system directories. Capybara formats a completely unallocated volume on first use and refuses occupied volumes with an unrecognized format. Raw `disk=` attachments use a separate interface and cannot double as `files=`.
+
+For a larger disk, add `grow=on` alongside `files=home` to expand the private volume at each launch. Capybara counts the volume's unshared storage and free space on the main disk, leaves 512 MiB out of the calculation and caps the result at 256 GiB. It never shrinks the volume. The extra capacity is sparse, so other volumes can still use the free space. Omit `grow` to keep the current size.
+
+When preparing a disk on the host, `go run ./cmd/disk import` skips zero-filled regions after the first transfer. It still reads the entire source image. For a small initial set of files, pack a small image and use `grow=on` to expand it on the target.
 
 **Keep a backup of existing application volumes before upgrading.** Private mounts read the original WFS2 layout and write extended records for new files and directories. Earlier kernels cannot read these records. A heavily fragmented older file can require rewriting before it can store a longer name or independent timestamps. The main disk's shell files and volume names keep their original format.
 

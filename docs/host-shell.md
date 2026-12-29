@@ -35,7 +35,7 @@ system ps | grep sshd
 
 Each SSH channel has its own working directory, input and output. SSH supports interactive editing, terminal resizing, Ctrl-C, separate stderr for commands without a terminal, binary streams and the command's exit status. A script piped to `ssh -T root@HOST` runs with Zsh reading stdin. Closing the channel ends its shell and remaining children.
 
-Zsh starts with `-f`, `HOME=/`, `PATH=/bin`, `TERM=capybara`, `LC_ALL=C` and UTC. The read-only entry at `/etc/terminfo/c/capybara` tells the line editor how to move the cursor, erase text and use eight ANSI colors. The local display uses Capybara's terminal emulator. SSH sessions with a terminal use the same set of capabilities and accept window size changes from the client.
+Zsh starts with `-f`, `HOME=/`, `PATH=/bin`, `TERM=capybara`, `LC_ALL=C` and UTC. The read-only entry at `/etc/terminfo/c/capybara` describes cursor movement and visibility, the alternate screen and 256 colors. The local display uses Capybara's terminal emulator. SSH sessions with a terminal use the same set of capabilities and accept window size changes from the client.
 
 If you change the console's capabilities, update [capybara.ti](../tools/host-shell/capybara.ti) and run `sh tools/host-shell/terminfo.sh` with `tic` installed. The generated entry in `kernel/hostterm.go` is part of the kernel, so normal builds require no external terminal database.
 

@@ -45,7 +45,7 @@ func sample(t *testing.T) Source {
 			case "/shop.vm":
 				return copy(b, "run=nginx env=TOKEN=redacted arg=redacted mount=/mnt/by-uuid/"+uuid+"/.volumes/data:/srv"), nil
 			case "/offline.vm":
-				return copy(b, "image=program disk=/.volumes/data"), nil
+				return copy(b, "image=program disk=/.volumes/data guest=native files=home grow=on console=on restart=always"), nil
 			case "/bad.vm":
 				return copy(b, "unexpected"), nil
 			}
@@ -85,6 +85,9 @@ func TestReports(t *testing.T) {
 		t.Fatal(list)
 	}
 	shop := list[2]
+	if v := list[1].Settings; v == nil || !v.Console || !v.Grow || !v.Restart || !v.RestartAlways {
+		t.Fatal(list[1])
+	}
 	if shop.Problem != "" || shop.Settings == nil || shop.Settings.Run != "nginx" || len(shop.Ports) != 1 || shop.Ports[0].IP != "127.0.0.1" || shop.Ports[0].Protocol != "udp" || shop.Ports[0].Service != "dns" {
 		t.Fatal(shop)
 	}

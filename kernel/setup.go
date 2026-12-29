@@ -55,6 +55,9 @@ func begin() {
 		if n != 0 && startGuest(name[:n], true) {
 			return
 		}
+		if n == 0 && startConfigured(true) {
+			return
+		}
 		if n == 0 && hasHostShell() && volume.Mounted() && !volume.Damaged() && startLocalShell() {
 			return
 		}
@@ -95,7 +98,7 @@ func (p *process) finishLocalShell() {
 
 // asked goes on after the program has ended.
 func (p *process) asked() {
-	failed, had := p.exitCode != 0, attached == p
+	failed, had := p.exitCode != 0 && string(nameOf(&p.name)) == "password", attached == p
 	p.remove()
 	if failed {
 		printText("The password did not change.\n")
@@ -131,4 +134,7 @@ func keyboardCommand(args []byte) {
 	printText("The USB keyboard has the layout ")
 	printText(devices.Layout())
 	printText(".\n")
+	if len(name) == 0 {
+		printDevices()
+	}
 }

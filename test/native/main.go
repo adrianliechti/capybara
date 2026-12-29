@@ -1364,7 +1364,19 @@ func main() {
 	case "/bin/wire":
 		wire()
 		return
+	case "/bin/status":
+		code, err := strconv.Atoi(os.Args[1])
+		check(err)
+		os.Exit(code)
 	case "/bin/hold":
+		if len(os.Args) == 2 {
+			require(os.Getenv("TERM") == os.Args[1], "console terminal type")
+			if os.Args[1] == "capybara" {
+				entry, err := os.ReadFile(os.Getenv("TERMINFO") + "/c/capybara")
+				check(err)
+				require(bytes.Contains(entry, []byte("\x1b[?1049h")) && bytes.Contains(entry, []byte("\x1b[?25l")), "console terminfo")
+			}
+		}
 		isolation(true)
 		return
 	case "/bin/isolate":

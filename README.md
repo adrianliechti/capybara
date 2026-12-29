@@ -69,6 +69,8 @@ make run-base ARCH=arm64 DISK=apps.img
 
 At `capybara:/>`, enter `write app.vm guest=native image=program`, then `start app` and `log app`. For x86-64 substitute `amd64` for `arm64` throughout.
 
+For an interactive app, add `console=on` to its [saved configuration](docs/machines.md#describe-a-guest) to give it the keyboard and screen at boot. Add `restart=always` for a dedicated console that relaunches after exit. Use `files=home` with a private volume and optionally `grow=on` to expand it as space permits.
+
 The kernel implements a subset of the Linux ABI. A program may start and still need an unsupported system call. The [native application guide](docs/native.md) covers executable formats, cgo, Rust with musl, BusyBox, Bun, Python, DuckDB, persistent files and networking.
 
 To [run Python with the DuckDB extension](docs/native.md#use-duckdb-from-python), use `make python-dynamic-demo` and `make run-base DISK=build/python-dynamic-demo.img`. Enter `attach python` and try `import duckdb`. For the published [DuckDB CLI](docs/native.md#duckdb), use `make duckdb-dynamic-demo` and `make run-base DISK=build/duckdb-dynamic-demo.img`, then `attach duckdb`. Both builds use Docker Buildx.
@@ -189,7 +191,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | Command | Coverage |
 | --- | --- |
 | `task build:arm64`, `build:amd64` | Build the kernel, the network utility, Mola and Timmy |
-| `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5 |
+| `task build:pi` | Build the [SD cards](docs/raspberry-pi.md) for a Raspberry Pi 4 or 5. Set `PI_USB_C=on` for the [USB-C host port](docs/raspberry-pi.md#usb-c) or `PI_WIFI=on` for [supported USB Wi-Fi adapters](docs/raspberry-pi.md#wi-fi). Both default to `off` |
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `make test-media` | Check freshly formatted exFAT, NTFS and ext4 images with independent tools in Docker |
 | `make test-media-apfs` | Check APFS edits and space reclamation with macOS `fsck_apfs` |

@@ -73,7 +73,7 @@ func refreshPanel(now uint64) {
 
 func (p *displayPixels) label(x, y, scale int, ink, paper uint32, b []byte) {
 	for _, ch := range b {
-		p.glyph(x, y, scale, ch, ink, paper)
+		p.glyph(x, y, scale, int(ch), ink, paper)
 		x += terminal.CellWidth * scale
 	}
 }

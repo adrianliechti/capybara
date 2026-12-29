@@ -23,23 +23,26 @@ const (
 // Config has slices of the text that it was parsed from. The zero values of
 // Image and Kind stand for what the boot loader supplied.
 type Config struct {
-	Image, Kind  []byte
-	Run          []byte // the image of a container, for Timmy
-	Files        []byte // private WFS2 volume for a native application
-	Args         [MaxArgs][]byte
-	ArgCount     int
-	Env          [MaxEnv][]byte
-	EnvCount     int
-	Memory       int // MiB
-	CPUs         int
-	Autostart    bool
-	Restart      bool // after an error
-	Hypervisor   bool // allow a trusted native VMM to run guest kernels
-	Disks        [MaxDisks][]byte
-	Mounts       [MaxDisks]Mount // same index as Disks, empty for a whole guest disk
-	DiskCount    int
-	Forwards     [MaxForwards]Forward
-	ForwardCount int
+	Image, Kind   []byte
+	Run           []byte // the image of a container, for Timmy
+	Files         []byte // private WFS2 volume for a native application
+	Grow          bool   // that volume takes the free space of the disk at each start
+	Args          [MaxArgs][]byte
+	ArgCount      int
+	Env           [MaxEnv][]byte
+	EnvCount      int
+	Memory        int // MiB
+	CPUs          int
+	Autostart     bool
+	Restart       bool // after an error
+	RestartAlways bool // also after a clean exit
+	Console       bool // takes the local console at boot
+	Hypervisor    bool // allow a trusted native VMM to run guest kernels
+	Disks         [MaxDisks][]byte
+	Mounts        [MaxDisks]Mount // same index as Disks, empty for a whole guest disk
+	DiskCount     int
+	Forwards      [MaxForwards]Forward
+	ForwardCount  int
 	Network
 
 	// Console options for an unsaved timmy run. Saved containers have
@@ -101,6 +104,18 @@ func (c *Config) parse(text []byte, project bool) string {
 	return c.validate()
 }
 
+func option(flag *bool, value []byte, problem string) string {
+	switch string(value) {
+	case "on":
+		*flag = true
+	case "off":
+		*flag = false
+	default:
+		return problem
+	}
+	return ""
+}
+
 func (c *Config) set(key, value []byte) string {
 	switch string(key) {
 	case "image":
@@ -116,6 +131,8 @@ func (c *Config) set(key, value []byte) string {
 			return "files must name a volume on the main disk"
 		}
 		c.Files = value
+	case "grow":
+		return option(&c.Grow, value, "grow must be on or off")
 	case "arg":
 		if c.ArgCount == MaxArgs {
 			return "too many arguments"
@@ -167,20 +184,18 @@ func (c *Config) set(key, value []byte) string {
 			return "cpus must be 1 to 16"
 		}
 	case "autostart":
-		if string(value) != "on" && string(value) != "off" {
-			return "autostart must be on or off"
-		}
-		c.Autostart = len(value) == 2
+		return option(&c.Autostart, value, "autostart must be on or off")
 	case "restart":
-		if string(value) != "on" && string(value) != "off" {
-			return "restart must be on or off"
+		c.RestartAlways = string(value) == "always"
+		if c.RestartAlways {
+			c.Restart = true
+			return ""
 		}
-		c.Restart = len(value) == 2
+		return option(&c.Restart, value, "restart must be on, off or always")
+	case "console":
+		return option(&c.Console, value, "console must be on or off")
 	case "hypervisor":
-		if string(value) != "on" && string(value) != "off" {
-			return "hypervisor must be on or off"
-		}
-		c.Hypervisor = string(value) == "on"
+		return option(&c.Hypervisor, value, "hypervisor must be on or off")
 	case "disk":
 		if WholeDisk(value) == 0 && USBRoute(value) == nil && !VolumeName(value) {
 			return "disk must name a volume or whole device"
@@ -200,12 +215,15 @@ func (c *Config) set(key, value []byte) string {
 			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 		}
 	default:
-		return "unknown key, expected image, guest, run, files, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart or hypervisor"
+		return "unknown key, expected image, guest, run, files, grow, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
 	}
 	return ""
 }
 
 func (c *Config) validate() string {
+	if c.Grow && c.Files == nil {
+		return "grow needs files"
+	}
 	if c.Files != nil && c.HasDisk(c.Files) {
 		return "a volume cannot be both files and disk"
 	}

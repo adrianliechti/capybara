@@ -169,6 +169,14 @@ func keyboard() (k password.Keyboard, err error) {
 	return k, err
 }
 
+func wireless() (w password.Wireless, err error) {
+	b, err := state(0)
+	if err == nil {
+		err = json.Unmarshal(b, &struct{ Wifi *password.Wireless }{&w})
+	}
+	return w, err
+}
+
 // controlCopy returns a private file descriptor for an import or an export
 // snapshot. The kernel frees unfinished transfers even if sshd exits.
 const controlCopy = 5
@@ -317,6 +325,7 @@ func runSystem(args []string) error {
 		"  machine, guests      host and guest inventory\n" +
 		"  ps, mem, temp        processes, memory and temperature\n" +
 		"  date, keyboard       clock and keyboard status\n" +
+		"  wifi [scan]          status or last scan on a Wi-Fi-enabled Pi\n" +
 		"  --json               after disk, volume, net, machine, guests or update\n"
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "help" || args[0] == "-h") {
 		_, err := fmt.Print(help)

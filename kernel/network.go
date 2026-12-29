@@ -122,9 +122,13 @@ func serviceNetwork() {
 	}
 	lan.Poll(milliseconds())
 	received := link.receive()
-	if !lan.Waiting() && !received {
-		return
+	if lan.Waiting() || received {
+		handOut(c)
 	}
+}
+
+// handOut delivers frames, and wakes the CPUs of those that wait for them.
+func handOut(c *processor) {
 	lan.Exchange()
 	for _, p := range processes {
 		if p != nil && p.cpu != int(c.index) && p.wanted() {
@@ -187,7 +191,11 @@ func printNetwork() {
 		printText("network offline\n")
 		return
 	}
-	printText("eth0  ")
+	if wifiCarries() {
+		printText("wlan0  ")
+	} else {
+		printText("eth0  ")
+	}
 	printMAC(network.MAC)
 	printText("  mtu 1500\nIPv4  ")
 	printAddress(&network)
@@ -202,7 +210,9 @@ func printNetwork() {
 	printText("  TCP retransmits ")
 	printNumber(network.Retransmits)
 	put('\n')
-	link.printLosses()
+	if !wifiCarries() {
+		link.printLosses()
+	}
 	printGuestAddresses()
 }
 

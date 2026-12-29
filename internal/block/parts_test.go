@@ -98,4 +98,10 @@ func TestParts(t *testing.T) {
 	if !Blank(m, make([]byte, 3*512)) || !Blank(make(memory, 1024), make([]byte, MaxTransfer)) {
 		t.Error("a blank disk is not blank")
 	}
+	const start = 1 << 20 / SectorSize
+	buf := make([]byte, 3*SectorSize)
+	if BlankRange(m, buf, start, m.Sectors()) || !BlankRange(m, buf, start+1, m.Sectors()) ||
+		BlankRange(m, buf, start+1, m.Sectors()+1) || BlankRange(m, nil, start, m.Sectors()) {
+		t.Error("incorrect blank range")
+	}
 }

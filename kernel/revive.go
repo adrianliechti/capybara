@@ -7,12 +7,11 @@ import "github.com/adrianliechti/capybara/internal/recovery"
 // How a guest ended. The launcher in guest/main.go passes on what Roomette
 // says about its Linux, and Go's runtime has a status of its own.
 const (
-	endedWell    = 0 // poweroff
-	endedCrash   = 2 // a panic of Roomette, in Go
-	endedReboot  = 3
-	endedKilled  = 128 // by the kernel, see crash
-	endedStopped = 130 // by Ctrl-] on its console
-	endedPanic   = 253
+	endedWell   = 0 // poweroff
+	endedCrash  = 2 // a panic of Roomette, in Go
+	endedReboot = 3
+	endedKilled = 128 // by the kernel, see crash
+	endedPanic  = 253
 )
 
 // history is what outlives a process of a guest: how often it was started
@@ -31,23 +30,37 @@ type revival struct {
 	name   [48]byte // the entry is free without one
 	at     uint64
 	pause  uint64 // seconds
-	always bool   // restart=on, whatever goes wrong
+	always bool   // retry even if the next launch fails
 	attach bool   // it had the console and gets it back
 }
 
-// revive has a guest start again that ended by itself, after a reboot of its
-// Linux or, with restart=on, after an error. It returns nil if it has to stay
-// off. Nobody calls it for one that somebody killed.
+// revive handles a guest reboot or a configured restart. An explicit stop
+// always wins. Nobody calls it for a process removed by kill.
 func (p *process) revive() *revival {
-	again := p.config.Restart && p.exitCode != endedWell && p.exitCode != endedStopped
-	if p.admin || p.temporary || (p.exitCode != endedReboot || p.native()) && !again {
+	code := p.exitCode
+	if p.native() && code != endedWell && code != endedKilled {
+		code = 1 // native statuses do not encode Roomette crashes or reboots
+	}
+	restart := p.config.Restart && (code != endedWell || p.config.RestartAlways)
+	if p.admin || p.temporary || p.userStop || code != endedReboot && !restart {
 		return nil
 	}
 	for i := range revivals {
 		if w := &revivals[i]; w.name[0] == 0 {
 			*w = revival{history: p.history, name: p.name, always: p.config.Restart}
-			w.wait(p.exitCode, (counter()-p.started)/p.hz)
-			w.attach = attached == p && w.pause == 0
+			w.wait(code, (counter()-p.started)/p.hz)
+			w.attach = attached == p && (w.pause == 0 || p.config.Console)
+			return w
+		}
+	}
+	return nil
+}
+
+// A restarting console guest still owns the keyboard during the delay.
+// Never interpret its keystrokes as shell commands.
+func waitingConsole() *revival {
+	for i := range revivals {
+		if w := &revivals[i]; w.name[0] != 0 && w.attach {
 			return w
 		}
 	}
@@ -80,7 +93,8 @@ func (w *revival) start() {
 	p := loadGuest(name)
 	capture.active = false
 	if p == nil {
-		if attached == nil {
+		w.attach = false // leave recovery available while retrying
+		if shellReady() {
 			put('\n')
 			printBytes(name)
 			printText(" does not start again: ")
@@ -110,8 +124,8 @@ func (w *revival) start() {
 	attach := w.attach && attached == nil
 	w.name[0] = 0
 	if attach {
-		p.attach()
-	} else if attached == nil {
+		p.attachGuest(false)
+	} else if shellReady() {
 		put('\n')
 		printBytes(nameOf(&p.name))
 		printText(" runs again as process ")
@@ -126,6 +140,9 @@ func forget(name []byte) bool {
 	for i := range revivals {
 		if w := &revivals[i]; w.name[0] != 0 && string(nameOf(&w.name)) == string(name) {
 			w.name[0] = 0
+			if w.attach {
+				guestStopped()
+			}
 			return true
 		}
 	}
@@ -142,6 +159,8 @@ func nameOf(name *[48]byte) []byte {
 
 func printEnd(code uint64) {
 	switch code {
+	case endedWell:
+		printText("a clean exit")
 	case endedReboot:
 		printText("a reboot")
 	case endedPanic:

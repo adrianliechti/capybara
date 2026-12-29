@@ -35,7 +35,12 @@ var uplink wire
 
 type wire byte
 
-func (*wire) Send(frame []byte) bool { return link.Send(frame) }
+func (*wire) Send(frame []byte) bool {
+	if wifiCarries() {
+		return sendWifi(frame)
+	}
+	return link.Send(frame)
+}
 
 // attach makes a controller the link of the machine, and asks for an address.
 func attach(d controller, address netstack.MAC) string {

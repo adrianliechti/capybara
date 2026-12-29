@@ -16,6 +16,9 @@ var (
 	pixels displayPixels
 )
 
+// A change to the glyph set needs a matching run of tools/font/build.sh.
+var _ [2 * terminal.AtlasSize]byte = [len(fontOffsets)]byte{}
+
 type displayPixels struct {
 	base          uintptr // zero without a screen
 	ink, paper    uint32
@@ -24,6 +27,8 @@ type displayPixels struct {
 	scale         int
 	left, top     int
 	half, swapped bool
+	panel         bool                                                 // show the host shell header
+	medium        bool                                                 // the large font at 9 by 15 dots, for a small panel
 	first, last   int                                                  // lines that a card must copy, see gpu.go
 	next          uint64                                               // time of the next update
 	cells         [terminal.MaxRows][terminal.MaxColumns]terminal.Cell // on the display
@@ -31,29 +36,46 @@ type displayPixels struct {
 
 // start clears the screen. The other fields say how it wants its colors.
 func (p *displayPixels) start(base uintptr, width, height, pitch int) {
-	p.width, p.height = width, height
-	p.pitch = pitch
+	p.base, p.width, p.height, p.pitch = base, width, height, pitch
+	p.layout(false)
+}
+
+// layout gives a console guest the whole display. Restore the shell's font,
+// margins and header when it gives the keyboard back.
+func (p *displayPixels) layout(full bool) {
+	width, height := p.width, p.height
+	p.panel = hasHostShell() && !full
+	hdmi.painted = false
+	hdmi.drawn = hostPanel{}
 	p.ink, p.paper = 0xe6ecf0, 0x101923
 	p.scale = max(1, width/(terminal.CellWidth*100))
-	if hasHostShell() {
+	if p.panel {
 		p.ink, p.paper = displayInk, displayPaper
 		// Keep at least 80 columns and 24 lines, including the strip and margins.
 		p.scale = max(1, min(width/(terminal.CellWidth*86+4), height/(terminal.CellHeight*28+4)))
 	}
-	columns := (width - 4*p.scale) / (terminal.CellWidth * p.scale)
-	rows := (height - 4*p.scale) / (terminal.CellHeight * p.scale)
-	if hasHostShell() {
+	// A small panel such as 640 by 480 can take the more readable 9 by 15 font.
+	p.medium = full && p.scale == 1 && height >= 24*(fontHeight/2)+4
+	w, h := p.cell()
+	columns, rows := (width-4*p.scale)/w, (height-4*p.scale)/h
+	if p.panel {
 		columns -= 6
 		rows -= 4
 	}
 	screen.Init(columns, rows)
-	p.left = (width - screen.Columns*terminal.CellWidth*p.scale) / 2
-	p.top = (height - screen.Rows*terminal.CellHeight*p.scale) / 2
-	if hasHostShell() {
-		p.top += 2 * terminal.CellHeight * p.scale
+	p.left, p.top = (width-screen.Columns*w)/2, (height-screen.Rows*h)/2
+	if p.panel {
+		p.top += 2 * h
 	}
-	p.base = base
 	p.clear()
+}
+
+// cell is the size of a character in dots.
+func (p *displayPixels) cell() (width, height int) {
+	if p.medium {
+		return fontWidth / 2, fontHeight / 2
+	}
+	return terminal.CellWidth * p.scale, terminal.CellHeight * p.scale
 }
 
 func (p *displayPixels) clear() {
@@ -66,6 +88,10 @@ func (p *displayPixels) clear() {
 }
 
 func (p *displayPixels) fill(first, last int, rgb uint32) {
+	first, last = max(first, 0), min(last, p.height)
+	if first >= last {
+		return
+	}
 	p.changed(first, last)
 	c := p.color(rgb)
 	at, end := uintptr(first*p.pitch), uintptr(last*p.pitch)
@@ -89,7 +115,7 @@ func showText(ch byte) {
 
 // updateScreen draws what changed, on CPU 0 with the kernel's lock.
 func updateScreen(now uint64, deadline *uint64) {
-	if hasHostShell() && pixels.base != 0 {
+	if pixels.panel && pixels.base != 0 {
 		refreshPanel(now)
 	}
 	if !screen.Changed || pixels.base == 0 {
@@ -117,7 +143,16 @@ const (
 	amber        = 0xffcc25
 )
 
-var ansi = [...]uint32{0, 0x101214, 0xff726f, 0x91d588, amber, 0x85b9ff, 0xe6a4f3, 0x73d8d2, displayInk}
+var ansi = [...]uint32{0x101214, 0xff726f, 0x91d588, amber, 0x85b9ff, 0xe6a4f3, 0x73d8d2, displayInk,
+	0x7d838c, 0xff9c99, 0xb4e8ac, 0xffdd70, 0xaed0ff, 0xf1c6f9, 0xa3ece7, 0xffffff}
+
+// paletteColor is for the numbers of a terminal.Cell, except for zero.
+func paletteColor(n int) uint32 {
+	if n <= len(ansi) {
+		return ansi[n-1]
+	}
+	return terminal.RGB(n - 1)
+}
 
 func (p *displayPixels) color(c uint32) uint32 {
 	if p.swapped {
@@ -144,7 +179,7 @@ func drawScreen() bool {
 func (p *displayPixels) drawCells() bool {
 	budget := 200
 	rows := screen.Rows
-	if hasHostShell() {
+	if p.panel {
 		p.drawPanel()
 		switch hdmi.drawn.mode {
 		case startingStorage, startingNetwork:
@@ -156,8 +191,8 @@ func (p *displayPixels) drawCells() bool {
 	for row := range rows {
 		for column := range screen.Columns {
 			c := screen.Cells[row][column]
-			if row == screen.Row && column == screen.Column {
-				c |= 0x80
+			if row == screen.Row && column == screen.Column && !screen.Hidden {
+				c |= terminal.Cursor
 			}
 			if p.cells[row][column] == c {
 				continue
@@ -176,34 +211,57 @@ func (p *displayPixels) drawCells() bool {
 func (p *displayPixels) draw(row, column int, c terminal.Cell) {
 	ink, paper := p.ink, p.paper
 	if n := c.Foreground(); n != 0 {
-		ink = ansi[n]
+		ink = paletteColor(n)
 	}
 	if n := c.Background(); n != 0 {
-		paper = ansi[n]
+		paper = paletteColor(n)
 	}
-	x := p.left + column*terminal.CellWidth*p.scale
-	y := p.top + row*terminal.CellHeight*p.scale
+	if c.Reversed() {
+		ink, paper = paper, ink
+	}
+	width, height := p.cell()
+	x := p.left + column*width
+	y := p.top + row*height
 	if hdmi.drawn.mode == firstPrompt {
 		x = p.width/16 + column*terminal.CellWidth*p.scale
 		y = p.height - 4*terminal.CellHeight*p.scale
 		ink, paper = displayPaper, amber
 	}
-	if c&0x80 != 0 {
+	if c&terminal.Cursor != 0 {
 		ink, paper = paper, ink
+	}
+	if p.medium {
+		if x < 0 || y < 0 || x+width > p.width || y+height > p.height {
+			return
+		}
+		n, ok := terminal.Atlas(c.Glyph())
+		p.changed(y, y+height)
+		p.smooth(x, y, width, height, n, ink, paper) // a space if it is not there
+		if ok {
+			return
+		}
+		x, y = x+(width-terminal.CellWidth)/2, y+(height-terminal.CellHeight)/2
 	}
 	p.glyph(x, y, p.scale, c.Glyph(), ink, paper)
 }
 
-func (p *displayPixels) glyph(x, y, scale int, ch byte, ink, paper uint32) {
+func (p *displayPixels) glyph(x, y, scale, ch int, ink, paper uint32) {
 	if x < 0 || y < 0 || x+terminal.CellWidth*scale > p.width || y+terminal.CellHeight*scale > p.height {
 		return
 	}
 	p.changed(y, y+terminal.CellHeight*scale)
-	ink, paper = p.color(ink), p.color(paper)
-	if ch < ' ' || ch > '~' {
-		ch = '?'
+	if scale > 1 {
+		if n, ok := terminal.Atlas(ch); ok {
+			p.smooth(x, y, terminal.CellWidth*scale, terminal.CellHeight*scale, n, ink, paper)
+			return
+		}
 	}
-	glyph := glyphs[int(ch-' ')*5:][:5]
+	base, extra := terminal.Draw(ch)
+	if base < ' ' || base > '~' {
+		base = '?'
+	}
+	ink, paper = p.color(ink), p.color(paper)
+	glyph := glyphs[int(base-' ')*5:][:5]
 	bytes := 4
 	if p.half {
 		bytes = 2
@@ -213,7 +271,7 @@ func (p *displayPixels) glyph(x, y, scale int, ch byte, ink, paper uint32) {
 		var line [terminal.CellWidth]uint32
 		for x := range line {
 			line[x] = paper
-			if x < 5 && y >= 1 && y < 9 && glyph[x]>>(uint(y)-1)&1 != 0 {
+			if x < 5 && y >= 1 && y < 9 && glyph[x]>>(uint(y)-1)&1 != 0 || extra[y]>>x&1 != 0 {
 				line[x] = ink
 			}
 		}
@@ -230,6 +288,47 @@ func (p *displayPixels) glyph(x, y, scale int, ch byte, ink, paper uint32) {
 				}
 			}
 			at += uintptr(p.pitch)
+		}
+	}
+}
+
+// smooth draws a character of the large font. Its cells fit three dots of the
+// small one exactly. Other sizes take the mean of four places for each dot.
+func (p *displayPixels) smooth(x, y, width, height, n int, ink, paper uint32) {
+	var levels [fontWidth * fontHeight]byte
+	at := int(fontOffsets[2*n]) | int(fontOffsets[2*n+1])<<8
+	for i := 0; i < len(levels); at++ {
+		run := fontRuns[at]
+		for range int(run&15) + 1 {
+			levels[i] = run >> 4
+			i++
+		}
+	}
+	// Four times the 15 levels, as every dot is a sum of four.
+	var shades [61]uint32
+	for i := range uint32(len(shades)) {
+		mix := func(shift int) uint32 {
+			return ((ink>>shift&255)*i + (paper>>shift&255)*(60-i)) / 60 << shift
+		}
+		shades[i] = p.color(mix(16) | mix(8) | mix(0))
+	}
+	bytes := 4
+	if p.half {
+		bytes = 2
+	}
+	for row := range height {
+		to := p.base + uintptr((y+row)*p.pitch+x*bytes)
+		upper := levels[(4*row+1)*fontHeight/(4*height)*fontWidth:][:fontWidth]
+		lower := levels[(4*row+3)*fontHeight/(4*height)*fontWidth:][:fontWidth]
+		for column := range width {
+			a, b := (4*column+1)*fontWidth/(4*width), (4*column+3)*fontWidth/(4*width)
+			color := shades[upper[a]+upper[b]+lower[a]+lower[b]]
+			if p.half {
+				*(*uint16)(unsafe.Pointer(to)) = uint16(color)
+			} else {
+				*(*uint32)(unsafe.Pointer(to)) = color
+			}
+			to += uintptr(bytes)
 		}
 	}
 }

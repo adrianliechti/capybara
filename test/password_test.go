@@ -157,7 +157,10 @@ func chooseByKeys(m *machine, command qemuCommand) {
 	if got := m.until(prompt); !password.Check(strings.Split(got, "\n")[1], "yößz1234") {
 		m.t.Fatal("another password than on the keys")
 	}
-	m.expect("keyboard", "The USB keyboard has the layout German.\n")
+	m.send("keyboard")
+	if got := m.until(prompt); !strings.Contains(got, "The USB keyboard has the layout German.\n") || !strings.Contains(got, "  keyboard\n") {
+		m.t.Fatal(got)
+	}
 }
 
 // Sessions end with a new password, also those that programs have.

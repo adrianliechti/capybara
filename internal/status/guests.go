@@ -113,16 +113,19 @@ func (s Source) guests(m *machineState) []*Guest {
 
 // Settings are the words of a file NAME.vm, see internal/guest.
 type Settings struct {
-	Image     string   `json:"image"` // a volume, or empty for the guest that came with the machine
-	Guest     string   `json:"guest"`
-	Run       string   `json:"run,omitempty"` // the image of a container
-	Files     string   `json:"files,omitempty"`
-	Memory    int      `json:"memory"` // MiB
-	CPUs      int      `json:"cpus"`
-	Disks     []string `json:"disks"`
-	Ports     []Port   `json:"ports"`
-	Autostart bool     `json:"autostart"`
-	Restart   bool     `json:"restart"`
+	Image         string   `json:"image"` // a volume, or empty for the guest that came with the machine
+	Guest         string   `json:"guest"`
+	Run           string   `json:"run,omitempty"` // the image of a container
+	Files         string   `json:"files,omitempty"`
+	Grow          bool     `json:"grow,omitempty"`
+	Memory        int      `json:"memory"` // MiB
+	CPUs          int      `json:"cpus"`
+	Disks         []string `json:"disks"`
+	Ports         []Port   `json:"ports"`
+	Autostart     bool     `json:"autostart"`
+	Restart       bool     `json:"restart"`
+	RestartAlways bool     `json:"restart_always,omitempty"`
+	Console       bool     `json:"console,omitempty"`
 }
 
 // Port is one of Capybara's that leads to one of the guest's.
@@ -138,7 +141,8 @@ type Port struct {
 // command arguments or environment variables that may contain credentials.
 func describe(c *guest.Config) Settings {
 	v := Settings{Image: string(c.Image), Guest: string(c.Kind), Run: string(c.Run),
-		Files: string(c.Files), Memory: c.Memory, CPUs: c.CPUs, Autostart: c.Autostart, Restart: c.Restart,
+		Files: string(c.Files), Grow: c.Grow, Memory: c.Memory, CPUs: c.CPUs,
+		Autostart: c.Autostart, Restart: c.Restart, RestartAlways: c.RestartAlways, Console: c.Console,
 		Disks: []string{}, Ports: []Port{}}
 	for i, name := range c.Disks[:c.DiskCount] {
 		if !c.Mounts[i].Bind {

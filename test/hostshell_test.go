@@ -246,6 +246,8 @@ func localShell(t *testing.T, m *machine) {
 		{"echoti cub1 | wc -c", "\n1\n"},
 		{"echoti el | wc -c", "\n3\n"},
 		{"echoti setaf 5", "\x1b[35m"},
+		{"echoti setaf 196", "\x1b[38;5;196m"},
+		{"echoti setab 42", "\x1b[48;5;42m"},
 		{"echoti op", "\x1b[39;49m"},
 	} {
 		m.send(pair[0])

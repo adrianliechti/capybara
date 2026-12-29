@@ -252,9 +252,7 @@ func tellUpdate(text, more string) {
 	put('\n')
 	printBytes(line.data[:line.n])
 	put('\n')
-	if greeted && attached == nil && foreground == nil {
-		console.Redraw()
-	}
+	redrawPrompt()
 }
 
 func tellTakenBack() {
@@ -264,9 +262,7 @@ func tellTakenBack() {
 	put('\n')
 	printBytes(line.data[:line.n])
 	put('\n')
-	if greeted && attached == nil && foreground == nil {
-		console.Redraw()
-	}
+	redrawPrompt()
 }
 
 func (line *eventLine) takenBack() {

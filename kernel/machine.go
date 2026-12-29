@@ -64,12 +64,14 @@ func startGuest(name []byte, attach bool) bool {
 	}
 	forget(name) // it would start twice
 	if attach {
-		if p.native() {
-			printText("Starting application. Ctrl-C to interrupt, Ctrl-T to detach, Ctrl-] to stop.\n")
-		} else {
-			printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
+		if !p.config.Console {
+			if p.native() {
+				printText("Starting application. Ctrl-C to interrupt, Ctrl-T to detach, Ctrl-] to stop.\n")
+			} else {
+				printText("Starting Roomette at " + userMode + ". Type exit to return, Ctrl-T to detach, Ctrl-] to stop.\n")
+			}
 		}
-		p.attach()
+		p.attachGuest(false)
 	} else if !p.streamToLauncher() {
 		printText("Started process ")
 		printNumber(uint64(p.slot + 1))
@@ -78,8 +80,9 @@ func startGuest(name []byte, attach bool) bool {
 	return true
 }
 
-// autostart runs the guests that are to run whenever the machine does.
-func autostart() {
+// startConfigured runs the background guests before setup and the first
+// console guest afterwards. Volume.Next visits names in alphabetical order.
+func startConfigured(local bool) bool {
 	start := counter()
 	for entry, ok := volume.Next(0, nil); ok; entry, ok = volume.Next(0, entry.Name) {
 		name := entry.Name
@@ -89,13 +92,21 @@ func autostart() {
 		}
 		text, err := volume.Read(name)
 		var config guest.Config
-		if err == fs.OK && config.Parse(text) == "" && config.Autostart {
-			awaitDisks(&config, start)
-			printBytes(name[:n])
-			printText(": ")
-			startGuest(name[:n], false)
+		if err != fs.OK || config.Parse(text) != "" || config.Console != local || !local && !config.Autostart {
+			continue
 		}
+		awaitDisks(&config, start)
+		if local {
+			printText("\nStarting ")
+			printBytes(name[:n])
+			printText("...\n")
+			return startGuest(name[:n], true)
+		}
+		printBytes(name[:n])
+		printText(": ")
+		startGuest(name[:n], false)
 	}
+	return false
 }
 
 // awaitDisks gives the USB and SATA disks that a guest needs some time to
@@ -228,6 +239,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		}
 	case "keyboard":
 		keyboardCommand(args)
+	case "wifi":
+		return wifiCommand(args)
 	case "crash":
 		crashCommand(args)
 	case "date":
@@ -264,14 +277,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 		temperatureCommand()
 	case "attach":
 		if p := findProcess(arg); p != nil {
-			first := uint64(0)
-			if p.logged > consoleOutput {
-				first = p.logged - consoleOutput
-			}
-			for ; first < p.logged; first++ {
-				serialPut(p.log[first%consoleOutput])
-			}
-			p.attach()
+			p.attachGuest(true)
 			return shell.Attached
 		}
 	case "kill":
@@ -281,6 +287,10 @@ func machineCommand(cmd, args []byte) shell.Action {
 		if p := findProcess(arg); p != nil {
 			if p == caller {
 				p.exited, p.exitCode = true, 137 // it still runs this command
+			} else if p == attached {
+				p.leaveScreen()
+				p.end()
+				guestStopped()
 			} else {
 				p.end()
 			}

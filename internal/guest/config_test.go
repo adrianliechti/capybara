@@ -34,8 +34,16 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("guest=native hypervisor=on")); err != "" || !c.Hypervisor {
 		t.Fatal("hypervisor", err)
 	}
-	if err := c.Parse(nil); err != "" || c.Files != nil || c.Own || c.Restart || c.Hypervisor || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
-		t.Fatal("defaults", err)
+	if err := c.Parse([]byte("guest=native console=on")); err != "" || !c.Console || c.Restart || c.Grow {
+		t.Fatal("console alone", err)
+	}
+	if err := c.Parse([]byte("guest=native grow=on files=data console=on restart=always")); err != "" || !c.Console || !c.Grow || !c.Restart || !c.RestartAlways {
+		t.Fatal("console with storage and restarts", err)
+	}
+	for _, text := range []string{"", "console=off grow=off restart=off", "restart=always restart=off"} {
+		if err := c.Parse([]byte(text)); err != "" || c.Console || c.Grow || c.Files != nil || c.Own || c.Restart || c.RestartAlways || c.Hypervisor || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+			t.Fatal("defaults", text, err)
+		}
 	}
 	for text, want := range map[string]string{
 		"mola":                               "key=value",
@@ -54,6 +62,10 @@ func TestParse(t *testing.T) {
 		"files=home":                         "guest=native",
 		"guest=mola arg=one":                 "guest=native",
 		"guest=mola hypervisor=on":           "guest=native",
+		"guest=native console=yes":           "on or off",
+		"guest=native grow=on":               "needs files",
+		"guest=native grow=1 files=home":     "on or off",
+		"guest=mola grow=on files=data":      "guest=native",
 		"guest=native hypervisor=yes":        "on or off",
 		"image=timmy env=A=1":                "require run",
 		"guest=mola run=nginx":               "guest=timmy",

@@ -55,8 +55,28 @@ BOOT_GUESTS := $(BUILD)/$(if $(HOST_TOOLS),programs.bin,guests.elf)
 TELL_TOOLS := $(if $(HOST_TOOLS),echo "With Zsh and the host tools from $(HOST_TOOLS)",\
 	echo "Without Zsh and the yellow console. For these: make host-tools$(comma) then add HOST_TOOLS=$(BUILD)/host-tools/bin")
 
+# Optional Raspberry Pi drivers. Keep the USB-C power port and unrecognised
+# USB devices untouched unless the image is explicitly built for them.
+PI_USB_C ?= off
+PI_WIFI ?= off
+
 KERNEL_DIR := kernel
 KERNEL := $(filter-out %_test.go %_$(OTHER_ARCH).go,$(wildcard kernel/*.go))
+ifeq ($(ARCH)-$(PI_USB_C),arm64-on)
+KERNEL := $(filter-out kernel/dwc2_disabled.go,$(KERNEL))
+else ifeq ($(PI_USB_C),off)
+KERNEL := $(filter-out kernel/dwc2_arm64.go,$(KERNEL))
+else
+$(error PI_USB_C must be off, or on with ARCH=arm64)
+endif
+ifeq ($(ARCH)-$(PI_WIFI),arm64-on)
+KERNEL := $(filter-out kernel/wifi_disabled.go,$(KERNEL))
+KERNEL_PACKAGES += math/bits unicode/utf8
+else ifeq ($(PI_WIFI),off)
+KERNEL := $(filter-out kernel/wifi_arm64.go,$(KERNEL))
+else
+$(error PI_WIFI must be off, or on with ARCH=arm64)
+endif
 ASM := kernel/boot_$(ARCH).s kernel/user_$(ARCH).s kernel/vdso_$(ARCH).s kernel/hyp_$(ARCH).s
 TEXT_ADDR := 0x40020000
 KERNEL += $(addprefix kernel/pi/,font.go xhci.go xhci_device.go)
@@ -263,7 +283,7 @@ run-pi4 run-pi5: pi-$(PI_IMAGE) $(BUILD)/disk
 
 test-pi4 test-pi5: PI_IMAGE := base
 test-pi4 test-pi5: pi guest-mola $(BUILD)/disk $(BUILD)/busybox-native
-	TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
+	TEST_PI_USB_C=$(PI_USB_C) TEST_PI_WIFI=$(PI_WIFI) TEST_ARCH=arm64 TEST_CPUS=4 TEST_TIMEOUT=$(or $(TEST_TIMEOUT),6m) TEST_BOARD=$(@:test-%=%) TEST_DISK=$(PI_DISK) TEST_CARDS="$(CURDIR)/$(PI)" TEST_IMAGE="$(BUILD_ABS)/mola.elf" TEST_BUSYBOX="$(BUILD_ABS)/busybox-native" NETWORK=on \
 		TEST_UPDATE="$(CURDIR)/$(PI_CARD)" TEST_KERNEL="$(BUILD_ABS)/kernel.elf" \
 		TEST_HOST_SHELL=$(if $(HOST_TOOLS),1) TEST_HOST_PREVIOUS="$(PI_PREVIOUS)" TEST_HOST_UPDATE="$(if $(PI_PREVIOUS),$(CURDIR)/$(PI)/capybara-default.update)" \
 		QEMU="$(PI_QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" QEMUFLAGS="$(PI_MACHINE) $(PI_FLAGS)" \
@@ -303,6 +323,18 @@ $(LIB)/hostboot.a: internal/hostboot/bundle.go $(LIB)/checksum.a
 	$(COMPILE) -p $(MODULE)/internal/hostboot -o $@ $<
 
 $(BUILD)/kernel.elf: $(LIB)/hostboot.a $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a
+ifeq ($(ARCH)-$(PI_WIFI),arm64-on)
+$(BUILD)/kernel.elf: $(LIB)/wifi.a $(LIB)/wifi/rtl8188.a
+endif
+
+WIFI := $(filter-out %_test.go,$(wildcard internal/wifi/*.go))
+$(LIB)/wifi.a: $(WIFI) $(STDLIB) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/wifi -o $@ $(WIFI)
+
+RTL8188 := $(filter-out %_test.go,$(wildcard internal/wifi/rtl8188/*.go))
+$(LIB)/wifi/rtl8188.a: $(RTL8188) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	mkdir -p $(@D)
+	$(COMPILE) -p $(MODULE)/internal/wifi/rtl8188 -o $@ $(RTL8188)
 
 USB := $(filter-out %_test.go,$(wildcard internal/usb/*.go))
 $(LIB)/usb.a: $(USB) $(LIB)/block.a
@@ -320,7 +352,7 @@ $(LIB)/update.a: $(UPDATE) $(LIB)/fs.a $(LIB)/recovery.a
 	$(COMPILE) -p $(MODULE)/internal/update -o $@ $(UPDATE)
 
 $(BUILD)/.version: force | $(BUILD)
-	@echo "$(VERSION)" | cmp -s - $@ || echo "$(VERSION)" > $@
+	@echo "$(VERSION) $(PI_USB_C) $(PI_WIFI)" | cmp -s - $@ || echo "$(VERSION) $(PI_USB_C) $(PI_WIFI)" > $@
 
 $(LIB)/recovery.a: $(RECOVERY) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/recovery -o $@ $(RECOVERY)
@@ -392,7 +424,7 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
-PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go))
+PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
 MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
 
@@ -550,7 +582,7 @@ native-test-program: all
 
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestNative$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
 
 $(BUILD)/kvm.elf: test/kvm/Dockerfile test/kvm/main.c test/kvm/guest.S test/kvm/amd64.c
 	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/kvm

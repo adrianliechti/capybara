@@ -22,7 +22,39 @@ func (d *Device) Bolt() bool {
 	return d.Vendor == 0x046d && d.Product == 0xc548 && d.iface == 0
 }
 
+// maxReport is the size of the largest descriptor of reports that is read.
+const maxReport = 1024
+
+// Each candidate needs at least one interface, HID and endpoint descriptor.
+type reportOptions struct {
+	items [maxConfig / (9 + 9 + 7)]reportInterface
+	count int
+}
+
+type reportInterface struct {
+	iface byte
+	in    Endpoint
+	size  uint16
+}
+
+func (o *reportOptions) keyboard(d *Device, buf []byte) bool {
+	for _, c := range o.items[:o.count] {
+		desc := buf[:c.size]
+		var keys keyReport
+		if d.controlTransfer(0x81, 6, 0x2200, uint16(c.iface), desc) == len(desc) &&
+			keys.parse(desc) && keys.size() <= int(c.in.Packet) {
+			d.kind, d.iface, d.alt, d.In, d.Out = keyboard, c.iface, 0, c.in, Endpoint{}
+			d.keys = keys
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Device) ReportSize() int {
+	if d.keys.count != 0 {
+		return d.keys.size()
+	}
 	if d.bitmap {
 		return 16
 	}
@@ -31,6 +63,10 @@ func (d *Device) ReportSize() int {
 
 func (d *Device) configureKeyboard(buf []byte) bool {
 	iface := uint16(d.iface)
+	if d.keys.count != 0 {
+		d.controlTransfer(0x21, 10, 0, iface, nil) // not all have this
+		return true
+	}
 	if d.Bolt() && d.In.Packet >= 16 {
 		desc := buf[:len(boltDescriptor)]
 		if d.controlTransfer(0x81, 6, 0x2200, iface, desc) == len(desc) && string(desc) == boltDescriptor {
@@ -52,7 +88,12 @@ func (d *Device) configureKeyboard(buf []byte) bool {
 }
 
 func (b *Bus) decodeKeys(now uint32, feed func(byte)) {
-	if b.Keyboard.bitmap {
+	if d := b.Keyboard; d.keys.count != 0 {
+		var report [8]byte
+		if d.keys.boot(b.report[:d.In.Packet], &report) {
+			b.HID.Presses += uint32(b.keys.Report(report[:], now, feed))
+		}
+	} else if d.bitmap {
 		b.HID.Presses += uint32(b.keys.boltReport(b.report[:16], now, feed))
 	} else {
 		b.HID.Presses += uint32(b.keys.Report(b.report[:8], now, feed))
@@ -81,6 +122,9 @@ func (b *Bus) pollKeyboard(now uint32, feed func(byte), brief bool) {
 	n := d.Host.Transfer(d, &d.In, b.report[:d.In.Packet], false)
 	if n >= 0 {
 		stats.LastSize = n
+		if d.keys.id != 0 && n > 0 && b.report[0] != d.keys.id {
+			return // the volume or a mouse
+		}
 		if n >= size && n <= int(d.In.Packet) {
 			stats.Reports++
 			stats.Control = false

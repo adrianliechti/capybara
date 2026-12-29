@@ -164,8 +164,8 @@ func pollFirmware(now uint64) {
 			printText(".\n")
 		}
 	}
-	if news != 0 && greeted && attached == nil && foreground == nil {
-		console.Redraw()
+	if news != 0 {
+		redrawPrompt()
 	}
 }
 

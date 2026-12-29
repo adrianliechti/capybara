@@ -112,6 +112,12 @@ func (p *process) initialStack(cmd, arg, config []byte) bool {
 	if !p.config.HasEnv([]byte("HOME")) {
 		a.add("HOME=/")
 	}
+	if p.native() && p.config.Console && !p.config.HasEnv([]byte("TERM")) {
+		a.add("TERM=capybara")
+		if !p.config.HasEnv([]byte("TERMINFO")) {
+			a.add("TERMINFO=/etc/terminfo")
+		}
+	}
 	if !p.config.HasEnv([]byte("GODEBUG")) {
 		if p.native() {
 			a.add("GODEBUG=containermaxprocs=0,updatemaxprocs=0")

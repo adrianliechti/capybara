@@ -72,6 +72,48 @@ func printUSB() {
 	put('\n')
 }
 
+// printDevices shows everything that is connected, also what has no driver.
+func printDevices() {
+	for i := 0; ; i++ {
+		d := devices.Device(i)
+		if d == nil {
+			break
+		}
+		var route [35]byte
+		printBytes(route[:usbRoute(route[:], d)])
+		printText("  ")
+		printHex4(d.Vendor)
+		put(':')
+		printHex4(d.Product)
+		printText("  ")
+		printText(d.Kind())
+		put('\n')
+	}
+	describeTypeC()
+}
+
+func usbRoute(dst []byte, d *usb.Device) int {
+	var hops [8]byte
+	bus, ports := devices.Route(d, hops[:])
+	n := decimal(dst, uint64(bus))
+	for i, port := range ports {
+		dst[n] = '.'
+		if i == 0 {
+			dst[n] = '-'
+		}
+		n++
+		n += decimal(dst[n:], uint64(port))
+	}
+	return n
+}
+
+func printHex4(v uint16) {
+	for shift := uint(16); shift != 0; {
+		shift -= 4
+		put("0123456789abcdef"[v>>shift&15])
+	}
+}
+
 // pollUSB runs on CPU 0. Others can have the kernel while it waits for devices.
 func pollUSB(now uint64) {
 	if now < usbNext {
@@ -115,9 +157,7 @@ func redraw() {
 		route(keyNews)
 		return
 	}
-	if greeted && attached == nil && foreground == nil {
-		console.Redraw()
-	}
+	redrawPrompt()
 }
 
 // takeSticks looks at the ports, and has units for the disks that nobody has.
@@ -129,18 +169,8 @@ func takeSticks() {
 			if d == nil {
 				return
 			}
-			var hops [8]byte
-			bus, ports := devices.Route(d, hops[:])
 			n := copy(u.route[:], guest.USBPath)
-			n += decimal(u.route[n:], uint64(bus))
-			for i, port := range ports {
-				u.route[n] = '.'
-				if i == 0 {
-					u.route[n] = '-'
-				}
-				n++
-				n += decimal(u.route[n:], uint64(port))
-			}
+			n += usbRoute(u.route[n:], d)
 			if guest.USBRoute(u.route[:n]) != nil {
 				u.routeSize = n
 			}

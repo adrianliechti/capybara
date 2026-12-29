@@ -114,7 +114,7 @@ func TestAsk(t *testing.T) {
 				k.files["on"] = ""
 			}
 			var out bytes.Buffer
-			err := Ask(strings.NewReader(c.typed), &out, Machine{k.run, func() (Keyboard, error) { return k.board, nil }}, c.old == "")
+			err := Ask(strings.NewReader(c.typed), &out, Machine{Run: k.run, Keyboard: func() (Keyboard, error) { return k.board, nil }}, c.old == "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestAskKeyboardComes(t *testing.T) {
 	var out bytes.Buffer
 	done := make(chan error)
 	go func() {
-		done <- Ask(in, &out, Machine{k.run, func() (Keyboard, error) { return k.board, nil }}, true)
+		done <- Ask(in, &out, Machine{Run: k.run, Keyboard: func() (Keyboard, error) { return k.board, nil }}, true)
 	}()
 	io.WriteString(typed, "typed on the wrong")
 	k.board.Found = true

@@ -167,7 +167,7 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 		f.kind, f.program = bundleFile, rootCertificates()
 		return f.program != nil
 	case "/etc/terminfo/c/capybara":
-		if !p.hostShell() {
+		if !p.hostShell() && !(p.native() && p.config.Console) {
 			return false
 		}
 		f.kind, f.program = bundleFile, hostBytes(hostTerminfo)

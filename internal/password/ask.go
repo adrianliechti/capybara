@@ -16,6 +16,7 @@ import (
 type Machine struct {
 	Run      func(line string) (string, error) // of the shell
 	Keyboard func() (Keyboard, error)
+	Wifi     func() (Wireless, error)
 }
 
 // Keyboard is the one at the machine itself, which may also have a serial port.
@@ -47,14 +48,17 @@ type talk struct {
 	out  io.Writer
 	m    Machine
 	told bool // that there is no keyboard
-	ask  string
-	cr   bool
+
+	first, offered bool // Wi-Fi
+
+	ask string
+	cr  bool
 }
 
 // Ask sets the password of the machine. At the first start it also says hello.
 // Who does not want to choose one now can leave with Enter.
 func Ask(in io.Reader, out io.Writer, m Machine, first bool) error {
-	t := &talk{in: bufio.NewReader(in), out: out, m: m, ask: askNew}
+	t := &talk{in: bufio.NewReader(in), out: out, m: m, ask: askNew, first: first}
 	old, err := m.Run("cat " + File)
 	if err != nil {
 		return err
@@ -90,6 +94,14 @@ func (t *talk) say(format string, args ...any) { fmt.Fprintf(t.out, format, args
 func (t *talk) choose() (string, error) {
 	if err := t.keyboard(); err != nil {
 		return "", err
+	}
+	if t.first && !t.offered {
+		t.offered = true
+		if err := t.offer(); err == errNews {
+			return "", err
+		} else if err != nil {
+			t.say("Wi-Fi setup failed (%v). Try wifi join later.\n\n", err)
+		}
 	}
 	for {
 		text, err := t.line(t.ask, true)
@@ -196,7 +208,7 @@ func (t *talk) line(prompt string, secret bool) (string, error) {
 		case ch >= 32 && len(text) < 2*longest:
 			escape = 0
 			if text = append(text, ch); !secret {
-				t.say("%c", ch)
+				t.out.Write(text[len(text)-1:])
 			} else if utf8.RuneStart(ch) {
 				t.say("*")
 			}

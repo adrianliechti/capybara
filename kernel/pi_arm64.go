@@ -8,7 +8,8 @@ import "unsafe"
 // apart. Both have a GIC-400, a PL011 and the firmware's mailbox. Everything
 // else is in files of its own.
 const (
-	bootStates = bootInfo + 64 // of the other CPUs, for piSecondary
+	bootRevision = bootInfo + 32 // read by findWindow
+	bootStates   = bootInfo + 64 // of the other CPUs, for piSecondary
 
 	// The first GiB. Devices share the uncached part with the CPUs, and the
 	// GPU has its end. The firmware of a Pi 4 waits in the first page, and
@@ -23,6 +24,11 @@ const (
 	gpuMemory     = 0x38000000
 
 	pi4Devices = 0xfc000000
+
+	// On a board with 1 GB, what the CPUs see from ram on is really here. See
+	// findWindow. Everything that a device or the firmware gets is elsewhere.
+	windowMemory = 0x20000000
+	windowOffset = ram - windowMemory
 )
 
 const (
@@ -48,6 +54,15 @@ func flushData(addr, size uintptr)
 
 func onPi() bool { return board != 0 }
 
+// windowEnd is where the kernel and its programs end behind the window, once
+// those are unpacked, or zero without a window.
+func windowEnd() uint64 {
+	if piRAM > 1<<30 {
+		return 0
+	}
+	return (windowMemory + elfBase - ram + uint64(load32(bootGuestSize)) + blockMask) &^ blockMask
+}
+
 // findBoard runs before the MMU does, so addresses are physical.
 func findBoard() {
 	if load32(bootPlatform) != 2 {
@@ -60,9 +75,20 @@ func findBoard() {
 		mailbox = 0xfe00b880
 	}
 	piRAM = 2 << 30
-	revision := [1]uint32{}
-	if property(0x10002, revision[:]) && revision[0]>>23&1 != 0 {
-		piRAM = max(piRAM, 256<<20<<(revision[0]>>20&7))
+	// Use the same answer that set up the address window. A second
+	// mailbox request could fail and give the allocator the wrong map.
+	revision := load32(bootRevision)
+	if revision == 0 { // the firmware entered at EL1, without a window
+		var value [1]uint32
+		if property(0x10002, value[:]) {
+			revision = value[0]
+		}
+	}
+	if revision>>23&1 != 0 {
+		size := uint64(256<<20) << (revision >> 20 & 7)
+		if size >= 2<<30 || size == 1<<30 && load32(bootRevision) != 0 {
+			piRAM = size
+		}
 	}
 	piLow = gpuMemory
 	if memory := [2]uint32{}; property(0x10005, memory[:]) && memory[0] == 0 && memory[1] > 256<<20 {
@@ -77,7 +103,7 @@ func findBoard() {
 	}
 	uart, serialSPI = devices+0x107d001000, 32+121
 	// Boards from 1.1 on have the chip's later stepping D0, and all with 2 GiB.
-	laterChip = revision[0]&15 != 0 || revision[0]>>20&7 == 3
+	laterChip = revision&15 != 0 || revision>>20&7 == 3
 	if laterChip {
 		serialSPI--
 	}
@@ -132,6 +158,12 @@ func mapPi() {
 
 func addPiRAM() {
 	frames.addRAM(uncachedEnd, crashMemory)
+	if end := windowEnd(); end != 0 {
+		// Nothing in the window goes to anybody else, so all other addresses are real.
+		frames.addRAM(crashMemory+blockSize, windowMemory)
+		frames.addRAM(end, piLow)
+		return
+	}
 	frames.addRAM(crashMemory+blockSize, piLow)
 	if board == pi5 {
 		frames.addRAM(ram, piRAM)
@@ -331,11 +363,15 @@ func startPiCPU(i int, state uintptr) bool {
 	slot := direct(bootStates) + uintptr(i)*8
 	*(*uintptr)(unsafe.Pointer(slot)) = state
 	flushData(slot, 8)
+	start := piSecondaryStart()
+	if windowEnd() != 0 {
+		start -= windowOffset
+	}
 	if board == pi5 {
 		const cpuOn = 0xc4000003
-		return callSecure(cpuOn, uintptr(i)<<8, piSecondaryStart(), 0) == 0
+		return callSecure(cpuOn, uintptr(i)<<8, start, 0) == 0
 	}
-	*(*uintptr)(unsafe.Pointer(direct(0xd8 + uintptr(i)*8))) = piSecondaryStart()
+	*(*uintptr)(unsafe.Pointer(direct(0xd8 + uintptr(i)*8))) = start
 	wakeCPUs()
 	return true
 }

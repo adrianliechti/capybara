@@ -42,6 +42,7 @@ type Endpoint struct {
 	Address, Type, Interval byte
 	Packet                  uint16
 	Burst                   byte // packets in a row at Super speed, less one
+	Channel                 byte // assigned by a controller with dedicated channels
 }
 
 // A controller assigns an address (or xHCI slot), configures the selected
@@ -75,9 +76,44 @@ type Device struct {
 	Ports, Think                                 byte
 	kind, config, iface, alt, control, macString byte
 	In, Out                                      Endpoint
+	wireless                                     bool
 	bitmap                                       bool
-	Gone                                         bool // not connected any more
-	held                                         bool // by a Disk, which has to let go first
+	keys                                         keyReport // without the boot protocol
+	Gone                                         bool      // not connected any more
+	held                                         bool      // by a Disk or Radio, which has to let go first
+}
+
+// Device returns one of those that are connected, or nil after the last.
+func (b *Bus) Device(n int) *Device {
+	for i := range b.devices {
+		if b.devices[i].Host != nil && !b.devices[i].Gone {
+			if n == 0 {
+				return &b.devices[i]
+			}
+			n--
+		}
+	}
+	return nil
+}
+
+// Kind says what a device is used for.
+func (d *Device) Kind() string {
+	switch d.kind {
+	case hub:
+		return "hub"
+	case keyboard:
+		return "keyboard"
+	case ecm:
+		return "network"
+	case storage:
+		return "disk"
+	case radio:
+		return "Wi-Fi"
+	}
+	if d.Vendor == 0 {
+		return "does not answer"
+	}
+	return "not used"
 }
 
 // Route identifies the controller and ports through the hubs to a
@@ -112,6 +148,12 @@ func (d *Device) Translator() (*Device, byte) {
 	return nil, 0
 }
 
+// function is what a device does with one of its interfaces.
+type function struct {
+	kind, iface, alt byte
+	in, out          Endpoint
+}
+
 type rootHub struct {
 	host  Controller
 	ports byte
@@ -120,7 +162,10 @@ type rootHub struct {
 // MaxPorts is how many of a controller's ports are in use.
 const MaxPorts = 64
 
+const maxConfig = 1024
+
 type Bus struct {
+	MatchRadio         func(vendor, product uint16) bool // optional Wi-Fi driver
 	roots              [8]rootHub
 	nextScan           uint32
 	devices            [32]Device
@@ -133,7 +178,7 @@ type Bus struct {
 	next, nextProbe    uint32
 	jammed             bool // the keyboard's endpoint has stopped
 	lastIRQ            uint32
-	scratch            [1024]byte
+	scratch            [maxConfig]byte
 }
 
 const (
@@ -141,6 +186,8 @@ const (
 	keyboard
 	ecm
 	storage
+	radio   // for Wi-Fi
+	reports // of input, perhaps from a keyboard
 )
 
 func word(b []byte) uint16 { return uint16(b[0]) | uint16(b[1])<<8 }
@@ -194,7 +241,7 @@ func (b *Bus) attach(h Controller, parent *Device, port byte, speed Speed, last 
 		if b.enumerate(d) {
 			return true
 		}
-		d.Ports = 0
+		d.Ports, d.kind = 0, 0
 		if !last {
 			b.release(d)
 			return false
@@ -227,7 +274,9 @@ func (b *Bus) enumerate(d *Device) bool {
 		return false
 	}
 	d.Vendor, d.Product = word(buf[8:]), word(buf[10:])
+	d.wireless = b.MatchRadio != nil && b.MatchRadio(d.Vendor, d.Product)
 	// A network device may advertise RNDIS first and CDC-ECM second.
+	var hid reportOptions
 	count := min(int(buf[17]), 4)
 	for i := 0; i < count; i++ {
 		if !d.get(2, byte(i), buf[:9]) || buf[1] != 2 {
@@ -240,17 +289,25 @@ func (b *Bus) enumerate(d *Device) bool {
 		if !d.get(2, byte(i), buf[:n]) {
 			return false
 		}
-		if d.selectConfig(buf[:n]) {
+		if d.selectConfig(buf[:n], &hid) {
 			break
 		}
+		hid.count = 0
 	}
-	if d.kind == 0 || d.kind == storage && d.Out.Packet == 0 {
+	if hid.count == 0 && (d.kind == 0 || d.kind == storage && d.Out.Packet == 0) {
 		return true
 	}
 	if d.controlTransfer(0, 9, uint16(d.config), 0, nil) != 0 {
 		return false
 	}
 	d.Host.Delay(5)
+	if d.kind == 0 || d.kind == storage {
+		// Only a report descriptor can distinguish a keyboard from a
+		// mouse or another HID. Keep the disk if none have keys.
+		if !hid.keyboard(d, buf) && d.Out.Packet == 0 {
+			return true
+		}
+	}
 	if d.alt != 0 && d.controlTransfer(1, 11, uint16(d.alt), uint16(d.iface), nil) != 0 {
 		return false
 	}
@@ -297,8 +354,9 @@ func (b *Bus) enumerate(d *Device) bool {
 }
 
 // selectConfig walks descriptor boundaries, keeping endpoints on the same
-// interface and alternate setting. Ignore report-only (non-boot) keyboards.
-func (d *Device) selectConfig(buf []byte) bool {
+// interface and alternate setting. A keyboard goes before a disk in the same
+// device, and one with the boot protocol before one without.
+func (d *Device) selectConfig(buf []byte, hid *reportOptions) bool {
 	if len(buf) < 9 || buf[0] != 9 || buf[1] != 2 || int(word(buf[2:])) != len(buf) || buf[5] == 0 {
 		return false
 	}
@@ -306,6 +364,8 @@ func (d *Device) selectConfig(buf []byte) bool {
 	var kind, iface, alt byte
 	var in, out Endpoint
 	cdc, uas := false, false
+	var disk function
+	var size uint16
 	for i := 9; i < len(buf); {
 		n := int(buf[i])
 		if n < 2 || n > len(buf)-i {
@@ -318,7 +378,7 @@ func (d *Device) selectConfig(buf []byte) bool {
 			if n < 9 {
 				return false
 			}
-			kind, iface, alt = 0, desc[2], desc[3]
+			kind, iface, alt, size = 0, desc[2], desc[3], 0
 			in, out = Endpoint{}, Endpoint{}
 			switch {
 			case desc[5] == 9 && alt == 0:
@@ -326,6 +386,8 @@ func (d *Device) selectConfig(buf []byte) bool {
 				return true
 			case desc[5] == 3 && desc[6] == 1 && desc[7] == 1 && alt == 0:
 				kind = keyboard
+			case desc[5] == 3 && desc[7] <= 1 && alt == 0:
+				kind = reports
 			case desc[5] == 2 && desc[6] == 6:
 				cdc = true
 				d.control = iface
@@ -333,8 +395,14 @@ func (d *Device) selectConfig(buf []byte) bool {
 				kind = ecm
 			case desc[5] == 8 && desc[6] == 6 && desc[7] == 0x50:
 				kind = storage
+			case desc[5] == 0xff && d.wireless:
+				kind = radio
 			case desc[5] == 8 && desc[7] == 0x62:
 				uas = true
+			}
+		case 0x21: // HID
+			if kind == reports && n >= 9 && desc[6] == 0x22 {
+				size = word(desc[7:])
 			}
 		case 0x24:
 			if cdc && n >= 4 && desc[2] == 0x0f {
@@ -356,23 +424,37 @@ func (d *Device) selectConfig(buf []byte) bool {
 					d.kind, d.iface, d.In = kind, iface, ep
 					return true
 				}
+			} else if kind == reports {
+				if ep.Type == Interrupt && ep.Address&128 != 0 && ep.Packet <= 64 &&
+					size != 0 && size <= maxReport && hid.count < len(hid.items) {
+					hid.items[hid.count] = reportInterface{iface, ep, size}
+					hid.count++
+					kind = 0 // one input endpoint per interface
+				}
 			} else if ep.Type == Bulk && validBulk(d.Speed, ep.Packet) {
 				if ep.Address&128 != 0 {
 					in = ep
-				} else {
+				} else if out.Packet == 0 {
 					out = ep
 				}
-				if in.Packet != 0 && out.Packet != 0 {
+				if in.Packet == 0 || out.Packet == 0 {
+					continue
+				}
+				if kind != storage {
 					d.kind, d.iface, d.alt, d.In, d.Out = kind, iface, alt, in, out
 					return true
+				}
+				if disk.kind == 0 {
+					disk = function{kind, iface, alt, in, out}
 				}
 			}
 		}
 	}
-	if uas {
-		d.kind = storage // without endpoints, see Disk.Start
+	if disk.kind == 0 && uas {
+		disk.kind = storage // without endpoints, see Disk.Start
 	}
-	return uas
+	d.kind, d.iface, d.alt, d.In, d.Out = disk.kind, disk.iface, disk.alt, disk.in, disk.out
+	return disk.kind != 0 || hid.count != 0
 }
 
 // Bulk endpoints use a single packet size of 1024 bytes at super speed and 512

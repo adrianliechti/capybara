@@ -86,8 +86,8 @@ func (p *process) directory(fd uint64) (int, uint64) {
 	return f.id, 0
 }
 
-func standardDir(path []byte) bool {
-	for _, dir := range appDirectories {
+func (p *process) standardDir(path []byte) bool {
+	for _, dir := range p.appDirs() {
 		if string(path) == dir {
 			return true
 		}
@@ -175,7 +175,7 @@ func (p *process) walkPath(dir uint64, raw []byte, n int, out []byte, follow, mk
 		}
 		// A fresh volatile disk is mounted on its first write. These
 		// directories already exist for the virtual files it overlays.
-		if p.app.disk == nil && standardDir(out[:end]) {
+		if p.app.disk == nil && p.standardDir(out[:end]) {
 			continue
 		}
 		if underFD(out[:end]) {
@@ -284,7 +284,7 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 	}
 	var value description
 	err := p.fileAtPath(path, &value)
-	if err == noEntry && (flags&createFile != 0 || standardDir(path)) {
+	if err == noEntry && (flags&createFile != 0 || p.standardDir(path)) {
 		if !p.mountFiles() {
 			return noMemory
 		}
@@ -418,7 +418,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 			if err != 0 {
 				return err
 			}
-			if !standardDir(path) {
+			if !p.standardDir(path) {
 				var f description
 				if err := p.fileAtPath(path, &f); err != 0 {
 					return err
@@ -541,7 +541,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		return p.putLink(p.programPath[:p.programLen], c, d)
 	}
 	var f description
-	if p.app.disk == nil && (n == 34 || n == 36 || n == 49 || standardDir(path)) {
+	if p.app.disk == nil && (n == 34 || n == 36 || n == 49 || p.standardDir(path)) {
 		if !p.mountFiles() {
 			return noMemory
 		}
@@ -607,7 +607,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 	}
 	switch n {
 	case 35: // unlinkat
-		if standardDir(path) {
+		if p.standardDir(path) {
 			return busy
 		}
 		if c&^0x200 != 0 {
@@ -629,7 +629,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		if why != 0 {
 			return why
 		}
-		if standardDir(path) || standardDir(to) || underFD(to) {
+		if p.standardDir(path) || p.standardDir(to) || underFD(to) {
 			return busy
 		}
 		return p.renamePath(path, to, &f, n == 276 && e == 1)

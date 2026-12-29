@@ -97,9 +97,20 @@ func bootCard(t *testing.T, name string, opts ...string) (*machine, string) {
 
 func TestBoardBase(t *testing.T) {
 	m, _ := bootCard(t, "base")
+	wifi := os.Getenv("TEST_PI_WIFI") == "on"
 	m.send("help")
-	if got := m.until(prompt); strings.Contains(got, "mola") || strings.Contains(got, "timmy") {
+	if got := m.until(prompt); strings.Contains(got, "mola") || strings.Contains(got, "timmy") || strings.Contains(got, "wifi join") != wifi {
 		t.Fatal(got)
+	}
+	if wifi {
+		m.expect("wifi", "There is no Wi-Fi adapter. It has to be an Edimax EW-7811Un or another with the\nchip RTL8188CU.\n")
+		m.expect("wifi forget extra", "usage: wifi [scan | join [NAME] | forget]\n")
+		m.expect("wifi look", "Use wifi join.\n")
+		m.expect("write wifi kept", "")
+		m.expect("wifi forget", "")
+		m.expect("cat wifi", "kept\n")
+	} else {
+		m.expect("wifi", "Wi-Fi needs a Raspberry Pi image built with PI_WIFI=on.\n")
 	}
 	m.expect("mola", "This image has no guest of that name. See help.\n")
 	m.expect("write note kept", "")
@@ -113,6 +124,30 @@ func TestBoardBase(t *testing.T) {
 	if got := m.until(prompt); !strings.Contains(got, "disk   disk") {
 		t.Fatal(got)
 	}
+	m.stop()
+}
+
+// The 1 GiB model maps the kernel and bundled programs into low RAM at EL2.
+func TestBoardSmall(t *testing.T) {
+	if os.Getenv("TEST_BOARD") != "pi5" {
+		t.Skip("only the emulated Pi 5 can change memory size")
+	}
+	m, banner := bootCard(t, "default", "-m", "1G")
+	if !strings.Contains(banner, "Raspberry Pi 5  /  1 GiB") {
+		t.Fatal(banner)
+	}
+	if free := m.free(); free < 256<<10 || free >= 1<<20 {
+		t.Fatalf("unexpected free memory: %d KiB", free)
+	}
+	m.expect("write note kept", "")
+	// Boot a bundled guest to check that relocation kept its image intact.
+	m.expect("write small.vm guest=mola memory=128 console=on", "")
+	m.send("reboot")
+	m.until(linux)
+	m.ask(linux, "uname -m", "aarch64")
+	m.key(stopKey)
+	m.until(prompt)
+	m.expect("cat note", "kept\n")
 	m.stop()
 }
 
@@ -400,5 +435,136 @@ volumes:
 	m.ask(m.guestShell(), "timmy compose -f /mnt/renamed/compose.yaml logs", "writer | kept")
 	m.leaveGuestShell()
 	m.expect("ls /mnt/archive", "(empty)\n")
+	m.stop()
+}
+
+// Use a real full-screen application on the framebuffer. The app deliberately
+// leaves the alternate screen and a hidden cursor behind when it exits.
+func TestBoardConsole(t *testing.T) {
+	if os.Getenv("TEST_BOARD") == "" || os.Getenv("TEST_BUSYBOX") == "" {
+		t.Skip("run make test-pi4 or test-pi5")
+	}
+	dir := t.TempDir()
+	sd, home := filepath.Join(dir, "sd.img"), filepath.Join(dir, "home.img")
+	defaultDisk(t, sd)
+	diskTool(t, "import-image", sd, "program", os.Getenv("TEST_BUSYBOX"))
+	diskTool(t, "create", home, "16")
+	putFile(t, home, "screen.sh", "printf '\\033[?1049h\\033[?25l\\033[48;5;46m  Console ready  \\033[0m\\n'\nread line\n")
+	diskTool(t, "import", sd, "home", home)
+	const config = "guest=native image=program files=home console=on arg=sh arg=/screen.sh"
+	putFile(t, sd, "busybox.vm", config)
+	port := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
+	socket := controlSocket(t)
+	m := boot(t, "-drive", "if=sd,format=raw,file="+sd, "-qmp", "unix:"+socket+",server=on,wait=off")
+	const ready = "Console ready  \x1b[0m\n"
+	checkKernel(t, m.until(ready))
+	q := control(t, socket)
+	check := func(app bool) {
+		t.Helper()
+		ppm := captureScreen(t, q)
+		green := bytes.Count(ppm, []byte{0, 255, 0})
+		if (green > 200) != app {
+			t.Fatalf("app visible=%t, %d green pixels", app, green)
+		}
+		// The recovery prompt uses plain text, without Zsh's colored prompt.
+		if os.Getenv("TEST_HOST_SHELL") != "" {
+			amber := bytes.Count(ppm, []byte{0xff, 0xcc, 0x25})
+			if (amber > 640) == app {
+				t.Fatalf("app visible=%t, %d header pixels", app, amber)
+			}
+		}
+		if save := os.Getenv("TEST_SCREEN"); save != "" {
+			if err := os.WriteFile(fmt.Sprintf("%s-%t.ppm", save, app), ppm, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check(true)
+	m.detach()
+	check(false)
+	m.send("attach busybox")
+	m.until(ready)
+	check(true)
+	m.send("exit")
+	if got := m.until(prompt); !strings.Contains(got, "busybox exited with status 0") {
+		t.Fatal(got)
+	}
+	check(false)
+	// Stopping the application over SSH must give the local user a prompt too.
+	h := newHost(t, port)
+	h.login(findPrint(m.choose(secret)))
+	m.expect("write busybox.vm "+config+" restart=always", "")
+	h.run("start busybox")
+	m.send("attach busybox")
+	m.until(ready)
+	check(true)
+	if got := h.run("kill busybox"); got != "" {
+		t.Fatalf("local output on SSH: %q", got)
+	}
+	m.send("pwd")
+	if got := m.until(prompt); !strings.Contains(got, "Guest stopped.") {
+		t.Fatal(got)
+	}
+	if got := m.until(prompt); !strings.Contains(got, "pwd\n/\n") {
+		t.Fatal(got)
+	}
+	check(false)
+	m.stop()
+}
+
+// The USB-C port has a controller of its own. Only the emulated Pi 4 has it,
+// but the driver is the same.
+func TestBoardTypeC(t *testing.T) {
+	if os.Getenv("TEST_BOARD") != "pi4" {
+		t.Skip("run make test-pi4")
+	}
+	path := controlSocket(t)
+	stick := filepath.Join(t.TempDir(), "stick.img")
+	usbImage(t, stick, "1024")
+	m, banner := bootCard(t, "base", "-qmp", "unix:"+path+",server=on,wait=off",
+		"-device", "usb-hub,bus=usb-bus.0", "-device", "usb-kbd,id=keys,port=1.1,bus=usb-bus.0",
+		"-drive", "if=none,id=stick,format=raw,file="+stick, "-device", "usb-storage,drive=stick,port=1.2,bus=usb-bus.0")
+	if os.Getenv("TEST_PI_USB_C") != "on" {
+		m.send("keyboard")
+		if got := m.until(prompt); strings.Contains(got, "USB-C") || strings.Contains(got, "  keyboard\n") {
+			t.Fatal(got)
+		}
+		m.stop()
+		return
+	}
+	if !strings.Contains(banner, "3 USB devices, keyboard (US layout)") {
+		t.Fatal(banner)
+	}
+	m.appears(mounted + "1014\n")
+	m.expect("write /mnt/archive/note connected", "")
+	command := control(t, path)
+	// The news about the disk come at any time, and end with a prompt too.
+	see := func(wants ...string) {
+		t.Helper()
+		all := ""
+		for range 4 {
+			all += m.until(prompt)
+			missing := false
+			for _, want := range wants {
+				missing = missing || !strings.Contains(all, want)
+			}
+			if !missing {
+				return
+			}
+		}
+		t.Fatal(all)
+	}
+	for i, id := range []string{"keys", "again", "last"} {
+		if i != 0 {
+			command("device_add", map[string]any{"driver": "usb-kbd", "id": id, "bus": "usb-bus.0", "port": "1.1"})
+			see("USB keyboard connected")
+		}
+		pressKeys(command, "k", "e", "y", "b", "o", "a", "r", "d", "ret")
+		see("  keyboard\n", "  disk\n", "USB-C  /  port ")
+		command("device_del", map[string]any{"id": id})
+		see("USB keyboard disconnected")
+		m.expect("cat /mnt/archive/note", "connected\n")
+	}
 	m.stop()
 }

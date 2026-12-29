@@ -40,6 +40,7 @@ type Shell struct {
 	Guests       [2]string                // those that came with the kernel, or nothing
 	Internal     bool                     // management tasks can access the machine keys
 	Failed       bool                     // the last command printed a diagnostic
+	Wifi         bool                     // built with a Wi-Fi driver
 	HostShell    bool                     // local zsh is available in the boot image
 	Standalone   bool                     // devices with a local filesystem and no machine actions
 	Exec         func(line []byte) Action // run a line in the SSH session
@@ -265,7 +266,7 @@ func (s *Shell) protected(path []byte) bool {
 		return false
 	}
 	switch string(path) {
-	case "api.key", "ssh.key":
+	case "api.key", "ssh.key", fs.WifiKey:
 		return true
 	case "crash.log", "crash.stop", "keyboard":
 		return false
@@ -444,7 +445,7 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 // Both the user program and the kernel check this list.
 func SystemCommand(line []byte) bool {
 	switch string(line) {
-	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "update", "update check", "mem", "ps", "temp", "date", "keyboard":
+	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "update", "update check", "mem", "ps", "temp", "date", "keyboard", "wifi", "wifi scan":
 		return true
 	}
 	return false
@@ -475,7 +476,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "date", "update", "password", "keyboard":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "date", "update", "password", "keyboard", "wifi":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -545,23 +546,26 @@ func (s *Shell) execute(line []byte) Action {
 			}
 			s.Network(cmd, name, dst)
 		}
-	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp", "volume", "disk", "ssh", "date", "update", "password", "keyboard":
-		free := string(cmd) == "timmy" || string(cmd) == "update" || string(cmd) == "volume" || string(cmd) == "disk" || string(cmd) == "machine" || string(cmd) == "guests" || string(cmd) == "ssh" || string(cmd) == "date" || string(cmd) == "keyboard" || string(cmd) == "password" // check their own arguments
-		needs := cmd[0] == 's' || cmd[0] == 'a' || cmd[0] == 'k' || string(cmd) == "log"
-		switch {
-		case s.Machine == nil:
-			s.fail("unavailable on this console\n")
-		case string(cmd) == "logs" && len(name) != 0:
-			s.fail("usage: logs\n")
-		case !free && (extra || needs != (len(name) != 0)):
-			s.fail("usage: start GUEST, ps, mem, temp, log NAME, attach ID or kill ID\n")
-		default:
-			return s.Machine(cmd, args)
-		}
-	case "crash": // for tests, so the help does not have it
+	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp",
+		"volume", "disk", "ssh", "date", "update", "password", "keyboard", "wifi", "crash":
 		if s.Machine == nil {
 			s.fail("unavailable on this console\n")
 			return Continue
+		}
+		// Other machine commands check their own arguments.
+		switch string(cmd) {
+		case "start", "attach", "kill", "log":
+			if len(name) == 0 || extra {
+				s.fail("usage: start GUEST, log NAME, attach ID or kill ID\n")
+				return Continue
+			}
+		case "zsh", "mola", "ps", "mem", "temp", "logs":
+			if len(name) != 0 {
+				s.fail("usage: ")
+				s.bytes(cmd)
+				s.Put('\n')
+				return Continue
+			}
 		}
 		return s.Machine(cmd, args)
 	case "ls":
@@ -613,6 +617,13 @@ func (s *Shell) execute(line []byte) Action {
 					}
 				}
 				s.text(machineHelp)
+				if s.Wifi {
+					s.text("  wifi [scan]         show the adapter and nearby networks\n")
+					if !s.Remote {
+						s.text("  wifi join [NAME]    choose a network and type its password\n")
+						s.text("  wifi forget         leave the network and remove its key\n")
+					}
+				}
 				if s.HostShell && !s.Remote {
 					s.text("  zsh                 return to Zsh for ls -la, pipes and system help\n")
 				}

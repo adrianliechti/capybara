@@ -40,6 +40,7 @@ func pollDevices(now uint64, deadline *uint64) {
 	if usbReady {
 		pollUSB(now)
 		*deadline = min(*deadline, now+second/125)
+		pollWifi(now, deadline)
 	}
 	updateScreen(now, deadline)
 	if board == pi5 && link != nil {

@@ -207,7 +207,9 @@ func main() {
 			_, err = io.WriteString(os.Stdout, out)
 		}
 	} else if os.Args[1] == "password" {
-		err = password.Ask(os.Stdin, os.Stdout, password.Machine{Run: shell, Keyboard: keyboard}, os.Args[2] == "first")
+		err = password.Ask(os.Stdin, os.Stdout, password.Machine{Run: shell, Keyboard: keyboard, Wifi: wireless}, os.Args[2] == "first")
+	} else if os.Args[1] == "wifi" {
+		err = password.Wifi(os.Stdin, os.Stdout, password.Machine{Run: shell, Wifi: wireless}, strings.TrimPrefix(os.Args[2], "="))
 	} else {
 		err = command(context.Background(), os.Stdout, os.Args[1], os.Args[2])
 	}

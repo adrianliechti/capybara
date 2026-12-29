@@ -12,6 +12,7 @@ func startControllers() bool {
 	if onPC() {
 		return startPCIControllers()
 	}
+	enableWifi()
 	initUnits()
 	for i := range controllers {
 		controllers[i].bulk = directMap + diskMemory + uintptr(i)*xSlots*xBulk
@@ -19,11 +20,12 @@ func startControllers() bool {
 	if board == pi4 {
 		usb := startPCIe()
 		controllers[0].careful = true
-		return usb != 0 && controllers[0].init(usb, xMemory, ^uintptr(directMap)+1)
+		some := usb != 0 && controllers[0].init(usb, xMemory, ^uintptr(directMap)+1)
+		return startTypeC() || some
 	}
 	base, bus := rp1Windows()
 	if base == 0 {
-		return false
+		return startTypeC()
 	}
 	powerUSB(base)
 	some := false
@@ -34,5 +36,5 @@ func startControllers() bool {
 			some = true
 		}
 	}
-	return some
+	return startTypeC() || some
 }

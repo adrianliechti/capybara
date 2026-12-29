@@ -89,13 +89,15 @@ func main() {
 			console.Guests[i] = name
 		}
 	}
+	console.Wifi = devices.MatchRadio != nil
+	remoteShell.Wifi = console.Wifi
 	console.HostShell = hasHostShell()
 	remoteShell.HostShell = console.HostShell
 	remoteShell.Guests = console.Guests
 	working()
 	startCPUs()
 	if crashRow < recovery.MaxRow {
-		autostart()
+		startConfigured(false)
 	}
 	if !toBegin || !askPassword(true) {
 		begin()

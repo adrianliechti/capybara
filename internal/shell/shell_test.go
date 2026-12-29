@@ -88,6 +88,8 @@ func TestSeveralDisks(t *testing.T) {
 	for _, c := range [][2]string{
 		{"pwd", "/\n"},
 		{"write note here", ""},
+		{"write wifi.key secret", "error: no filesystem mounted\n"},
+		{"cat /wifi.key", "error: no filesystem mounted\n"},
 		{"cat /note", "here\n"},
 		{"ls /mnt", "by-uuid/\narchive/\n"},
 		{"mkdir /mnt", "error: no filesystem mounted\n"},

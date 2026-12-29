@@ -28,7 +28,7 @@ tasks:
       - make -s ARCH=amd64 all guests
 
   build:pi:
-    desc: Build the SD cards for a Raspberry Pi 4 or 5 (base and default)
+    desc: Build both Raspberry Pi 4 or 5 SD cards (optional PI_USB_C=on, PI_WIFI=on)
     aliases: [build:pi4, build:pi5]
     cmds:
       - make -s pi

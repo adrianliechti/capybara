@@ -604,16 +604,16 @@ func TestSuperSpeed(t *testing.T) {
 		7, 5, 0x81, 2, 0, 4, 0, 6, 0x30, 15, 0, 0, 0, 7, 5, 2, 2, 0, 4, 0, 6, 0x30, 3, 0, 0, 0}
 	config[2] = byte(len(config))
 	d := Device{Speed: Super}
-	if !d.selectConfig(config) || d.kind != storage || d.In.Burst != 15 || d.Out.Burst != 3 || d.In.Packet != 1024 {
+	if !d.selectConfig(config, &reportOptions{}) || d.kind != storage || d.In.Burst != 15 || d.Out.Burst != 3 || d.In.Packet != 1024 {
 		t.Fatalf("wrong endpoints: %+v %+v", d.In, d.Out)
 	}
-	if d := (Device{Speed: High}); d.selectConfig(config) {
+	if d := (Device{Speed: High}); d.selectConfig(config, &reportOptions{}) {
 		t.Fatal("packets of 1024 bytes at high speed")
 	}
 	// Bulk-only comes first even if the drive also has UAS.
 	both := append(bytes.Clone(config), 9, 4, 0, 1, 4, 8, 6, 0x62, 0)
 	both[2] = byte(len(both))
-	if d := (Device{Speed: Super}); !d.selectConfig(both) || d.Out.Packet == 0 || d.alt != 0 {
+	if d := (Device{Speed: Super}); !d.selectConfig(both, &reportOptions{}) || d.Out.Packet == 0 || d.alt != 0 {
 		t.Fatal("bulk-only transport is not used")
 	}
 }

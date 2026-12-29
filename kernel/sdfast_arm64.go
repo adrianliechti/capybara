@@ -343,9 +343,7 @@ func (d *sdCard) watch() {
 	d.notice = false
 	printText("\nSD card: ")
 	d.describe()
-	if attached == nil && foreground == nil {
-		console.Redraw()
-	}
+	redrawPrompt()
 }
 
 func (d *sdCard) describe() {

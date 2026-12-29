@@ -14,30 +14,65 @@ import (
 // The process family shares the mount until the last child has left.
 const (
 	temporarySize = 64 << 20
-	maxFileDisk   = 4096 // MiB
+
+	// What a volume with grow=on leaves for others, such as an update.
+	growReserve = 512 << 20
 )
 
 var appDirectories = [...]string{
 	"/tmp", "/bin", "/usr", "/usr/bin", "/etc", "/etc/ssl", "/etc/ssl/certs",
 	"/dev", "/proc", "/proc/self", "/proc/self/fd",
+	"/etc/terminfo", "/etc/terminfo/c",
+}
+
+// Leave the terminal database to the application on a non-console mount.
+func (p *process) appDirs() []string {
+	if p.config.Console {
+		return appDirectories[:]
+	}
+	return appDirectories[:len(appDirectories)-2]
 }
 
 type appDisk struct {
 	fs.Volume
 	large  fs.Store
 	table  [fs.Memory]byte
-	maps   [block.MaxTransfer + 2*maxFileDisk]byte
-	used   [fs.ExtendWords * maxFileDisk]uint64
-	chunks [maxFileDisk]uint32
+	maps   []byte
+	used   []uint64
+	chunks []uint32
+	outer  []uint32
+	blocks int
 	buffer [block.MaxTransfer]byte
 
 	pages   [temporarySize / pageSize]uintptr
 	backing volumeFile
-	outer   [maxFileDisk]uint32
 	orphan  [fs.MaxFiles + 1]bool
 }
 
-var _ [blockSize - unsafe.Sizeof(appDisk{})]byte
+// Allocate the disk and its maps together. A small filesystem, including
+// the temporary one, still takes just one block.
+func newAppDisk(size uint64) *appDisk {
+	const header = int(unsafe.Sizeof(appDisk{}))
+	n := fs.TableSize(size)
+	words := fs.ExtendWords * n
+	bytes := header + 8*words + 2*4*n + fs.StoreMemory(n)
+	blocks := (bytes + blockMask) / blockSize
+	at := frames.Run(blocks)
+	if at == 0 {
+		return nil
+	}
+	b := physicalMemory(at, uint64(bytes))
+	clear(b)
+	d := (*appDisk)(unsafe.Pointer(&b[0]))
+	d.blocks = blocks
+	b = b[header:]
+	d.used = unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), words)
+	b = b[8*words:]
+	d.chunks = unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), n)
+	d.outer = unsafe.Slice((*uint32)(unsafe.Pointer(&b[4*n])), n)
+	d.maps = b[8*n:]
+	return d
+}
 
 func (p *process) mountFiles() bool {
 	if p.hostShell() {
@@ -46,71 +81,90 @@ func (p *process) mountFiles() bool {
 	if p.app.disk != nil {
 		return true
 	}
-	memory := frames.Block()
-	if memory == 0 {
-		return false
-	}
-	b := physicalMemory(memory, uint64(unsafe.Sizeof(appDisk{})))
-	clear(b)
-	d := (*appDisk)(unsafe.Pointer(&b[0]))
-	if name := p.config.Files; name != nil {
+	name := p.config.Files
+	if name != nil {
 		store.Lock()
-		if !d.open(name) {
-			store.Unlock()
-			releaseRun(memory, 1)
-			return false
-		}
 	}
-	ok := d.mount()
+	d, target := openAppDisk(name, p.config.Grow)
+	ok := d != nil && d.mount(name, target, p.appDirs())
 	if ok {
 		p.app.disk = d
 	}
-	if d.backing.store != nil {
+	if name != nil {
 		store.Unlock()
 	}
-	if !ok {
+	if !ok && d != nil {
 		d.release()
 	}
 	return ok
 }
 
-func (d *appDisk) open(name []byte) bool {
+// Allocate the maps for the intended size, but leave the disk unchanged
+// until we have mounted its filesystem.
+func openAppDisk(name []byte, grow bool) (*appDisk, uint64) {
+	if name == nil {
+		return newAppDisk(temporarySize), 0
+	}
 	id, err := store.Find(name)
 	if err != fs.OK || openFile(store, id) != nil {
-		return false
+		return nil, 0
 	}
-	_, kind, size, _ := store.Volume(id)
+	_, kind, size, used := store.Volume(id)
+	if kind != fs.DiskVolume || size < fs.Sectors*block.SectorSize || size > fs.MaxNativeSize {
+		return nil, 0
+	}
+	target := size
+	if grow && !store.ReadOnly() && store.Free() > growReserve {
+		// A write to a chunk shared with a clone also needs a free chunk.
+		target = min(used-store.Common(id)+store.Free()-growReserve, fs.MaxNativeSize)
+	}
+	d := newAppDisk(max(size, target))
+	if d == nil {
+		return nil, 0
+	}
 	f := &d.backing
-	if kind != fs.DiskVolume || size < fs.Sectors*block.SectorSize ||
-		size > maxFileDisk*fs.ChunkSize || store.Open(&f.Handle, id, d.outer[:]) != fs.OK {
-		return false
-	}
 	f.index, f.store = id+1, store
-	return true
+	if store.Open(&f.Handle, id, d.outer) != fs.OK {
+		d.release()
+		return nil, 0
+	}
+	return d, target
 }
 
-func (d *appDisk) mount() bool {
+func (d *appDisk) mount(name []byte, target uint64, dirs []string) bool {
 	d.Volume.UnixNames = true
 	// Format only a new RAM disk or a completely unallocated volume.
 	// An unrecognized image with even one allocated chunk is left alone.
-	empty := true
-	for _, chunk := range d.outer {
-		if chunk != 0 {
-			empty = false
-			break
-		}
+	n := len(d.outer)
+	for n > 0 && d.outer[n-1] == 0 {
+		n--
 	}
-	if empty && d.Volume.Format(d) != fs.OK {
+	if n == 0 && d.Volume.Format(d) != fs.OK {
 		return false
 	}
 	if d.Volume.Mount(d, d.table[:]) != fs.OK || d.Volume.Damaged() {
 		return false
 	}
-	if n := fs.StoreChunks(d.Sectors()); n > 0 {
-		if empty && d.large.Format(d) != fs.OK {
+	// An imported 9 or 10 MiB image can have allocated padding after
+	// the 8 MiB home, without enough space for a store. Check the padding
+	// even after a restart between growing and formatting the disk.
+	end := uint64(n) * (fs.ChunkSize / block.SectorSize)
+	emptyStore := end <= fs.Sectors || end < fs.StoreSectors && block.BlankRange(d, d.buffer[:], fs.Sectors, end)
+	if f := &d.backing; f.store != nil && target > f.Size() {
+		// Check an existing store at its original size. Enlarging the
+		// disk could otherwise hide a bad map or resize an invalid image.
+		if !emptyStore && !d.mountStore() {
 			return false
 		}
-		if d.large.Mount(d, d.maps[:]) != fs.OK || d.Volume.Extend(&d.large, d.used[:], d.chunks[:]) != fs.OK {
+		if store.Grow(name, target) != fs.OK || store.Open(&f.Handle, f.index-1, d.outer) != fs.OK {
+			return false
+		}
+	}
+	if d.Sectors() >= fs.StoreSectors {
+		if emptyStore && d.large.Format(d) != fs.OK {
+			return false
+		}
+		if !d.mountStore() {
 			return false
 		}
 	}
@@ -125,7 +179,7 @@ func (d *appDisk) mount() bool {
 	}
 	// Virtual files are overlaid at lookup. Their directories are real,
 	// so that chdir and openat work the same there.
-	for _, dir := range appDirectories {
+	for _, dir := range dirs {
 		name := unsafe.Slice(unsafe.StringData(dir), len(dir))
 		if _, err := d.Volume.Directory(name); err == fs.OK {
 			continue
@@ -143,6 +197,13 @@ func (d *appDisk) mount() bool {
 	return true
 }
 
+func (d *appDisk) mountStore() bool {
+	if d.large.Mount(d, d.maps) != fs.OK || d.large.ReadOnly() && !d.ReadOnly() {
+		return false
+	}
+	return d.Volume.Extend(&d.large, d.used, d.chunks) == fs.OK && !d.Volume.Damaged()
+}
+
 func (d *appDisk) release() {
 	// A shell volume clone can be using the open handle across a yield.
 	if d.backing.store != nil {
@@ -154,7 +215,7 @@ func (d *appDisk) release() {
 			panicText("app disk page is not in use")
 		}
 	}
-	releaseRun(uint64(uintptr(unsafe.Pointer(d))-directMap), 1)
+	releaseRun(uint64(uintptr(unsafe.Pointer(d))-directMap), d.blocks)
 }
 
 // One filesystem operation owns the table, its buffers and the backing
