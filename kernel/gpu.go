@@ -80,8 +80,8 @@ func gpuPut(i uint16, command uint32, values []uint32) {
 	clear(c[:])
 	c[0], r[0] = command, 0
 	copy(c[gpuHeader:], values)
-	gpu.desc[2*i] = descriptor{uint64(uintptr(unsafe.Pointer(c))), uint32(gpuHeader+len(values)) * 4, descNext, 2*i + 1}
-	gpu.desc[2*i+1] = descriptor{uint64(uintptr(unsafe.Pointer(r))), uint32(unsafe.Sizeof(*r)), descWrite, 0}
+	gpu.desc[2*i] = descriptor{kernelPhysical(uintptr(unsafe.Pointer(c))), uint32(gpuHeader+len(values)) * 4, descNext, 2*i + 1}
+	gpu.desc[2*i+1] = descriptor{kernelPhysical(uintptr(unsafe.Pointer(r))), uint32(unsafe.Sizeof(*r)), descWrite, 0}
 	gpu.publish(2 * i)
 }
 

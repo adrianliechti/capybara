@@ -164,8 +164,8 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 		}
 		pa := uintptr(entry & physMask)
 		out := &pageTable(dst)[i]
-		if shift == 39 && i >= 256 || shift == 30 && i == 1 && pa == kernelRAM {
-			*out = entry // supervisor direct map and identity-mapped kernel RAM
+		if shift == 39 && i >= 256 || shift == 30 && i == 1 && pa == kernelRAM+kernelOffset {
+			*out = entry // supervisor direct map and kernel RAM
 			continue
 		}
 		if shift > 12 && isTable(entry) {

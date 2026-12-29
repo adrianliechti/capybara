@@ -139,12 +139,16 @@ func payload(machine elf.Machine, kernel, tool, launcher []byte, guests uint32) 
 	out := make([]byte, header)
 	put := func(i int, v uint64) { binary.LittleEndian.PutUint64(out[8*i:], v) }
 	put(0, f.Entry)
+	low := uint64(0x40000000)
+	if machine == elf.EM_AARCH64 {
+		low = 0x40020000 // leave room for the loader's temporary translation tables
+	}
 	n := 0
 	for _, p := range f.Progs {
 		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
 			continue
 		}
-		if n == 8 || p.Paddr < 0x40000000 || p.Paddr+p.Memsz > 0x40280000 {
+		if n == 8 || p.Paddr < low || p.Paddr >= 0x40280000 || p.Memsz > 0x40280000-p.Paddr || p.Filesz > p.Memsz {
 			return nil, fmt.Errorf("invalid kernel segment at %#x", p.Paddr)
 		}
 		data := make([]byte, p.Filesz)

@@ -9,10 +9,10 @@ import (
 )
 
 // VirtIO 1.x with split virtqueues. The registers are those of the MMIO
-// transport, which virtio_pci.go translates for a device behind PCI. The kernel's identity
-// map gives DMA addresses. Block and RNG use submit for one request at a
-// time. Network RX keeps a ring of writable buffers posted, and TX returns
-// before the device has read a frame.
+// transport, which virtio_pci.go translates for a device behind PCI.
+// Block and RNG use submit for one request at a time. Network RX keeps a
+// ring of writable buffers posted, and TX returns before the device has read
+// a frame.
 const (
 	deviceFeatures    = 0x10
 	deviceFeaturesSel = 0x14
@@ -105,8 +105,9 @@ func (d *queue) write(reg uintptr, value uint32) {
 }
 
 func (d *queue) address(reg uintptr, p unsafe.Pointer) {
-	d.write(reg, uint32(uintptr(p)))
-	d.write(reg+4, uint32(uintptr(p)>>32))
+	addr := kernelPhysical(uintptr(p))
+	d.write(reg, uint32(addr))
+	d.write(reg+4, uint32(addr>>32))
 }
 
 func (d *virtioDisk) init() string {
@@ -233,8 +234,8 @@ func (d *virtioDisk) request(op uint32, sector uint64, data []byte) bool {
 	}
 	d.header.op, d.header.sector = op, sector
 	d.status = 0xff
-	d.desc[0] = descriptor{uint64(uintptr(unsafe.Pointer(&d.header))), 16, descNext, 1}
-	d.desc[2] = descriptor{uint64(uintptr(unsafe.Pointer(&d.status))), 1, descWrite, 0}
+	d.desc[0] = descriptor{kernelPhysical(uintptr(unsafe.Pointer(&d.header))), 16, descNext, 1}
+	d.desc[2] = descriptor{kernelPhysical(uintptr(unsafe.Pointer(&d.status))), 1, descWrite, 0}
 	if op == reqFlush {
 		d.desc[0].next = 2
 	} else {
@@ -327,7 +328,7 @@ var virtioBlock virtioDisk
 func (r *entropy) read(b []byte) bool {
 	for len(b) > 0 {
 		n := min(len(b), len(r.data))
-		r.desc[0] = descriptor{uint64(uintptr(unsafe.Pointer(&r.data))), uint32(n), descWrite, 0}
+		r.desc[0] = descriptor{kernelPhysical(uintptr(unsafe.Pointer(&r.data))), uint32(n), descWrite, 0}
 		count, ok := r.submit()
 		if !ok || count == 0 || count > uint32(n) {
 			return false

@@ -32,10 +32,12 @@ func processASID(slot int) uintptr { return uintptr(1+slot*(1+shadowSpaces)) << 
 var _ [255 - maxProcesses*(1+shadowSpaces)]byte
 
 const (
-	directMap = 0xffff000000000000 // through TTBR1
-	deviceMap = directMap
+	directMap = 0xffff000000000000  // through TTBR1
+	deviceMap = directMap + 510<<30 // the low devices, even if there is RAM below 1 GiB
 	device    = 1<<10 | noExec | 1
 )
+
+var kernelOffset uintptr // physical minus linked address, from kernelWindow
 
 func initMemory() {
 	findBoard()
@@ -46,11 +48,11 @@ func initMemory() {
 	for addr := uintptr(rootTable); addr < kernelEnd; addr += pageSize {
 		*bootTable(addr) = table{}
 	}
-	// The second 1 GiB contains identity-mapped kernel RAM.
-	bootTable(rootTable)[0] = kernelL1 | tableDesc
-	bootTable(kernelL1)[1] = kernelRAM | tableDesc
-	bootTable(kernelRAM)[0] = kernelImage | tableDesc
-	bootTable(kernelRAM)[1] = kernelTail | tableDesc
+	// The kernel always runs in the second virtual GiB.
+	bootTable(rootTable)[0] = kernelPhysical(kernelL1) | tableDesc
+	bootTable(kernelL1)[1] = kernelPhysical(kernelRAM) | tableDesc
+	bootTable(kernelRAM)[0] = kernelPhysical(kernelImage) | tableDesc
+	bootTable(kernelRAM)[1] = kernelPhysical(kernelTail) | tableDesc
 	// Preserve the page permissions across the 2 MiB boundary. The
 	// translation tables, serial buffer and crash record follow the ELF.
 	for addr := text; addr < ram+4<<20; addr += pageSize {
@@ -65,40 +67,43 @@ func initMemory() {
 		if addr >= ram+2<<20 {
 			table = kernelTail
 		}
-		bootTable(table)[addr/pageSize&511] = uint64(addr) | flags
+		bootTable(table)[addr/pageSize&511] = kernelPhysical(addr) | flags
 	}
-	for i := 3; i < 512; i++ { // entry 2 is the stack guard
-		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | normal | noExec | 1
+	blocks := 512
+	if onPC() {
+		blocks = (elfBase - ram) / blockSize // boot files beyond this use the direct map
 	}
-	bootTable(directRoot)[0] = directL1 | tableDesc
-	if onPi() {
+	for i := 3; i < blocks; i++ { // entry 2 is the stack guard
+		bootTable(kernelRAM)[i] = kernelPhysical(ram+uintptr(i)<<21) | normal | noExec | 1
+	}
+	bootTable(directRoot)[0] = kernelPhysical(directL1) | tableDesc
+	switch {
+	case onPi():
 		mapPi()
-		enableMMU(rootTable, directRoot)
-		unpackPrograms()
-		addPiRAM()
-		return
+	case onPC():
+		mapServer()
+	default:
+		bootTable(directL1)[510] = device
+		bootTable(directL1)[1] = kernelRAM | tableDesc
+		for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {
+			bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
+		}
 	}
-	bootTable(directL1)[0] = device
-	if onPC() {
-		mapRegions(normal | noExec | 1)
-		bootTable(directL1)[511] = kernelIO | tableDesc
-	}
-	bootTable(directL1)[1] = kernelRAM | tableDesc
-	for addr := uint64(ram + 1<<30); !onPC() && addr < ram+ramSize(); addr += 1 << 30 {
-		bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
-	}
-	enableMMU(rootTable, directRoot)
+	enableMMU(rootTable+kernelOffset, directRoot+kernelOffset)
 	unpackPrograms()
-	if onPC() {
+	switch {
+	case onPi():
+		addPiRAM()
+	case onPC():
 		addRegions()
-		return
+	default:
+		frames.addRAM(ram, ram+ramSize())
 	}
-	frames.addRAM(ram, ram+ramSize())
 }
 
 func initRoot(root, l1 uintptr) {
 	pageTable(root)[0] = uint64(l1) | tableDesc
-	pageTable(l1)[1] = pageTable(kernelL1)[1]
+	pageTable(l1)[1] = bootTable(kernelL1)[1]
 }
 
 func isTable(entry uint64) bool  { return entry&3 == tableDesc }

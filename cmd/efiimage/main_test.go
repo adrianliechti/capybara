@@ -19,6 +19,21 @@ func TestImage(t *testing.T) {
 	})
 }
 
+func TestARM64RAM(t *testing.T) {
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("no Clang for the loader")
+	}
+	program := filepath.Join(t.TempDir(), "ram")
+	cmd := exec.Command(clang, "-I../../kernel/efi", "-o", program, "testdata/ram.c")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if out, err := exec.Command(program).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
 func testImage(t *testing.T, arch string, machine uint16, target string, flags ...string) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")

@@ -60,7 +60,7 @@ func mapMemory(addr uint64, size uintptr, kind uint64) uintptr {
 	at := windowUsed
 	windowUsed += count
 	for i := range count {
-		pageTable(kernelIO)[at+i] = addr&^blockMask + uint64(i)*blockSize | kind
+		bootTable(kernelIO)[at+i] = addr&^blockMask + uint64(i)*blockSize | kind
 	}
 	publishPage()
 	return deviceWindow + at*blockSize + offset
@@ -76,7 +76,7 @@ var acpi struct {
 
 // acpiBytes is a table at a physical address, with its length, or nil.
 func acpiBytes(addr uint64) []byte {
-	if addr == 0 || addr>>30 >= 510 || pageTable(directL1)[addr>>30] == 0 {
+	if addr == 0 || addr>>30 >= 510 || bootTable(directL1)[addr>>30] == 0 {
 		return nil
 	}
 	size := uint64(field32(physicalMemory(addr, 8), 4))

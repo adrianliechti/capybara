@@ -13,6 +13,7 @@ struct table { u64 signature; u32 revision, size, crc, reserved; };
 struct output { void *reset; u64 (EFI *print)(struct output *, const u16 *); };
 struct guid { u64 a, b; };
 struct node { u8 type, kind, size[2]; }; // of a device path
+struct descriptor { u32 type, pad; u64 start, virtual, pages, attributes; };
 struct boot_services {
 	struct table header;
 	void *raise_tpl, *restore_tpl;

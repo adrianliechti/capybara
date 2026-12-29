@@ -17,9 +17,11 @@ const (
 
 type table [512]uint64
 
-// Every address space maps all of RAM and the devices at directMap, for the
-// kernel only. The kernel image, its stack and its DMA buffers also have
-// their physical addresses, from ram on.
+// The kernel and its boot files have fixed linked addresses from ram on.
+// Only the ARM64 UEFI loader can place them elsewhere in physical memory.
+func kernelPhysical(addr uintptr) uint64 { return uint64(addr + kernelOffset) }
+
+// Every address space maps physical RAM at directMap, for the kernel only.
 func direct(addr uintptr) uintptr { return directMap + addr }
 
 func pageTable(addr uintptr) *table {
@@ -36,7 +38,7 @@ func raw(addr, size uint64) []byte {
 	return unsafe.Slice((*byte)(unsafe.Pointer(uintptr(addr))), size)
 }
 
-// bootTable is a table before the direct map exists.
+// bootTable uses a table's linked address, even before the direct map exists.
 func bootTable(addr uintptr) *table {
 	return (*table)(unsafe.Pointer(addr))
 }
@@ -46,13 +48,13 @@ const (
 	rootTable   = ram + 2560<<10
 	kernelTail  = rootTable + 9*pageSize
 	kernelEnd   = kernelTail + pageSize
-	kernelL1    = rootTable + 1*pageSize // physical addresses
+	kernelL1    = rootTable + 1*pageSize
 	kernelIO    = rootTable + 2*pageSize
 	kernelRAM   = rootTable + 3*pageSize // the GiB with the kernel
 	kernelImage = rootTable + 4*pageSize // its first 2 MiB
 	directRoot  = rootTable + 5*pageSize
 	directL1    = rootTable + 6*pageSize
-	kernelLow   = rootTable + 7*pageSize // for a Raspberry Pi
+	kernelLow   = rootTable + 7*pageSize // ARM64 server or Raspberry Pi
 	kernelHigh  = rootTable + 8*pageSize
 
 	// Use the space after the boot tables for the serial transmit buffer.

@@ -59,9 +59,11 @@ The kernel has a fixed stack, static buffers and bounds checks. It has no Go hea
 
 ## Address space and devices
 
-Both targets use up to eight CPUs and four levels of page tables. User pages and the kernel image use 4 KiB mappings. Kernel text is read-only and executable. The stack, data and devices are execute-never. ARM64 has RAM from 1 GiB on, and AMD64 from zero on. All of it, up to 128 GiB, is also mapped for the kernel alone at `0xffff000000000000` on ARM64 and `0xffff800000000000` on AMD64. The fixed addresses below keep the kernel, boot metadata, DMA buffers and loaded images at identical physical addresses on both targets.
+Both targets use up to eight CPUs and four levels of page tables. User pages and the kernel image use 4 KiB mappings. Kernel text is read-only and executable. The stack, data and devices are execute-never. The kernel also maps physical RAM for its own use at `0xffff000000000000` on ARM64 and `0xffff800000000000` on AMD64.
 
-| Shared address | Purpose |
+The table shows the linked layout. On [ARM64 servers](#startup-through-uefi) the kernel still runs at these virtual addresses, wherever UEFI found space. The kernel adds the displacement to get physical addresses for page tables, DMA and starting other CPUs. It reads the optional launcher through the direct map at its actual physical address.
+
+| Linked address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
 | `0x40280000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
@@ -70,7 +72,7 @@ Both targets use up to eight CPUs and four levels of page tables. User pages and
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
 | `0x40800000` | State of every page of RAM |
 | `0x41000000` | Optional network utility ELF |
-| `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`pc_amd64.go`](../kernel/pc_amd64.go) |
+| `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`uefi.go`](../kernel/uefi.go) |
 | `0x42000000` | Optional launcher of the guests, Mola and Timmy, up to 288 MiB |
 | All other RAM | Processes, their pages and translation tables, stacks of other CPUs |
 
@@ -98,9 +100,13 @@ A [USB or SATA disk](../kernel/units.go) can take many seconds for a request, or
 
 ## Startup through UEFI
 
-[`efi.c`](../kernel/efi/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. It copies the kernel to its fixed address, records the memory map and ACPI address, and leaves the firmware. It starts from a USB stick, or from a slot of a [disk with two versions](#updates). [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables.
+[`efi.c`](../kernel/efi/efi.c) is a UEFI program that contains the kernel and the network utility. [`cmd/efiimage`](../cmd/efiimage/main.go) builds it without a linker. The loader reserves RAM for the kernel, copies the image there, records the memory map and ACPI address, and leaves the firmware. On x86-64 it reserves the memory at 1 GiB. It starts from a USB stick, or from a slot of a [disk with two versions](#updates). [The kernel](../kernel/pc_amd64.go) finds the other CPUs, the PCI configuration space, the power-off registers and a timer in the ACPI tables.
 
-**An ARM64 server** starts the same way, with PCI drivers for NVMe, SATA, VirtIO SCSI and network, and USB. [`uefi.go`](../kernel/uefi.go) and [`devices_pci.go`](../kernel/devices_pci.go) are for both CPUs, [`server_arm64.go`](../kernel/server_arm64.go) has the rest. Its firmware may still use the memory where the kernel goes, so [the loader](../kernel/efi/start_arm64.h) prepares everything elsewhere, copies the ACPI tables, and moves it after the firmware has gone and the caches are off. There is no driver yet for the messages of the GICv3's ITS, so the kernel polls the network controller.
+**On an ARM64 server** the [loader](../kernel/efi/start_arm64_ram.h) looks for the lowest 32 MiB boundary where the image fits in one range of conventional memory. It needs 32 MiB for the base image or 320 MiB with the launcher and room to unpack its programs. The range must end within the first 132 GiB of physical address space covered by the frame table. If UEFI refuses a candidate, the loader tries the next one. If none fits, it reports the error before leaving the firmware.
+
+The [loader](../kernel/efi/start_arm64.h) copies the ACPI tables that the kernel needs and enters the kernel at its physical address. If that differs from the linked address, [each CPU](../kernel/boot_arm64.s) briefly maps the first 32 MiB of the image at both addresses to turn on the MMU. [The permanent tables](../kernel/server_arm64.go) preserve the kernel's page permissions and stack guard in the direct map too. The allocator takes usable RAM from the final UEFI map, excluding the image and its unpacked programs.
+
+The server shares the PCI drivers for NVMe, SATA, VirtIO SCSI and network, and USB with x86-64. [`uefi.go`](../kernel/uefi.go) and [`devices_pci.go`](../kernel/devices_pci.go) are for both CPUs. There is no driver yet for the messages of the GICv3's ITS, so the kernel polls the network controller.
 
 **The screen** is a picture in memory, whose address and size `efi.c` gets from UEFI's graphics protocol. [The console](../kernel/display.go) draws characters there, with the code that a Raspberry Pi uses for HDMI. It comes first, so that a problem with anything later is visible. The memory is mapped so that writes combine, or a full screen would take long. Output to COM1 waits in [a queue](../kernel/serial.go), because the line is slow. A PC without the port does without. If the firmware leaves no picture and the graphics card is VirtIO's, [its driver](../kernel/gpu.go) has the card copy the lines that changed from the kernel's own memory.
 

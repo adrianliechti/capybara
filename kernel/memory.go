@@ -58,10 +58,10 @@ func (f *frameAllocator) addRAM(start, end uint64) {
 	}
 	end = min(end, maxRAM+4<<30)
 	image := uint64(min(load32(bootGuestSize), elfLimit-elfBase))
-	if start < ram {
-		f.Add(start, min(end, ram))
+	if base := kernelPhysical(ram); start < base {
+		f.Add(start, min(end, base))
 	}
-	f.Add(max(start, elfBase+image), end)
+	f.Add(max(start, kernelPhysical(elfBase)+image), end)
 }
 
 // memory is what one process has: its address space and the frames behind it.

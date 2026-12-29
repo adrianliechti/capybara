@@ -55,7 +55,7 @@ func keptMemory() uintptr {
 	if onPi() {
 		return crashMemory
 	}
-	return freeTables
+	return freeTables + kernelOffset
 }
 
 func writeBack(addr, size uintptr) { flushData(addr, size) }

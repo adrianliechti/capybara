@@ -27,7 +27,7 @@ func rootCertificates() []byte {
 	if size <= 16 || size > bootInfo-toolBase {
 		return nil
 	}
-	data := physicalMemory(toolBase, size)
+	data := physicalMemory(kernelPhysical(toolBase), size)
 	end := size - 16
 	if string(data[end:end+8]) != "CABUNDLE" {
 		return nil

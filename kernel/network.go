@@ -18,7 +18,7 @@ const (
 )
 
 type virtioNet struct {
-	rx, tx  queue // the rings stay identity mapped
+	rx, tx  queue // the rings are in kernel data
 	packets *netPackets
 	seen    uint16
 }

@@ -5,10 +5,28 @@ package main
 import "unsafe"
 
 // A server with an ARM64 CPU that starts through UEFI, as clouds have them. Up
-// to now that is QEMU's virt machine with its devices on PCI: the interrupt
-// controller, the UART and the clock are in the first GiB, and memory follows.
+// to now that is QEMU's virt machine with its devices on PCI. The interrupt
+// controller, the UART and the clock are in the first GiB.
 
 const deviceBlock = device
+
+// The direct map uses physical addresses. Split the GiB containing the
+// kernel to give its text, data and stack guard the same protections here
+// as at the linked addresses. The loader aligns the image to 32 MiB.
+func mapServer() {
+	mapRegions(normal | noExec | 1)
+	l1 := bootTable(directL1)
+	l1[510] = device
+	l1[511] = kernelPhysical(kernelIO) | tableDesc
+	base := kernelPhysical(ram)
+	l1[base>>30] = kernelPhysical(kernelLow) | tableDesc
+	blocks := bootTable(kernelLow)
+	for i := range blocks {
+		blocks[i] = base&^(1<<30-1) | uint64(i)<<21 | normal | noExec | 1
+	}
+	at := base >> 21 & 511
+	copy(blocks[at:at+3], bootTable(kernelRAM)[:3])
+}
 
 type acpiArch struct {
 	redistributors bool // the interrupt controller is a GICv3
@@ -19,7 +37,7 @@ func parseACPI(table []byte) {
 		return
 	}
 	near := func(place *uintptr, addr uint64) {
-		if addr != 0 && addr < 1<<30 { // the part of the direct map for devices
+		if addr != 0 && addr < 1<<30 { // the low device window
 			*place = deviceMap + uintptr(addr)
 		}
 	}

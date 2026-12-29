@@ -3,8 +3,6 @@
 // writable data of its own.
 #include "efi.h"
 
-struct descriptor { u32 type, pad; u64 start, virtual, pages, attributes; };
-
 // Written by cmd/efiimage. Offsets are from the start of this header.
 struct payload {
 	u64 entry, tool, tool_size, segments;
@@ -12,6 +10,7 @@ struct payload {
 	struct { u64 address, offset, size, memory; } segment[8];
 };
 
+// The linked layout. On ARM64 the whole image can be elsewhere in RAM.
 // Keep these in sync with kernel/memory.go and kernel/uefi.go.
 enum {
 	RAM = 0x40000000, TOOL = 0x41000000, TABLES = 0x41ff0000,
@@ -41,7 +40,10 @@ static u8 *memory_map(struct boot_services *bs, u64 *size, u64 *key, u64 *step)
 	if (bs->allocate_pool(2, room, (void **)&map))
 		return 0;
 	*size = room;
-	return bs->get_memory_map(size, map, key, step, &version) ? 0 : map;
+	if (bs->get_memory_map(size, map, key, step, &version) ||
+	    *step < sizeof(struct descriptor) || *size > room || *size % *step)
+		return 0;
+	return map;
 }
 
 #ifdef __aarch64__
@@ -106,8 +108,8 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	if (p->launcher_size > LIMIT - END)
 		return fail(st, u"the guests are too large");
 	// The kernel unpacks what comes with the launcher in all of its window.
-	u64 shift = 0; // from there to where it is until the firmware has gone
-	const u16 *problem = reserve(bs, p->launcher_size ? LIMIT : END, END + p->launcher_size, &shift);
+	u64 shift = 0; // from a linked address to its physical address
+	const u16 *problem = reserve(bs, p->launcher_size ? LIMIT : END, &shift);
 	if (problem)
 		return fail(st, problem);
 	if (p->tool_size > TABLES - TOOL)

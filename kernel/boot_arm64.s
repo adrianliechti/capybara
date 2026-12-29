@@ -9,6 +9,8 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	MSR $15, DAIFSet
 	MSR $1, SPSel
 	CALL hostEL1(SB)
+	CALL kernelWindow<>(SB)
+	MOVD R20, ·kernelOffset(SB)
 	MOVD $0x40800000, R0
 	MOVD R0, RSP
 	MOVD ZR, R29
@@ -22,6 +24,23 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 hang:
 	WFI
 	B hang
+
+// The first instructions and hostEL1 use only PC-relative addresses.
+// Round the actual address of the text down to the start of the image.
+// If UEFI put it elsewhere, its temporary tables map both addresses.
+// Return at the linked address before using a stack or Go pointers. The
+// temporary translations have a separate ASID until startMMU flushes them.
+TEXT kernelWindow<>(SB),NOSPLIT|NOFRAME,$0
+	MOVD $runtime·text(SB), R0
+	AND $~0x1fffff, R0
+	SUB $0x40000000, R0, R20
+	CBZ R20, linked
+	ADD $0x4000, R0, R1 // empty TTBR1, after the four temporary tables
+	ORR $0x1000000000000, R0
+	SUB R20, R30
+	B startMMU<>(SB)
+linked:
+	RET
 
 TEXT initCPU<>(SB),NOSPLIT|NOFRAME,$0
 	MOVD $vectors<>(SB), R1
@@ -40,9 +59,10 @@ TEXT secondary(SB),NOSPLIT|NOFRAME,$0
 	MSR $1, SPSel
 	CALL hostEL1(SB)
 	MOVD R0, R19
+	CALL kernelWindow<>(SB)
 	CALL initCPU<>(SB)
-	MOVD $0x40280000, R0 // rootTable
-	MOVD $0x40285000, R1 // directRoot
+	ADD $0x40280000, R20, R0 // physical rootTable
+	ADD $0x5000, R0, R1 // directRoot
 	CALL startMMU<>(SB)
 	MOVD $0xffff000000000000, R0
 	ADD R0, R19, g

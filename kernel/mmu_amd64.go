@@ -23,6 +23,7 @@ const (
 )
 
 const directMap = 0xffff800000000000
+const kernelOffset = 0
 
 // Replace the reset ROM's temporary identity map. A user process has its own
 // PML4 and PDPT, with shared supervisor-only kernel RAM and direct map.

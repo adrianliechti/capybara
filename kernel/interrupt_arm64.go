@@ -84,7 +84,7 @@ func startCPU(i int, state uintptr) bool {
 		return startPiCPU(i, state)
 	}
 	const cpuOn = 0xc4000003
-	return callFirmware(cpuOn, uintptr(i), secondaryStart(), state) == 0
+	return callFirmware(cpuOn, uintptr(i), secondaryStart()+kernelOffset, state) == 0
 }
 
 func initSecondary(cpu int) {

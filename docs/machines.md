@@ -548,7 +548,7 @@ A PC that starts by itself, and takes [updates](#update-capybara), needs `build/
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 
-`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner.md), and expects a machine like QEMU's `virt`, with its memory from 1 GiB on. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
+`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
 
 | Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |

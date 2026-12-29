@@ -59,7 +59,7 @@ static void zero(void *dst, u64 n)
 }
 
 // reserve takes the memory for the kernel, which can be there right away.
-static const u16 *reserve(struct boot_services *bs, u64 limit, u64 end, u64 *shift)
+static const u16 *reserve(struct boot_services *bs, u64 limit, u64 *shift)
 {
 	u64 at = RAM;
 	return bs->allocate_pages(2, 2, (limit - RAM) >> 12, &at) ? u"the memory at 1 GiB is not free" : 0;

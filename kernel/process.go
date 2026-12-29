@@ -137,7 +137,7 @@ func (p *process) activate() {
 
 func (p *process) deactivate() {
 	thisCPU().active = nil
-	switchAddressSpace(rootTable)
+	switchAddressSpace(rootTable + kernelOffset)
 }
 
 var goProcs = [maxCPUs + 1]string{
@@ -254,7 +254,7 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 	if !p.tool && !p.admin {
 		p.chooseCPUs(p.config.CPUs)
 	}
-	base, size, limit := uint64(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
+	base, size, limit := kernelPhysical(elfBase), uint64(load32(bootGuestSize)), uint64(elfLimit-elfBase)
 	if hasHostShell() {
 		size = uint64(len(programs[0]))
 	}
@@ -267,7 +267,7 @@ func (p *process) prepare(cmd, arg, raw []byte) string {
 		base = uint64(uintptr(unsafe.Pointer(&data[0])) - directMap)
 		size = uint64(len(data))
 	case p.tool || p.admin:
-		base, size, limit = toolBase, uint64(load32(bootToolSize)), bootInfo-toolBase
+		base, size, limit = kernelPhysical(toolBase), uint64(load32(bootToolSize)), bootInfo-toolBase
 		if size == 0 {
 			return "network utility is missing"
 		}

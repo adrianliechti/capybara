@@ -24,7 +24,7 @@ func unpackPrograms() {
 	if n == 0 || n > elfLimit-elfBase {
 		return
 	}
-	arena := physicalMemory(elfBase, elfLimit-elfBase)
+	arena := physicalMemory(kernelPhysical(elfBase), elfLimit-elfBase)
 	if !hostboot.Packed(arena[:n]) {
 		return
 	}
@@ -60,7 +60,7 @@ func hostProgram(name []byte) []byte {
 		}
 		n := uint64(load32(bootToolSize))
 		if n != 0 && n <= bootInfo-toolBase {
-			return physicalMemory(toolBase, n)
+			return physicalMemory(kernelPhysical(toolBase), n)
 		}
 		return nil
 	}

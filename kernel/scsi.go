@@ -157,12 +157,12 @@ func (s *scsiController) try(k *scsiDisk, command *[16]byte, data []byte, write 
 		s.desc[n] = descriptor{at, uint32(size), flags | descNext, n + 1}
 		n++
 	}
-	add(uint64(uintptr(unsafe.Pointer(&s.request))), unsafe.Sizeof(s.request), 0)
+	add(kernelPhysical(uintptr(unsafe.Pointer(&s.request))), unsafe.Sizeof(s.request), 0)
 	if write && len(data) != 0 {
 		copy(buffer, data)
 		add(s.memory, uintptr(len(data)), 0)
 	}
-	add(uint64(uintptr(unsafe.Pointer(&s.response))), unsafe.Sizeof(s.response), descWrite)
+	add(kernelPhysical(uintptr(unsafe.Pointer(&s.response))), unsafe.Sizeof(s.response), descWrite)
 	if !write && len(data) != 0 {
 		add(s.memory, uintptr(len(data)), descWrite)
 	}
