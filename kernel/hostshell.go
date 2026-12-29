@@ -17,7 +17,9 @@ type hostSession struct {
 	tty, eof   bool
 	returnHome bool // local Zsh accepted input and may return to the overview
 	list       [fs.MaxFiles + 6]fs.HostEntry
+	inodes     [fs.MaxFiles + 6]uint64
 	paths      [volumeBase]hostRef
+	tables     [8]largeMountTable
 	out        [lenOutput]byte
 	stderr     [lenOutput / 64]uint64
 	head, tail uint64

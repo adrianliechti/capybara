@@ -23,6 +23,10 @@ const (
 	truncateFile  = 0x200
 )
 
+// Share the errno switch across file operations. Inlining it at every
+// call site costs over 12 KiB in the ARM64 kernel.
+//
+//go:noinline
 func fileError(err fs.Result) uint64 {
 	switch err {
 	case fs.Unsupported:

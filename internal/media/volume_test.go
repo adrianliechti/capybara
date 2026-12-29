@@ -379,3 +379,67 @@ func TestCaseRenameAndEmptyReplace(t *testing.T) {
 		})
 	}
 }
+
+func TestReadDirWindows(t *testing.T) {
+	for _, kind := range []string{"exFAT", "NTFS", "ext4", "APFS"} {
+		t.Run(kind, func(t *testing.T) {
+			v := mount(t, fixture(t, kind), kind)
+			dir := []byte("entries")
+			if r := v.Create(dir, true, 0750, testTime); r != fs.OK {
+				t.Fatal(r)
+			}
+			for _, name := range []string{"first", "second", "third", "fourth", "fifth"} {
+				if r := v.Create([]byte("entries/"+name), false, 0640, testTime); r != fs.OK {
+					t.Fatal(r)
+				}
+			}
+			var all [5]fs.HostEntry
+			if n, r := v.List(dir, all[:], nil); n != len(all) || r != fs.OK {
+				t.Fatal(n, r)
+			}
+			var page [2]fs.HostEntry
+			var ids [2]uint64
+			if _, r := v.List(dir, page[:], nil); r != fs.Full {
+				t.Fatal("short unpaged listing succeeded", r)
+			}
+			if n, r := v.ReadDir(dir, 1, page[:], nil); r != fs.OK || n != len(page) || page[0] != all[1] || page[1] != all[2] {
+				t.Fatalf("reading a page without inodes: %d, %v", n, r)
+			}
+			seen := map[uint64]bool{}
+			for at := 0; at <= len(all); {
+				n, r := v.ReadDir(dir, uint64(at), page[:], ids[:])
+				if n != min(len(all)-at, len(page)) || r != fs.OK {
+					t.Fatalf("at %d: %d entries, %v", at, n, r)
+				}
+				if n == 0 {
+					break
+				}
+				for i, item := range page[:n] {
+					path := []byte("entries/" + string(trim(item.Name[:])))
+					var st fs.HostEntry
+					id, r := v.StatInode(path, &st)
+					if r != fs.OK || id == 0 || seen[id] || id != ids[i] || item != all[at+i] || item != st {
+						t.Fatalf("inconsistent directory entry %q, id %d, %v", path, id, r)
+					}
+					seen[id] = true
+				}
+				at += n
+			}
+			name := []byte("entries/first")
+			var st fs.HostEntry
+			first, _ := v.StatInode(name, &st)
+			for _, op := range []uint64{fs.HostWrite, fs.HostResize} {
+				var data []byte
+				if op == fs.HostWrite {
+					data = []byte("changed")
+				}
+				if _, r := v.HostIO(op, name, 0, data, testTime); r != fs.OK {
+					t.Fatal(r)
+				}
+				if id, r := v.StatInode(name, &st); id != first || r != fs.OK {
+					t.Fatal("inode changed on write or truncate", id, r)
+				}
+			}
+		})
+	}
+}

@@ -19,6 +19,8 @@ type external struct {
 	media.Volume
 	frame    uint64
 	instance uint32
+	mounted  uint64
+	index    int // same slot as externalAt, distinct from the WFS2 mounts
 	alias    [fs.MaxLabel]byte
 }
 
@@ -86,6 +88,14 @@ func (u *unit) mountMedia(ro, automatic bool) fs.Result {
 					lastMediaInstance++
 				}
 				m.instance = lastMediaInstance
+				m.mounted = fileTime()
+				m.OnMove = mediaMoved
+				for i := range units {
+					if u == &units[i] {
+						m.index = 1 + len(units) + i*mediaPerUnit + used
+						break
+					}
+				}
 				u.media[used] = m
 				used++
 			}

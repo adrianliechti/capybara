@@ -59,10 +59,10 @@ func (e Entry) Mode() fs.FileMode {
 	return e.Permissions
 }
 
-func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
+func (f FS) entries(op uintptr, name string, offset uint64, limit int) ([]Entry, error) {
 	raw := make([]disk.HostEntry, limit)
 	b := unsafe.Slice((*byte)(unsafe.Pointer(&raw[0])), limit*int(unsafe.Sizeof(raw[0])))
-	n, err := f(op, name, 0, b)
+	n, err := f(op, name, offset, b)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,6 @@ func (f FS) entries(op uintptr, name string, limit int) ([]Entry, error) {
 			entries[i].Volume = "disk"
 		}
 	}
-	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Base, b.Base) })
 	return entries, nil
 }
 
@@ -99,7 +98,7 @@ func (f FS) OnMount(instance uint32) FS {
 }
 
 func (f FS) Stat(name string) (Entry, error) {
-	list, err := f.entries(disk.HostStat, name, 1)
+	list, err := f.entries(disk.HostStat, name, 0, 1)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -111,7 +110,18 @@ func (f FS) Stat(name string) (Entry, error) {
 }
 
 func (f FS) List(name string) ([]Entry, error) {
-	return f.entries(disk.HostList, name, disk.MaxFiles+2) // .volumes and /mnt
+	entries, err := f.entries(disk.HostList, name, 0, disk.MaxFiles+2) // .volumes and /mnt
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Base, b.Base) })
+	return entries, err
+}
+
+// ReadDir continues a large external listing on a specific mount. Keep
+// disk order so reading with different batch sizes gives the same entries.
+func (f FS) ReadDir(name string, offset uint64, limit int) ([]Entry, error) {
+	if limit <= 0 || limit > disk.MaxFiles+2 {
+		return nil, fs.ErrInvalid
+	}
+	return f.entries(disk.HostReadDir, name, offset, limit)
 }
 
 // ReadFile is deliberately bounded, including when a file grows during

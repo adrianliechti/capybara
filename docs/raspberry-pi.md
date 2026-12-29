@@ -150,15 +150,15 @@ The command without `erase` shows what would be lost. The drive starts without f
 
 ## Use USB disks
 
-Sticks, card readers and drives in USB enclosures work on all ports of a Pi 4 and 5, also behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four, at any time. On physical boards, only one stick on a Pi 5 has been tried so far, so start with a disk that has nothing important. The shell says what it found:
+Sticks, card readers and drives in USB enclosures work on the USB ports of a Pi 4 and 5, including behind hubs. The faster ones belong in a blue USB 3 port. You can connect up to four at any time. The boot log shows the device and its mount path.
 
 ```text
 USB disk usb: 119276 MiB, SanDisk Ultra, exFAT mounted at /mnt/SHARE
 ```
 
-`usb` is the first discovery slot. The other slots are `usb2` through `usb4`. Their order can change between boots. Type `disk` to match each slot to a model, capacity and USB port. A path such as `/dev/disk/by-path/usb-1-2.1` identifies a controller and a chain of ports. Use the path shown on your own board. A different stick plugged into the same socket gets the same path.
+`usb` is the first discovery slot. The other slots are `usb2` through `usb4`. Their order can change between boots. Type `system disk` in [Zsh](host-shell.md) or `disk` in the Go console to match each slot to a model, capacity and USB port. A path such as `/dev/disk/by-path/usb-1-2.1` identifies a controller and a chain of ports. Use the path shown on your own board. A different stick plugged into the same socket gets the same path.
 
-**Use the files already on a USB disk.** See [External disks](external-disks.md) for exFAT, NTFS, ext4 and APFS. Run `disk`, then `ls /mnt`. You can use the same paths over SFTP. Before disconnecting a disk with external filesystems, finish transfers and run `disk unmount usb`. These drivers have been tested in QEMU on the Pi 4, with physical USB hardware still to check.
+**Use the files already on a USB disk.** See [External disks](external-disks.md) for exFAT, NTFS, ext4 and APFS. Run `ls /mnt`, then `cd /mnt/SHARE` using the mount path for your disk. SFTP uses the same paths. Before disconnecting, finish transfers and run `disk unmount usb` in the Go console with the correct slot. On a physical Pi 5 with a WFS2 stick and a 2 TB exFAT drive attached together, Zsh and SFTP listed the same exFAT files. Write tests used disposable images in QEMU.
 
 **Prepare a WFS2 disk for host files and volumes.** `disk format usb` prepares an empty disk. If it contains data the command shows what it found. **`disk format usb erase` destroys the contents of the whole disk.** Verify the hardware first. You can substitute the USB port path for `usb` in the format and label commands.
 

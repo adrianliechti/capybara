@@ -84,7 +84,7 @@ func (c *apCatalog) unlink(parent, id, now uint64) fs.Result {
 	return fs.Corrupt
 }
 
-func (v *Volume) apCreate(parent node, name []byte, dir bool, now uint64) (node, fs.Result) {
+func (v *Volume) apCreate(parent node, name []byte, dir bool, mode, now uint64) (node, fs.Result) {
 	if r := v.apBegin(now); r != fs.OK {
 		return node{}, r
 	}
@@ -100,14 +100,14 @@ func (v *Volume) apCreate(parent node, name []byte, dir bool, now uint64) (node,
 	put64(b[48:], 0x8000)
 	put32(b[60:], u32(p[60:]))
 	copy(b[72:80], p[72:80])
-	f := node{id: id, streamID: id, mode: 0644, modified: now}
+	f := node{id: id, streamID: id, mode: mode, modified: now}
 	count := e.vol[184:]
 	if dir {
-		f.mode = fs.HostDir | 0755
+		f.mode |= fs.HostDir
 		count = e.vol[192:]
-		put16(b[80:], 0040755)
+		put16(b[80:], 0040000|uint16(mode))
 	} else {
-		put16(b[80:], 0100644)
+		put16(b[80:], 0100000|uint16(mode))
 		put32(b[56:], 1)
 	}
 	apTouch(b[:], now, now)

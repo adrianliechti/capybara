@@ -8,8 +8,11 @@ import (
 // Volume fits in one kernel memory block. A separate cache per mount also
 // means an unplug cannot leave cached sectors for the next disk in the slot.
 type Volume struct {
-	pages [240]page
-	bulk  [block.MaxTransfer]byte
+	// Notify owners of open paths after a committed rename or removal.
+	// An empty destination means the old name was removed.
+	OnMove func(v *Volume, from, to []byte)
+	pages  [240]page
+	bulk   [block.MaxTransfer]byte
 	fileTest
 	traffic                                 Traffic
 	clock                                   func() uint64
@@ -104,6 +107,9 @@ type query struct {
 	file  node
 	empty bool
 	list  []fs.HostEntry
+	ids   []uint64
+	skip  uint64
+	page  bool
 	show  func(fs.Info)
 	count int
 }
@@ -117,19 +123,28 @@ func (v *Volume) match(q *query, name []byte) bool {
 	if len(q.name) == 0 {
 		return validName(name)
 	}
+	return v.SameName(q.name, name)
+}
+
+// SameName compares a single component using the mount's lookup rules.
+func (v *Volume) SameName(a, b []byte) bool {
 	if v.part.System == "APFS" && v.ap.flags&1 != 0 {
-		return apFoldEqual(q.name, name)
+		return apFoldEqual(a, b)
 	}
 	if v.part.System == "ext4" || v.part.System == "APFS" {
-		return string(q.name) == string(name)
+		return string(a) == string(b)
 	}
-	return v.equal(q.name, name)
+	return v.equal(a, b)
 }
 
 func (v *Volume) visit(q *query, name []byte, n node) bool {
 	if q.empty || len(q.name) != 0 {
 		q.found, q.file = true, n
 		return true
+	}
+	if q.skip > 0 {
+		q.skip--
+		return false
 	}
 	if v.readOnly {
 		n.mode &^= 0222
@@ -138,12 +153,24 @@ func (v *Volume) visit(q *query, name []byte, n node) bool {
 		q.show(fs.Info{Name: name, Size: n.size, Directory: n.dir()})
 	} else if q.count < len(q.list) {
 		n.describe(&q.list[q.count], name)
+		if q.ids != nil {
+			q.ids[q.count] = n.inode()
+		}
 	} else {
 		v.fail(fs.Full)
 		return true
 	}
 	q.count++
-	return false
+	return q.page && q.count == len(q.list)
+}
+
+// A file's first exFAT cluster changes on truncate and can be zero for
+// many files. Its directory entry is stable through writes and resizes.
+func (n node) inode() uint64 {
+	if n.ex.parent.first != 0 {
+		return uint64(n.ex.parent.first)<<32 | n.ex.offset/32
+	}
+	return n.id
 }
 
 func (n node) describe(dst *fs.HostEntry, name []byte) {
@@ -230,6 +257,11 @@ func (v *Volume) lookup(path []byte) (node, fs.Result) {
 }
 
 func (v *Volume) Stat(path []byte, out *fs.HostEntry) fs.Result {
+	_, r := v.StatInode(path, out)
+	return r
+}
+
+func (v *Volume) StatInode(path []byte, out *fs.HostEntry) (uint64, fs.Result) {
 	n, r := v.lookup(path)
 	if r == fs.OK {
 		for i := len(path) - 1; i >= 0; i-- {
@@ -243,11 +275,23 @@ func (v *Volume) Stat(path []byte, out *fs.HostEntry) fs.Result {
 			out.Mode &^= 0222
 		}
 	}
-	return v.finish(r)
+	return n.inode(), v.finish(r)
 }
 
 func (v *Volume) List(path []byte, list []fs.HostEntry, show func(fs.Info)) (int, fs.Result) {
-	q := query{list: list, show: show}
+	return v.list(path, query{list: list, show: show})
+}
+
+// ReadDir returns a bounded window in disk order. The shell requests inode
+// numbers for getdents, while SFTP only needs the directory entries.
+func (v *Volume) ReadDir(path []byte, skip uint64, list []fs.HostEntry, ids []uint64) (int, fs.Result) {
+	if len(list) == 0 || ids != nil && len(ids) < len(list) {
+		return 0, fs.BadData
+	}
+	return v.list(path, query{list: list, ids: ids, skip: skip, page: true})
+}
+
+func (v *Volume) list(path []byte, q query) (int, fs.Result) {
 	d, r := v.lookup(path)
 	if r == fs.OK {
 		r = v.scan(d, &q)
@@ -275,14 +319,32 @@ func (v *Volume) Space() (total, free uint64, r fs.Result) {
 }
 
 func (v *Volume) HostIO(op uint64, path []byte, off uint64, data []byte, now uint64) (int, fs.Result) {
-	n, r := v.operate(op, path, off, data, now)
+	mode := uint64(0644)
+	if op == fs.HostMkdir {
+		mode = 0755
+	}
+	n, r := v.operate(op, path, off, data, now, mode)
 	if r = v.finish(r); r != fs.OK {
 		return 0, r
+	}
+	if op == fs.HostUnlink || op == fs.HostRmdir {
+		v.notifyMove(path, nil)
 	}
 	return n, fs.OK
 }
 
-func (v *Volume) operate(op uint64, path []byte, off uint64, data []byte, now uint64) (int, fs.Result) {
+// Create applies the caller's masked mode in the creation transaction on
+// filesystems with Unix permissions. Windows media use their own defaults.
+func (v *Volume) Create(path []byte, dir bool, mode, now uint64) fs.Result {
+	op := uint64(fs.HostCreate)
+	if dir {
+		op = fs.HostMkdir
+	}
+	_, r := v.operate(op, path, 0, nil, now, mode&0777)
+	return v.finish(r)
+}
+
+func (v *Volume) operate(op uint64, path []byte, off uint64, data []byte, now, mode uint64) (int, fs.Result) {
 	if op == fs.HostSpace {
 		if len(data) != 32 && len(data) != 40 {
 			return 0, fs.BadName
@@ -353,11 +415,11 @@ func (v *Volume) operate(op uint64, path []byte, off uint64, data []byte, now ui
 		case "exFAT":
 			f, r = v.exCreate(d, name, op == fs.HostMkdir, now)
 		case "ext4":
-			f, r = v.extCreate(d, name, op == fs.HostMkdir, now)
+			f, r = v.extCreate(d, name, op == fs.HostMkdir, mode, now)
 		case "NTFS":
 			f, r = v.ntCreate(d, name, op == fs.HostMkdir, now)
 		case "APFS":
-			f, r = v.apCreate(d, name, op == fs.HostMkdir, now)
+			f, r = v.apCreate(d, name, op == fs.HostMkdir, mode, now)
 		}
 		if r != fs.OK || len(data) == 0 {
 			return 0, r
@@ -475,7 +537,23 @@ func (v *Volume) remove(d node, name []byte, f node, now uint64) fs.Result {
 }
 
 func (v *Volume) Rename(from, to []byte, replace bool, now uint64) fs.Result {
-	return v.finish(v.move(from, to, replace, now))
+	r := v.move(from, to, replace, now)
+	moved := v.changed || v.ap.edit.active
+	r = v.finish(r)
+	if r == fs.OK && moved {
+		v.notifyMove(from, to)
+	}
+	return r
+}
+
+func (v *Volume) notifyMove(from, to []byte) {
+	if v.OnMove != nil {
+		// finish has released the transfer buffer. Use it for the callback
+		// so the caller's stack paths never escape in the bare-metal build.
+		n := copy(v.bulk[:], from)
+		k := copy(v.bulk[n:], to)
+		v.OnMove(v, v.bulk[:n], v.bulk[n:n+k])
+	}
 }
 
 func (v *Volume) move(from, to []byte, replace bool, now uint64) fs.Result {

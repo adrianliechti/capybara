@@ -212,13 +212,25 @@ func (p *process) hostFiles(t *thread) uint64 {
 			return accessDenied
 		}
 	}
-	if op == fs.HostStat || op == fs.HostList {
+	if op == fs.HostStat || op == fs.HostList || op == fs.HostReadDir {
 		const stride = uint64(unsafe.Sizeof(fs.HostEntry{}))
 		b := p.user(x[4], x[5], vm.Write)
 		if x[5] < stride || x[5]%stride != 0 || b == nil || x[4]&7 != 0 {
 			return badAddress
 		}
 		list := unsafe.Slice((*fs.HostEntry)(unsafe.Pointer(&b[0])), x[5]/stride)
+		if op == fs.HostReadDir {
+			// Nonzero instances were checked against this mount and the
+			// caller's administrative access before touching the buffer.
+			if instance == 0 {
+				return accessDenied
+			}
+			n, r := m.ReadDir(path, x[3], list, nil)
+			if r != fs.OK {
+				return fileError(r)
+			}
+			return uint64(n)
+		}
 		return hostList(name, list, op == fs.HostStat, p.admin)
 	}
 	if m != nil {
@@ -363,6 +375,27 @@ func (p *process) hostBuffer(op, address, length uint64) ([]byte, uint64) {
 	return data, 0
 }
 
+// Only the trusted host shell and the SSH file service see external
+// mounts. Guest inputs and bind mounts still resolve through WFS2 alone.
+func hostMountEntries(list []fs.HostEntry, uuid, includeMedia bool) uint64 {
+	n := 0
+	if !uuid {
+		list[0].Directory([]byte("by-uuid"))
+		list[0].Mode = fs.HostDir | 0555
+		n++
+	}
+	for i := 0; i < mountCount() && n < len(list); i++ {
+		if !includeMedia && mountStore(i) == nil {
+			continue
+		}
+		if disk := mountName(i, uuid); disk != nil {
+			list[n].Directory(disk)
+			n++
+		}
+	}
+	return uint64(n)
+}
+
 func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 	root := string(name) == "/"
 	uuid := string(name) == "/mnt/by-uuid"
@@ -372,24 +405,7 @@ func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 			list[0].Mode = fs.HostDir | 0555
 			return 1
 		}
-		n := 0
-		if !uuid {
-			list[0].Directory([]byte("by-uuid"))
-			list[0].Mode = fs.HostDir | 0555
-			n++
-		}
-		for i := 0; i < mountCount(); i++ {
-			// Only the SSH file service can open external filesystems.
-			// A native directory walk must not fail at an inaccessible mount.
-			if !admin && mountStore(i) == nil {
-				continue
-			}
-			if disk := mountName(i, uuid); disk != nil && n < len(list) {
-				list[n].Directory(disk)
-				n++
-			}
-		}
-		return uint64(n)
+		return hostMountEntries(list, uuid, admin)
 	}
 	if m, path := externalMount(name); m != nil {
 		if !admin {
@@ -410,6 +426,9 @@ func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 			return 1
 		}
 		n, r := m.List(path, list, nil)
+		if r == fs.Full {
+			return ^uint64(74) // EOVERFLOW, retry with indexed directory reads
+		}
 		if r != fs.OK {
 			return fileError(r)
 		}

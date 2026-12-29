@@ -265,7 +265,7 @@ func (v *Volume) extLink(d node, name []byte, f node, add bool, now uint64) fs.R
 	return v.err
 }
 
-func (v *Volume) extCreate(d node, name []byte, dir bool, now uint64) (node, fs.Result) {
+func (v *Volume) extCreate(d node, name []byte, dir bool, mode, now uint64) (node, fs.Result) {
 	var e extInode
 	id, _, r := v.extAlloc(d.id, 1, true, dir)
 	if r != fs.OK {
@@ -274,7 +274,7 @@ func (v *Volume) extCreate(d node, name []byte, dir bool, now uint64) (node, fs.
 	if r = v.extGet(id, &e, true); r != fs.OK {
 		return node{}, r
 	}
-	put16(e.raw[:], 0100644)
+	put16(e.raw[:], 0100000|uint16(mode))
 	put16(e.raw[26:], 1)
 	put32(e.raw[32:], extExtents)
 	e.setTime(8, 140, now)
@@ -284,7 +284,7 @@ func (v *Volume) extCreate(d node, name []byte, dir bool, now uint64) (node, fs.
 	extMakeHeader(e.raw[40:100], 0, 0)
 	e.times(now)
 	if dir {
-		put16(e.raw[:], 0040755)
+		put16(e.raw[:], 0040000|uint16(mode))
 		put16(e.raw[26:], 2)
 		if r = v.extLoadTree(&e); r != fs.OK {
 			return node{}, r

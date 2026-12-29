@@ -20,6 +20,7 @@ const (
 	HostReplace
 	HostConfig     // does this path name a saved guest on the main disk?
 	HostWritePages // atomic, ordered list of aligned overwrites on an existing file
+	HostReadDir    // external directory entries starting at the given index, with a mount instance
 )
 
 // The SSH service can open a private transfer descriptor. An import

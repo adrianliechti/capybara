@@ -236,6 +236,16 @@ func (h transfer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		return listing{f}, nil
 	case "List":
 		entries, err := h.List(r.Filepath)
+		if errors.Is(err, syscall.EOVERFLOW) {
+			dir, err := h.Stat(r.Filepath)
+			if err != nil {
+				return nil, err
+			}
+			if !dir.Directory || dir.Instance == 0 {
+				return nil, os.ErrNotExist
+			}
+			return externalDirectory{h.FS.OnMount(dir.Instance), r.Filepath}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -243,6 +253,27 @@ func (h transfer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	default:
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
+}
+
+// Large external directories can exceed the WFS2 entry limit. Read one
+// SFTP batch at a time and never continue on a replacement disk.
+type externalDirectory struct {
+	fs   files.FS
+	name string
+}
+
+func (l externalDirectory) ListAt(dst []os.FileInfo, off int64) (int, error) {
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	batch, err := l.fs.ReadDir(l.name, uint64(off), len(dst))
+	if err != nil {
+		return 0, err
+	}
+	return listing(batch).ListAt(dst, 0)
 }
 
 type listing []files.Entry

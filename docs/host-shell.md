@@ -84,16 +84,29 @@ The recovery command `logs` shows the latest 50 entries. Use `log NAME` in recov
 | --- | --- |
 | `/` | Main WFS2 filesystem. On a Pi booting from its own SD card, host files and named volumes occupy the data region after the boot slots |
 | `/mnt/storage` | A second WFS2 device labelled `storage`. An unlabelled device gets `/mnt/disk-` followed by the first eight UUID characters |
-| `/mnt/by-uuid/UUID` | Another path to the same filesystem. The host shell presents unambiguous selectors as links so directory walks avoid duplicate mounts |
+| `/mnt/SHARE` | An [external filesystem](external-disks.md) labelled `SHARE`. Use `system disk` to find the actual path, including names such as `/mnt/disk-1234-ABCD` |
+| `/mnt/by-uuid/ID` | A filesystem UUID or a Windows volume serial number. A link points to the main mount when its name is unique. When labels collide, a unique ID still opens the filesystem |
 | `/.volumes`, `/mnt/storage/.volumes` | Lists of named block volumes on each filesystem. Use management commands and the SSH volume streams for their contents |
 | `/bin` | Static programs from the selected firmware slot, unpacked into reserved RAM at boot |
 | `/dev`, `/proc`, `/etc` | Small virtual views including devices, process descriptors, mount information, hostname, DNS and trust roots |
 
-In `ls -la`, a directory's size is the byte length of its visible Linux directory entries, including `.` and `..`. Use `du` for disk usage. Firmware programs and static configuration carry the image build time. Filesystem roots and runtime directories use the time they became available. For older WFS2 files without stored timestamps, the mount time is a fallback. The filesystem preserves explicit timestamps, including the Unix epoch. Reading metadata does not rewrite old files.
+In `ls -la`, a WFS2 directory's size is the byte length of its visible Linux directory entries, including `.` and `..`. External filesystems supply their own directory sizes. Use `du` for disk usage. Firmware programs and static configuration carry the image build time. Filesystem roots and runtime directories use the time they became available. For older WFS2 files without stored timestamps, the mount time is a fallback. The filesystem preserves explicit timestamps, including the Unix epoch. Reading metadata does not rewrite old files.
 
 WFS2 stores a [random version 4 UUID](../internal/fs/identity.go) in the filesystem. Moving a stick or changing its label keeps the UUID. Reformatting creates a new one. A hardware path such as `/dev/disk/by-path/usb-2-3` identifies a socket in the disk manager. Short names such as `usb` and `usb2` reflect discovery order. Duplicate selectors are suppressed. See [choosing a stable path](machines.md#choose-a-stable-disk-path).
 
-Host programs make Linux filesystem calls directly on WFS2, without a private app disk or Go `fs.FS` adapter. Other guests keep their storage isolation. An open handle follows a simple rename. Removal, replacement and a disk remount invalidate old handles to prevent stale writes. Credentials, root-level guest settings and the SSH and update directories keep their management access rules through UUID selectors as well. Use SFTP or the Go console for [external filesystems](external-disks.md).
+Local and SSH Zsh sessions can browse the same mounted filesystems as SFTP and the Go console. Use `df -hT` for space and filesystem types. Use `system disk` to see read-only status. After entering a UUID link, `/bin/pwd -P` shows the physical mount path and `df -hT .` reports its filesystem.
+
+Open files and working directories in Zsh follow renames. Removal, replacement and remounting invalidate old handles. After reconnecting a disk, use `cd /` and enter the mount again.
+
+### Access differences
+
+| Task | Where to do it |
+| --- | --- |
+| Browse, copy or edit ordinary files | Zsh, SFTP or the Go console, subject to the [filesystem's capabilities](external-disks.md#what-can-be-changed) |
+| Mount or unmount a disk, change a label or manage a volume | [Direct SSH commands](host-commands.md#direct-ssh-commands) or the Go console. The Zsh commands `system disk` and `system volume` report status |
+| Transfer a named block volume | Use the [SSH volume streams](machines.md#back-up-and-restore-volumes). The `.volumes` directory shows names and sizes |
+| Install public keys, stage updates or save guest settings | Use SFTP for `/.ssh/authorized_keys`, `/update` and root-level `NAME.vm` files. These paths stay hidden from Zsh even through a UUID. The host's private key and password record stay protected from both |
+| Share storage with a guest | Use WFS2 for bind mounts and named volumes. For a whole external drive, unmount its filesystems before assigning the device to the guest |
 
 ## Utility compatibility
 
@@ -124,12 +137,12 @@ The eight ARM64 executables, their upstream notices and the checksums are in `bu
 ```sh
 make test-host-shell HOST_TOOLS=build/host-tools/bin
 make test-pi5 HOST_TOOLS=build/host-tools/bin PI5_QEMU=/path/to/qemu-system-aarch64 \
-  PI_TESTS='TestBoardGuests|TestBoardTimmy|TestBoardHostLaunchers|TestHostShellUSB'
+  PI_TESTS='TestBoardGuests|TestBoardTimmy|TestBoardHostLaunchers|TestBoardHostExternalFiles|TestBoardHostLargeDirectory|TestHostShellUSB'
 ```
 
 The [Pi 5 emulator](raspberry-pi.md#run-and-test-without-a-board) needs user networking. The SSH test uses a disposable disk and a loopback port. It exercises both Backspace encodings, Ctrl-H and DEL. The USB test types `ls -la` at the first Zsh prompt, presses Backspace twice and compares the screen and cursor with the earlier `ls -` display. It retypes `la`, runs the command and checks `help`. A second boot injects a serial NUL and checks that no `^@` appears before the first prompt. The test compares the restored overview pixel for pixel after `exit` and Ctrl-D, then checks F2. The SSH test opens a separate `console@` session, resizes it and verifies that the first key reaches Zsh. `TestBoardHostLaunchers` exercises Debian, a test registry, pipes and guest exit status.
 
-The USB test also removes a stick while the shell has files open, remounts it and checks for unintended writes. It verifies a staged update.
+The USB test also removes a stick while the shell has files open, remounts it and checks for unintended writes. It verifies a staged update. `TestBoardHostExternalFiles` exercises exFAT, NTFS, ext4 and APFS on one USB drive, including duplicate labels, SFTP renames, read-only mounts and stale handles. `TestBoardHostLargeDirectory` checks every filename returned by Zsh and SFTP in an exFAT directory larger than the WFS2 file limit.
 
 To test a complete upgrade, keep a previous working `.img` and `.update` together outside the output directory. Give their common path without the extension. The harness works on a copy and waits through the trial period.
 

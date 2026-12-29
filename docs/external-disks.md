@@ -6,7 +6,19 @@ Capybara can read and write ordinary files on clean exFAT, NTFS and ext4 USB dis
 
 ## Find and use a disk
 
-Plug in the disk and run the following commands. Replace `SHARE` with the name printed by `disk`.
+Plug in the disk. In [Zsh](host-shell.md), locally or over SSH, use `system disk` to find its mount path. Replace `SHARE` with the name shown for your filesystem.
+
+```sh
+system disk
+ls -la /mnt
+df -hT
+cd /mnt/SHARE
+ls -la
+```
+
+You can use ordinary commands such as `cat`, `find`, `cp`, `mv` and `mkdir` here. Quote paths containing spaces. On writable media, `>` replaces a file's contents and `>>` appends to it. For a read-only disk, copy files to a writable mount to edit them.
+
+In the Go console (`ssh -t root@HOST console`), use `disk` and the built-in file commands. The following example creates a small file on a writable disk.
 
 ```text
 disk
@@ -23,7 +35,7 @@ df
 cd /
 ```
 
-The extra space after the second quote in the `append` command becomes part of the text. Use quotes around paths containing spaces. `cat` shows the first 64 KiB. For larger transfers, use [SFTP](machines.md#work-with-files) as the administrator. For example, at the SFTP prompt run the following commands.
+The extra space after the second quote in the `append` command becomes part of the text. The Go console's `cat` shows the first 64 KiB. Zsh's `cat` streams the full file. To transfer files to another computer, use [SFTP](machines.md#work-with-files) as the administrator.
 
 ```text
 cd /mnt/SHARE/inbox
@@ -32,7 +44,7 @@ put local.bin upload.part
 rename upload.part upload.bin
 ```
 
-A file upload can span many writes. Wait for success before renaming it on the same filesystem. Cross-filesystem renames fail. Close transfers before unplugging. In the Capybara shell, use `disk unmount usb` to release **all** external filesystems on that device. A handle opened before an unmount or unplug cannot write to a new mount, even if it has the same name and UUID.
+A file upload can span many writes. Wait for success before renaming it on the same filesystem. Across filesystems, Zsh's `mv` can copy and remove the source. SFTP and the Go console require a same-filesystem rename. Close transfers before unplugging. Run `disk unmount usb` in the Go console or `ssh root@HOST 'disk unmount usb'` from your computer to release **all** external filesystems on that device. Use the slot printed for your device. A handle opened before an unmount or unplug cannot write to a new mount, even if it has the same name and UUID.
 
 | Command | Effect |
 | --- | --- |
@@ -53,6 +65,7 @@ Unmount first to change modes. To try the APFS writer, use `disk unmount usb`, `
 
 - A usable label supplies the mount name. Otherwise look for `disk-` followed by part of the filesystem ID or a device and volume number. A usable label has 1–32 ASCII letters, digits, dots, underscores or dashes, subject to the [WFS2 label rules](machines.md#choose-a-stable-disk-path).
 - `/mnt/by-uuid/ID` accepts the exFAT or NTFS serial number or an ext4 or APFS UUID. Use the spelling printed by `disk`. Ambiguous names and IDs are unavailable. `disk --json` reports `mount_conflict` and `duplicate_uuid` independently.
+- Zsh and SFTP read large external directories in batches. Finish listing a directory before renaming or removing entries in it. Changes between batches can cause a client to skip a name or see it twice.
 - The driver recognizes unpartitioned filesystems, primary and logical MBR partitions and GPT. The GPT header and table checksums, backup table, partition bounds and overlaps are checked. A GPT read-only partition stays read-only. Up to eight filesystems can be mounted per device, including separate volumes in an APFS container.
 - USB mass storage uses Bulk-Only Transport with 512, 1024, 2048 or 4096-byte logical sectors. UAS-only devices are unsupported. A 4 KiB drive uses read-modify-write for smaller changes.
 - File components may use up to 255 UTF-8 bytes, subject to the on-disk format, command length and path limits. The drivers reject control characters, invalid encoding, traversal through links and unrepresentable names. Windows media also restrict new names such as `CON`. Use the exact spelling of non-ASCII APFS names.
@@ -126,6 +139,7 @@ GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkAPFSWriteGroup$' -cpu=1 -b
 | `make test-media-apfs` | Apple’s `fsck_apfs -n` on disposable edited images, including a sparse 64 GiB container and grouped overwrites |
 | `make PLATFORM=pc test` | QEMU USB with mixed partitions and a 4 KiB logical-sector device |
 | `make PLATFORM=pc test-ssh` | Pipelined SFTP uploads, random writes, cold readback, metadata changes, rename, hot unplug and replacement with a cloned disk |
+| [Pi 5 host shell tests](host-shell.md#test) | Zsh and SFTP on mixed USB filesystems, UUID shortcuts, large directory listings and stale handles |
 | `make bench-media-ram MEDIA_RUNS=5` | Host RAM comparison with five passes per filesystem |
 | `make PLATFORM=pc bench-media-pc` | Compare all five filesystems in kernel RAM and the four external formats on emulated PC USB |
 | `make bench-media-pi4` | Repeat the comparison on an emulated Raspberry Pi 4 |

@@ -5,6 +5,7 @@ package test
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,11 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/hostboot"
+	"github.com/adrianliechti/capybara/internal/media"
+	"github.com/adrianliechti/capybara/internal/media/testdata"
+	"github.com/adrianliechti/capybara/internal/status"
 	"github.com/adrianliechti/capybara/internal/update"
 	"golang.org/x/crypto/ssh"
 )
@@ -516,6 +521,249 @@ func TestBoardHostLaunchers(t *testing.T) {
 	m.stop()
 }
 
+// Pause a real shell with live descriptors while another client changes
+// the namespace or the disk. The shell must resume in the same process.
+func whileOpen(t *testing.T, h *sshHost, before, after string, change func()) {
+	t.Helper()
+	s, err := h.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	in, err := s.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Start(before + " && echo opened && read -r reply; " + after + "; echo done"); err != nil {
+		t.Fatal(err)
+	}
+	stream := bufio.NewReader(out)
+	if got, err := stream.ReadString('\n'); err != nil || got != "opened\n" {
+		t.Fatalf("opening USB file %q: %v", got, err)
+	}
+	change()
+	if _, err = io.WriteString(in, "resume\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := stream.ReadString('\n'); err != nil || got != "done\n" {
+		t.Fatalf("resuming the shell %q: %v", got, err)
+	}
+	if err = s.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The selector itself is a link. Inside it, "." must name a directory
+// and getcwd must return the mount path that df sees in the mount table.
+func checkHostAlias(t *testing.T, h *sshHost, key, target string) {
+	t.Helper()
+	if got := h.run("readlink " + key); got != target+"\n" {
+		t.Fatalf("readlink %s: %q", key, got)
+	}
+	if got := h.run("cd " + key + " && /bin/pwd -P && stat -c %F . " + key + "/. " + key + "/"); got != target+"\ndirectory\ndirectory\ndirectory\n" {
+		t.Fatalf("directory through %s: %q", key, got)
+	}
+	if got := h.run("cd " + key + " && df -hT ."); !strings.HasSuffix(got, " "+target+"\n") {
+		t.Fatalf("df through %s: %q", key, got)
+	}
+}
+
+func hostWithUSB(t *testing.T, image func(*testing.T) string) (*machine, *sshHost) {
+	t.Helper()
+	if os.Getenv("TEST_HOST_SHELL") == "" || os.Getenv("TEST_BOARD") == "" {
+		t.Skip("needs a Pi image with host tools")
+	}
+	port := freePort(t)
+	forward := fmt.Sprintf("ipv6=off,restrict=on,hostfwd=tcp:127.0.0.1:%d-:22", port)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
+	m, _ := bootCard(t, "default", usbStick(image(t))...)
+	h := newHost(t, port)
+	h.login(findPrint(m.choose(secret)))
+	return m, h
+}
+
+// Use the same external disk as the management console and SFTP tests.
+// Only exFAT has an unambiguous label. The other three need their IDs.
+func TestBoardHostExternalFiles(t *testing.T) {
+	m, h := hostWithUSB(t, mixedUSB)
+	defer h.disconnect()
+	var disks []status.Drive
+	if err := json.Unmarshal([]byte(h.run("system disk --json")), &disks); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, disk := range disks {
+		for _, v := range disk.Filesystems {
+			paths[v.System] = "/mnt/by-uuid/" + v.UUID
+		}
+	}
+	if len(paths) != 4 {
+		t.Fatal(disks)
+	}
+	require := func(command, want string) {
+		t.Helper()
+		if out := h.run(command); out != want {
+			t.Fatalf("%q returned %q, want %q", command, out, want)
+		}
+	}
+	fail := func(command string) {
+		t.Helper()
+		if out, err := h.command(command, ""); err == nil {
+			t.Fatalf("unexpected success running %q: %q", command, out)
+		}
+	}
+	const root = "/mnt/SHARE"
+	key := paths["exFAT"]
+	require("ls -1 /mnt | sort", "SHARE\nby-uuid\n")
+	checkHostAlias(t, h, key, root)
+	fail("cd /mnt/STICK")
+	fail("rmdir " + root)
+	fail("rm -d " + key)
+	require("cd "+paths["APFS"]+" && cat 'File With Spaces.txt' && cat docs/hello.txt", "APFS filefrom the Mac")
+	fail("echo nope > " + paths["APFS"] + "/docs/hello.txt")
+	for _, table := range []string{"df -hT", "cat /proc/mounts", "cat /proc/self/mountinfo"} {
+		out := h.run(table)
+		for kind, path := range paths {
+			if kind == "exFAT" {
+				path = root
+			}
+			if strings.Count(out, path) != 1 || !strings.Contains(strings.ToLower(out), strings.ToLower(kind)) {
+				t.Fatalf("%s missing %s at %s or duplicate mount: %s", table, kind, path, out)
+			}
+		}
+	}
+	h.run("disk unmount usb")
+	h.run("disk mount usb")
+	require("echo copied > /source", "")
+	for _, kind := range []string{"exFAT", "NTFS", "ext4", "APFS"} {
+		dir := paths[kind]
+		require("cd "+dir+" && mkdir inbox && cd inbox && cp /source 'my file' && echo appended >> 'my file' && ls -1", "my file\n")
+		require("cd "+dir+" && mv 'inbox/my file' result && rmdir inbox && cat result", "copied\nappended\n")
+		require("cd "+dir+" && touch -d @1861920000 result && stat -c '%s %Y' result", "16 1861920000\n")
+		require("cd "+dir+" && cp result /back && cat /back && rm /back", "copied\nappended\n")
+		require("cd "+dir+" && echo short > result && cat result", "short\n")
+		if kind == "ext4" || kind == "APFS" {
+			require("cd "+dir+" && umask 077 && mkdir restricted && echo x > restricted/file && stat -c %a restricted restricted/file", "700\n600\n")
+			require("cd "+dir+" && chmod 640 restricted/file && stat -c %a restricted/file && rm -r restricted", "640\n")
+		}
+	}
+	name := strings.Repeat("Zürich ", 12) + "🐾.bin"
+	data := bytes.Repeat([]byte("hello\x00\xff"), 30001)
+	h.put(key+"/"+name, bytes.NewReader(data))
+	require("cd "+root+" && cat '"+name+"' | sha256sum | cut -d ' ' -f 1", fmt.Sprintf("%x\n", sha256.Sum256(data)))
+	require("cd "+root+" && find . -name '*.bin' && rm '"+name+"'", "./"+name+"\n")
+	require("cd "+root+" && ls -A", "result\n")
+	fail("cd " + root + " && cp result RESULT")
+	require("stat -c '%d %i' "+root+"/result "+key+"/result | sort -u | wc -l", "1\n")
+	require("stat -c '%d %i' "+root+"/RESULT "+key+"/result | sort -u | wc -l", "1\n")
+	require("cd "+root+" && exec 3>>result && mv result next && echo moved >&3 && cat next", "short\nmoved\n")
+	require("cd "+root+" && exec 3>>next && rm next && echo new > next; echo stale >&3 2>/dev/null; cat next", "new\n")
+	require("cd "+root+" && mv next /copy && cat /copy && mv /copy result", "new\n")
+	m.guestShell()
+	m.ask(zshPrompt, "(cd "+root+" && cat result)", "\nnew\n")
+	m.leaveGuestShell()
+	// A directory move must update both the cwd and child's path, even
+	// when the SFTP client uses the UUID and a different spelling.
+	require("cd "+root+" && mkdir inbox && echo old > inbox/item", "")
+	whileOpen(t, h, "cd "+root+"/inbox && exec 3>>item", "echo moved >&3; echo cwd >>item", func() {
+		c := h.transfer()
+		defer c.Close()
+		if err := c.Rename(key+"/INBOX", key+"/renamed"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	require("cat "+root+"/renamed/item", "old\nmoved\ncwd\n")
+	whileOpen(t, h, "exec 3>>"+root+"/renamed/item", "echo stale >&3", func() {
+		h.put(key+"/RENAMED/ITEM", strings.NewReader("replaced\n"))
+	})
+	require("cat "+root+"/renamed/item", "replaced\n")
+	whileOpen(t, h, "cd "+root+" && exec 3>>result && exec 4>>"+key+"/result", "echo stale >&3; echo stale >&4; echo stale >>result", func() {
+		h.run("disk unmount usb")
+		require("ls -1 /mnt", "by-uuid\n")
+		h.run("disk mount usb")
+	})
+	require("cat "+root+"/result", "new\n")
+	h.run("disk unmount usb")
+	fail("cd " + root)
+	h.run("disk mount usb ro")
+	require("cat "+key+"/result", "new\n")
+	fail("rm " + root + "/result")
+	fail("echo bad > " + key + "/result")
+	fail("mkdir " + root + "/new")
+	require("cat "+root+"/result", "new\n")
+	h.disconnect()
+	m.stop()
+}
+
+// Populate a formatter image before boot so the test measures listing
+// across the native and SFTP buffers without thousands of USB writes.
+type directoryImage []byte
+
+func (d directoryImage) Sectors() uint64 { return uint64(len(d) / block.SectorSize) }
+func (d directoryImage) ReadOnly() bool  { return false }
+func (d directoryImage) Flush() bool     { return true }
+func (d directoryImage) Read(at uint64, b []byte) bool {
+	return block.Valid(d.Sectors(), at, len(b)) && copy(b, d[at*block.SectorSize:]) == len(b)
+}
+func (d directoryImage) Write(at uint64, b []byte) bool {
+	return block.Valid(d.Sectors(), at, len(b)) && copy(d[at*block.SectorSize:], b) == len(b)
+}
+
+func TestBoardHostLargeDirectory(t *testing.T) {
+	want := make([]string, fs.MaxFiles+31)
+	var key string
+	m, h := hostWithUSB(t, func(t *testing.T) string {
+		d := directoryImage(mediaimage.Read(t, "exFAT"))
+		v := new(media.Volume)
+		if r := v.Mount(d, block.Part{Sectors: d.Sectors(), System: "exFAT"}, false); r != fs.OK {
+			t.Fatal(r)
+		}
+		key = "/mnt/by-uuid/" + string(v.ID())
+		if r := v.Create([]byte("many"), true, 0755, 0); r != fs.OK {
+			t.Fatal(r)
+		}
+		for i := range want {
+			want[i] = fmt.Sprintf("item-%06d", i)
+			if r := v.Create([]byte("many/"+want[i]), false, 0644, 0); r != fs.OK {
+				t.Fatal(i, r)
+			}
+		}
+		path := filepath.Join(t.TempDir(), "large.img")
+		if err := os.WriteFile(path, d, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	})
+	defer h.disconnect()
+	dir := key + "/many"
+	if got := h.run("cd " + dir + " && /bin/pwd -P && df -hT ."); !strings.HasPrefix(got, "/mnt/STICK/many\n") || !strings.HasSuffix(got, " /mnt/STICK\n") {
+		t.Fatalf("wrong mount for %s: %q", dir, got)
+	}
+	if got := h.run("cd " + dir + " && ls -1A | sort"); got != strings.Join(want, "\n")+"\n" {
+		t.Fatalf("Zsh returned %d entries, expected %d matching names", strings.Count(got, "\n"), len(want))
+	}
+	c := h.transfer()
+	entries, err := c.ReadDir(dir)
+	c.Close()
+	if err != nil || len(entries) != len(want) {
+		t.Fatalf("SFTP returned %d entries, expected %d: %v", len(entries), len(want), err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, want) {
+		t.Fatal("SFTP and Zsh returned different names")
+	}
+	h.disconnect()
+	m.stop()
+}
+
 // A second mount of the very same disk can have the same USB slot, label,
 // UUID and WFS2 node numbers. A descriptor from the previous mount is stale.
 func TestHostShellUSB(t *testing.T) {
@@ -591,44 +839,16 @@ func TestHostShellUSB(t *testing.T) {
 	if out := h.run("echo original > /test && cp /test /mnt/archive/note && cat " + key + "/note"); out != "original\n" {
 		t.Fatal(out)
 	}
-	if out := h.run("readlink " + key); out != "/mnt/archive\n" {
-		t.Fatal(out)
-	}
-	s, err := h.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	in, err := s.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := s.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Start("cd /mnt/archive && exec 3>>note && exec 4>>" + key + "/note && echo opened && read -r reply; echo stale >&3; echo stale >&4; echo stale >>note; echo done"); err != nil {
-		t.Fatal(err)
-	}
-	stream := bufio.NewReader(out)
-	if got, err := stream.ReadString('\n'); err != nil || got != "opened\n" {
-		t.Fatalf("opening USB file %q: %v", got, err)
-	}
-	q("device_del", map[string]any{"id": "stick"})
-	m.appears("USB disk usb: it is gone.\n")
-	if got := h.run("df -hT"); strings.Count(got, "wfs2") != 1 {
-		t.Fatal(got)
-	}
-	plug()
-	if _, err = io.WriteString(in, "resume\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := stream.ReadString('\n'); err != nil || got != "done\n" {
-		t.Fatalf("continuing after remount %q: %v", got, err)
-	}
-	if err = s.Wait(); err != nil {
-		t.Fatal(err)
-	}
+	checkHostAlias(t, h, main, "/")
+	checkHostAlias(t, h, key, "/mnt/archive")
+	whileOpen(t, h, "cd /mnt/archive && exec 3>>note && exec 4>>"+key+"/note", "echo stale >&3; echo stale >&4; echo stale >>note", func() {
+		q("device_del", map[string]any{"id": "stick"})
+		m.appears("USB disk usb: it is gone.\n")
+		if got := h.run("df -hT"); strings.Count(got, "wfs2") != 1 {
+			t.Fatal(got)
+		}
+		plug()
+	})
 	if got := h.run("cat /mnt/archive/note"); got != "original\n" {
 		t.Fatalf("stale descriptor wrote %q", got)
 	}
