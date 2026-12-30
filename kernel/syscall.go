@@ -376,10 +376,7 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	case 172:
 		return p.pid
 	case 173:
-		if byPID(p.parent) != nil {
-			return p.parent
-		}
-		return 0
+		return p.parentPID()
 	case 174, 175, 176, 177:
 		return 0
 	case 148, 150: // getresuid, getresgid

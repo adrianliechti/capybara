@@ -23,13 +23,13 @@ func switchAddressSpace(root uintptr)
 func invalidateSpace(asid uintptr)
 func invalidatePage(asid uintptr, va uint64)
 
-// Every process has an address space identifier, and one for each Linux
-// address space that its shadow MMU caches, so that translations survive
+// A process and each cached Linux address space of a shadow MMU have
+// separate identifiers, so that translations survive
 // while others run. The kernel itself uses 0. Only identical, privileged
 // kernel RAM may be global. All CPUs have at least 8-bit identifiers.
-func processASID(slot int) uintptr { return uintptr(1+slot*(1+shadowSpaces)) << 48 }
+func processASID(slot int) uintptr { return uintptr(1+slot) << 48 }
 
-var _ [255 - maxProcesses*(1+shadowSpaces)]byte
+var _ [255 - maxProcesses - shadowBanks*shadowSpaces]byte
 
 const (
 	directMap = 0xffff000000000000  // through TTBR1
@@ -106,11 +106,12 @@ func initRoot(root, l1 uintptr) {
 	pageTable(l1)[1] = bootTable(kernelL1)[1]
 }
 
-func isTable(entry uint64) bool  { return entry&3 == tableDesc }
-func isBlock(entry uint64) bool  { return entry&3 == 1 }
-func toBlock(page uint64) uint64 { return page &^ 2 }
-func toPage(block uint64) uint64 { return block | 2 }
-func writable(entry uint64) bool { return entry&readOnly == 0 }
+func isTable(entry uint64) bool    { return entry&3 == tableDesc }
+func isBlock(entry uint64) bool    { return entry&3 == 1 }
+func toBlock(page uint64) uint64   { return page &^ 2 }
+func toPage(block uint64) uint64   { return block | 2 }
+func forkPage(entry uint64) uint64 { return entry | readOnly | copyOnWrite }
+func writable(entry uint64) bool   { return entry&readOnly == 0 }
 func permits(entry, access uint64) bool {
 	return (access != vm.Write || writable(entry)) && (access != vm.Exec || entry&uxn == 0)
 }

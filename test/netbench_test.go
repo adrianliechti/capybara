@@ -37,6 +37,7 @@ func TestNetworkThroughput(t *testing.T) {
 	if err != nil || rate < 0 || rate > 1000 || rate != 0 && !pair {
 		t.Fatal("NET_RATE must be 0, or 1 to 1000 Mbit/s with bench-net-pair")
 	}
+	line := linkConfig(t, rate)
 	if rate > 0 {
 		// Four transfers in one direction at a time, then half the
 		// payload in each direction at once. Even an ideal link needs
@@ -61,7 +62,7 @@ func TestNetworkThroughput(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(dir) })
 		socket = filepath.Join(dir, "link")
 		if rate != 0 {
-			attach = limitedLink(t, socket, rate)
+			attach = limitedLink(t, socket, line)
 		}
 	} else {
 		port = freePort(t)

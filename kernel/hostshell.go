@@ -12,13 +12,17 @@ import (
 // All members of one host shell family run on CPU 0, like the management
 // service. They share open descriptions, a terminal and a bounded output
 // queue. The working directory belongs to each individual process.
+const pathsPerPage = 4
+
+var _ [pageSize - pathsPerPage*unsafe.Sizeof(hostRef{})]byte
+
 type hostSession struct {
 	owner      uint64 // PID of sshd, or zero on the physical console
 	tty, eof   bool
 	returnHome bool // local Zsh accepted input and may return to the overview
 	list       [fs.MaxFiles + 6]fs.HostEntry
 	inodes     [fs.MaxFiles + 6]uint64
-	paths      [volumeBase]hostRef
+	paths      [(volumeBase + pathsPerPage - 1) / pathsPerPage]*[pathsPerPage]hostRef
 	tables     [8]largeMountTable
 	out        [lenOutput]byte
 	stderr     [lenOutput / 64]uint64
@@ -28,6 +32,27 @@ type hostSession struct {
 const lenOutput = 128 << 10
 
 var _ [blockSize - unsafe.Sizeof(hostSession{})]byte
+
+// Reserve the slot before a create or truncate can change the filesystem.
+// The host shell family runs only on CPU 0.
+func (p *process) reserveHostPath() uint64 {
+	i, err := p.freeFile()
+	if err != 0 {
+		return err
+	}
+	page := &p.host.paths[i/pathsPerPage]
+	if *page == nil {
+		*page = (*[pathsPerPage]hostRef)(p.app.tablePage(p.limit))
+		if *page == nil {
+			return noMemory
+		}
+	}
+	return 0
+}
+
+func (s *hostSession) ref(i int) *hostRef {
+	return &s.paths[i/pathsPerPage][i%pathsPerPage]
+}
 
 func (p *process) initHost(tty bool) bool {
 	at := frames.Block()

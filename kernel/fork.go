@@ -16,12 +16,22 @@ const (
 // Kernel slot numbers are for the shell. A Linux PID or TID is unique
 // across slot reuse. Only members of this application can address it.
 func byPID(id uint64) *process {
+	if id == 0 {
+		return nil
+	}
 	for _, p := range processes {
 		if p != nil && p.pid == id && !p.exited {
 			return p
 		}
 	}
 	return nil
+}
+
+func (p *process) parentPID() uint64 {
+	if byPID(p.parent) != nil {
+		return p.parent
+	}
+	return 0
 }
 
 func (p *process) terminal() *process {
@@ -140,23 +150,19 @@ func (p *process) jobChange(sig uint64) {
 // stopPeers brings all other CPUs using this memory into the kernel. They
 // cannot touch it again until the caller releases the kernel lock.
 func (p *process) stopPeers() {
-	for i, c := range cpus[:cpuCount] {
+	for _, c := range cpus[:cpuCount] {
 		if c == thisCPU() || c.active != p {
 			continue
 		}
-		in := uintptr(unsafe.Pointer(&c.inUser))
-		if load32(in) != 0 {
-			sendKick(i)
-			for load32(in) != 0 {
-				pause()
-			}
-		}
+		c.stopUser()
 	}
+	barrier()
 }
 
-// The child gets its own page tables and a snapshot of resident user
-// private pages, including partially protected and huge mappings. Borrowed
-// pages stay with the shared memory object or file snapshot inherited below.
+// The child gets private page tables. Write-protect resident private
+// mappings in both tables, even those currently read-only. A later
+// mprotect must still preserve the other process's snapshot. Borrowed
+// pages stay with the shared object or file snapshot inherited below.
 func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 	for i, entry := range pageTable(src) {
 		if entry == 0 {
@@ -179,30 +185,18 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 			}
 			continue
 		}
-		size := uint64(pageSize)
-		var fresh uintptr
-		switch {
-		case shift == 12 && entry&borrowedPages != 0:
+		if shift == 12 && entry&borrowedPages != 0 {
 			*out = entry &^ aliased
 			continue
-		case shift == 12:
-			fresh = m.allocate()
-		case shift == 21 && isBlock(entry):
-			fresh = m.allocateBlock()
-			size = blockSize
-		default:
+		}
+		if shift != 12 && (shift != 21 || !isBlock(entry)) {
 			return false
 		}
-		if fresh == 0 {
+		if !m.shareFrame(entry) {
 			return false
 		}
-		copy(physicalMemory(uint64(fresh), size), physicalMemory(uint64(pa), size))
-		if permits(entry, vm.Exec) {
-			for offset := uintptr(0); offset < uintptr(size); offset += pageSize {
-				cleanCode(direct(fresh + offset))
-			}
-		}
-		*out = uint64(fresh) | entry&^(physMask|aliased)
+		value := forkPage(entry &^ aliased)
+		pageTable(src)[i], *out = value, value
 	}
 	return true
 }
@@ -231,7 +225,8 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 		return notPermitted
 	}
 	slot, used := -1, 0
-	for i, q := range processes {
+	for i := range processSlots {
+		q := processSlots[i]
 		if q == nil && slot < 0 {
 			slot = i
 		}
@@ -245,16 +240,10 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	if slot < 0 || used == len(p.children) {
 		return again
 	}
-	if p.used > p.limit-p.account.charged || frames.Free() < p.used+blockSize {
+	q := newProcess()
+	if q == nil {
 		return noMemory
 	}
-	block := frames.Block()
-	if block == 0 {
-		return noMemory
-	}
-	b := physicalMemory(block, uint64(unsafe.Sizeof(process{})))
-	clear(b)
-	q := (*process)(unsafe.Pointer(&b[0]))
 	q.slot, q.cpu, q.cpus = slot, p.cpu, p.cpus
 	q.pid, q.parent, q.pgid, q.sid = nextID(), p.pid, p.pgid, p.sid
 	q.hz, q.started = p.hz, counter()
@@ -275,12 +264,15 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	q.programBreak = p.programBreak
 	p.stopPeers()
 	q.root = q.allocate()
-	if q.root == 0 || !q.copyTable(q.root, p.root, 39) {
+	copied := q.root != 0 && q.copyTable(q.root, p.root, 39)
+	// Even a partial copy can leave read-only entries in the parent.
+	// All peers are stopped until the kernel lock is released.
+	invalidateSpace(p.asid)
+	if !copied {
 		q.release()
-		releaseRun(block, 1)
+		q.freeProcess()
 		return noMemory
 	}
-	syncGuestCode()
 	invalidateSpace(q.asid)
 	q.fileMappings.inherit(&p.fileMappings)
 	q.image = p.image
@@ -302,7 +294,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	}
 	if !ok || flags&parentSetTID != 0 && !p.putInt(t.x[2], q.pid) {
 		q.release()
-		releaseRun(block, 1)
+		q.freeProcess()
 		return badAddress
 	}
 	q.processInfo = p.processInfo
@@ -330,7 +322,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 		first.sp = sp
 	}
 	first.result(0)
-	processes[slot] = q
+	q.install()
 	if flags&0x4000 != 0 {
 		t.status, t.futex, t.deadline = forkWait, q.pid, 0
 		thisCPU().yield = true

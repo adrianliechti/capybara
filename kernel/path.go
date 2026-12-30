@@ -286,6 +286,11 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 	if p.freeFD(0) == tooManyFiles {
 		return tooManyFiles
 	}
+	if flags&(createFile|truncateFile) != 0 {
+		if _, err := p.freeFile(); err != 0 {
+			return err
+		}
+	}
 	var value description
 	err := p.fileAtPath(path, &value)
 	if err == noEntry && (flags&createFile != 0 || p.standardDir(path)) {

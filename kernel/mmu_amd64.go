@@ -2,11 +2,7 @@
 
 package main
 
-import (
-	"unsafe"
-
-	"github.com/adrianliechti/capybara/internal/vm"
-)
+import "github.com/adrianliechti/capybara/internal/vm"
 
 const (
 	present    = 1
@@ -104,11 +100,12 @@ func initRoot(root, l1 uintptr) {
 	pageTable(l1)[1] = pageTable(kernelL1)[1]
 }
 
-func isTable(entry uint64) bool  { return entry&(present|largePage) == present }
-func isBlock(entry uint64) bool  { return entry&(present|largePage) == present|largePage }
-func toBlock(page uint64) uint64 { return page | largePage }
-func toPage(block uint64) uint64 { return block &^ largePage }
-func writable(entry uint64) bool { return entry&writePage != 0 }
+func isTable(entry uint64) bool    { return entry&(present|largePage) == present }
+func isBlock(entry uint64) bool    { return entry&(present|largePage) == present|largePage }
+func toBlock(page uint64) uint64   { return page | largePage }
+func toPage(block uint64) uint64   { return block &^ largePage }
+func forkPage(entry uint64) uint64 { return entry&^writePage | copyOnWrite }
+func writable(entry uint64) bool   { return entry&writePage != 0 }
 func permits(entry, access uint64) bool {
 	return (access != vm.Write || writable(entry)) && (access != vm.Exec || entry&noExec == 0)
 }
@@ -136,11 +133,11 @@ func permissions(prot uint64) uint64 {
 // rest of one when it next switches to it. That is the default, so a new CPU
 // needs no preparation. A page that the running application only gained needs
 // no invalidation at all.
-func processASID(slot int) uintptr { return uintptr(1 + slot*(1+shadowSpaces)) }
+func processASID(slot int) uintptr { return uintptr(1 + slot) }
 
 const addressSpaces = 256
 
-var _ [addressSpaces - 1 - maxProcesses*(1+shadowSpaces)]byte
+var _ [addressSpaces - 1 - maxProcesses - shadowBanks*shadowSpaces]byte
 
 type addressSpace struct {
 	loaded uintptr // identifier of the one in CR3
@@ -223,7 +220,7 @@ func invalidateLocal(va uint64)
 // lock. One in user mode has to enter the kernel first.
 func invalidateOthers(asid uintptr) {
 	self := thisCPU()
-	for i, c := range cpus[:cpuCount] {
+	for _, c := range cpus[:cpuCount] {
 		if c == self {
 			continue
 		}
@@ -232,12 +229,6 @@ func invalidateOthers(asid uintptr) {
 			continue
 		}
 		c.flush = true
-		in := uintptr(unsafe.Pointer(&c.inUser))
-		if load32(in) != 0 {
-			sendKick(i)
-			for load32(in) != 0 {
-				pause()
-			}
-		}
+		c.stopUser()
 	}
 }

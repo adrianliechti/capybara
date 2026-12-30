@@ -17,27 +17,55 @@ func TestPipeThroughput(t *testing.T) {
 	if program == "" {
 		t.Skip("run make bench-pipe")
 	}
+	nativeProbe(t, program, 128, "all pipe transfers verified")
+}
+
+func TestScaleThroughput(t *testing.T) {
+	program := os.Getenv("TEST_SCALEBENCH")
+	if program == "" {
+		t.Skip("run make bench-scale")
+	}
+	nativeProbe(t, program, 384, "all launches and calls verified")
+}
+
+func TestNativeScale(t *testing.T) {
+	program := os.Getenv("TEST_SCALE")
+	if program == "" {
+		t.Skip("run make test-scale")
+	}
+	nativeProbe(t, program, 64, "scaling checks passed")
+}
+
+// Each run boots a new machine. Let the probe use up to all eight host
+// CPUs. After it exits the allocator must recover every page it started with.
+func nativeProbe(t *testing.T, program string, mib int, success string) {
+	t.Helper()
 	dir := t.TempDir()
-	disk := filepath.Join(dir, "pipes.img")
+	disk := filepath.Join(dir, "probe.img")
 	image(t, "create", disk, "64")
 	image(t, "import-image", disk, "probe", program)
-	vm := filepath.Join(dir, "pipes.vm")
-	if err := os.WriteFile(vm, []byte("guest=native image=probe cpus=4 memory=128"), 0600); err != nil {
+	vm := filepath.Join(dir, "probe.vm")
+	config := fmt.Sprintf("guest=native image=probe cpus=8 memory=%d", mib)
+	if err := os.WriteFile(vm, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	image(t, "put", disk, vm, "pipes.vm")
+	image(t, "put", disk, vm, "probe.vm")
 	m := withDisk(t, disk)
-	m.send("start pipes")
+	before := m.free()
+	m.send("start probe")
 	if out := m.until(prompt); !strings.Contains(out, "Started process") {
 		t.Fatal(out)
 	}
 	exit := m.until(prompt)
-	m.send("log pipes")
+	m.send("log probe")
 	log := m.until(prompt)
-	if !strings.Contains(exit, "pipes exited with status 0") || !strings.Contains(log, "all pipe transfers verified") {
+	if !strings.Contains(exit, "probe exited with status 0") || !strings.Contains(log, success) {
 		t.Fatalf("exit %s\nlog %s", exit, log)
 	}
 	t.Log(log)
+	if after := m.free(); after != before {
+		t.Fatalf("free memory before %d, after %d", before, after)
+	}
 	m.stop()
 }
 

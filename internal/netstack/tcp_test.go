@@ -44,7 +44,11 @@ func (p *peer) take(flags byte) []byte {
 }
 
 func (p *peer) send(flags byte, data []byte) {
-	size := 20
+	p.sendOptions(flags, data, nil)
+}
+
+func (p *peer) sendOptions(flags byte, data, options []byte) {
+	size := 20 + len(options)
 	if flags&syn != 0 {
 		size += 4
 	}
@@ -64,6 +68,7 @@ func (p *peer) send(flags byte, data []byte) {
 			copy(b[24:], []byte{3, 3, p.shift, 0})
 		}
 	}
+	copy(b[size-len(options):size], options)
 	copy(b[size:], data)
 	put16(b[16:], checksum(b, pseudo(p.remote.IP, p.s.Address, TCP, len(b))))
 	p.s.inputTCP(p.remote.IP, b)
@@ -546,7 +551,14 @@ func TestTCPWindowScaling(t *testing.T) {
 				p.seq++
 				p.take(ack)
 			}
-			if offered := bytes.Equal(first[24:], offer); offered != (!passive || shift != 0) || u16(first[14:]) != 65535 {
+			var options []byte
+			if !passive || shift != 0 {
+				options = append(options, offer...)
+			}
+			if !passive {
+				options = append(options, 1, 1, 4, 2)
+			}
+			if !bytes.Equal(first[24:], options) || u16(first[14:]) != 65535 {
 				t.Fatalf("shift %d, passive %v: SYN % x", shift, passive, first[14:])
 			}
 			want := 65535

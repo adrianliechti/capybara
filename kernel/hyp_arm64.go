@@ -95,7 +95,7 @@ func (p *process) mapHyp(k *kvmVM, ipa uint64, write bool) (bool, uint64) {
 		access, attr = vm.Read, attr&^(1<<7)
 	}
 	va := a.va + ipa - a.ipa
-	pa := p.physical(va, access)
+	pa := p.privatePhysical(va, access)
 	if pa == 0 {
 		return false, noMemory
 	}

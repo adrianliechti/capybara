@@ -42,8 +42,8 @@ func (p *process) initUnix(fd uint64, kind byte) *unixSocket {
 // Only an open, bound endpoint is a candidate. Accepted sockets have a
 // copy of the listener's name but do not keep its binding alive.
 func (p *process) findUnix(kind byte, name *unixAddress, node int) *description {
-	for i := range p.app.files {
-		f := &p.app.files[i]
+	for i := range p.app.fileEnd {
+		f := p.app.description(i)
 		u := f.unix
 		if f.refs == 0 || u == nil || !u.bound || u.node != node {
 			continue

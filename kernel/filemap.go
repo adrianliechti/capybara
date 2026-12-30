@@ -3,6 +3,8 @@
 package main
 
 import (
+	"unsafe"
+
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -125,9 +127,29 @@ type fileSnapshot struct {
 // Several children can exec at once. Leave room for all their mappings,
 // both pairs of program and interpreter during exec, and open /proc/self/exe
 // descriptions that keep an earlier image alive.
+const (
+	maxSnapshots     = maxProcesses*(maxFileMappings+4) + volumeBase
+	snapshotsPerPage = 48
+)
+
+var _ [pageSize - snapshotsPerPage*unsafe.Sizeof(fileSnapshot{})]byte
+
 type fileSnapshots struct {
-	slots [maxProcesses*(maxFileMappings+4) + volumeBase]fileSnapshot
+	pages [(maxSnapshots + snapshotsPerPage - 1) / snapshotsPerPage]*[snapshotsPerPage]fileSnapshot
 	used  int // only search the prefix that has ever been occupied
+}
+
+func (s *fileSnapshots) slot(i int) *fileSnapshot {
+	return &s.pages[i/snapshotsPerPage][i%snapshotsPerPage]
+}
+
+func (s *fileSnapshots) close(a *application) {
+	for _, page := range s.pages {
+		if page == nil {
+			break
+		}
+		a.dropTablePage(unsafe.Pointer(page))
+	}
 }
 
 // The caller holds the mount lock through the lookup and the read.
@@ -136,8 +158,8 @@ func (p *process) snapshot(id int, offset, size uint64) (*guestImage, []byte, ui
 	revision := d.Revision()
 	s := &p.app.sources
 	var free *fileSnapshot
-	for i := range s.slots[:s.used] {
-		old := &s.slots[i]
+	for i := range s.used {
+		old := s.slot(i)
 		if old.users == 0 {
 			free = old
 			continue
@@ -151,10 +173,17 @@ func (p *process) snapshot(id int, offset, size uint64) (*guestImage, []byte, ui
 		}
 	}
 	if free == nil {
-		if s.used == len(s.slots) {
+		if s.used == maxSnapshots {
 			return nil, nil, noMemory
 		}
-		free = &s.slots[s.used]
+		if s.used%snapshotsPerPage == 0 {
+			page := (*[snapshotsPerPage]fileSnapshot)(p.app.tablePage(p.limit))
+			if page == nil {
+				return nil, nil, noMemory
+			}
+			s.pages[s.used/snapshotsPerPage] = page
+		}
+		free = s.slot(s.used)
 		s.used++
 	}
 	// Small library segments only need a few consecutive 4 KiB pages.

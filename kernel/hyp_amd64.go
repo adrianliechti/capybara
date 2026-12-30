@@ -125,7 +125,7 @@ func (p *process) mapNested(k *kvmVM, addr uint64, write bool) (bool, uint64) {
 		bits &^= writePage
 	}
 	va := slot.va + addr - slot.ipa
-	pa := p.physical(va, access)
+	pa := p.privatePhysical(va, access)
 	if pa == 0 {
 		return false, noMemory
 	}

@@ -184,7 +184,7 @@ func lookupProcess(arg []byte) *process {
 		}
 		n = n*10 + int(ch-'0')
 	}
-	if n >= 1 && n <= maxProcesses && processes[n-1] != nil {
+	if n >= 1 && n <= len(processes) && processes[n-1] != nil {
 		return processes[n-1]
 	}
 	for _, p := range processes {

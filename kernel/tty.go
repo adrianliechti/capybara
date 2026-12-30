@@ -214,8 +214,8 @@ func (p *process) copyConsole(addr, count uint64, vector bool) uint64 {
 		// All the console descriptions use one terminal. Rearm an
 		// edge-triggered stdin watch after a read drains that terminal.
 		if p.hostShell() && !input.Readable() {
-			for i := range p.app.files {
-				f := &p.app.files[i]
+			for i := range p.app.fileEnd {
+				f := p.app.description(i)
 				if f.refs != 0 && f.kind == consoleFile {
 					p.settle(f)
 				}

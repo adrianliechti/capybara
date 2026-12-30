@@ -197,7 +197,12 @@ func (p *process) sendSocket(f *description, src []byte, dst *socketAddress, fil
 	if f.unix != nil {
 		return p.sendUnix(f, src, dst.receiver-1, files)
 	}
-	return p.network.Write(f.id, src, dst.ip)
+	// A TCP write can fill several VirtIO descriptors. Publish them
+	// individually and ring the device at the end of each batch.
+	nic.batch = true
+	n, err := p.network.Write(f.id, src, dst.ip)
+	nic.endBatch()
+	return n, err
 }
 
 func (p *process) receiveSocket(f *description, dst []byte, from *socketAddress, peek, full bool) (int, int) {

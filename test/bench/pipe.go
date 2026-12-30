@@ -14,7 +14,7 @@ import (
 )
 
 func main() {
-	for _, workers := range []int{1, 2, 4} {
+	for _, workers := range []int{1, 2, 4, 8} {
 		if workers <= runtime.NumCPU() {
 			measure(workers)
 		}

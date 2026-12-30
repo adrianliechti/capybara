@@ -40,6 +40,7 @@ const (
 	shadowBlocks = 4
 	shadowPages  = shadowBlocks * vm.BlockPages
 	shadowSpaces = 16
+	shadowBanks  = 12 // groups of ASIDs above those of the native processes
 	shadowWindow = 16 // map up to this many aligned pages around a fault
 
 	maxFlushes  = 16
@@ -67,7 +68,7 @@ type shadowMMU struct {
 	guest       vm.GuestAddressSpace  // the space that runs now or ran last
 	ramBase     uint64                // start of linear memory in the VMM's address space
 	blocks      [shadowBlocks]uintptr // allocated on demand, in this order
-	asid        uintptr               // of the process
+	asid        uintptr               // first identifier in this shadow MMU's group
 	spaces      [shadowSpaces]shadowSpace
 	next        [shadowPages]uint16
 	running     bool   // a CPU is in runShadow
@@ -125,7 +126,27 @@ func (s *shadowMMU) root(slot int) uintptr { return s.page(1 + 2*slot) }
 
 // guestASID identifies one cached address space of the process.
 func (s *shadowMMU) guestASID(slot int) uintptr {
-	return s.asid + processASID(0)*uintptr(1+slot)
+	return s.asid + processASID(0)*uintptr(slot)
+}
+
+// Allocate identifiers only for processes using the shadow MMU. The
+// hardware may have only 255 nonzero IDs. A regular fork takes just one.
+// An MMU keeps its group through reopen and invalidates it before release.
+func freeShadowASID() uintptr {
+	for i := range shadowBanks {
+		id := processASID(maxProcesses + i*shadowSpaces)
+		taken := false
+		for _, p := range processes {
+			if p != nil && p.shadow.asid == id {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return id
+		}
+	}
+	return 0
 }
 
 // Each process has one shadow MMU. shadowRun names offsets within its
@@ -142,15 +163,19 @@ func (s *shadowMMU) unmap(start, end uint64) {
 // openShadow starts with empty address spaces for a new VMM.
 func (m *memory) openShadow(ramBase, ramSize uint64) bool {
 	s := &m.shadow
-	blocks := s.blocks
+	blocks, id := s.blocks, s.asid
 	if blocks[0] == 0 {
+		id = freeShadowASID()
+		if id == 0 {
+			return false
+		}
 		if blocks[0] = m.allocateBlock(); blocks[0] == 0 {
 			return false
 		}
 	}
 	*s = shadowMMU{
 		ramBase: ramBase, guest: vm.GuestAddressSpace{RAMSize: ramSize},
-		blocks: blocks, asid: m.asid, fresh: 1 + 2*shadowSpaces,
+		blocks: blocks, asid: id, fresh: 1 + 2*shadowSpaces,
 	}
 	zeroPage(direct(blocks[0]))
 	s.registers().initFP()
@@ -167,6 +192,7 @@ func (s *shadowMMU) release(m *memory) {
 	for slot := range s.spaces {
 		invalidateSpace(s.guestASID(slot))
 	}
+	s.asid = 0
 	for i, block := range s.blocks {
 		if block != 0 {
 			m.freeBlock(block)
@@ -549,7 +575,7 @@ func (p *process) runShadow(slot int, r *registers) uint64 {
 	enterShadow(s.root(slot) | s.guestASID(slot))
 	event := uint64(exitInterpretOne)
 	for retry := 0; retry < 256; {
-		resume(r)
+		resume(r, nil)
 		if r.irq != 0 {
 			finishIRQ()
 			if early(deadline) {

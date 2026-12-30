@@ -296,7 +296,7 @@ func (p *process) control(t *thread) uint64 {
 			if x[1] < 1 || x[1] > maxProcesses {
 				return ^uint64(2) // ESRCH
 			}
-			q = processes[x[1]-1]
+			q = processSlots[x[1]-1]
 			name := p.user(x[5], 48, vm.Read)
 			if name == nil {
 				return badAddress

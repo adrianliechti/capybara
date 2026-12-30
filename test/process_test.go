@@ -189,8 +189,20 @@ func TestHostileProcess(t *testing.T) {
 	m.detach()
 	m.expect("kill 2", "")
 	m.expect("kill 1", "")
-	// All slots, then one more.
-	for i := range 12 {
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}
+
+// Exercise independent applications as well as the fork family in test-scale.
+func TestProcessSlots(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "probe" {
+		t.Skip("run make test-processes")
+	}
+	m, free := bootGuests(t, probe)
+	const slots = 63
+	for i := range slots {
 		m.send("start mola")
 		if got := m.until(prompt); !strings.Contains(got, fmt.Sprintf("process %d.", i+1)) {
 			t.Fatal(got)
@@ -200,7 +212,48 @@ func TestHostileProcess(t *testing.T) {
 	if got := m.until(prompt); !strings.Contains(got, "Too many processes.") {
 		t.Fatal(got)
 	}
-	for i := range 12 {
+	t.Logf("%d live applications used %d KiB", slots, free-m.free())
+	for i := range slots {
+		m.expect(fmt.Sprint("kill ", i+1), "")
+	}
+	if got := m.free(); got != free {
+		t.Errorf("%d KiB are free, %d before", got, free)
+	}
+	m.stop()
+}
+
+// Guests with their own address use a MAC filter slot in addition to
+// a process slot. Exhaustion must leave shared networking available.
+func TestGuestNetworkSlots(t *testing.T) {
+	if os.Getenv("TEST_GUEST") != "probe" || os.Getenv("NETWORK") != "on" {
+		t.Skip("run make test-processes with NETWORK=on")
+	}
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "64")
+	m := boot(t, diskArgs(path)...)
+	checkKernel(t, m.until(probe))
+	m.key(stopKey)
+	m.until(prompt)
+	const private = 12
+	for i := range private + 1 {
+		m.expect(fmt.Sprintf("write p%d.vm network=own address=10.0.2.%d/24,10.0.2.2", i, 50+i), "")
+	}
+	free := m.free()
+	start := func(name, want string) {
+		t.Helper()
+		m.send("start " + name)
+		if got := m.until(prompt); !strings.Contains(got, want) {
+			t.Fatalf("start %s: %s", name, got)
+		}
+	}
+	for i := range private {
+		start(fmt.Sprint("p", i), fmt.Sprintf("process %d.", i+1))
+	}
+	start("p12", "No private network addresses left.")
+	start("mola", "process 13.")
+	m.expect("kill 1", "")
+	start("p12", "process 1.")
+	for i := range private + 1 {
 		m.expect(fmt.Sprint("kill ", i+1), "")
 	}
 	if got := m.free(); got != free {

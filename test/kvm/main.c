@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -49,6 +50,19 @@ static void volume(void)
         {receive, 65539}, {receive + 65539, sizeof(receive) - 65539},
     };
     CHECK(pwritev(fd, out, 5, 1024) == (ssize_t)sizeof(send));
+    // Some C libraries use pwritev2 for pwritev. Check both ABIs on
+    // a raw descriptor, independently of the linked libc.
+    const long second = 2 * sizeof(send);
+    const int no_append = 32, nowait = 8;
+    CHECK(syscall(SYS_pwritev2, fd, out, 5, second, 0, no_append) == (ssize_t)sizeof(send));
+    CHECK(syscall(SYS_preadv, fd, in, 2, second, 0) == (ssize_t)sizeof(receive));
+    CHECK(!memcmp(send, receive, sizeof(send)));
+    memset(receive, 0, sizeof(receive));
+    CHECK(syscall(SYS_preadv2, fd, in, 2, second, 0, 0) == (ssize_t)sizeof(receive));
+    CHECK(!memcmp(send, receive, sizeof(send)));
+    FAIL(syscall(SYS_pwritev2, fd, out, 5, second, 0, nowait), EOPNOTSUPP);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 128);
+    memset(receive, 0, sizeof(receive));
     out[3].iov_len--;
     FAIL(pwritev(fd, out, 5, 1024), EINVAL);
     CHECK(preadv(fd, in, 2, 1024) == (ssize_t)sizeof(receive));

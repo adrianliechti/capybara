@@ -17,10 +17,12 @@ const (
 	oneShot       = 1 << 30
 )
 
+var _ [pageSize - watchesPerPage*unsafe.Sizeof(interest{})]byte
+
 type epollSet struct {
 	used        bool
 	count, next int
-	watches     [volumeBase]interest
+	watches     [volumeBase / watchesPerPage]*[watchesPerPage]interest
 }
 
 type interest struct {
@@ -30,10 +32,29 @@ type interest struct {
 	mask, reported uint32
 }
 
+const watchesPerPage = 128
+
+func (s *epollSet) watch(i int) *interest {
+	return &s.watches[i/watchesPerPage][i%watchesPerPage]
+}
+
+func (s *epollSet) close(a *application) {
+	for i := range s.count {
+		s.watch(i).file.watches--
+	}
+	for _, page := range s.watches {
+		if page != nil {
+			a.dropTablePage(unsafe.Pointer(page))
+		}
+	}
+	*s = epollSet{}
+}
+
 func (s *epollSet) remove(i int) {
+	s.watch(i).file.watches--
 	s.count--
-	s.watches[i] = s.watches[s.count]
-	s.watches[s.count] = interest{}
+	*s.watch(i) = *s.watch(s.count)
+	*s.watch(s.count) = interest{}
 }
 
 // A registration survives a close if the same open description still
@@ -42,7 +63,7 @@ func (p *process) unwatch(f *description) {
 	for i := range p.app.epolls {
 		s := &p.app.epolls[i]
 		for j := s.count - 1; j >= 0; j-- {
-			if s.watches[j].file == f {
+			if s.watch(j).file == f {
 				s.remove(j)
 			}
 		}
@@ -50,8 +71,9 @@ func (p *process) unwatch(f *description) {
 }
 
 type poller struct {
-	fds [volumeBase]fileDescriptor
-	top int // no ordinary descriptor from here on is in use
+	fds     [volumeBase]fileDescriptor
+	firstFD uint64 // no free descriptor below this one
+	top     int    // no ordinary descriptor from here on is in use
 }
 
 func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
@@ -98,7 +120,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 		}
 		s := &p.app.epolls[ep.id]
 		i := 0
-		for i < s.count && (s.watches[i].file != f || s.watches[i].fd != arg) {
+		for i < s.count && (s.watch(i).file != f || s.watch(i).fd != arg) {
 			i++
 		}
 		if op == 1 && i != s.count {
@@ -111,7 +133,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 			s.remove(i)
 			return 0
 		}
-		if i == len(s.watches) {
+		if i == volumeBase {
 			return ^uint64(27) // ENOSPC
 		}
 		event := p.user(last, epollSize, vm.Read)
@@ -120,8 +142,16 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 		}
 		tag := *(*uint64)(unsafe.Pointer(&event[epollSize-8]))
 		mask := *(*uint32)(unsafe.Pointer(&event[0]))
-		s.watches[i] = interest{file: f, fd: arg, tag: tag, mask: mask | netstack.Error | netstack.Hangup}
+		page := &s.watches[i/watchesPerPage]
+		if *page == nil {
+			*page = (*[watchesPerPage]interest)(p.app.tablePage(p.limit))
+			if *page == nil {
+				return noMemory
+			}
+		}
+		*s.watch(i) = interest{file: f, fd: arg, tag: tag, mask: mask | netstack.Error | netstack.Hangup}
 		if op == 1 {
+			f.watches++
 			s.count++
 		}
 		return 0
@@ -168,8 +198,8 @@ func (p *process) events(f *description) uint32 {
 	switch f.kind {
 	case epollFile:
 		s := &p.app.epolls[f.id]
-		for i := range s.watches[:s.count] {
-			if p.pendingEvents(&s.watches[i]) != 0 {
+		for i := range s.count {
+			if p.pendingEvents(s.watch(i)) != 0 {
 				return netstack.Readable
 			}
 		}
@@ -222,7 +252,7 @@ func (p *process) deliver(ep *description, addr, maxEvents uint64) uint64 {
 		if s.next >= s.count {
 			s.next = 0
 		}
-		w := &s.watches[s.next]
+		w := s.watch(s.next)
 		s.next++
 		flags := p.pendingEvents(w)
 		if flags == 0 {
@@ -290,14 +320,16 @@ func (p *process) wakePoll(t *thread) {
 // An operation may drain and refill a buffer between poll calls. Record
 // falling edges immediately, including for duplicates held by a child.
 func (p *process) settle(f *description) {
-	p.retainEvents(f, p.events(f))
+	if f.watches != 0 {
+		p.retainEvents(f, p.events(f))
+	}
 }
 
 func (p *process) retainEvents(f *description, ready uint32) {
 	for i := range p.app.epolls {
 		s := &p.app.epolls[i]
-		for j := range s.watches[:s.count] {
-			if w := &s.watches[j]; w.file == f {
+		for j := range s.count {
+			if w := s.watch(j); w.file == f {
 				w.reported &= ready
 			}
 		}

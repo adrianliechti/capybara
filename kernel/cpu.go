@@ -6,9 +6,10 @@ import "unsafe"
 
 // A process has as many CPUs as its configuration asks for, from its start to
 // its end. One of them, its home, wakes blocked threads and removes the
-// process. One lock guards the whole kernel, and a CPU holds it except while
-// it runs a user program or sleeps. CPU 0 also has the devices' interrupts,
-// the shell and the management service. It alone starts and stops processes.
+// process. The kernel lock protects scheduling, memory and descriptors.
+// Clock queries, descriptor flag operations and small pipe transfers share
+// read access to the tables. CPU 0 handles the device interrupts, shell and
+// management service. It alone starts and stops top-level applications.
 const (
 	maxCPUs   = 8
 	firstCPU  = 0x40600000 // stack of CPU 0, see _start
@@ -36,9 +37,12 @@ type processor struct {
 	waits     bool     // for the disk work of another CPU
 	provoked  byte     // see crashCommand
 
-	// For another CPU that takes memory away from a process (mmu_amd64.go).
-	inUser uint32
-	flush  bool
+	// stopUser can interrupt a CPU that is reentering the same thread.
+	inUser   uint32
+	stop     uint32
+	reading  uint32 // in a parallel system call, see tryRead
+	flush    bool
+	parallel bool // a recent call could use shared access
 }
 
 var (
@@ -52,6 +56,7 @@ var (
 	cpuCount int
 	started  uint32 // CPUs that have arrived in secondaryMain
 	big      struct{ next, serving uint32 }
+	readers  uint32 // CPUs that can enter a parallel call, protected by big
 )
 
 func thisCPU() *processor
@@ -62,8 +67,25 @@ func acquire(lock *struct{ next, serving uint32 })
 //go:noescape
 func releaseLock(lock *struct{ next, serving uint32 })
 
+// releaseFlag stores zero with release ordering.
+func releaseFlag(addr uintptr)
+
 func lock() {
 	acquire(&big)
+	// Taking a ticket stops new readers. A CPU that already announced
+	// itself either finishes one bounded operation or sees the ticket
+	// and backs out. No reader can sleep, fault in pages or take big.
+	if readers != 0 {
+		barrier()
+		for i, c := range cpus[:cpuCount] {
+			if readers&(1<<i) != 0 {
+				for load32(uintptr(unsafe.Pointer(&c.reading))) != 0 {
+					pause()
+				}
+			}
+		}
+		barrier()
+	}
 	for dying != 0 {
 		pause() // another CPU crashed
 	}
@@ -77,14 +99,152 @@ func lock() {
 
 func unlock() { releaseLock(&big) }
 
-// resume runs a user program, without the lock, until its next exception.
-func resume(r *registers) {
-	in := uintptr(unsafe.Pointer(&thisCPU().inUser))
+// stopUser is called with the kernel lock. A CPU waiting to perform
+// a parallel call can have interrupts masked. Ask it to join the lock
+// queue as well as interrupting it in case it has reached user mode.
+func (c *processor) stopUser() {
+	in := uintptr(unsafe.Pointer(&c.inUser))
+	if load32(in) != 0 {
+		stop := uintptr(unsafe.Pointer(&c.stop))
+		store32(stop, 1)
+		sendKick(int(c.index))
+		for load32(in) != 0 {
+			pause()
+		}
+		store32(stop, 0)
+	}
+}
+
+// A native thread owns its registers while inUser is set. Its identity
+// is fixed until all CPUs have left this address space. Return immediately
+// for an interrupt or fault, and periodically check signals and scheduling
+// even in a long sequence of independent calls. A shadow guest (nil t)
+// must always return its system calls to its own Linux kernel.
+func resume(r *registers, t *thread) {
+	c := thisCPU()
+	p := c.active
+	in := uintptr(unsafe.Pointer(&c.inUser))
+	bit := uint32(1) << c.index
+	// Only make writers check CPUs that recently tried a parallel
+	// operation. The first such call goes through ordinary dispatch.
+	shared := t != nil && c.parallel
+	c.parallel = false
+	if shared {
+		readers |= bit
+	}
 	store32(in, 1)
 	unlock()
-	enter(r)
-	store32(in, 0)
+	for i := 0; ; i++ {
+		enter(r)
+		if t == nil || i == 255 || r.irq != 0 || r.trap() != trapSyscall {
+			break
+		}
+		n := r.syscallNumber()
+		switch n {
+		case 172: // getpid
+			r.result(p.pid)
+		case 173: // getppid
+			if p.parent == 0 {
+				r.result(0)
+			} else {
+				if !c.tryRead(shared) {
+					goto done
+				}
+				r.result(p.parentPID())
+				c.endRead()
+			}
+		case 178: // gettid
+			r.result(t.tid)
+		case 174, 175, 176, 177: // getuid, geteuid, getgid, getegid
+			r.result(0)
+		case 25: // F_GETFD, F_SETFD, F_GETFL, F_GETPIPE_SZ
+			switch r.x[1] {
+			case 1, 2, 3, 1032:
+			default:
+				goto done
+			}
+			if !c.tryRead(shared) {
+				goto done
+			}
+			r.result(p.fcntl(t, r.x[0], r.x[1], r.x[2]))
+			c.endRead()
+		case 63, 64: // read, write
+			// Only probe the descriptor if we already have shared
+			// access. The first transfer in fileIO opts this CPU in.
+			if !shared || !c.tryRead(shared) {
+				goto done
+			}
+			ok := p.parallelPipe(r.x[0], r.x[1], r.x[2], n == 64)
+			c.endRead()
+			if !ok {
+				c.parallel = false
+				goto done
+			}
+			r.result(r.x[2])
+		case 113, 114, 169: // clock_gettime, clock_getres, gettimeofday
+			if !c.tryRead(shared) {
+				goto done
+			}
+			addr := r.x[1]
+			if n == 169 {
+				addr = r.x[0]
+			}
+			if !p.resident(addr, 16, true) {
+				c.endRead()
+				goto done
+			}
+			r.result(p.clockCall(t, n, r.x[0], r.x[1]))
+			c.endRead()
+		default:
+			goto done
+		}
+	}
+done:
+	releaseFlag(in) // publish user stores before a peer takes a snapshot
 	lock()
+	if shared {
+		readers &^= bit
+	}
+}
+
+// Announce before testing the ticket queue. The paired full barriers
+// here and in lock prevent both sides missing each other. Release the
+// per-CPU flag before trying to acquire the kernel lock on a slow path.
+func (c *processor) tryRead(shared bool) bool {
+	c.parallel = true
+	if !shared {
+		return false
+	}
+	flag := uintptr(unsafe.Pointer(&c.reading))
+	// A queued writer gets priority. Wait for the current queue
+	// to drain without forcing all the readers into it. Join it
+	// after one full round, or immediately on a stop request.
+	if exclusive() {
+		serving := uintptr(unsafe.Pointer(&big.serving))
+		start := load32(serving)
+		for exclusive() {
+			if load32(uintptr(unsafe.Pointer(&c.stop))) != 0 || load32(serving)-start >= maxCPUs {
+				return false
+			}
+			pause()
+		}
+	}
+	store32(flag, 1)
+	barrier()
+	if exclusive() {
+		store32(flag, 0)
+		return false
+	}
+	barrier()
+	return true
+}
+
+func (c *processor) endRead() {
+	releaseFlag(uintptr(unsafe.Pointer(&c.reading)))
+}
+
+func exclusive() bool {
+	return load32(uintptr(unsafe.Pointer(&big.serving))) != load32(uintptr(unsafe.Pointer(&big.next)))
 }
 
 // startCPUs runs last in the initialization of the kernel.
@@ -213,7 +373,7 @@ func (p *process) end() {
 	p.exited, p.silent = true, true
 	thisCPU().leave()
 	p.kick()
-	for processes[slot] == p {
+	for processSlots[slot] == p {
 		unlock()
 		pause()
 		lock()

@@ -78,7 +78,7 @@ type memory struct {
 	asid    uintptr
 
 	programBreak uint64
-	used, limit  uint64                         // bytes of physical memory
+	used, limit  uint64                         // resident bytes and family limit
 	huge         [4]struct{ start, end uint64 } // madvise(MADV_HUGEPAGE)
 }
 
@@ -88,6 +88,50 @@ const (
 	// These pages belong to the backing object, not the page table.
 	borrowedPages = sharedPage | filePage
 )
+
+// Small kernel objects can share a block without sharing pages. Reserve
+// exactly the page-aligned extent needed by each process and each family.
+func kernelPages(n int) unsafe.Pointer {
+	addr := frames.PageRun(n)
+	if addr == 0 {
+		return nil
+	}
+	at := direct(uintptr(addr))
+	zeroPages(at, uintptr(n*pageSize))
+	return unsafe.Pointer(at)
+}
+
+func freeKernelPages(ptr unsafe.Pointer, n int) {
+	at := uint64(uintptr(ptr) - directMap)
+	for i := range n {
+		if !frames.ReleasePage(at + uint64(i)*pageSize) {
+			panicText("released a kernel page that is not in use")
+		}
+	}
+}
+
+// The tables that would grow with both process and descriptor limits
+// live in individual pages. They belong to the family across fork and
+// exec. Charge them just like pages of a shared mapping.
+func (a *application) tablePage(limit uint64) unsafe.Pointer {
+	if a.charged+pageSize > limit {
+		return nil
+	}
+	at := frames.Page()
+	if at == 0 {
+		return nil
+	}
+	a.charged += pageSize
+	zeroPage(direct(uintptr(at)))
+	return unsafe.Pointer(direct(uintptr(at)))
+}
+
+func (a *application) dropTablePage(page unsafe.Pointer) {
+	if !frames.ReleasePage(uint64(uintptr(page) - directMap)) {
+		panicText("released an unused application table page")
+	}
+	a.charged -= pageSize
+}
 
 func (m *memory) allocateBlock() uintptr {
 	if m.account.charged+blockSize > m.limit {
@@ -184,15 +228,13 @@ func (m *memory) freeTable(addr uintptr, shift uint) {
 		pa := uintptr(entry & physMask)
 		switch {
 		case shift == 12:
-			if entry&borrowedPages == 0 {
-				m.freePage(pa)
-			}
+			m.freeLeaf(entry)
 		case isTable(entry):
 			if frames.Contains(uint64(pa)) {
 				m.freeTable(pa, shift-9)
 			}
 		case shift == 21:
-			m.freeBlock(pa)
+			m.freeLeaf(entry)
 		}
 	}
 	m.freePage(addr)
@@ -289,7 +331,7 @@ func (m *memory) split(entry *uint64) bool {
 	invalidateSpace(m.asid)
 	addr := m.allocate()
 	if addr == 0 {
-		*entry = block
+		publish(entry, block)
 		return false
 	}
 	page := toPage(block)
@@ -322,8 +364,11 @@ func (m *memory) fault(va, access uint64) bool {
 		return true
 	}
 	entry, _ := m.leaf(va, true)
-	if entry == nil || *entry != 0 {
+	if entry == nil {
 		return false
+	}
+	if *entry != 0 {
+		return access == vm.Write && *entry&copyOnWrite != 0 && m.privatize(va, entry, prot)
 	}
 	var pa uintptr
 	flags := permissions(prot)
@@ -369,6 +414,21 @@ func (m *memory) resolved(va, access uint64) bool {
 	return entry != nil && *entry&userAccess != 0 && permits(*entry, access)
 }
 
+// A shared kernel operation must never allocate or change a mapping.
+// Check the complete user range before making a write or consuming data.
+func (m *memory) resident(addr, size uint64, write bool) bool {
+	if addr >= vm.Limit || size > vm.Limit-addr {
+		return false
+	}
+	for va := addr &^ pageMask; va < addr+size; va += pageSize {
+		e, _ := m.leaf(va, false)
+		if e == nil || *e&userAccess == 0 || write && !writable(*e) {
+			return false
+		}
+	}
+	return true
+}
+
 // user checks every page before the kernel touches memory on a syscall's
 // behalf, including crossing an unmapped hole or a permission boundary.
 func (m *memory) user(va, size, access uint64) []byte {
@@ -390,7 +450,7 @@ func (m *memory) physical(va, access uint64) uintptr {
 		return 0
 	}
 	entry, _ := m.leaf(va, false)
-	if entry == nil || *entry == 0 {
+	if entry == nil || *entry == 0 || access == vm.Write && *entry&copyOnWrite != 0 {
 		if !m.fault(va, access) {
 			return 0
 		}
@@ -420,22 +480,23 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 			}
 			pa := *entry & physMask
 			switch {
-			case discard && block:
-				*entry = 0
-				m.freeBlock(uintptr(pa))
 			case discard:
-				owned := *entry&borrowedPages == 0
+				old := *entry
 				*entry = 0
-				if owned {
-					m.freePage(uintptr(pa))
-				}
-			case block:
-				*entry = pa | toBlock(permissions(prot))
+				m.freeLeaf(old)
 			case *entry&filePage != 0 && prot&vm.Write != 0:
 				// Refault privately before allowing writes to a borrowed page.
 				*entry = 0
 			default:
-				*entry = pa | permissions(prot) | *entry&borrowedPages
+				val := pa | permissions(prot) | *entry&borrowedPages
+				if *entry&copyOnWrite != 0 {
+					// mprotect can allow a future write, never a shared one.
+					val = forkPage(val)
+				}
+				if block {
+					val = toBlock(val)
+				}
+				*entry = val
 			}
 		}
 		addr = next

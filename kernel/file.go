@@ -40,7 +40,15 @@ const (
 // open description, including the current offset and the nonblocking flag.
 type fileDescriptor struct {
 	file    *description
-	cloexec bool
+	cloexec uint32 // aligned word for concurrent F_GETFD and F_SETFD
+}
+
+func newDescriptor(f *description, cloexec bool) fileDescriptor {
+	d := fileDescriptor{file: f}
+	if cloexec {
+		d.cloexec = 1
+	}
+	return d
 }
 
 type description struct {
@@ -51,6 +59,7 @@ type description struct {
 	signalOwner        uint64 // f_owner_ex (type and PID)
 	unix               *unixSocket
 	reuseAddr          bool
+	watches            uint32                           // epoll interests in this open description
 	recvTime, sendTime uint64                           // socket timeouts in counter ticks
 	data               [len(auxiliaryVector{}) * 8]byte // a snapshot for /proc or /etc
 	size               int
@@ -59,35 +68,48 @@ type description struct {
 	program            []byte
 }
 
+const (
+	descriptionsPerPage = 8
+	filePages           = (volumeBase + descriptionsPerPage - 1) / descriptionsPerPage
+	applicationPages    = (int(unsafe.Sizeof(application{})) + pageMask) / pageSize
+)
+
+var _ [vm.BlockPages - applicationPages]byte
+var _ [pageSize - unsafe.Sizeof(descriptionPage{})]byte
+
+type descriptionPage [descriptionsPerPage]description
+
 type application struct {
-	sources fileSnapshots
-	shared  [64]sharedMemory
-	nextKey uint64
-	charged uint64
-	scope   uint32
-	refs    int
-	files   [volumeBase]description
-	locks   fs.FileLocks
-	unix    [maxSockets]unixSocket
-	control [64]unixControl
-	auto    uint32
-	epolls  [32]epollSet
-	pipes   [128]pipe
-	disk    *appDisk
-	path    [64]byte
-	pathLen int
-	image   *guestImage
-	program []byte
+	sources    fileSnapshots
+	copies     forkRefs
+	shared     [64]sharedMemory
+	nextKey    uint64
+	charged    uint64
+	scope      uint32
+	refs       int
+	files      [filePages]*descriptionPage
+	firstFiles descriptionPage // includes stdin, stdout and stderr
+	nextFile   int             // first possibly free description
+	fileEnd    int             // high water mark for searching open descriptions
+	locks      fs.FileLocks
+	unix       [maxSockets]unixSocket
+	control    [64]unixControl
+	auto       uint32
+	epolls     [32]epollSet
+	pipes      [128]pipe
+	disk       *appDisk
+	path       [64]byte
+	pathLen    int
+	image      *guestImage
+	program    []byte
 }
 
 func (p *process) initFiles() bool {
-	at := frames.Block()
-	if at == 0 {
+	p.app = (*application)(kernelPages(applicationPages))
+	if p.app == nil {
 		return false
 	}
-	b := physicalMemory(at, uint64(unsafe.Sizeof(application{})))
-	clear(b)
-	p.app = (*application)(unsafe.Pointer(&b[0]))
+	p.app.files[0] = &p.app.firstFiles
 	p.app.refs, p.app.scope = 1, uint32(p.pid)
 	p.softFiles, p.hardFiles = volumeBase, volumeBase
 	for i := range 3 {
@@ -96,15 +118,40 @@ func (p *process) initFiles() bool {
 	return true
 }
 
-var _ [blockSize - unsafe.Sizeof(application{})]byte
-
 func (p *process) freeFD(low uint64) uint64 {
-	for fd := low; fd < p.softFiles; fd++ {
+	for fd := max(low, p.firstFD); fd < p.softFiles; fd++ {
 		if p.fds[fd].file == nil {
+			if low <= p.firstFD {
+				p.firstFD = fd
+			}
 			return fd
 		}
 	}
 	return tooManyFiles
+}
+
+func (a *application) description(i int) *description {
+	return &a.files[i/descriptionsPerPage][i%descriptionsPerPage]
+}
+
+// Keep open descriptions at stable addresses through dup, fork, epoll
+// and descriptor passing. Only grow the table when its prefix fills.
+func (p *process) freeFile() (int, uint64) {
+	a := p.app
+	for a.nextFile < a.fileEnd && a.description(a.nextFile).refs != 0 {
+		a.nextFile++
+	}
+	if a.nextFile == volumeBase {
+		return 0, tooManyFiles
+	}
+	page := &a.files[a.nextFile/descriptionsPerPage]
+	if *page == nil {
+		*page = (*descriptionPage)(a.tablePage(p.limit))
+		if *page == nil {
+			return 0, noMemory
+		}
+	}
+	return a.nextFile, 0
 }
 
 func (p *process) newFile(kind int, flags uint64, id int) uint64 {
@@ -112,16 +159,17 @@ func (p *process) newFile(kind int, flags uint64, id int) uint64 {
 	if fd == tooManyFiles {
 		return fd
 	}
-	for i := range p.app.files {
-		f := &p.app.files[i]
-		if f.refs == 0 {
-			*f = description{refs: 1, kind: kind, flags: flags &^ closeOnExec, id: id, owner: -1 - i}
-			p.fds[fd] = fileDescriptor{file: f, cloexec: flags&closeOnExec != 0}
-			p.top = max(p.top, int(fd)+1)
-			return fd
-		}
+	i, err := p.freeFile()
+	if err != 0 {
+		return err
 	}
-	return tooManyFiles
+	a := p.app
+	f := a.description(i)
+	*f = description{refs: 1, kind: kind, flags: flags &^ closeOnExec, id: id, owner: -1 - i}
+	a.fileEnd = max(a.fileEnd, i+1)
+	p.fds[fd] = newDescriptor(f, flags&closeOnExec != 0)
+	p.top = max(p.top, int(fd)+1)
+	return fd
 }
 
 func (p *process) file(fd uint64) *description {
@@ -144,6 +192,7 @@ func (p *process) closeFD(fd uint64) uint64 {
 		return badFD
 	}
 	p.fds[fd] = fileDescriptor{}
+	p.firstFD = min(p.firstFD, fd)
 	for p.top != 0 && p.fds[p.top-1].file == nil {
 		p.top--
 	}
@@ -170,7 +219,7 @@ func (p *process) closeRange(first, last, flags uint32) uint64 {
 	for i := first; i <= last && i < uint32(p.top); i++ {
 		if d := &p.fds[i]; d.file != nil {
 			if flags == mark {
-				d.cloexec = true
+				d.cloexec = 1
 			} else {
 				p.closeFD(uint64(i))
 			}
@@ -184,6 +233,7 @@ func (p *process) dropFile(f *description) {
 	if f.refs != 0 {
 		return
 	}
+	p.app.nextFile = min(p.app.nextFile, -1-f.owner)
 	if f.kind == eventFile || f.kind == pipeFile || f.kind == socketFile || p.hostShell() && f.kind == consoleFile {
 		p.unwatch(f)
 	}
@@ -191,7 +241,7 @@ func (p *process) dropFile(f *description) {
 	case kvmVMFile, kvmCPUFile, kvmDeviceFile:
 		p.dropKVM(f)
 	case epollFile:
-		p.app.epolls[f.id] = epollSet{}
+		p.app.epolls[f.id].close(p.app)
 	case regularFile, linkFile, socketNode, directoryFile:
 		p.app.locks.Release(f.id, f.owner)
 		p.app.locks.Release(-1-f.id, f.owner)
@@ -242,7 +292,7 @@ func (p *process) closeFiles(exec bool) {
 		p.releaseWait(&p.threads[i])
 	}
 	for i := range p.fds[:p.top] {
-		if f := &p.fds[i]; f.file != nil && (!exec || f.cloexec || f.file.vmHandle()) {
+		if f := &p.fds[i]; f.file != nil && (!exec || f.cloexec != 0 || f.file.vmHandle()) {
 			p.closeFD(uint64(i))
 		}
 	}
@@ -253,7 +303,13 @@ func (p *process) closeFiles(exec bool) {
 		a := p.app
 		a.refs--
 		if a.refs == 0 {
+			a.sources.close(a)
 			if p.hostShell() {
+				for _, page := range p.host.paths {
+					if page != nil {
+						a.dropTablePage(unsafe.Pointer(page))
+					}
+				}
 				releaseRun(uint64(uintptr(unsafe.Pointer(p.host))-directMap), 1)
 			}
 			if a.image != nil {
@@ -262,7 +318,13 @@ func (p *process) closeFiles(exec bool) {
 			if a.disk != nil {
 				a.disk.release()
 			}
-			releaseRun(uint64(uintptr(unsafe.Pointer(a))-directMap), 1)
+			for _, page := range a.files[1:] {
+				if page == nil {
+					break
+				}
+				a.dropTablePage(unsafe.Pointer(page))
+			}
+			freeKernelPages(unsafe.Pointer(a), applicationPages)
 		}
 		p.app = nil
 	}
@@ -282,7 +344,7 @@ func (p *process) dup(fd, target uint64, cloexec bool) uint64 {
 		// Install atomically before a final close can wait for disk I/O.
 		previous := p.file(target)
 		f.refs++
-		p.fds[target] = fileDescriptor{file: f, cloexec: cloexec}
+		p.fds[target] = newDescriptor(f, cloexec)
 		p.top = max(p.top, int(target)+1)
 		if previous != nil {
 			p.closeDescription(previous)
@@ -309,12 +371,15 @@ func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 			return target
 		}
 		return p.dup(fd, target, cmd == 1030)
-	case 1: // F_GETFD
-		if p.fds[fd].cloexec {
-			return 1
+	case 1, 2: // F_GETFD, F_SETFD
+		// Shared access keeps this slot alive. Concurrent callers
+		// can only read or replace this one word. Dup, close, fork
+		// and exec still take exclusive access to the table.
+		flags := uintptr(unsafe.Pointer(&p.fds[fd].cloexec))
+		if cmd == 1 {
+			return uint64(load32(flags))
 		}
-	case 2:
-		p.fds[fd].cloexec = arg&1 != 0
+		store32(flags, uint32(arg)&1)
 	case 3: // F_GETFL
 		return f.flags
 	case 4:
@@ -416,6 +481,7 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 		}
 		return p.writeConsole(t, f.id, addr, count)
 	case pipeFile:
+		thisCPU().parallel = true
 		return p.pipeIO(t, fd, addr, count, write)
 	}
 	return p.fileAt(f, addr, count, f.pos, write, true)
@@ -427,11 +493,23 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 	if n > 1024 {
 		return invalid
 	}
+	const rwfHiPri, rwfDSync, rwfSync, rwfAppend, rwfNoAppend = 1, 2, 4, 16, 32
+	// Some libc versions implement pwritev with pwritev2 and
+	// RWF_NOAPPEND. Raw volumes always use explicit sector offsets
+	// and never append. Route both ABIs through the volume checks.
+	if fd >= volumeBase && p.volume(fd) != nil {
+		if !positioned || flags&^rwfNoAppend != 0 {
+			return noOperation
+		}
+		if write {
+			return p.volumeCall(70, fd, addr, n, offset)
+		}
+		return p.volumeCall(69, fd, addr, n, offset)
+	}
 	f := p.file(fd)
 	if !f.permitsIO(write) {
 		return badFD
 	}
-	const rwfHiPri, rwfDSync, rwfSync, rwfAppend, rwfNoAppend = 1, 2, 4, 16, 32
 	// The disk drivers already poll for completion (RWF_HIPRI) and
 	// every WFS2 commit flushes its data and metadata. Append overrides
 	// apply only to this call, even on a shared open description.

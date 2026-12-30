@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
@@ -21,6 +22,8 @@ type virtioNet struct {
 	rx, tx  queue // the rings are in kernel data
 	packets *netPackets
 	seen    uint16
+	batch   bool
+	pending uint16
 }
 
 // The payloads occupy a dedicated part of the boot I/O frame. Unlike
@@ -109,6 +112,7 @@ func (d *virtioNet) Send(frame []byte) bool {
 	// up to a millisecond, then drop this frame and keep the NIC alive.
 	t := &d.tx
 	if t.avail.index-t.completed() >= t.size {
+		d.flush()
 		start := counter()
 		for t.avail.index-t.completed() >= t.size {
 			if d.rx.completed() != d.seen || counter()-start > frequency()/1000 {
@@ -119,11 +123,26 @@ func (d *virtioNet) Send(frame []byte) bool {
 	slot := t.avail.index % t.size
 	// No checksum or segmentation offload. The zero header is permanent.
 	out := &d.packets.out[slot]
-	copy(out[netHeader:], frame)
+	buffer.Copy(out[netHeader:], frame)
 	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out)) - directMap), uint32(netHeader + len(frame)), 0, 0}
 	t.publish(slot)
-	t.notify()
+	d.pending++
+	if !d.batch || d.pending >= min(16, t.size/2) {
+		d.flush()
+	}
 	return true
+}
+
+func (d *virtioNet) endBatch() {
+	d.batch = false
+	d.flush()
+}
+
+func (d *virtioNet) flush() {
+	if d.pending != 0 {
+		d.pending = 0
+		d.tx.notify()
+	}
 }
 
 // Service RX from the scheduler and the idle shell, never from an
@@ -140,7 +159,7 @@ func serviceNetwork() {
 		c.irqs &^= irqNetwork
 		link.acknowledge()
 	}
-	lan.Poll(milliseconds())
+	lan.PollMicros(system.nanoseconds(counter()) / 1000)
 	received := link.receive()
 	if received && nicPolled {
 		nicLastRX = counter()
@@ -184,9 +203,15 @@ func (d *virtioNet) receive() bool {
 		r.fail()
 		return false
 	}
+	// Incoming ACKs can release a whole window of data. Coalesce the
+	// notifications for these packets and for our own ACKs. All
+	// descriptors are published immediately and none stay pending
+	// after this bounded receive pass.
+	d.batch = true
 	for d.seen != end {
 		used := r.used.ring[d.seen%r.size]
 		if used.id >= uint32(r.size) {
+			d.endBatch()
 			r.fail()
 			return false
 		}
@@ -196,6 +221,7 @@ func (d *virtioNet) receive() bool {
 		r.publish(uint16(used.id))
 		d.seen++
 	}
+	d.endBatch()
 	r.notify()
 	return true
 }

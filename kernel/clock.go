@@ -30,7 +30,7 @@ func (c *clock) setWall(wall uint64) {
 	c.wall = wall
 	for _, p := range processes {
 		if p != nil && p.root != 0 {
-			if page := p.physical(vdso, vm.Read); page != 0 {
+			if page := p.privatePhysical(vdso, vm.Read); page != 0 {
 				(*clock)(unsafe.Pointer(page + vdsoData)).wall = wall
 			}
 		}

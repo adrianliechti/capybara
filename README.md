@@ -110,7 +110,7 @@ For example, on Apple Silicon, `MMU=shadow task run:amd64` runs Timmy's x86-64 p
 
 1. QEMU supplies virtual CPUs, memory, a serial terminal and VirtIO devices. Capybara boots first.
 2. The Go kernel runs at EL1 on ARM64 or ring 0 on AMD64. It handles interrupts, memory, the disk, TCP/IP and the `capybara:/>` shell.
-3. Capybara runs up to 12 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
+3. Capybara runs up to 63 user processes on its CPUs. Native applications, their children, Roomette and the network utility share these slots. The utility provides DNS, ping, HTTP(S) and the management service.
 4. Roomette runs a WebAssembly Linux kernel. Debian and containers run **inside Linux**. The Mola distribution supplies Bash and system utilities for the target’s architecture. The CLI is built for the selected CPU.
 
 See the [architecture diagram and kernel notes](docs/kernel.md) for the memory map, the syscall boundary and the limits of direct execution.
@@ -199,7 +199,8 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `make bench-media` | Measure verified file throughput in host RAM, in the kernel and over QEMU USB |
 | `make bench-net`, `make bench-net-pair` | [Measure verified TCP throughput](docs/network-performance.md) against the host or between two isolated QEMU machines |
 | `make bench-net-pi4`, `make bench-net-pi5 PI5_QEMU=…` | Run the same transfers through the emulated GENET or Cadence GEM driver |
-| `make bench-pipe PIPE_RUNS=5` | [Measure independent pipe reads and writes](docs/native.md#pipe-throughput) on up to four CPUs |
+| `make bench-pipe PIPE_RUNS=5` | [Measure independent pipe reads and writes](docs/native.md#pipe-throughput) on up to eight CPUs |
+| `make bench-scale SCALE_RUNS=5` | [Measure child launches and system calls](docs/native.md#process-and-system-call-benchmarks) as parent memory and worker counts grow |
 | `task test` | Host tests and QEMU boots, including disk recovery, crashes of the kernel, gateway ping and file downloads from a local server |
 | `task test:arm64`, `test:amd64` | The standard suites below on one architecture |
 | `task test:pc` | Boot an emulated PC through UEFI and repeat the kernel, storage, management and address tests. Also its screen, SATA disks, USB and other network controllers |
@@ -212,6 +213,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | Command | Coverage |
 | --- | --- |
 | `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, the terminal, descriptor passing and HTTP/2 |
+| `make test-scale` | Check 63 process slots, 4,096 descriptors, copy-on-write, recovery from a failed fork and parallel pipe transfers |
 | `make test-rust`, `make test-rust-dynamic` (optional) | Run Rust and launch a Go helper. The static test needs rustc with a musl target. The GNU test uses Docker Buildx |
 | `make test-busybox` (optional) | Download a verified static BusyBox and run a shell script with pipes and background processes |
 | `make test-dynamic` (optional) | Run [dynamically linked C and Go programs](docs/native.md#dynamic-linking), including plugins, threads and subprocesses. Defaults to musl. Use `LIBC=glibc` for glibc |

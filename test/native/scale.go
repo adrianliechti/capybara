@@ -1,0 +1,604 @@
+//go:build ignore
+
+// Native kernel limits and fork isolation. Run with make test-scale.
+// This deliberately fills the process table inside a disposable VM.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func require(ok bool, why string) {
+	if !ok {
+		panic(why)
+	}
+}
+
+func event() (int, syscall.Errno) {
+	fd, _, e := syscall.Syscall(syscall.SYS_EVENTFD2, 0, syscall.O_CLOEXEC, 0)
+	return int(fd), e
+}
+
+func descriptors() {
+	var lim syscall.Rlimit
+	check(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim))
+	require(lim.Cur == 4096 && lim.Max == lim.Cur, "descriptor limit")
+	ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	check(err)
+	var files [4096]int
+	n := 0
+	for {
+		fd, code := event()
+		if code == syscall.EMFILE {
+			break
+		}
+		require(code == 0 && fd < len(files), "eventfd")
+		files[n] = fd
+		n++
+		check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, fd, &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(fd)}))
+	}
+	high := files[n-1]
+	require(n > 4000 && high == 4095, "last descriptor")
+	require(syscall.Dup3(high, 4096, 0) == syscall.EBADF, "dup beyond limit")
+	low := files[3]
+	// Closing one descriptor in a child frees a number in that process.
+	// The parent still holds every open description in the family.
+	pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if pid == 0 {
+		_, _, closed := syscall.RawSyscall(syscall.SYS_CLOSE, uintptr(low), 0, 0)
+		_, _, created := syscall.RawSyscall(syscall.SYS_EVENTFD2, 0, 0, 0)
+		fd, _, dup := syscall.RawSyscall(syscall.SYS_DUP3, uintptr(high), uintptr(low), 0)
+		result := uintptr(0)
+		if closed != 0 || created != syscall.EMFILE || dup != 0 || fd != uintptr(low) {
+			result = 51
+		}
+		syscall.RawSyscall(syscall.SYS_EXIT, result, 0, 0)
+		for {
+		}
+	}
+	if e != 0 {
+		panic(e)
+	}
+	wait(int(pid))
+	check(syscall.Close(low))
+	// Creation of a two-ended pipe must roll back the first end when
+	// there is only one slot left.
+	var pair [2]int
+	for range 130 {
+		require(syscall.Pipe2(pair[:], 0) == syscall.EMFILE, "partial pipe creation")
+	}
+	fd, code := event()
+	require(code == 0 && fd == low, "descriptor reuse")
+	poke := func(fd int) {
+		k, err := syscall.Write(fd, []byte{1, 0, 0, 0, 0, 0, 0, 0})
+		check(err)
+		require(k == 8, "event write")
+	}
+	// No watch should survive reuse. Removing the old watch moved the
+	// last one to its slot, possibly across several pages of registrations.
+	poke(low)
+	poke(high)
+	var events [3]syscall.EpollEvent
+	k, err := syscall.EpollWait(ep, events[:], 0)
+	check(err)
+	require(k == 1 && int(events[0].Fd) == high, "moved watch or stale event")
+	check(syscall.Close(ep))
+	check(syscall.Close(low))
+	check(syscall.Pipe2(pair[:], 0))
+	require(pair[0] == ep && pair[1] == low, "pipe reuse")
+	check(syscall.Close(pair[0]))
+	check(syscall.Close(pair[1]))
+	check(syscall.Dup3(high, low, syscall.O_CLOEXEC))
+	check(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 256, Max: lim.Max}))
+	fd, code = event()
+	require(code == 0 && fd == ep, "reuse below soft limit")
+	_, code = event()
+	require(code == syscall.EMFILE, "lowered soft limit")
+	check(syscall.Close(fd))
+	check(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim))
+	for _, fd := range files[:n] {
+		check(syscall.Close(fd))
+	}
+	fmt.Println("descriptor limit and epoll reuse ok", high+1)
+}
+
+func wait(pid int) {
+	var status syscall.WaitStatus
+	for {
+		got, err := syscall.Wait4(pid, &status, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		check(err)
+		if got != pid || !status.Exited() || status.ExitStatus() != 0 {
+			panic(fmt.Sprintf("child %d returned %d, status %v", pid, got, status))
+		}
+		return
+	}
+}
+
+func free() uint64 {
+	var info syscall.Sysinfo_t
+	check(syscall.Sysinfo(&info))
+	return info.Freeram
+}
+
+// The only surviving thread in a fork child must avoid the Go runtime.
+func children(mib int) {
+	var gate [2]int
+	check(syscall.Pipe2(gate[:], syscall.O_CLOEXEC))
+	defer syscall.Close(gate[0])
+	defer syscall.Close(gate[1])
+	data, err := syscall.Mmap(-1, 0, mib<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	for i := 0; i < len(data); i += 4096 {
+		data[i] = byte(i/4096%251 + 1)
+	}
+	var pids [62]int
+	before := free()
+	for i := range len(pids) + 1 {
+		pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		if pid == 0 {
+			data[0] = byte(i + 1)
+			// A kernel write into the private mapping must stay in this child.
+			k, _, code := syscall.RawSyscall(syscall.SYS_READ, uintptr(gate[0]), uintptr(unsafe.Pointer(&data[4096])), 1)
+			var result uintptr
+			if k != 1 || code != 0 || data[4096] != 87 || data[0] != byte(i+1) || data[len(data)-4096] != byte((len(data)/4096-1)%251+1) {
+				result = 61
+			}
+			syscall.RawSyscall(syscall.SYS_EXIT, result, 0, 0)
+			for {
+			}
+		}
+		if i == len(pids) {
+			require(e == syscall.EAGAIN, "expected process limit")
+			break
+		}
+		if e != 0 {
+			panic(fmt.Sprintf("fork %d: %v", i, e))
+		}
+		pids[i] = int(pid)
+	}
+	delta := before - free()
+	if mib == 128 {
+		require(delta < 128<<20, "fork copied the resident data")
+	}
+	// The parent also writes while the children retain the original mapping.
+	data[len(data)-4096] = 0
+	var tokens [len(pids)]byte
+	for i := range tokens {
+		tokens[i] = 87
+	}
+	k, err := syscall.Write(gate[1], tokens[:])
+	check(err)
+	require(k == len(tokens), "gate")
+	for _, pid := range pids {
+		wait(pid)
+	}
+	require(data[0] == 1 && data[4096] == 2, "child changed parent data")
+	check(syscall.Munmap(data))
+	fmt.Printf("processes %d, parent %d MiB, additional memory %d KiB\n", len(pids)+1, mib, delta>>10)
+}
+
+// Use raw syscalls only between clone and exit. Check that read-only and
+// inaccessible pages remain so, then permit writes and exercise both a
+// user store and a system call that fills a user buffer.
+func snapshot() {
+	const page = 4096
+	const block = 2 << 20
+	const rw = syscall.PROT_READ | syscall.PROT_WRITE
+	const anon = syscall.MAP_PRIVATE | syscall.MAP_ANON
+	mem, err := syscall.Mmap(-1, 0, 2*block, rw, anon)
+	check(err)
+	check(syscall.Madvise(mem, 14)) // MADV_HUGEPAGE
+	start := uintptr(unsafe.Pointer(&mem[0]))
+	aligned := (start + block - 1) &^ (uintptr(block) - 1)
+	huge := mem[aligned-start : aligned-start+block]
+	data, err := syscall.Mmap(-1, 0, 5*page, rw, anon)
+	check(err)
+	addr := uintptr(unsafe.Pointer(&data[0]))
+	fd, err := syscall.Open("/proc/self/exe", syscall.O_RDONLY, 0)
+	check(err)
+	image, err := syscall.Mmap(fd, 0, 2*page, syscall.PROT_READ, syscall.MAP_PRIVATE)
+	check(err)
+	check(syscall.Close(fd))
+	header := uintptr(unsafe.Pointer(&image[0]))
+	require(image[0] == 0x7f, "file mapping")
+	check(syscall.Mprotect(image[page:], rw))
+	image[page] = 55
+	huge[0], huge[page], huge[block-1] = 1, 2, 3
+	data[0], data[page], data[2*page], data[3*page], data[4*page] = 4, 5, 6, 7, 8
+	check(syscall.Mprotect(data[:page], syscall.PROT_READ))
+	check(syscall.Mprotect(data[page:2*page], syscall.PROT_NONE))
+	for range 4 {
+		// Fail after the page tables have been copied. The parent must
+		// remain writable, and all tentative ownership must be released.
+		_, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD)|syscall.CLONE_PARENT_SETTID, 0, ^uintptr(0), 0, 0, 0)
+		require(e == syscall.EFAULT, "failed fork returned wrong error")
+		huge[0]++
+	}
+	pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if pid == 0 {
+		fail := uintptr(0)
+		_, _, code := syscall.RawSyscall(syscall.SYS_UNAME, addr, 0, 0)
+		if code != syscall.EFAULT {
+			fail = 11
+		}
+		_, _, code = syscall.RawSyscall(syscall.SYS_UNAME, addr+page, 0, 0)
+		if code != syscall.EFAULT {
+			fail = 12
+		}
+		_, _, code = syscall.RawSyscall(syscall.SYS_MPROTECT, addr, page*2, rw)
+		if code != 0 || data[0] != 4 || data[page] != 5 {
+			fail = 13
+		}
+		_, _, code = syscall.RawSyscall(syscall.SYS_UNAME, addr, 0, 0)
+		if code != 0 || data[0] != 'C' {
+			fail = 14
+		}
+		data[page] = 29
+		// The first file page is borrowed, the second already private.
+		_, _, code = syscall.RawSyscall(syscall.SYS_MPROTECT, header, page, rw)
+		if code != 0 || image[0] != 0x7f || image[page] != 55 {
+			fail = 22
+		} else {
+			image[0], image[page] = 41, 42
+		}
+		// Discard and unmap only in the child. A whole huge mapping
+		// remains intact in the parent while this one is split.
+		huge[0] = 77
+		_, _, code = syscall.RawSyscall(syscall.SYS_MADVISE, aligned+page, page, syscall.MADV_DONTNEED)
+		if code != 0 || huge[page] != 0 || huge[block-1] != 3 {
+			fail = 15
+		}
+		_, _, code = syscall.RawSyscall(syscall.SYS_MUNMAP, aligned+2*page, page, 0)
+		if code != 0 {
+			fail = 16
+		}
+		// A mapped neighbor forces a move. The new address must
+		// still refer to the correct private frame.
+		moved, _, code := syscall.RawSyscall6(syscall.SYS_MREMAP, addr+3*page, page, 2*page, 1, 0, 0)
+		if code != 0 || moved == addr+3*page {
+			fail = 17
+		} else {
+			_, _, code = syscall.RawSyscall(syscall.SYS_UNAME, moved, 0, 0)
+			if code != 0 {
+				fail = 18
+			}
+		}
+		grand, _, code := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		if grand == 0 {
+			if data[page] != 29 || data[2*page] != 6 || huge[0] != 77 {
+				syscall.RawSyscall(syscall.SYS_EXIT, 21, 0, 0)
+			}
+			data[page], data[2*page], huge[block-1] = 71, 72, 73
+			syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
+			for {
+			}
+		}
+		if code != 0 {
+			fail = 19
+		} else {
+			var status uint32
+			n, _, waitCode := syscall.RawSyscall6(syscall.SYS_WAIT4, grand, uintptr(unsafe.Pointer(&status)), 0, 0, 0, 0)
+			if waitCode != 0 || n != grand || status != 0 || data[page] != 29 || data[2*page] != 6 || huge[block-1] != 3 {
+				fail = 20
+			}
+		}
+		syscall.RawSyscall(syscall.SYS_EXIT, fail, 0, 0)
+		for {
+		}
+	}
+	if e != 0 {
+		panic(e)
+	}
+	wait(int(pid))
+	check(syscall.Mprotect(data, rw))
+	require(data[0] == 4 && data[page] == 5 && data[2*page] == 6 && data[3*page] == 7 && data[4*page] == 8, "private mapping changed in child")
+	require(huge[0] == 5 && huge[page] == 2 && huge[block-1] == 3, "huge mapping changed in child")
+	require(image[0] == 0x7f && image[page] == 55, "file page changed in child")
+	check(syscall.Munmap(image))
+	huge[page]++
+	data[page]++
+	check(syscall.Munmap(mem))
+	check(syscall.Munmap(data))
+	fmt.Println("fork isolation ok")
+}
+
+func pipeIO(fd int, b []byte, write bool) {
+	for {
+		var n int
+		var err error
+		if write {
+			n, err = syscall.Write(fd, b)
+		} else {
+			n, err = syscall.Read(fd, b)
+		}
+		if err != syscall.EINTR {
+			check(err)
+			require(n == len(b), "short transfer")
+			return
+		}
+	}
+}
+
+// Each write is atomic but frequently wraps around the end of a page.
+// Verify records from competing writers while the reader can block.
+func sharedPipe() {
+	const writers, rounds = 4, 1500
+	var fd [2]int
+	check(syscall.Pipe2(fd[:], syscall.O_CLOEXEC))
+	defer syscall.Close(fd[0])
+	defer syscall.Close(fd[1])
+	var done sync.WaitGroup
+	done.Add(writers)
+	for id := range writers {
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			defer done.Done()
+			var b [373]byte
+			for j := range rounds {
+				b[0], b[1], b[2] = byte(id), byte(j), byte(j>>8)
+				for k := 3; k < len(b); k++ {
+					b[k] = byte(k + id*17 + j)
+				}
+				pipeIO(fd[1], b[:], true)
+			}
+		}()
+	}
+	var want [writers]int
+	for range writers * rounds {
+		var b [373]byte
+		pipeIO(fd[0], b[:], false)
+		id, j := int(b[0]), int(b[1])|int(b[2])<<8
+		require(id < writers && j == want[id] && j < rounds, "out of order")
+		for k := 3; k < len(b); k++ {
+			require(b[k] == byte(k+id*17+j), "mixed writes")
+		}
+		want[id]++
+	}
+	done.Wait()
+	fmt.Println("atomic pipe writes ok")
+}
+
+// A fork changes page permissions on all CPUs. Use a buffer that crosses
+// a page boundary while other threads fork, duplicate and close files.
+func forkDuringIO() {
+	workers := max(1, runtime.NumCPU()-1)
+	const rw = syscall.PROT_READ | syscall.PROT_WRITE
+	const anon = syscall.MAP_ANON | syscall.MAP_PRIVATE
+	data, err := syscall.Mmap(-1, 0, 4096, rw, anon)
+	check(err)
+	var started, done sync.WaitGroup
+	var stop atomic.Bool
+	started.Add(workers)
+	done.Add(workers)
+	for i := range workers {
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			defer done.Done()
+			var fd [2]int
+			check(syscall.Pipe2(fd[:], syscall.O_CLOEXEC))
+			defer syscall.Close(fd[0])
+			defer syscall.Close(fd[1])
+			buf, err := syscall.Mmap(-1, 0, 8192, rw, anon)
+			check(err)
+			dst := buf[4001:5025]
+			var src [1024]byte
+			pid, tid := syscall.Getpid(), syscall.Gettid()
+			var prev syscall.Timespec
+			for j := 0; j < 1500 || !stop.Load(); j++ {
+				src[j%len(src)] = byte(i + j)
+				pipeIO(fd[1], src[:], true)
+				pipeIO(fd[0], dst, false)
+				require(bytes.Equal(src[:], dst), "pipe crossed a remapped page")
+				require(syscall.Getpid() == pid && syscall.Gettid() == tid, "unstable identity")
+				var ts syscall.Timespec
+				_, _, e := syscall.RawSyscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&ts)), 0)
+				require(e == 0 && (ts.Sec > prev.Sec || ts.Sec == prev.Sec && ts.Nsec >= prev.Nsec), "clock went backwards")
+				prev = ts
+				flag, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd[0]), syscall.F_GETFD, 0)
+				require(e == 0 && flag == syscall.FD_CLOEXEC, "descriptor flags")
+				want := uintptr(j & 1)
+				_, _, e = syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd[1]), syscall.F_SETFD, want)
+				require(e == 0, "set descriptor flags")
+				flag, _, e = syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd[1]), syscall.F_GETFD, 0)
+				require(e == 0 && flag == want, "concurrent descriptor flags")
+				if j == 0 {
+					started.Done()
+				}
+			}
+			check(syscall.Munmap(buf))
+		}()
+	}
+	started.Wait()
+	for i := range 24 {
+		data[0] = byte(i)
+		pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		if pid == 0 {
+			if data[0] != byte(i) {
+				syscall.RawSyscall(syscall.SYS_EXIT, 31, 0, 0)
+			}
+			data[0] = 251
+			syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
+			for {
+			}
+		}
+		if e != 0 {
+			panic(e)
+		}
+		data[0] = byte(i + 1)
+		wait(int(pid))
+		require(data[0] == byte(i+1), "child write visible after concurrent fork")
+		check(syscall.Dup3(1, 3000, syscall.O_CLOEXEC))
+		check(syscall.Close(3000))
+	}
+	stop.Store(true)
+	done.Wait()
+	check(syscall.Munmap(data))
+	fmt.Println("concurrent fork and pipe I/O ok")
+}
+
+// With a 576 MiB family allowance, 60K sparse pages and their leaf
+// tables occupy about 480 MiB. A clone runs out of room part way through
+// its 240 MiB of page tables while the parent still has space to run.
+func pressure() {
+	const stride = 2 << 20
+	const size = 120 << 30
+	data, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	for i := 0; i < len(data); i += stride {
+		data[i] = byte(i/stride%251 + 1)
+	}
+	before := free()
+	for j := range 2 {
+		pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		if pid == 0 {
+			syscall.RawSyscall(syscall.SYS_EXIT, 61, 0, 0)
+			for {
+			}
+		}
+		require(e == syscall.ENOMEM, "expected a partial fork to run out of memory")
+		for i := 0; i < len(data); i += stride {
+			require(data[i] == byte(i/stride%251+1+j), "page lost after failed fork")
+			data[i]++
+		}
+	}
+	require(free()+(1<<20) >= before, "failed fork retained page tables")
+	check(syscall.Munmap(data))
+	// With the data released, there is room for the tables again.
+	pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if pid == 0 {
+		syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
+		for {
+		}
+	}
+	if e != 0 {
+		panic(e)
+	}
+	wait(int(pid))
+	fmt.Println("partial fork rollback ok")
+}
+
+// Vary both alignments and both sides of the copy loop's boundary.
+// Place the final byte next to a protected page and change the ring
+// position on each transfer. Check the destination's edges too.
+func pipeBounds() {
+	const page = 4096
+	buf, err := syscall.Mmap(-1, 0, 6*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	check(err)
+	check(syscall.Mprotect(buf[2*page:3*page], syscall.PROT_NONE))
+	check(syscall.Mprotect(buf[5*page:], syscall.PROT_NONE))
+	var pair [2]int
+	check(syscall.Pipe2(pair[:], syscall.O_CLOEXEC))
+	src, dst := buf[:2*page], buf[3*page:5*page]
+	for i := range src {
+		src[i] = byte(i*17 + i/127)
+	}
+	for _, n := range []int{1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 191, 373, 1023, 1024, 4095, 4096} {
+		for i := range 16 {
+			a, b := len(src)-n-i, len(dst)-n-(5*i)%16
+			dst[b-1] = 97
+			if b+n < len(dst) {
+				dst[b+n] = 98
+			}
+			clear(dst[b : b+n])
+			pipeIO(pair[1], src[a:a+n], true)
+			pipeIO(pair[0], dst[b:b+n], false)
+			require(bytes.Equal(src[a:a+n], dst[b:b+n]), "unaligned pipe data")
+			require(dst[b-1] == 97 && (b+n == len(dst) || dst[b+n] == 98), "overwrote destination")
+		}
+	}
+	check(syscall.Close(pair[0]))
+	check(syscall.Close(pair[1]))
+	check(syscall.Munmap(buf))
+	fmt.Println("pipe buffer boundaries ok")
+}
+
+// The shadow MMU gives each process a bank of 16 address space IDs.
+// A native process slot is cheaper. Keep all banks live, check a refusal,
+// then repeat after exit to verify that every bank can be reused.
+func shadowSlots() {
+	const shadow, probe, open = 0x4342, 0, 1
+	_, _, e := syscall.RawSyscall(shadow, probe, 0, 0)
+	if e == syscall.ENOSYS {
+		return
+	}
+	require(e == 0, "shadow probe")
+	var gate, ready [2]int
+	for _, pair := range []*[2]int{&gate, &ready} {
+		check(syscall.Pipe2(pair[:], syscall.O_CLOEXEC))
+		defer syscall.Close(pair[0])
+		defer syscall.Close(pair[1])
+	}
+	mem, err := syscall.Mmap(-1, 0, 1<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(mem)
+	addr := uintptr(unsafe.Pointer(&mem[0]))
+	var pids [13]int
+	for range 2 {
+		for i := range pids {
+			pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+			if pid == 0 {
+				_, _, code := syscall.RawSyscall(shadow, open, addr, uintptr(len(mem)))
+				mem[0] = byte(code)
+				n, _, err := syscall.RawSyscall(syscall.SYS_WRITE, uintptr(ready[1]), addr, 1)
+				if n == 1 && err == 0 {
+					n, _, err = syscall.RawSyscall(syscall.SYS_READ, uintptr(gate[0]), addr, 1)
+				}
+				var result uintptr
+				if n != 1 || err != 0 {
+					result = 71
+				}
+				syscall.RawSyscall(syscall.SYS_EXIT, result, 0, 0)
+				for {
+				}
+			}
+			if e != 0 {
+				panic(e)
+			}
+			pids[i] = int(pid)
+			pipeIO(ready[0], mem[:1], false)
+			want := byte(0)
+			if i == len(pids)-1 {
+				want = byte(syscall.ENOMEM)
+			}
+			require(mem[0] == want, "shadow MMU limit")
+		}
+		pipeIO(gate[1], mem[:len(pids)], true)
+		for _, pid := range pids {
+			wait(pid)
+		}
+	}
+	fmt.Println("shadow MMU limit and reuse ok")
+}
+
+func main() {
+	runtime.LockOSThread()
+	fmt.Println("active CPUs", runtime.NumCPU())
+	descriptors()
+	snapshot()
+	children(1)
+	children(128)
+	shadowSlots()
+	snapshot()
+	pipeBounds()
+	sharedPipe()
+	forkDuringIO()
+	pressure()
+	fmt.Println("scaling checks passed")
+}

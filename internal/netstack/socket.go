@@ -1,5 +1,7 @@
 package netstack
 
+import "github.com/adrianliechti/capybara/internal/buffer"
+
 // Nonblocking socket operations return a positive Linux errno or zero.
 // A socket number is internal to the stack, independent of the process FD.
 const (
@@ -45,7 +47,7 @@ type Socket struct {
 	err        int
 	head, used int
 	tcp
-	rx    [128 << 10]byte
+	ownRX [128 << 10]byte
 	ownTX [32 << 10]byte
 }
 
@@ -53,15 +55,15 @@ type Socket struct {
 // datagrams. No process buffer or network DMA descriptor is retained.
 func (c *Socket) push(b []byte) {
 	tail := (c.head + c.used) % len(c.rx)
-	n := copy(c.rx[tail:], b)
-	copy(c.rx[:], b[n:])
+	n := buffer.Copy(c.rx[tail:], b)
+	buffer.Copy(c.rx[:], b[n:])
 	c.used += len(b)
 }
 
 func (c *Socket) pop(dst []byte, n int) {
 	dst = dst[:min(n, len(dst))]
-	k := copy(dst, c.rx[c.head:])
-	copy(dst[k:], c.rx[:])
+	k := buffer.Copy(dst, c.rx[c.head:])
+	buffer.Copy(dst[k:], c.rx[:])
 	c.head = (c.head + n) % len(c.rx)
 	c.used -= n
 }
@@ -86,7 +88,7 @@ func (s *Stack) OpenIn(proto byte, scope uint32) (int, int) {
 			c := &s.sockets[i]
 			c.proto, c.port, c.peer, c.err, c.rest = proto, 0, Endpoint{}, 0, false
 			c.bound, c.scope, c.broadcast = 0, scope, false
-			c.head, c.used, c.tcp = 0, 0, tcp{tx: c.ownTX[:], keep: KeepAlive{Idle: 7200, Interval: 75, Count: 9}}
+			c.head, c.used, c.tcp = 0, 0, tcp{rx: c.ownRX[:], tx: c.ownTX[:], keep: KeepAlive{Idle: 7200, Interval: 75, Count: 9}}
 			s.top = max(s.top, i+1)
 			return i, 0
 		}
@@ -398,6 +400,9 @@ func (s *Stack) Receive(i int, dst []byte, peek, full bool) (int, Endpoint, int)
 			c.head, c.used = head, used
 			return n, c.peer, 0
 		}
+		if c.delay != 0 && n != 0 {
+			s.tuneReceive(c, n)
+		}
 		// Reopen a small or zero window immediately. Otherwise batch
 		// window updates to avoid sending one ACK for every short read.
 		if c.bound != Loopback && (c.room()-c.advertised >= c.mss || c.advertised < c.mss) {
@@ -604,7 +609,7 @@ func (s *Stack) Close(i int) {
 	if c.proto == TCP && c.state == listening {
 		for j, _ := s.pendingTCP(c); j >= 0; j, _ = s.pendingTCP(c) {
 			s.disconnectLocal(&s.sockets[j])
-			s.sockets[j].proto = 0
+			s.recycle(&s.sockets[j])
 		}
 	}
 	if c.bound == Loopback {
@@ -613,7 +618,7 @@ func (s *Stack) Close(i int) {
 		} else {
 			s.disconnectLocal(c)
 		}
-		c.proto = 0
+		s.recycle(c)
 		return
 	}
 	if c.proto == TCP && c.state == knocking && c.err == 0 {
@@ -621,7 +626,7 @@ func (s *Stack) Close(i int) {
 	}
 	if c.abort && c.proto == TCP && c.err == 0 && (c.state == established || c.state == synReceived) {
 		s.segment(c, rst|ack, c.txNext(), 0, 0)
-		c.proto = 0
+		s.recycle(c)
 		return
 	}
 	if s.Shutdown(i) == 0 && !(c.eof && c.finAcked) {
@@ -629,7 +634,7 @@ func (s *Stack) Close(i int) {
 		// sent, and FINs in either direction must be acknowledged.
 		c.closed, c.expires = true, s.now+10000
 	} else {
-		c.proto = 0
+		s.recycle(c)
 	}
 }
 
@@ -639,7 +644,7 @@ func (s *Stack) Reset() {
 		if c := &s.sockets[i]; c.proto == TCP && c.bound != Loopback && c.err == 0 && (c.state == established || c.state == synReceived) {
 			s.segment(c, rst|ack, c.txNext(), 0, 0)
 		}
-		s.sockets[i].proto = 0
+		s.recycle(&s.sockets[i])
 	}
 	for i := range s.pending {
 		s.pending[i].hop = 0

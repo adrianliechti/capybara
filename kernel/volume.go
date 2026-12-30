@@ -15,7 +15,7 @@ import (
 // configuration names, and each belongs to one process at a time. The names of
 // volumes on a USB disk start with its own, see units.go.
 const (
-	volumeBase   = 512 // ordinary descriptors end before raw volume handles
+	volumeBase   = 4096 // ordinary descriptors end before raw volume handles
 	transferMax  = 256 << 10
 	notPermitted = ^uint64(0)
 	inputOutput  = ^uint64(4)
