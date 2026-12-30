@@ -141,7 +141,7 @@ const WifiKey = "wifi.key"
 // transfers and Compose. These names are reserved only at the root.
 func ManagementFile(path []byte) bool {
 	switch string(path) {
-	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode",
+	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode", "web.key", "web.cert", "web.print", "web.mode",
 		"keyboard", WifiKey, "crash.log", "crash.stop", ".files":
 		return true
 	}

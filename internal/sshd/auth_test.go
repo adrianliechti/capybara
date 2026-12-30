@@ -37,21 +37,21 @@ func TestAuthorized(t *testing.T) {
 }
 
 func TestPasswordLimit(t *testing.T) {
-	var g guesses
+	var g Guesses
 	ip := netip.MustParseAddr("192.0.2.17")
 	now := time.Unix(1, 0)
 	tries := 0
 	wrong := func() bool { tries++; return false }
 	right := func() bool { return true }
 	for range freeGuesses + 1 {
-		if g.allow(ip, now, wrong) {
+		if g.Allow(ip, now, wrong) {
 			t.Fatal("accepted a wrong password")
 		}
 	}
-	if tries != freeGuesses || g.allow(ip, now, right) || g.allow(netip.MustParseAddr("::ffff:192.0.2.17"), now, right) {
-		t.Fatal("did not throttle repeated guesses", tries)
+	if tries != freeGuesses || g.Allow(ip, now, right) || g.Allow(netip.MustParseAddr("::ffff:192.0.2.17"), now, right) {
+		t.Fatal("did not throttle repeated Guesses", tries)
 	}
-	if !g.allow(ip.Next(), now, right) || !g.allow(ip, now.Add(guessPause), right) {
+	if !g.Allow(ip.Next(), now, right) || !g.Allow(ip, now.Add(guessPause), right) {
 		t.Fatal("blocked a different client or a later retry")
 	}
 	g.forget(now.Add(time.Hour))

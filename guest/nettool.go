@@ -200,6 +200,8 @@ func main() {
 	var err error
 	if os.Args[1] == "serve" {
 		err = serve()
+	} else if os.Args[1] == "web" {
+		err = serveWeb()
 	} else if os.Args[1] == "inspect" {
 		var out string
 		out, _, err = inspect(os.Args[2])

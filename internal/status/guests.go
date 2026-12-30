@@ -19,6 +19,8 @@ type ComposeService struct {
 // Guest is one that runs, that is to start again or that has a file NAME.vm.
 type Guest struct {
 	Name     string           `json:"name"`
+	Kind     string           `json:"kind,omitempty"`    // container, compose, vm or process
+	Program  string           `json:"program,omitempty"` // what it runs, such as nginx or Debian
 	State    string           `json:"state"`             // running, waiting or off
 	Bundled  bool             `json:"bundled,omitempty"` // it came with the machine and needs no file
 	ID       int              `json:"id,omitempty"`
@@ -68,6 +70,7 @@ func (s Source) guests(m *machineState) []*Guest {
 		g.CPU, g.Uptime, g.Memory, g.CPUs = p.Ran, p.Uptime, p.Memory, p.CPUs
 		g.Restarts, g.Last = p.Restarts, p.Last
 		g.Services = p.Services
+		g.Kind, g.Program = kindOf(p.Guest, p.Run, p.Image, p.Hypervisor)
 		for _, f := range p.Ports {
 			protocol := "tcp"
 			if f.UDP {
@@ -98,6 +101,9 @@ func (s Source) guests(m *machineState) []*Guest {
 		for _, g := range list {
 			if g.Name == f.Name {
 				g.Settings, g.Problem = &settings, problem
+				if g.State != running {
+					g.Kind, g.Program = kindOf(string(c.Kind), string(c.Run), string(c.Image), c.Hypervisor)
+				}
 			}
 		}
 	}
@@ -109,6 +115,23 @@ func (s Source) guests(m *machineState) []*Guest {
 	}
 	slices.SortStableFunc(list, func(a, b *Guest) int { return cmp.Compare(a.Name, b.Name) })
 	return list
+}
+
+// kindOf says in the user's words what a configuration describes.
+func kindOf(kind, run, image string, hypervisor bool) (string, string) {
+	switch {
+	case kind == "native" && hypervisor:
+		return "vm", image // it brings its own VMM
+	case kind == "native":
+		return "process", image
+	case kind != "mola" && run == "compose":
+		return "compose", ""
+	case kind == "timmy" || run != "":
+		return "container", run
+	case image != "":
+		return "vm", image
+	}
+	return "vm", "Debian"
 }
 
 // Settings are the words of a file NAME.vm, see internal/guest.

@@ -38,7 +38,7 @@ func (w window) size() uintptr {
 func managementCommand(line string) bool {
 	word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
 	switch word {
-	case "disk", "volume", "update", "machine", "guests", "ssh", "keyboard", "wifi", "password",
+	case "disk", "volume", "update", "machine", "guests", "ssh", "web", "keyboard", "wifi", "password",
 		"start", "attach", "kill", "log", "logs", "ps", "mem", "temp", "usb",
 		"net", "ping", "nslookup", "wget", "reboot", "poweroff", "clear", "write", "append":
 		return true
@@ -68,7 +68,7 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, tty bool, w window, 
 		id, _, err := s.Native(startShell, 0, flags, line)
 		if err == nil {
 			defer s.Native(closeShell, uintptr(id), 0, nil)
-			return s.Native.relay(ctx, ch, uintptr(id), &w, changes, console.NewKeyboard(ctx, ch))
+			return s.Native.relay(ctx, ch, ch.Stderr(), uintptr(id), &w, changes, console.NewKeyboard(ctx, ch))
 		}
 		if !errors.Is(err, syscall.ENOSYS) {
 			return err
@@ -82,7 +82,7 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, tty bool, w window, 
 
 // One reader serves each channel. Window changes also apply to the
 // next overview when the session returns from an interactive shell.
-func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr, size *window, changes <-chan window, keys *console.Keyboard) error {
+func (call ShellControl) relay(ctx context.Context, stdout, stderr io.Writer, pid uintptr, size *window, changes <-chan window, keys *console.Keyboard) error {
 	input := keys.Typed
 	var in console.Packet
 	// A first key from the overview belongs to ZLE. Let the terminal
@@ -131,9 +131,9 @@ func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr,
 			return err
 		}
 		if n > 0 {
-			var target io.Writer = ch
+			var target = stdout
 			if which == 1 {
-				target = ch.Stderr()
+				target = stderr
 			}
 			if _, err := target.Write(out[:n]); err != nil {
 				return err
@@ -165,4 +165,22 @@ func (call ShellControl) relay(ctx context.Context, ch ssh.Channel, pid uintptr,
 		case <-tick.C:
 		}
 	}
+}
+
+// Terminal runs a line, or an interactive shell without one, for a client
+// other than SSH. It returns ENOSYS on images that only have the Go console.
+func (call ShellControl) Terminal(ctx context.Context, line string, columns, rows uint32, in io.Reader, out io.Writer) error {
+	w := window{Columns: columns, Rows: rows}
+	flags := w.size()<<16 | 1
+	var command []byte
+	if line != "" {
+		flags |= 2
+		command = []byte(line)
+	}
+	id, _, err := call(startShell, 0, flags, command)
+	if err != nil {
+		return err
+	}
+	defer call(closeShell, uintptr(id), 0, nil)
+	return call.relay(ctx, out, out, uintptr(id), &w, nil, console.NewKeyboard(ctx, in))
 }

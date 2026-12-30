@@ -40,7 +40,7 @@ const (
 // Serve owns the listener and closes every channel on shutdown, including
 // idle sessions, unfinished handshakes and forwarded connections.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	var attempts guesses
+	var attempts Guesses
 	// The console alias selects a terminal, using the same credentials
 	// and the same per-address throttle as a regular root login.
 	login := func(user string) bool {
@@ -51,7 +51,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ServerVersion: "SSH-2.0-Capybara",
 		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			from, err := netip.ParseAddrPort(c.RemoteAddr().String())
-			if err != nil || !login(c.User()) || !attempts.allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
+			if err != nil || !login(c.User()) || !attempts.Allow(from.Addr(), time.Now(), func() bool { return s.Password(string(password)) }) {
 				return nil, errors.New("login failed")
 			}
 			return nil, nil

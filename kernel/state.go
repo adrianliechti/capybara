@@ -240,6 +240,13 @@ func describeGuests(w *facts.Writer) {
 		w.Number("id", uint64(i+1))
 		w.Bytes("name", nameOf(&p.name))
 		w.Flag("service", p.admin || p.hostShell())
+		if !p.admin && !p.hostShell() {
+			w.Bytes("guest", p.config.Kind)
+			w.Bytes("run", p.config.Run)
+			w.Bytes("image", p.config.Image)
+			w.Flag("hypervisor", p.config.Hypervisor)
+			w.Flag("child", p.parent != 0 || p.config.Project.Exec != nil) // a part of another one
+		}
 		w.Number("ran", p.ran/(p.hz/1000))
 		w.Number("uptime", (counter()-p.started)/p.hz)
 		w.Number("memory", p.used)

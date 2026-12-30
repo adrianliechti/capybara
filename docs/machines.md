@@ -403,6 +403,25 @@ ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 root@192.168.1.20
 
 Connect your database client to `127.0.0.1:15432`. SSH forwards only to TCP ports explicitly published on the host's loopback interface. Remote forwards and UDP tunnels are unavailable.
 
+### Use the web console
+
+The web console shows what runs, how busy it is and what it prints. It can start, stop and restart a workload, and open a shell in a container or on the machine. **It is off by default.** Choose a password first, then turn it on at the machine or over SSH.
+
+```text
+web on
+web
+```
+
+`web` shows the address, such as `https://192.168.1.20:8443`, and the SHA-256 fingerprint of the certificate. The machine makes its own certificate, so the browser warns at the first visit. **Compare the fingerprint in the browser's certificate details before entering the password.** Sign in with the password of `root`.
+
+- `web off` ends every session and keeps the console off across restarts. SSH goes on.
+- A session ends after an hour without use, after 12 hours or when the password changes. The page keeps it for its browser tab only.
+- Use the address of the machine or a local name such as `capybara.local`. The console refuses names from the Internet.
+- Stop and restart end a workload at once, like a loss of power.
+- While the console is on, it needs TCP port 8443. If a workload publishes that port, `log webd` says so.
+
+With QEMU, `FORWARD=8443 make run` leads `https://127.0.0.1:8443` to the console.
+
 ### Commands and automation
 
 Use SSH exec for scripts. For example, `ssh root@192.168.1.20 'guests --json'` prints a JSON array, including `[]` on a fresh installation. Check the SSH exit status before using the result.
@@ -416,6 +435,7 @@ Use SSH exec for scripts. For example, `ssh root@192.168.1.20 'guests --json'` p
 | Measure sequential and random file I/O | `disk test /mnt/SHARE 4` |
 | List block volumes, their sizes, owners and dependants | `volume` or `volume --json` |
 | Start, inspect, attach or stop a saved guest | `start web`, `log web`, `attach web`, `kill web` |
+| Show, start or stop the [web console](#use-the-web-console) | `web`, `web on`, `web off` |
 | Read or clear the last crash log | `cat /crash.log`, `rm /crash.log` |
 | Inspect running and fallback versions | `update` or `update --json` |
 | Restart or shut down the machine | `reboot`, `poweroff` |
@@ -509,7 +529,7 @@ QEMU's `virt` and `microvm` machines and PCs started from the removable EFI load
 
 ### Moving from HTTPS management
 
-An older disk with management enabled starts SSH after the upgrade. A disk with management off stays local. The existing password and any SSH host key carry over. The new version has no HTTPS management listener or separate `capy` client. Port 8443 is available to workloads.
+An older disk with management enabled starts SSH after the upgrade. A disk with management off stays local. The existing password and any SSH host key carry over. The new version has no `capy` client, and its [web console](#use-the-web-console) is off until you run `web on`. Until then, port 8443 is available to workloads.
 
 If an upgraded disk already has `/.ssh/authorized_keys` or `/update/capybara.update`, those files may have belonged to another application. The first boot keeps password access and ignores pre-existing keys. Review both paths, move aside anything unintended, then run `ssh on`. A pending package blocks a normal reboot until reviewed or removed.
 

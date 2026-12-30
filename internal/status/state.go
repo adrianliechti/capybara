@@ -54,6 +54,7 @@ type endState struct {
 
 type machineState struct {
 	Name, Arch    string
+	Build         string `json:"host_build"`
 	Bundled       []string
 	Built, Uptime uint64
 	CPUs          int
@@ -76,31 +77,37 @@ type machineState struct {
 	}
 	Health    *Health
 	Drives    []Drive
-	Processes []struct {
-		endState
-		ID          int
-		Name        string
-		Service     bool
-		Services    []ComposeService
-		Ran, Uptime uint64
-		Memory      uint64
-		Output      uint64
-		CPUs        int
-		Ports       []struct {
-			Service     string
-			Host, Guest int
-			IP          address
-			UDP         bool
-		}
-		Network *interfaceState
-	}
-	Waiting []struct {
+	Processes []processState
+	Waiting   []struct {
 		endState
 		Name string
 		In   uint64
 	}
 	Logs  []string
 	Files []fileState
+}
+
+type processState struct {
+	endState
+	ID          int
+	Name        string
+	Service     bool
+	Child       bool // of a native program, or a shell in a container
+	Guest, Run  string
+	Image       string
+	Hypervisor  bool
+	Services    []ComposeService
+	Ran, Uptime uint64
+	Memory      uint64
+	Output      uint64
+	CPUs        int
+	Ports       []struct {
+		Service     string
+		Host, Guest int
+		IP          address
+		UDP         bool
+	}
+	Network *interfaceState
 }
 
 type fileState struct {
