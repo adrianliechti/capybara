@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/block"
@@ -97,11 +96,7 @@ func TestAPFSEdit(t *testing.T) {
 				}
 			}
 			do(fs.HostPut, "new/empty", 0, nil)
-			if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-				if err := os.WriteFile(filepath.Join(out, kind+".out"), d.data, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			saveAPFSImage(t, kind, d, data)
 			v = mount(t, d, "APFS")
 			if v.ReadOnly() || v.ap.xid != xid {
 				t.Fatalf("checkpoint %d want %d (ro %v)", v.ap.xid, xid, v.ReadOnly())
@@ -172,11 +167,7 @@ func TestAPFSRelease(t *testing.T) {
 			t.Fatalf("file block counter at %d increased by %d", off, got)
 		}
 	}
-	if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-		if err := os.WriteFile(filepath.Join(out, "APFS-freed.out"), img.data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	saveAPFSImage(t, "APFS-freed", img, nil)
 	d.restore()
 	for _, tear := range []int{0, 137, sector - 2} {
 		for cut := 1; cut <= steps; cut++ {
@@ -201,4 +192,101 @@ func TestAPFSRelease(t *testing.T) {
 		}
 	}
 	t.Logf("checked %d power cuts", steps*3)
+}
+
+// Replacing an existing file across directories updates both directories,
+// the moved inode and the deleted file's allocations in one checkpoint.
+// Save representative interruptions for independent recovery on macOS.
+func TestAPFSRenameRecovery(t *testing.T) {
+	img := fixture(t, "APFS")
+	base := mount(t, img, "APFS")
+	from, to := []byte("docs/hello.txt"), []byte("File With Spaces.txt")
+	src, r := base.lookup(from)
+	if r != fs.OK {
+		t.Fatal(r)
+	}
+	dst, r := base.lookup(to)
+	if r != fs.OK {
+		t.Fatal(r)
+	}
+	d := &powerCut{image: img, before: map[uint64][sector]byte{}, cut: 1 << 30}
+	v := new(Volume)
+	rename := func() fs.Result {
+		*v = *base
+		v.disk = d
+		return v.Rename(from, to, true, testTime)
+	}
+	if r := rename(); r != fs.OK || v.ap.xid != base.ap.xid+1 || d.steps != len(d.before)+2 {
+		t.Fatal("initial replacement", r, d.steps)
+	}
+	steps := d.steps
+	// The last write publishes a full descriptor, between two flushes.
+	publish := steps - pageSize/sector
+	descriptor := img.data[v.ap.checkpoint*pageSize:][:pageSize]
+	d.restore()
+	for _, tear := range []int{0, 137, sector - 1} {
+		for cut := 1; cut <= steps; cut++ {
+			d.cut, d.tear = cut, tear
+			if r := rename(); r != fs.IOError || !v.Damaged() || !v.ReadOnly() {
+				t.Fatalf("cut %d/%d at byte %d returned %v", cut, steps, tear, r)
+			}
+			*v = Volume{}
+			if r := v.Mount(img, base.Part(), false); r != fs.OK || v.ReadOnly() {
+				t.Fatal("failed to recover a complete checkpoint", cut, tear, r)
+			}
+			check := func(name []byte, id uint64, data string) {
+				t.Helper()
+				f, r := v.lookup(name)
+				if r != fs.OK || f.id != id {
+					t.Fatalf("cut %d byte %d: %q inode %d, want %d (%v)", cut, tear, name, f.id, id, r)
+				}
+				if b, r := v.Read(name); r != fs.OK || string(b) != data {
+					t.Fatalf("cut %d byte %d: %q data %q (%v)", cut, tear, name, b, r)
+				}
+			}
+			published := u64(descriptor) == apCheck(descriptor) && u64(descriptor[16:]) == base.ap.xid+1
+			if published {
+				if cut < publish || v.ap.xid != base.ap.xid+1 {
+					t.Fatal("lost published replacement", cut, tear)
+				}
+				if _, r := v.lookup(from); r != fs.NotFound {
+					t.Fatal("source survived replacement", cut, tear, r)
+				}
+				check(to, src.id, "from the Mac")
+			} else {
+				if cut == steps || v.ap.xid != base.ap.xid {
+					t.Fatal("lost original checkpoint", cut, tear)
+				}
+				check(from, src.id, "from the Mac")
+				check(to, dst.id, "APFS file")
+			}
+			if tear == 137 {
+				switch cut {
+				case publish - 1:
+					saveAPFSImage(t, "APFS-unpublished", img, nil)
+				case publish:
+					saveAPFSImage(t, "APFS-torn", img, nil)
+				case steps:
+					saveAPFSImage(t, "APFS-published", img, nil)
+				}
+			}
+			d.restore()
+		}
+	}
+	t.Logf("checked %d interruptions of a cross-directory replacement", steps*3)
+
+	// A fresh mount must be able to retry after a torn publication.
+	d.cut, d.tear = publish, 137
+	if r := rename(); r != fs.IOError || u64(descriptor) == apCheck(descriptor) {
+		t.Fatal("expected a torn descriptor", r)
+	}
+	v = mount(t, img, "APFS")
+	if r := v.Rename(from, to, true, testTime); r != fs.OK {
+		t.Fatal("retry", r)
+	}
+	v = mount(t, img, "APFS")
+	if b, r := v.Read(to); r != fs.OK || string(b) != "from the Mac" || v.ReadOnly() || v.ap.xid != base.ap.xid+1 {
+		t.Fatal("retry lost the replacement", r)
+	}
+	saveAPFSImage(t, "APFS-retried", img, nil)
 }

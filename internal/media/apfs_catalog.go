@@ -160,6 +160,17 @@ func (v *Volume) apRecord(k, b []byte) fs.Result {
 		if u64(b[8:]) != id {
 			return fs.Unsupported
 		}
+	case apXattrRecord:
+		// macOS can add this inline record to files and directories,
+		// including the root. Preserve the entire key and value verbatim.
+		// Other names, flags and data streams require separate validation.
+		const name = "com.apple.provenance\x00"
+		const embedded = 2
+		const size = 11
+		if id == 1 || id == 3 || len(k) != 10+len(name) || int(u16(k[8:])) != len(name) || string(k[10:]) != name ||
+			len(b) != 4+size || u16(b) != embedded || u16(b[2:]) != size {
+			return fs.Unsupported
+		}
 	case 6:
 		if len(k) != 8 || len(b) != 4 || u32(b) != 1 {
 			return fs.Unsupported
@@ -258,6 +269,11 @@ func (v *Volume) apCheckFiles(reserve bool) fs.Result {
 			}
 			inodes++
 			i++
+			// apRecord permits one inline attribute and the catalog
+			// rejects duplicate keys. It owns no blocks or stream.
+			if i < c.n && c.id(i) == id|apXattrRecord<<60 {
+				i++
+			}
 			switch u16(b[80:]) & 0170000 {
 			case 0040000:
 				if stream != nil || id == 3 && u32(b[56:]) != 0 {

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"os"
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/block"
@@ -186,6 +187,9 @@ func TestMediaFullAndReuse(t *testing.T) {
 			if r := v.Stat(p, &e); r != fs.OK || e.Size != size {
 				t.Fatalf("size %d want %d (%v)", e.Size, size, r)
 			}
+			if kind == "APFS" && os.Getenv("MEDIA_APFS_OUT") != "" {
+				saveAPFSImage(t, "APFS-full", d, bytes.Repeat(chunk, int(size)/len(chunk)))
+			}
 			if _, r := v.HostIO(fs.HostUnlink, p, 0, nil, 0); r != fs.OK {
 				t.Fatal("delete", r)
 			}
@@ -195,6 +199,9 @@ func TestMediaFullAndReuse(t *testing.T) {
 			v = mount(t, d, kind)
 			if _, free, r := v.Space(); r != fs.OK || free+uint64(len(chunk)) < size {
 				t.Fatalf("leaked space: %d free after deleting %d (%v)", free, size, r)
+			}
+			if kind == "APFS" {
+				saveAPFSImage(t, "APFS-reclaimed", d, chunk)
 			}
 		})
 	}

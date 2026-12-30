@@ -47,9 +47,9 @@ func (d *sparseDisk) transfer(at uint64, b []byte, write bool) bool {
 	return true
 }
 
-func (d *sparseDisk) save(t *testing.T, dir, name string) {
+func (d *sparseDisk) save(t *testing.T, dir, name string, want []byte) {
 	t.Helper()
-	file, err := os.Create(filepath.Join(dir, name))
+	file, err := os.Create(filepath.Join(dir, name+".out"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +62,9 @@ func (d *sparseDisk) save(t *testing.T, dir, name string) {
 		}
 	}
 	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".expected"), want, 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -115,7 +118,7 @@ func TestAPFSLarge(t *testing.T) {
 		t.Fatal("read beyond 32 GiB", r)
 	}
 	if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-		d.save(t, out, "APFS-large.out")
+		d.save(t, out, "APFS-large", data)
 	}
 	for i := range 5 {
 		data[i]++
@@ -131,6 +134,6 @@ func TestAPFSLarge(t *testing.T) {
 		t.Fatal("reread after retiring allocation", r)
 	}
 	if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-		d.save(t, out, "APFS-reused.out")
+		d.save(t, out, "APFS-reused", data)
 	}
 }

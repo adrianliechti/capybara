@@ -195,6 +195,7 @@ ARM64 artifacts go in `build/` and AMD64 artifacts go in `build/amd64/`. Both ta
 | `go test ./...` | Host tests for the filesystem, shell, network stack, disk utility, page ranges and ELF loader |
 | `make test-media` | Check freshly formatted exFAT, NTFS and ext4 images with independent tools in Docker |
 | `make test-media-apfs` | Check APFS edits and space reclamation with macOS `fsck_apfs` |
+| `make test-media-apfs-native` | [Mount temporary APFS images on macOS](docs/external-disks.md#apfs-on-macos) to check file contents, metadata, recovery and write refusal |
 | `make bench-media-ram MEDIA_RUNS=5` | Compare sequential and random file reads and writes on all five filesystems in RAM |
 | `make bench-media` | Measure verified file throughput in host RAM, in the kernel and over QEMU USB |
 | `make bench-net`, `make bench-net-pair` | [Measure verified TCP throughput](docs/network-performance.md) against the host or between two isolated QEMU machines |

@@ -2,8 +2,6 @@ package media
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -81,14 +79,7 @@ func TestAPFSWriteGroup(t *testing.T) {
 			}
 		}
 	}
-	if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-		if err := os.WriteFile(filepath.Join(out, "APFS-grouped.out"), d.data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(out, "APFS-grouped.expected"), model, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	saveAPFSImage(t, "APFS-grouped", d, model)
 	if _, r := v.HostIO(fs.HostUnlink, path, 0, nil, testTime+1000); r != fs.OK {
 		t.Fatal("delete", r)
 	}

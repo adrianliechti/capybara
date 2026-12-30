@@ -176,16 +176,25 @@ func TestBoardExternal4K(t *testing.T) {
 	if !pc && os.Getenv("TEST_BOARD") == "" {
 		t.Skip("needs a PC or Raspberry Pi USB controller")
 	}
+	for _, kind := range []string{"exfat-4k", "APFS"} {
+		t.Run(kind, func(t *testing.T) { testBoardExternal4K(t, pc, kind) })
+	}
+}
+
+func testBoardExternal4K(t *testing.T, pc bool, kind string) {
 	const sector = 4096
 	const start = 256
 	path := filepath.Join(t.TempDir(), "4kn.img")
-	data := mediaimage.Read(t, "exfat-4k")
+	data := mediaimage.Read(t, kind)
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mbr [sector]byte
 	mbr[450], mbr[510], mbr[511] = 7, 0x55, 0xaa
+	if kind == "APFS" {
+		mbr[450] = 0xaf
+	}
 	binary.LittleEndian.PutUint32(mbr[454:], start)
 	binary.LittleEndian.PutUint32(mbr[458:], uint32(len(data)/sector))
 	if _, err := f.Write(mbr[:]); err != nil {
@@ -211,12 +220,24 @@ func TestBoardExternal4K(t *testing.T) {
 	} else {
 		m, _ = bootCard(t, "base", opts...)
 	}
-	m.appears("exFAT mounted at /mnt/STICK")
+	if kind == "APFS" {
+		m.appears("APFS mounted read-only at /mnt/STICK")
+		m.expect("write /mnt/STICK/f x", "error: filesystem is read-only\n")
+		m.expect("disk unmount usb", "usb unmounted\n")
+		m.ask(prompt, "disk mount usb", "/mnt/STICK")
+		m.expect("append /mnt/STICK/docs/hello.txt  again", "")
+	} else {
+		m.appears("exFAT mounted at /mnt/STICK")
+	}
 	m.expect("write /mnt/STICK/f first", "")
 	m.expect("append /mnt/STICK/f  second", "")
 	m.expect("disk unmount usb", "usb unmounted\n")
 	m.ask(prompt, "disk mount usb", "/mnt/STICK")
 	m.expect("cat /mnt/STICK/f", "first second\n")
+	if kind == "APFS" {
+		m.expect("cat /mnt/STICK/docs/hello.txt", "from the Mac again\n")
+		m.expect("cat \"/mnt/STICK/File With Spaces.txt\"", "APFS file\n")
+	}
 	m.stop()
 	got, err := os.ReadFile(path)
 	if err != nil || len(got) != start*sector+len(data) || !bytes.Equal(got[:sector], mbr[:]) ||
