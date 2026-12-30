@@ -252,6 +252,18 @@ size:
 	ISB $15
 	RET
 
+TEXT ·loadFileFlags(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD addr+0(FP), R0
+	MOVD (R0), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·storeFileFlags(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD addr+0(FP), R0
+	MOVD value+8(FP), R1
+	MOVD R1, (R0)
+	RET
+
 TEXT ·load32(SB),NOSPLIT|NOFRAME,$0-12
 	MOVD addr+0(FP), R0
 	MOVWU (R0), R1

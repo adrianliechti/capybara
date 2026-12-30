@@ -119,6 +119,18 @@ TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	MOVQ AX, end+24(FP)
 	RET
 
+TEXT ·loadFileFlags(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ addr+0(FP), BX
+	MOVQ (BX), AX
+	MOVQ AX, ret+8(FP)
+	RET
+
+TEXT ·storeFileFlags(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ addr+0(FP), BX
+	MOVQ value+8(FP), AX
+	MOVQ AX, (BX)
+	RET
+
 TEXT ·load32(SB),NOSPLIT|NOFRAME,$0-12
 	MOVQ addr+0(FP), BX
 	MOVL (BX), AX

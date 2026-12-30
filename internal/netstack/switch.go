@@ -29,6 +29,7 @@ type Switch struct {
 	share, senders       int    // cached by tcpShare
 	micros, nextSend     uint64 // current time and next pacing deadline
 	sampleAt             uint64 // first ACK of a delivery sample in microseconds
+	inboundAt            uint64 // last data on a paced path, in microseconds
 	delivered, bandwidth int    // acknowledged bytes and estimated bytes/ms
 
 	link       Link

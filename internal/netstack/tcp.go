@@ -662,6 +662,9 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 
 	data := b[h:]
 	if len(data) != 0 || flags&fin != 0 {
+		if c.delay != 0 && len(data) != 0 {
+			s.lan.inboundAt = s.lan.micros
+		}
 		before := c.next
 		c.receiveTCP(seq, data, flags&fin != 0)
 		if c.linkWindow > 0 && c.next != before {
