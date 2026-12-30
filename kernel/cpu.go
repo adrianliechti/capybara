@@ -47,6 +47,10 @@ type processor struct {
 	parked   bool
 	lastPark uint64
 	checked  *pipe // pipe with no observers, until the next writer
+
+	selected  int    // thread slot running on this CPU
+	preferred int    // private waiter to run next, or -1
+	ticket    uint32 // protected by the kernel lock
 }
 
 var (
@@ -59,14 +63,15 @@ var (
 	cpus     [maxCPUs]*processor
 	cpuCount int
 	started  uint32 // CPUs that have arrived in secondaryMain
-	// Taking a ticket must not invalidate the cache line on which
-	// all the other CPUs are waiting. Isolate both words from neighbors.
+	// Only the next owner needs to see a release. Space the grants
+	// apart so that passing the lock does not also invalidate every
+	// other waiter's cache line.
 	big struct {
-		_       [128]byte
-		next    uint32
-		_       [124]byte
-		serving uint32
-		_       [124]byte
+		_      [128]byte
+		next   uint32
+		_      [124]byte
+		grants [maxCPUs]grant
+		_      [128]byte
 	}
 	readers uint32 // CPUs that can enter a parallel call, protected by big
 )
@@ -85,8 +90,32 @@ func releaseLock(lock *struct{ next, serving uint32 }) { advanceTicket(&lock.ser
 // releaseFlag stores zero with release ordering.
 func releaseFlag(addr uintptr)
 
+type grant struct {
+	value uint32
+	_     [124]byte
+}
+
+// enterQueue and passQueue use the low three ticket bits and a
+// 128-byte stride. Each CPU can have at most one ticket outstanding.
+// The first grant starts at zero. Each release stores the full next
+// ticket, so an old grant in a reused slot cannot admit a new owner,
+// including when the ticket number wraps.
+var (
+	_ [8]byte   = [maxCPUs]byte{}
+	_ [128]byte = [unsafe.Sizeof(grant{})]byte{}
+)
+
+//go:noescape
+func enterQueue(next, base *uint32) uint32
+
+//go:noescape
+func passQueue(base *uint32, next uint32)
+
+//go:noescape
+func queueBusy(next, base *uint32) bool
+
 func lock() {
-	takeTicket(&big.next, &big.serving)
+	ticket := enterQueue(&big.next, &big.grants[0].value)
 	// Taking a ticket stops new readers. A CPU that already announced
 	// itself either finishes one bounded operation or sees the ticket
 	// and backs out. No reader can sleep or take big.
@@ -117,6 +146,7 @@ func lock() {
 		pause() // another CPU crashed
 	}
 	c := thisCPU()
+	c.ticket = ticket
 	c.turns++
 	if c.flush {
 		c.flush = false
@@ -124,7 +154,7 @@ func lock() {
 	}
 }
 
-func unlock() { advanceTicket(&big.serving) }
+func unlock() { passQueue(&big.grants[0].value, thisCPU().ticket+1) }
 
 // stopUser is called with the kernel lock. A CPU waiting to perform
 // a parallel call can have interrupts masked. Ask it to join the lock
@@ -284,10 +314,10 @@ func (c *processor) tryRead(shared bool) bool {
 	// to drain without forcing all the readers into it. Join it
 	// after one full round, or immediately on a stop request.
 	if exclusive() {
-		serving := uintptr(unsafe.Pointer(&big.serving))
-		start := load32(serving)
+		issued := uintptr(unsafe.Pointer(&big.next))
+		start := load32(issued)
 		for exclusive() {
-			if load32(uintptr(unsafe.Pointer(&c.stop))) != 0 || load32(serving)-start >= maxCPUs {
+			if load32(uintptr(unsafe.Pointer(&c.stop))) != 0 || load32(issued)-start >= maxCPUs {
 				return false
 			}
 			pause()
@@ -307,8 +337,10 @@ func (c *processor) endRead() {
 	releaseFlag(uintptr(unsafe.Pointer(&c.reading)))
 }
 
+// A grant for the next unissued ticket means the queue is empty.
+// Check the tail again in case a writer arrived during the lookup.
 func exclusive() bool {
-	return load32(uintptr(unsafe.Pointer(&big.serving))) != load32(uintptr(unsafe.Pointer(&big.next)))
+	return queueBusy(&big.next, &big.grants[0].value)
 }
 
 // startCPUs runs last in the initialization of the kernel.

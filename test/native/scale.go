@@ -868,6 +868,122 @@ func shortResidency() {
 	require(e == syscall.EINVAL, "unaligned mincore")
 }
 
+// A private wake can go directly to the selected thread. Park on
+// staging words first so that the checks never depend on a sleep or
+// on which CPU entered the kernel first. The two destinations have
+// the same short lookup tag. Only the full key may choose a waiter.
+func wakePairs() {
+	const wait, wake, move = 128, 129, 132
+	const rounds = 64
+	b, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(b)
+	base := uintptr(unsafe.Pointer(&b[0]))
+	done := make(chan int, 2)
+	for i := range 2 {
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			timeout := syscall.Timespec{Sec: 10}
+			for n := 0; n < rounds; {
+				_, _, e := syscall.Syscall6(syscall.SYS_FUTEX, base+16+uintptr(i)*8, wait, 0, uintptr(unsafe.Pointer(&timeout)), 0, 0)
+				if e == syscall.EINTR {
+					continue
+				}
+				require(e == 0, "private wait")
+				done <- i
+				n++
+			}
+		}()
+	}
+	until := time.Now().Add(15 * time.Second)
+	park := func(i int) {
+		from, to := base+16+uintptr(i)*8, base+uintptr(i)*4
+		for {
+			n, _, e := syscall.Syscall6(syscall.SYS_FUTEX, from, move, 0, 1, to, 0)
+			require(e == 0 && n <= 1 && time.Now().Before(until), "private wait did not park")
+			if n == 1 {
+				break
+			}
+			runtime.Gosched()
+		}
+	}
+	for round := range rounds {
+		park(0)
+		park(1)
+		for j := range 2 {
+			i := (round + j) & 1
+			to := base + uintptr(i)*4
+			for {
+				n, _, e := syscall.RawSyscall(syscall.SYS_FUTEX, to, wake, 1)
+				require(e == 0 && n <= 1, "private wake")
+				if n == 1 {
+					break
+				}
+				// A signal may interrupt the requeued wait. The
+				// worker retries on its original staging word.
+				park(i)
+			}
+			require(<-done == i, "woke a waiter on another word")
+			n, _, e := syscall.RawSyscall(syscall.SYS_FUTEX, to, wake, 1)
+			require(e == 0 && n == 0, "duplicate private wake")
+		}
+	}
+	fmt.Println("private futex pairs ok")
+}
+
+// Keep a pair of pinned threads exchanging a private futex until a
+// third runnable thread has taken several turns. Each side checks the
+// deadline so starvation also fails on a single CPU.
+func futexProgress() {
+	prior := runtime.GOMAXPROCS(3)
+	defer runtime.GOMAXPROCS(prior)
+	var turn, stop uint32
+	word := uintptr(unsafe.Pointer(&turn))
+	until := time.Now().Add(15 * time.Second)
+	done := make(chan bool, 2)
+	for side := range uint32(2) {
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			timeout := syscall.Timespec{Sec: 10}
+			for {
+				n := atomic.LoadUint32(&turn)
+				if n == ^uint32(0) {
+					break
+				}
+				if n&1 != side {
+					_, _, e := syscall.Syscall6(syscall.SYS_FUTEX, word, 128, uintptr(n), uintptr(unsafe.Pointer(&timeout)), 0, 0)
+					require(e == 0 || e == syscall.EAGAIN || e == syscall.EINTR, "peer stalled")
+					continue
+				}
+				if n&255 == 0 {
+					require(time.Now().Before(until), "observer starved")
+				}
+				next := n + 1
+				if atomic.LoadUint32(&stop) != 0 {
+					next = ^uint32(0)
+				}
+				atomic.StoreUint32(&turn, next)
+				woken, _, e := syscall.RawSyscall(syscall.SYS_FUTEX, word, 129, 1)
+				require(e == 0 && woken <= 1, "peer wake")
+			}
+			done <- true
+		}()
+	}
+	for range 16 {
+		start := atomic.LoadUint32(&turn)
+		for atomic.LoadUint32(&turn)-start < 64 {
+			require(time.Now().Before(until), "peer starved")
+			syscall.RawSyscall(syscall.SYS_SCHED_YIELD, 0, 0, 0)
+		}
+	}
+	atomic.StoreUint32(&stop, 1)
+	<-done
+	<-done
+	fmt.Println("private futex progress ok")
+}
+
 // Move waiters onto a staging word one at a time. This avoids guessing
 // when any particular worker has actually entered the kernel.
 func requeue() {
@@ -1117,6 +1233,8 @@ func main() {
 	faultRaces()
 	shortResidency()
 	requeue()
+	wakePairs()
+	futexProgress()
 	localStream()
 	pressure()
 	sharedUmask()

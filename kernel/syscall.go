@@ -129,26 +129,57 @@ func (p *process) futexKey(addr, op uint64) futexKey {
 type futexOp struct {
 	from, to         futexKey
 	wake, move, mask uint64
+	prefer           *process
 	done             uint64
 }
 
+// A tag is only a filter. Collisions and stale tags after a signal
+// or timeout are harmless because apply checks the status, full key
+// and bit mask before it can wake or move a waiter.
+func (key futexKey) tag() uint16 {
+	return uint16(key.addr>>2^key.addr>>16^key.owner) | 1
+}
+
 func (op *futexOp) apply(p *process) {
+	want := op.from.tag()
 	for i := range p.threads[:p.threadEnd] {
 		if op.done == op.wake+op.move {
 			return
+		}
+		if p.waitID[i] != want {
+			continue
 		}
 		w := &p.threads[i]
 		if w.status != waiting || w.futex != op.from || w.waitSet&op.mask == 0 {
 			continue
 		}
 		if op.done < op.wake {
+			p.waitID[i] = 0
 			w.status = runnable
-			p.share()
+			if op.prefer != p || !p.preferWaiter(i) {
+				p.share()
+			}
 		} else {
+			p.waitID[i] = op.to.tag()
 			w.futex = op.to
 		}
 		op.done++
 	}
+}
+
+// Repeated single wakes of the same private peer often precede
+// a wait by the caller. Switch locally in that case. First wakes
+// and changes of peer still wake an idle CPU for parallel work.
+func (p *process) preferWaiter(i int) bool {
+	c := thisCPU()
+	tid := p.threads[i].tid
+	previous := p.partner[c.selected]
+	p.partner[c.selected] = tid
+	if previous != tid || len(processes) != 1 || processes[0] != p || p.threads[i].running {
+		return false
+	}
+	c.preferred, c.yield = i, true
+	return true
 }
 
 func (p *process) wakeFutex(op futexOp) uint64 {
@@ -205,11 +236,16 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 				return timedOut
 			}
 		}
+		p.waitID[thisCPU().selected] = key.tag()
 		t.status, t.futex, t.deadline, t.waitSet = waiting, key, deadline, mask
 		thisCPU().yield = true
 		return 0
 	case 1, 10: // FUTEX_WAKE, FUTEX_WAKE_BITSET
-		return p.wakeFutex(futexOp{from: key, wake: uint64(uint32(val)), mask: mask})
+		o := futexOp{from: key, wake: uint64(uint32(val)), mask: mask}
+		if op == 0x81 && val == 1 { // FUTEX_WAKE_PRIVATE
+			o.prefer = p
+		}
+		return p.wakeFutex(o)
 	case 3, 4: // FUTEX_REQUEUE, FUTEX_CMP_REQUEUE
 		target := t.x[4]
 		if target%4 != 0 || int32(val) < 0 || int32(timeout) < 0 {

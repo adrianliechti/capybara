@@ -56,6 +56,7 @@ type thread struct {
 // Native processes need one address space identifier each. Virtual machines
 // and the shadow MMU have separate limits, see hyp_arm64.go and shadow.go.
 const maxProcesses = 63
+const maxThreads = 128
 
 const consoleOutput = 16 << 10 // what attach repeats
 
@@ -88,9 +89,11 @@ type process struct {
 	session      execSession
 	binds        [guest.MaxDisks]binding
 	volumes      [guest.MaxDisks]volumeFile
-	threads      [128]thread
-	threadEnd    int // bound scheduler scans by the highest occupied slot
-	current      int // thread that ran last
+	threads      [maxThreads]thread
+	waitID       [maxThreads]uint16 // futex tags to skip cold thread records
+	partner      [maxThreads]uint64 // last TID each slot woke on a private futex
+	threadEnd    int                // bound scheduler scans by the highest occupied slot
+	current      int                // round-robin cursor, independent of directed handoffs
 	exited       bool
 	userStop     bool // explicit Ctrl-], distinct from a program exiting with 130
 	host         *hostSession
@@ -558,15 +561,16 @@ func step() {
 
 // In a lone process, voluntary yields and futex waits can
 // hand off directly to a runnable peer. Revisit devices and waiters
-// after at most 16 turns. Stop starting turns after 20 us, on an
+// after at most 48 turns. Stop starting turns after 64 us, on an
 // interrupt or at the next timer, whichever comes first.
 func (p *process) dispatch(c *processor, id int, now uint64) {
-	limit := min(c.nextTimer, now+frequency()/50000)
+	limit := min(c.nextTimer, now+frequency()/15625)
+	last := -1
 	for turns := 1; id >= 0; turns++ {
-		p.current = id
+		c.selected, c.preferred = id, -1
 		t := &p.threads[id]
 		start := counter()
-		rotate := p.run()
+		rotate := p.run(t)
 		end := counter()
 		p.accountTime(t, end-start)
 
@@ -575,13 +579,43 @@ func (p *process) dispatch(c *processor, id int, now uint64) {
 			c.parked = c.lastPark != 0 && end-c.lastPark < frequency()/10000
 			c.lastPark = end
 		}
-		if !rotate || c.irqs != 0 || end >= limit || turns == 16 {
-			return
+		// If the waiter kept running, the old caller may need a CPU too.
+		if last >= 0 && t.status != waiting && p.threads[last].status == runnable && !p.threads[last].running {
+			p.share()
 		}
-		if p.stopped || p.exited || p.execing || !p.uses(c.index) || p.pending.bits != 0 ||
+		if !rotate || c.irqs != 0 || end >= limit || turns == 48 ||
+			p.stopped || p.exited || p.execing || !p.uses(c.index) || p.pending.bits != 0 ||
 			len(processes) != 1 || processes[0] != p {
+			// We didn't give the wake its intended turn. Restore the
+			// normal cross-CPU notification before rescheduling.
+			if c.preferred >= 0 {
+				p.share()
+			}
 			return
 		}
+		if c.preferred >= 0 {
+			if u := &p.threads[c.preferred]; u.status != runnable || u.running {
+				return
+			}
+			// Bound the caller's wait if its usual peer turns out to
+			// be compute-bound. Never postpone an earlier deadline.
+			if p.cpus&(p.cpus-1) != 0 {
+				if bound := end + frequency()/1000; bound < c.nextTimer {
+					c.nextTimer = bound
+					armTimer(bound)
+				}
+			}
+			last, id = id, c.preferred
+			continue
+		}
+		// Return to the caller only if no other CPU took it.
+		if last >= 0 && t.status == waiting {
+			if u := &p.threads[last]; u.status == runnable && !u.running {
+				id, last = last, -1
+				continue
+			}
+		}
+		last = -1
 		id = p.pick()
 	}
 }
@@ -662,6 +696,9 @@ func (p *process) pick() int {
 			id = 0
 		}
 		if t := &p.threads[id]; t.status == runnable && !t.running {
+			// Only an ordinary choice advances this cursor. Repeated
+			// handoffs must not starve unrelated runnable threads.
+			p.current = id
 			return id
 		}
 	}
@@ -670,9 +707,9 @@ func (p *process) pick() int {
 
 // run lets the current thread go on until it blocks or its slice ends.
 // It reports whether we may switch peers with the existing timer.
-func (p *process) run() (rotate bool) {
+func (p *process) run(t *thread) (rotate bool) {
 	p.activate()
-	c, t := thisCPU(), &p.threads[p.current]
+	c := thisCPU()
 	t.running = true
 	faulted := false
 	for c.yield = false; !c.yield && !p.exited && !p.execing && !p.stopped; {
@@ -700,7 +737,7 @@ func (p *process) run() (rotate bool) {
 			// A timed wait can hand off directly when the timer will
 			// already bring us back in time. Notify the home CPU
 			// of an earlier deadline below, as for any other wait.
-			rotate = c.yield && (n == 124 || n == 98 && t.status == waiting &&
+			rotate = c.yield && (n == 124 || c.preferred >= 0 || n == 98 && t.status == waiting &&
 				(t.deadline == 0 || t.deadline >= c.nextTimer))
 			if (result == again || result == connectPending) && t.status == runnable {
 				p.waitIO(t, n, result)
