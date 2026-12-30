@@ -29,20 +29,28 @@ const (
 // are in the store too.
 type volumeStore struct {
 	fs.Store
-	disk   block.Device
-	files  *fs.Volume
-	unit   *unit // nil for the main disk
-	busy   bool
-	used   []uint64 // for files that are larger than 64 KiB
-	chunks []uint32
-	memory [2]uint64 // of the files and of the store
-	blocks [2]int
+	disk    block.Device
+	files   *fs.Volume
+	unit    *unit // nil for the main disk
+	busy    bool
+	pending writeWindow
+	used    []uint64 // for files that are larger than 64 KiB
+	chunks  []uint32
+	memory  [2]uint64 // of the files and of the store
+	blocks  [2]int
 }
 
 var nextMountID uint64
 var store *volumeStore // of the main disk
 
+// All normal users, including volume clones, see a committed disk.
 func (s *volumeStore) Lock() {
+	s.acquire()
+	s.commitWrites()
+}
+
+// Only a potential continuation of an overwrite may skip the drain.
+func (s *volumeStore) acquire() {
 	for s.busy {
 		breathe()
 	}
@@ -132,6 +140,8 @@ func (store *volumeStore) mount(line *eventLine) {
 		}
 		return
 	}
+	// Only VirtIO has a batch-sized DMA buffer.
+	store.BatchWrites = disk == &drives && drives.Device == &virtioBlock
 	store.memory[1], store.blocks[1] = memory, n
 	if err := store.files.Extend(&store.Store, store.used, store.chunks); err != fs.OK {
 		line.text(", no space for large files: ")

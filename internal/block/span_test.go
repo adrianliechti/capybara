@@ -55,3 +55,56 @@ func TestSpan(t *testing.T) {
 		t.Fatal("nothing should be left")
 	}
 }
+
+type limitedDisk struct {
+	Span
+	calls []partRequest
+	fail  int
+}
+
+type partRequest struct {
+	sector uint64
+	size   int
+	write  bool
+}
+
+func (d *limitedDisk) Move(sector uint64, b []byte, write bool) bool {
+	d.calls = append(d.calls, partRequest{sector, len(b), write})
+	return len(d.calls) != d.fail
+}
+
+func TestTransferLimit(t *testing.T) {
+	var d limitedDisk
+	d.Init(&d, 800, false)
+	d.Narrow(80)
+	b := make([]byte, MaxBatch)
+	// Reject the whole range, even if the first request would fit.
+	if d.SetLimit(SectorSize-1) || d.WriteBatch(209, b) || d.Write(0, b) ||
+		d.WriteBatch(0, b[:len(b)-1]) || d.WriteBatch(0, make([]byte, len(b)+SectorSize)) || len(d.calls) != 0 {
+		t.Fatal("accepted invalid transfer", d.calls)
+	}
+	if !d.WriteBatch(208, b) || len(d.calls) != 4 || d.calls[3] != (partRequest{672, MaxTransfer, true}) {
+		t.Fatal("ordinary transfer limit", d.calls)
+	}
+	d.calls = nil
+	if !d.SetLimit(^uint32(0)) || !d.WriteBatch(208, b) || len(d.calls) != 1 || d.calls[0] != (partRequest{288, len(b), true}) {
+		t.Fatal("single batch", d.calls)
+	}
+	// The driver reports a segment size that is not a sector multiple.
+	d.calls = nil
+	if !d.SetLimit(3*SectorSize+1) || !d.Read(4, b[:5*SectorSize]) || !d.Whole(1, b[:SectorSize], true) ||
+		len(d.calls) != 3 || d.calls[0] != (partRequest{84, 3 * SectorSize, false}) ||
+		d.calls[1] != (partRequest{87, 2 * SectorSize, false}) || d.calls[2] != (partRequest{1, SectorSize, true}) {
+		t.Fatal("split or raw request", d.calls)
+	}
+	d.calls = nil
+	d.fail = 2
+	if d.WriteBatch(0, b) || len(d.calls) != 2 || d.calls[1] != (partRequest{83, 3 * SectorSize, true}) {
+		t.Fatal("continued after failed transfer", d.calls)
+	}
+	d.calls = nil
+	d.Init(&d, 800, true)
+	if d.WriteBatch(0, b) || len(d.calls) != 0 {
+		t.Fatal("read-only batch")
+	}
+}

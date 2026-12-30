@@ -100,6 +100,10 @@ type Volume struct {
 	UUID   UUID
 	label  [MaxLabel]byte
 
+	// Set after Mount if the device accepts synchronous writes up to
+	// block.MaxBatch from the mount's transfer buffer.
+	BatchWrites bool
+
 	dev      block.Device
 	readOnly bool
 	damaged  bool

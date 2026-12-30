@@ -575,7 +575,7 @@ A PC that starts by itself, and takes [updates](#update-capybara), needs `build/
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 
-`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner-debian.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
+`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner-debian.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC and VirtIO for the screen. Networking prefers VirtIO. With no VirtIO network device it also runs with QEMU’s Intel 82574L, Intel 82576 and Realtek RTL8139C+ controllers, using polling. See [the emulator tests](network-performance.md#repeating-the-tests). There is no image of a disk that takes updates.
 
 | Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |
@@ -583,9 +583,9 @@ A PC that starts by itself, and takes [updates](#update-capybara), needs `build/
 | Disks | NVMe, SATA through AHCI, VirtIO SCSI with disks that are there at the start | Disks that turn, SATA behind a controller in RAID mode |
 | USB keyboards and disks | xHCI, the controller for USB 3 | Taking it over from the firmware, ports that an older chipset shares with USB 2 |
 | PS/2 keyboard | The controller of QEMU and of the server | One in a physical PC |
-| Network | VirtIO, Intel 82574L, Intel 82576 | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
+| Network | VirtIO, Intel 82574L, Intel 82576, Realtek RTL8139 in C+ mode | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
 
-The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. If there are several, Capybara takes the first with a cable.
+The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. On x86-64, Capybara takes the first linked controller or VirtIO device it finds.
 
 ### Disks of a PC
 

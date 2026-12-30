@@ -212,7 +212,7 @@ func TestSpareReclaim(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := testFrames(2)
-			first, second := f.Lend(0), f.Lend(1)
+			second, first := f.Lend(1), f.Lend(0)
 			if first == 0 || second == 0 || first == second || f.Lend(2) != 0 || f.Lend(0) != first || f.Free() != 2*BlockSize {
 				t.Fatal("spare used allocator capacity")
 			}
@@ -244,5 +244,46 @@ func TestSpareReuse(t *testing.T) {
 		if !f.ReleasePage(cache) || f.Spare(slot) != 0 || f.Free() != BlockSize {
 			t.Fatal("stale data returned with free block", round)
 		}
+	}
+}
+
+// Borrow every slot, leaving space for unrelated allocations at the
+// front. Under pressure even the final loan must be reclaimable.
+func TestSparePressure(t *testing.T) {
+	const n = SpareBlocks + 2
+	f := testFrames(n)
+	var slots [SpareBlocks]uint64
+	for i := range slots {
+		slots[i] = f.Lend(i)
+		if slots[i] == 0 || f.Free() != n*BlockSize {
+			t.Fatal("missing loan or charged memory", i)
+		}
+	}
+	page, block := f.Page(), f.Block()
+	if page == 0 || block == 0 {
+		t.Fatal("lost free space")
+	}
+	for i, address := range slots {
+		if f.Spare(i) != address {
+			t.Fatal("evicted while unused blocks were free", i)
+		}
+	}
+	if !f.ReleasePage(page) || !f.ReleaseBlock(block) || f.Run(n) != f.base || f.Free() != 0 {
+		t.Fatal("could not reclaim whole run")
+	}
+	for i := range slots {
+		if f.Spare(i) != 0 || f.Lend(i) != 0 {
+			t.Fatal("stale address after reclaim", i)
+		}
+	}
+	// The empty list lost its tail. Rebuild it in a different order.
+	for i := range n {
+		if !f.ReleaseBlock(f.base + uint64(i)*BlockSize) {
+			t.Fatal("release", i)
+		}
+	}
+	last := f.Lend(0)
+	if last == 0 || f.PageRun(1) == last || f.Spare(0) != last {
+		t.Fatal("wrong tail after refill")
 	}
 }

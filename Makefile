@@ -598,7 +598,7 @@ native-test-program: all
 
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestNative(Console|Grow|Writeback)?$$' -count=1 -v ./test
 
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
@@ -632,7 +632,7 @@ bench-futex: all $(BUILD)/disk
 bench-rewrite: all $(BUILD)/disk
 	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
 	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/rewritebench.elf test/bench/rewrite.go
-	$(TEST_ENV) TEST_REWRITEBENCH="$(BUILD_ABS)/rewritebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+	$(TEST_ENV) TEST_REWRITEBENCH="$(BUILD_ABS)/rewritebench.elf" TEST_WRITEBACK="$(WRITEBACK)" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestRewriteThroughput$$' -count=$(SCALE_RUNS) -v ./test
 
 .PHONY: bench-stdlib

@@ -81,6 +81,15 @@ func runProbe(t *testing.T, program string, mib int, success string, files bool,
 	config := fmt.Sprintf("guest=native image=probe cpus=8 memory=%d", mib)
 	if files {
 		config += " files=scratch"
+		switch os.Getenv("TEST_WRITEBACK") {
+		case "", "off":
+			t.Log("commit each write")
+		case "on":
+			config += " writeback=on"
+			t.Log("buffer adjacent overwrites")
+		default:
+			t.Fatal("use WRITEBACK=on or WRITEBACK=off")
+		}
 	}
 	for _, arg := range args {
 		config += " arg=" + arg

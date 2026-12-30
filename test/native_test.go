@@ -182,6 +182,77 @@ func runNative(t *testing.T, m *machine, free int, want string) {
 	}
 }
 
+// Stop the emulator while the mount is live. Inspect the raw volume
+// from the host so a fresh mount cannot hide a stale read cache.
+func TestNativeWriteback(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	for _, mode := range []string{"exit", "idle", "busy"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "outer.img")
+			image(t, "create", path, "128")
+			image(t, "import-image", path, "program", elf)
+			m := withDisk(t, path)
+			m.expect("volume create home 64", "")
+			m.expect("write writer.vm guest=native image=program files=home cpus=4 writeback=on arg=writeback arg="+mode, "")
+			free := m.free()
+			m.send("start writer")
+			if out := m.until(prompt); !strings.Contains(out, "Started process") {
+				t.Fatal(out)
+			}
+			if mode == "exit" {
+				if exit := m.until(prompt); !strings.Contains(exit, "writer exited with status 0") {
+					m.send("log writer")
+					t.Fatal(exit, m.until(prompt))
+				}
+				if m.free() != free {
+					t.Fatal("writeback retained memory")
+				}
+				m.stop()
+			} else {
+				m.send("attach writer")
+				if mode == "idle" {
+					m.until("timer elapsed\n")
+				} else {
+					m.until("writing pages\n")
+					time.Sleep(9 * time.Millisecond)
+				}
+				if err := m.cmd.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				m.cmd.Wait()
+			}
+			home := filepath.Join(dir, "home.img")
+			image(t, "check", path)
+			image(t, "export", path, "home", home)
+			diskTool(t, "--native", "check", home)
+			raw := []byte(diskTool(t, "--native", "cat", home, "record"))
+			if len(raw) != 768<<10 {
+				t.Fatal("wrong file length", len(raw))
+			}
+			const page = 4096
+			for i := 0; i < len(raw)/page; i++ {
+				var want byte
+				if i < 10 {
+					want = byte(i + 1)
+				}
+				if mode == "busy" && i >= 64 {
+					want = raw[i*page]
+					if want == 0 {
+						t.Fatal("lost completed range", i)
+					}
+				}
+				if !bytes.Equal(raw[i*page:(i+1)*page], bytes.Repeat([]byte{want}, page)) {
+					t.Fatal("stale or torn page", i)
+				}
+			}
+		})
+	}
+}
+
 func TestNative(t *testing.T) {
 	elf := os.Getenv("TEST_NATIVE")
 	if elf == "" {
@@ -286,6 +357,8 @@ func TestNative(t *testing.T) {
 	runNative(t, m, free, "fresh")
 	m.expect("write app.vm image=program guest=native files=home cpus=4", "")
 	runNative(t, m, free, "fresh")
+	runNative(t, m, free, "existing")
+	m.expect("write app.vm image=program guest=native files=home cpus=4 writeback=on", "")
 	runNative(t, m, free, "existing")
 	m.expect("cat private", "hidden\n")
 	m.stop()

@@ -320,6 +320,19 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.closeRange(uint32(a), uint32(b), uint32(c))
 	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 54, 55, 56, 61, 78, 79, 80, 88, 276, 291, 439, 452:
 		return p.fileOp(n, a, b, c, d, x[4])
+	case 81, 267: // sync, syncfs
+		if n == 267 {
+			if f := p.file(a); f == nil || (f.kind != regularFile && f.kind != directoryFile) {
+				return badFD
+			}
+		}
+		if p.app != nil && p.app.disk != nil {
+			err := p.app.disk.syncWrites()
+			if n == 267 {
+				return err
+			}
+		}
+		return 0
 	case 46, 47, 62, 67, 68, 69, 70, 82, 83:
 		if p.volume(a) != nil {
 			return p.volumeCall(n, a, b, c, d)

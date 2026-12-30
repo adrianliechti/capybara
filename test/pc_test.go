@@ -438,12 +438,8 @@ func TestPCNetwork(t *testing.T) {
 		disk := filepath.Join(t.TempDir(), "network.img")
 		t.Run(device, func(t *testing.T) {
 			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device "+device+",netdev=net0"))
-			start := bootPC
-			if name == "VirtIO network" {
-				start = bootUEFI
-			}
 			image(t, "create", disk, "64")
-			m, banner := start(t, diskArgs(disk)...)
+			m, banner := bootUEFI(t, diskArgs(disk)...)
 			if !strings.Contains(banner, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(banner)
 			}
@@ -462,9 +458,19 @@ func TestPCNetwork(t *testing.T) {
 			}
 		})
 	}
+	if os.Getenv("TEST_ARCH") == "arm64" {
+		t.Run("prefer-virtio", func(t *testing.T) {
+			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device e1000e -device virtio-net-pci,netdev=net0"))
+			m, banner := bootUEFI(t)
+			if !strings.Contains(banner, "\nVirtIO network  /  10.0.2.15") {
+				t.Fatal(banner)
+			}
+			m.stop()
+		})
+	}
 	t.Run("unknown", func(t *testing.T) {
 		t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device vmxnet3,netdev=net0 -device e1000e"))
-		m, banner := bootPC(t)
+		m, banner := bootUEFI(t)
 		if !strings.Contains(banner, "\nno driver for the network controller 15ad:07b0\nIntel 82574L  /  waiting for DHCP\n") {
 			t.Fatal(banner)
 		}

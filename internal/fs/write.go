@@ -126,11 +126,18 @@ func (v *Volume) Append(src []byte) Result {
 // writeStaging writes the staging buffer.
 func (v *Volume) writeStaging() Result {
 	w := &v.draft
-	n := node(w.node[:])
 	size := round(w.n)
 	clear(v.staging[w.n:size])
+	return v.writeData(v.staging[:size])
+}
+
+// Write complete sectors at the current draft position. The caller
+// keeps the source stable until the last device transfer finishes.
+func (v *Volume) writeData(b []byte) Result {
+	w := &v.draft
+	n := node(w.node[:])
 	offset := w.base
-	for b := v.staging[:size]; len(b) > 0; {
+	for len(b) > 0 {
 		inside := int(offset % BlockSize)
 		at := int(offset / BlockSize)
 		if at == w.blocks {
@@ -139,7 +146,7 @@ func (v *Volume) writeStaging() Result {
 			}
 		}
 		start, count := v.find(n, &w.at, at)
-		part := min(len(b), min(count, MaxSize/BlockSize+1)*BlockSize-inside)
+		part := min(len(b), block.MaxBatch, min(count, block.MaxBatch/BlockSize+1)*BlockSize-inside)
 		if err := v.transfer(start, uint64(inside), b[:part], true); err != OK {
 			return err
 		}

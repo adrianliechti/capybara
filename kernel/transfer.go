@@ -83,10 +83,14 @@ func (p *process) transferFile(t *thread, call uint64) uint64 {
 	src.refs++
 	dst.refs++
 	disk := src.kind == regularFile || dst.kind == regularFile
+	var n uint64
 	if disk {
 		p.app.disk.lock()
+		n = p.app.disk.writeErr
 	}
-	n := p.transferChunk(src, dst, inOffset, outOffset, count, call == 285)
+	if n == 0 {
+		n = p.transferChunk(src, dst, inOffset, outOffset, count, call == 285)
+	}
 	if disk {
 		p.app.disk.unlock()
 	}

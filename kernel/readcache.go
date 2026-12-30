@@ -22,6 +22,10 @@ type readRegion struct {
 var readRegions [vm.SpareBlocks]readRegion
 var readClock uint64
 
+// A hint saves a full search on repeated hits. Check the complete
+// identity and the current loan even when a file number is reused.
+var readHints [vm.SpareBlocks]uint8
+
 func (d *appDisk) forgetReads() {
 	d.prevID = 0
 	if !d.cached {
@@ -36,34 +40,52 @@ func (d *appDisk) forgetReads() {
 }
 
 func (d *appDisk) region(id int, base uint64, save bool) int {
-	// Prefer an empty or reclaimed slot, otherwise replace the
-	// least recently used region. The memory stays on the free list.
-	victim, empty := 0, -1
+	hint := &readHints[(uint64(id)*31+base/blockSize)%vm.SpareBlocks]
+	if r := &readRegions[*hint]; r.disk == d && r.id == id && r.base == base && frames.Spare(int(*hint)) != 0 {
+		return int(*hint)
+	}
+
 	for i := range readRegions {
 		r := &readRegions[i]
 		if r.disk == d && r.id == id && r.base == base && frames.Spare(i) != 0 {
+			*hint = uint8(i)
 			return i
-		}
-		if save {
-			if r.disk == nil || frames.Spare(i) == 0 {
-				empty = i
-			} else if r.last < readRegions[victim].last {
-				victim = i
-			}
 		}
 	}
 	if !save {
 		return -1
 	}
-	if empty >= 0 {
-		victim = empty
+	i := readSlot()
+	if i >= 0 {
+		readRegions[i] = readRegion{disk: d, id: id, base: base}
+		*hint = uint8(i)
+		d.cached = true
 	}
-	if frames.Lend(victim) == 0 {
-		return -1
+	return i
+}
+
+// Prefer an unused loan to taking another block. When all free
+// blocks are lent, reuse the least recently used one even if the
+// index still has room.
+func readSlot() int {
+	empty, oldest := -1, -1
+	for i := range readRegions {
+		if frames.Spare(i) == 0 {
+			empty = i
+			continue
+		}
+		r := &readRegions[i]
+		if r.disk == nil {
+			return i
+		}
+		if oldest < 0 || r.last < readRegions[oldest].last {
+			oldest = i
+		}
 	}
-	readRegions[victim] = readRegion{disk: d, id: id, base: base}
-	d.cached = true
-	return victim
+	if empty >= 0 && frames.Lend(empty) != 0 {
+		return empty
+	}
+	return oldest
 }
 
 // Never keep these bytes across an allocation or a drop of the kernel lock.

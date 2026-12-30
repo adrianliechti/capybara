@@ -577,38 +577,49 @@ func TestRewriteAfterRandomWrites(t *testing.T) {
 	}
 }
 
-// One 256 KiB write spans four device transfers. Cut power at each
-// transfer boundary, the data barrier, publication or the final flush.
+// Commit ordinary writes, a single batch, and a two-batch draft.
+// Cut power at 64 KiB boundaries, both barriers and publication.
 // A metadata-only rewrite can be interrupted at publication too.
 func TestCachedRewriteRecovery(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { cachedRewriteRecovery(t, false, 4) })
+	t.Run("batch", func(t *testing.T) { cachedRewriteRecovery(t, true, 4) })
+	t.Run("two-batches", func(t *testing.T) { cachedRewriteRecovery(t, true, 8) })
+}
+
+func cachedRewriteRecovery(t *testing.T, batch bool, parts int) {
 	v, base := small(t)
 	v.UnixNames = true
 	name := []byte("write")
-	before := noise(6*MaxSize, 17)
+	before := noise((parts+2)*MaxSize, 17)
 	want(t, v.Write(name, before, false), OK)
 	e, r := v.Stat(name)
 	want(t, r, OK)
 	want(t, v.SetMetadata(e.Number, 0600, 2, 3, 4), OK)
 	free, initial := v.FreeBytes(), bytes.Clone(base.b)
 	const sectors = MaxSize / block.SectorSize
-	old := before[MaxSize : 5*MaxSize]
+	old := before[MaxSize : (parts+1)*MaxSize]
 	for _, same := range []bool{false, true} {
 		next := bytes.Clone(before)
-		patch := next[MaxSize : 5*MaxSize]
+		patch := next[MaxSize : (parts+1)*MaxSize]
 		var steps int
 		if !same {
 			copy(patch, noise(len(patch), 21))
-			steps = 4*sectors + 1
+			steps = parts*sectors + 1
 		}
 		steps += 2 // root sector and its flush
 		for cut := 1; cut <= steps+1; cut++ {
-			if !same && cut <= 4*sectors && cut%sectors > 1 {
+			if !same && cut <= parts*sectors && cut%sectors > 1 {
 				continue
 			}
 			for _, prefix := range []int{0, 257, block.SectorSize} {
 				copy(base.b, initial)
 				d := &interruptedDisk{memoryDisk: base, cut: cut, prefix: prefix}
-				want(t, mount(v, d), OK)
+				if batch {
+					want(t, mount(v, &batchDisk{Device: d}), OK)
+					v.BatchWrites = true
+				} else {
+					want(t, mount(v, d), OK)
+				}
 				r := v.RewriteCached(e.Number, MaxSize, patch, e.Size, 10, old)
 				if cut <= steps {
 					want(t, r, IOError)

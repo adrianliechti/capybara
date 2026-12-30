@@ -226,6 +226,8 @@ func (d *e1000) Send(frame []byte) bool {
 			return false // e.g. without a cable
 		}
 	}
+	// Observe completion before overwriting a buffer the device owned.
+	barrier()
 	n := buffer.Copy(d.out[slot][:], frame)
 	command := uint64(n) | 0xb<<24 // end of packet, checksum, report the status
 	if d.queues {

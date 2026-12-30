@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -28,8 +29,14 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 	if f.kind == regularFile {
 		v := p.app.disk
 		f.refs++
-		v.lock()
-		n := p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
+		var n uint64
+		if write && v.writeback {
+			store.acquire()
+			n = p.bufferedWrite(f, addr, count, offset, advance)
+		} else {
+			v.lock()
+			n = p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
+		}
 		v.unlock()
 		p.dropFile(f)
 		return n
@@ -91,6 +98,9 @@ func (p *process) regularTransfer(f *description, addr, count, offset uint64, wr
 	// the whole range under the kernel lock and commit it as one
 	// draft. Retain short-write behavior on a bad page or full disk.
 	d := p.app.disk
+	if d.writeErr != 0 {
+		return d.writeErr
+	}
 	if write && !atEnd && d.backing.store != nil && count > fs.MaxSize &&
 		count <= uint64(len(d.buffer)) && (offset|count)&pageMask == 0 {
 		if e, ok := d.Entry(f.id); ok && offset <= e.Size && count <= e.Size-offset {
@@ -137,7 +147,7 @@ func (p *process) overwriteVector(f *description, addr, n, offset uint64, advanc
 	if v == nil {
 		return 0, false
 	}
-	limit := min(uint64(len(d.buffer)), e.Size-offset)
+	limit := min(uint64(len(d.buffer)), transferMax, e.Size-offset)
 	var copied uint64
 	for i := range n {
 		data, size := v[2*i], v[2*i+1]
@@ -147,7 +157,7 @@ func (p *process) overwriteVector(f *description, addr, n, offset uint64, advanc
 		if size > limit-copied || !p.resident(data, size, false) {
 			return 0, false
 		}
-		copy(d.buffer[copied:], raw(data, size))
+		buffer.Copy(d.buffer[copied:], raw(data, size))
 		copied += size
 	}
 	if copied == 0 || copied&pageMask != 0 {
@@ -180,7 +190,7 @@ func (p *process) regularIO(f *description, addr, count, offset uint64, write, a
 		if in == nil {
 			return badAddress
 		}
-		copy(v.buffer, in)
+		buffer.Copy(v.buffer, in)
 		if why := v.writeFileData(f.id, offset, v.buffer[:count], e.Size, fileTime()); why != fs.OK {
 			return fileError(why)
 		}
@@ -279,7 +289,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		return f.pos
 	case 80:
 		return p.putStat(n, p.statData(f), a)
-	case 82, 83: // WFS2 commits each write
+	case 82, 83: // the mount lock drained any buffered overwrite
 		if f.kind == directoryFile || f.kind == regularFile {
 			return 0
 		}

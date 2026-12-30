@@ -272,3 +272,28 @@ func TestSocketLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestPollInterval(t *testing.T) {
+	for _, hz := range []uint64{1_000_000, 3_579_545, 24_000_000, 62_500_000, 1_000_000_000} {
+		fast, idle := hz/20000, hz/1000
+		if PollInterval(hz, 0) != fast || PollInterval(hz, hz/500) != hz/5000 ||
+			PollInterval(hz, ^uint64(0)) != idle {
+			t.Fatalf("wrong burst, short pause or idle interval at %d Hz", hz)
+		}
+		// Simulate one isolated frame. Bound the wakeups even when
+		// no other traffic arrives and the counter rounds down.
+		var elapsed, count, previous uint64
+		for elapsed < hz/100 {
+			wait := PollInterval(hz, elapsed)
+			if wait < fast || wait < previous || wait > idle || count >= 43 {
+				t.Fatalf("poll %d at %d Hz after %d ticks waited %d", count, hz, elapsed, wait)
+			}
+			elapsed += wait
+			previous = wait
+			count++
+		}
+		if PollInterval(hz, elapsed) != idle {
+			t.Fatalf("still polling quickly after 10 ms at %d Hz", hz)
+		}
+	}
+}

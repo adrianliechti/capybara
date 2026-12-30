@@ -25,6 +25,7 @@ type Frames struct {
 	base           uint64
 	blocks         []Block
 	empty, partial int32 // lists of blocks, one plus the first index
+	last           int32 // tail of empty, where the read cache borrows memory
 	total, free    uint64
 }
 
@@ -58,6 +59,8 @@ func (f *Frames) push(list *int32, i int32) {
 	b.prev, b.next = 0, *list
 	if b.next != 0 {
 		f.blocks[b.next-1].prev = i + 1
+	} else if list == &f.empty {
+		f.last = i + 1
 	}
 	*list = i + 1
 }
@@ -75,6 +78,8 @@ func (f *Frames) remove(list *int32, i int32) {
 	}
 	if b.next != 0 {
 		f.blocks[b.next-1].prev = b.prev
+	} else if list == &f.empty {
+		f.last = b.prev
 	}
 	b.next, b.prev = 0, 0
 }
@@ -276,7 +281,10 @@ func (f *Frames) ReleaseBlock(addr uint64) bool {
 
 // Free blocks can temporarily hold discardable data. A slot loses its
 // address as soon as an allocation takes any part of that block.
-const SpareBlocks = 16
+// Bound the index, leaving the data on the free list. Each entry
+// describes at most 2 MiB and Block.spare stores one plus the index.
+const SpareBlocks = 128
+const _ uint8 = SpareBlocks
 
 func (f *Frames) Spare(slot int) uint64 { return f.spares[slot] }
 
@@ -286,7 +294,9 @@ func (f *Frames) Lend(slot int) uint64 {
 	if f.spares[slot] != 0 {
 		return f.spares[slot]
 	}
-	for link := f.empty; link != 0; {
+	// Borrow from the opposite end to Block and Page. An unrelated
+	// allocation should only evict useful data under pressure.
+	for link := f.last; link != 0; {
 		i := link - 1
 		b := &f.blocks[i]
 		if b.spare == 0 {
@@ -294,7 +304,7 @@ func (f *Frames) Lend(slot int) uint64 {
 			b.spare = uint8(slot + 1)
 			return f.spares[slot]
 		}
-		link = b.next
+		link = b.prev
 	}
 	return 0
 }

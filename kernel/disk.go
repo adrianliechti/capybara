@@ -47,7 +47,7 @@ const diskDMA = (maxCPUs+1)*block.MaxTransfer + fs.MaxSize
 // The I/O frame also has room for the main filesystem and the VirtIO
 // network payloads. Give each its own range outside the boot loader's
 // fixed kernel image window.
-const diskScratch = diskDMA + block.MaxTransfer
+const diskScratch = diskDMA + block.MaxBatch
 
 type ioScratch struct {
 	packets netPackets

@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	directFile     = 0x10000
 	directoryOnly  = 0x4000
 	noFollow       = 0x8000
 	exceptionLabel = " ESR="

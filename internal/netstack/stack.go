@@ -10,6 +10,14 @@ type Link interface {
 	Send(frame []byte) bool
 }
 
+// PollInterval returns the delay in counter ticks for a link without
+// receive interrupts. Look for ACKs every 50 us during a burst. As the
+// link goes quiet, wait a tenth of the time since the last frame, up to
+// 1 ms. This avoids a sudden jump in latency between short exchanges.
+func PollInterval(hz, elapsed uint64) uint64 {
+	return max(1, min(hz/1000, max(hz/20000, elapsed/10)))
+}
+
 type MAC [6]byte
 type IP uint32 // e.g. 0x0a00020f is 10.0.2.15
 

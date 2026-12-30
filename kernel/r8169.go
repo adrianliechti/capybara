@@ -173,6 +173,8 @@ func (d *r8169) Send(frame []byte) bool {
 			return false // e.g. without a cable
 		}
 	}
+	// Observe completion before overwriting a buffer the device owned.
+	barrier()
 	n := buffer.Copy(d.out[slot][:], frame)
 	if n < 60 {
 		clear(d.out[slot][n:60]) // not all of them fill up short frames

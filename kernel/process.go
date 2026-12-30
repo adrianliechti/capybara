@@ -492,6 +492,15 @@ func step() {
 	}
 	now := counter()
 	deadline := now + frequency()/100
+	if store != nil && store.pending.disk != nil && !store.busy {
+		if now >= store.pending.deadline {
+			store.Lock()
+			store.Unlock()
+			now = counter()
+		} else {
+			deadline = min(deadline, store.pending.deadline)
+		}
+	}
 	if c.index == 0 {
 		pollDevices(now, &deadline)
 	}
@@ -548,7 +557,7 @@ func step() {
 	}
 }
 
-// In a lone process, voluntary yields and untimed futex waits can
+// In a lone process, voluntary yields and futex waits can
 // hand off directly to a runnable peer. Revisit devices and waiters
 // after at most 16 turns. Stop starting turns after 20 us, on an
 // interrupt or at the next timer, whichever comes first.
@@ -661,7 +670,7 @@ func (p *process) pick() int {
 }
 
 // run lets the current thread go on until it blocks or its slice ends.
-// It reports whether the thread explicitly yielded or parked indefinitely.
+// It reports whether we may switch peers with the existing timer.
 func (p *process) run() (rotate bool) {
 	p.activate()
 	c, t := thisCPU(), &p.threads[p.current]
@@ -689,7 +698,11 @@ func (p *process) run() (rotate bool) {
 			t.syscall, t.arg = t.x[8], t.x[0]
 			n := t.syscallNumber()
 			result := p.call(t, n)
-			rotate = c.yield && (n == 124 || n == 98 && t.status == waiting && t.deadline == 0)
+			// A timed wait can hand off directly when the timer will
+			// already bring us back in time. Notify the home CPU
+			// of an earlier deadline below, as for any other wait.
+			rotate = c.yield && (n == 124 || n == 98 && t.status == waiting &&
+				(t.deadline == 0 || t.deadline >= c.nextTimer))
 			if (result == again || result == connectPending) && t.status == runnable {
 				p.waitIO(t, n, result)
 			}

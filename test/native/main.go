@@ -1630,7 +1630,142 @@ func terminal() {
 	fmt.Println("terminal ok")
 }
 
+// Writers share a mount buffer. Exercise independent offsets on both
+// sides of a cache boundary, then shrink a file with an outstanding write.
+func overwritePeers() {
+	const page, workers, pages = 4096, 4, 33
+	const start = 2<<20 - 64*page
+	const end = start + workers*pages*page
+	f, err := os.Create("peers")
+	check(err)
+	check(f.Truncate(end))
+	done := make(chan bool, workers)
+	for worker := range workers {
+		go func() {
+			// Use an unaligned source and reuse it immediately on return.
+			buf := make([]byte, page+1)[1:]
+			for i := worker * pages; i < (worker+1)*pages; i++ {
+				for j := range buf {
+					buf[j] = byte(i + 1)
+				}
+				n, err := f.WriteAt(buf, start+int64(i*page))
+				check(err)
+				require(n == page, "short peer overwrite")
+				clear(buf)
+			}
+			done <- true
+		}()
+	}
+	for range workers {
+		<-done
+	}
+	buf := make([]byte, page)
+	for i := range workers * pages {
+		_, err := f.ReadAt(buf, start+int64(i*page))
+		check(err)
+		require(bytes.Equal(buf, bytes.Repeat([]byte{byte(i + 1)}, page)), "mixed peer writes")
+	}
+	buf[0] ^= 1
+	_, err = f.WriteAt(buf, end-page)
+	check(err)
+	check(f.Truncate(end - page))
+	check(f.Truncate(end))
+	_, err = f.ReadAt(buf, end-page)
+	check(err)
+	require(bytes.Equal(buf, make([]byte, page)), "write survived truncation")
+	check(f.Close())
+	check(os.Remove("peers"))
+}
+
+// Write a durable prefix, then leave the last write to close, exit or
+// the timer. The power-loss case changes whole pages until QEMU stops.
+func writeback(mode string) {
+	const page = 4096
+	f, err := os.Create("record")
+	check(err)
+	buf := make([]byte, 768<<10)
+	_, err = f.Write(buf)
+	check(err)
+	check(f.Sync())
+	other, err := os.OpenFile("record", os.O_RDWR, 0)
+	check(err)
+	put := func(i int) {
+		part := buf[i*page : (i+1)*page]
+		for j := range part {
+			part[j] = byte(i + 1)
+		}
+		n, err := f.WriteAt(part, int64(i*page))
+		check(err)
+		require(n == page, "short overwrite")
+	}
+	if mode == "exit" {
+		overwritePeers()
+	}
+	put(0)
+	put(1)
+	check(syscall.Fdatasync(int(f.Fd())))
+	put(2)
+	check(f.Sync())
+	put(3)
+	tmp := make([]byte, 4*page)
+	_, err = other.ReadAt(tmp, 0)
+	check(err)
+	require(bytes.Equal(buf[:len(tmp)], tmp), "stale second descriptor")
+	put(4)
+	view, err := syscall.Mmap(int(other.Fd()), 4*page, page, syscall.PROT_READ, syscall.MAP_PRIVATE)
+	check(err)
+	require(bytes.Equal(buf[4*page:5*page], view), "stale file mapping")
+	check(syscall.Munmap(view))
+	put(5)
+	check(other.Close())
+	_, err = f.Seek(6*page, 0)
+	check(err)
+	for i := 6; i < 8; i++ {
+		n, err := f.Write(bytes.Repeat([]byte{byte(i + 1)}, page))
+		check(err)
+		require(n == page, "short sequential overwrite")
+	}
+	syscall.Sync()
+	put(8)
+	syncfs := uintptr(267)
+	if runtime.GOARCH == "amd64" {
+		syncfs = 306
+	}
+	_, _, errno := syscall.Syscall(syncfs, f.Fd(), 0, 0)
+	require(errno == 0, "syncfs")
+	put(9)
+	switch mode {
+	case "exit":
+		return // leave f open
+	case "idle":
+		time.Sleep(50 * time.Millisecond)
+		fmt.Println("timer elapsed")
+		time.Sleep(time.Minute)
+	case "busy":
+		const n = 16 << 10
+		for generation := 1; ; generation++ {
+			chunk := buf[:n]
+			for j := range chunk {
+				chunk[j] = byte(generation%251 + 1)
+			}
+			for at := 256 << 10; at < len(buf); at += n {
+				_, err = f.WriteAt(chunk, int64(at))
+				check(err)
+			}
+			if generation == 1 {
+				fmt.Println("writing pages")
+			}
+		}
+	default:
+		panic("unknown writeback test")
+	}
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "writeback" {
+		writeback(os.Args[2])
+		return
+	}
 	switch os.Args[0] {
 	case "/bin/terminal":
 		terminal()

@@ -13,7 +13,7 @@ type pcNIC struct {
 }
 
 // recognize takes the two numbers of a PCI device. Those of Intel are in groups
-// that a driver treats alike, see e1000_amd64.go.
+// that a driver treats alike, see e1000.go.
 func recognizeNIC(vendor, device uint32) (n pcNIC) {
 	switch vendor {
 	case virtioVendor:
@@ -67,8 +67,8 @@ var (
 	pcNICName string
 )
 
-// startNIC takes the first controller that is connected, or just the first.
-func startNIC() string {
+// startPCINIC takes the first controller that is connected, or just the first.
+func startPCINIC() string {
 	chosen, model, base := pciDevice(0), pcNIC{}, uintptr(0)
 	for _, d := range pciDevices() {
 		if d.class() != pciEthernet {
@@ -113,7 +113,7 @@ func startNIC() string {
 	}
 	clear(physicalMemory(memory, blockSize))
 	chosen.master()
-	nicPolled = !chosen.interruptAt(networkVector)
+	nicPolled = !chosen.networkInterrupt()
 	var problem string
 	if model.realtek {
 		chosen.keepAwake()

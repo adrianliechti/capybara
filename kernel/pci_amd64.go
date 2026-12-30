@@ -4,8 +4,8 @@ package main
 
 // The interrupts of PCI devices are messages (MSI) to CPU 0.
 
-// interruptAt has the device send its interrupts (MSI) to CPU 0.
-func (d pciDevice) interruptAt(vector uint32) bool {
+// networkInterrupt has the device send its interrupts (MSI) to CPU 0.
+func (d pciDevice) networkInterrupt() bool {
 	at := d.capability(pciMSI)
 	if at == 0 {
 		return false
@@ -17,7 +17,7 @@ func (d pciDevice) interruptAt(vector uint32) bool {
 		d.write(at+8, 0)
 		data = at + 12
 	}
-	d.write(data, vector)
+	d.write(data, networkVector)
 	if head&(1<<24) != 0 {
 		d.write(data+4, 0) // no mask
 	}

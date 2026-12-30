@@ -201,17 +201,21 @@ func (p *process) closeFD(fd uint64) uint64 {
 	for p.top != 0 && p.fds[p.top-1].file == nil {
 		p.top--
 	}
-	p.closeDescription(f)
-	return 0
+	return p.closeDescription(f)
 }
 
 // Any close on this inode drops the process's POSIX locks. Temporary
 // references used by an in-flight syscall do not count as closes.
-func (p *process) closeDescription(f *description) {
+func (p *process) closeDescription(f *description) uint64 {
+	var err uint64
 	if f.kind == regularFile && f.flags&pathOnly == 0 {
 		p.app.locks.Release(f.id, int(p.pid))
+		if d := p.app.disk; d != nil {
+			err = d.syncWrites()
+		}
 	}
 	p.dropFile(f)
+	return err
 }
 
 // close_range operates on ordinary descriptors. A process already owns
@@ -568,10 +572,14 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 	// A disk operation may yield and another thread may reuse fd.
 	// Pin the description for the entire vector.
 	f.refs++
+	var result uint64
 	if f.kind == regularFile {
 		p.app.disk.lock()
+		result = p.app.disk.writeErr
 	}
-	result := p.vectorTransfer(t, f, fd, addr, n, offset, write, positioned, atEnd)
+	if result == 0 {
+		result = p.vectorTransfer(t, f, fd, addr, n, offset, write, positioned, atEnd)
+	}
 	if f.kind == regularFile {
 		p.app.disk.unlock()
 	}

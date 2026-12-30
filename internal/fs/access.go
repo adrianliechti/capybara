@@ -252,13 +252,24 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 // range keep their contents, or are zero beyond the old end. Keep the file
 // number through renames, even for an unlinked private file.
 func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified uint64) Result {
-	return v.RewriteCached(number, offset, src, size, modified, nil)
+	return v.rewrite(number, offset, src, size, modified, nil, nil)
 }
 
+// MaxOverwrite bounds a buffered draft. Each transfer still observes
+// the extent boundaries and the device's batch limit.
+const MaxOverwrite = 2 * block.MaxBatch
+
 // RewriteCached accepts an optional exact copy of the committed bytes
-// covered by src. The caller owns the mount lock and guarantees their
-// identity. Consume the copy before any device I/O can reclaim it.
+// covered by src. The caller owns the mount lock and keeps src stable
+// until the call returns. Only previous can be reclaimed during I/O.
 func (v *Volume) RewriteCached(number int, offset uint64, src []byte, size, modified uint64, previous []byte) Result {
+	return v.rewrite(number, offset, src, size, modified, previous, src)
+}
+
+// Keep a separate reference to the mount's buffer. Passing an
+// arbitrary src to Device.Write would make stack buffers in ordinary
+// Rewrite callers escape to a heap that the kernel does not have.
+func (v *Volume) rewrite(number int, offset uint64, src []byte, size, modified uint64, previous, stable []byte) Result {
 	if size > maxLength || offset > size || uint64(len(src)) > size-offset {
 		return TooLarge
 	}
@@ -300,8 +311,8 @@ func (v *Volume) RewriteCached(number int, offset uint64, src []byte, size, modi
 
 	// Only complete blocks need no old bytes at the edges. Check
 	// equality byte for byte before omitting a data write.
-	cached := size == e.Size && len(previous) == len(src) &&
-		offset%BlockSize == 0 && len(src)%BlockSize == 0
+	full := size == e.Size && offset%BlockSize == 0 && len(src)%BlockSize == 0
+	cached := full && len(previous) == len(src)
 	if cached && string(previous) == string(src) {
 		mode, _ := v.Attributes(number)
 		accessed, _, _ := v.Times(number)
@@ -318,15 +329,18 @@ func (v *Volume) RewriteCached(number int, offset uint64, src []byte, size, modi
 	if (size == e.Size || end == size && size > e.Size) && (offset != 0 || end < e.Size) {
 		// A borrowed page can disappear at the first device wait.
 		// Compute the complete CRC delta while it is still available.
-		var diff uint32
+		edit := replacement{cached: cached}
 		if cached {
-			diff = v.crc.Difference(0, previous, src)
+			edit.diff = v.crc.Difference(0, previous, src)
+		}
+		if full && v.BatchWrites && len(src) > MaxSize && len(src) <= MaxOverwrite {
+			edit.batch = stable
 		}
 		if err := v.startRewrite(slot, false, modified); err != OK {
 			return err
 		}
 		v.begin()
-		if err := v.finishDraft(v.replaceBlocks(offset, src, size, cached, diff)); err != Full {
+		if err := v.finishDraft(v.replaceBlocks(offset, src, size, edit)); err != Full {
 			return err
 		}
 	}

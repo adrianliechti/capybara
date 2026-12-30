@@ -130,6 +130,11 @@ func powerAction(action shell.Action) {
 	if action == shell.Reboot {
 		tryNext()
 	}
+	// Finish the last pending native overwrite on an orderly stop.
+	if store != nil && store.pending.disk != nil {
+		store.Lock()
+		store.Unlock()
+	}
 	keep(recovery.Ended)
 	if action == shell.PowerOff {
 		printText("Powering off.\n")

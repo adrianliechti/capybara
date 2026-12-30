@@ -44,10 +44,12 @@ type appDisk struct {
 	blocks int
 	buffer []byte
 
-	cached   bool // may own clean pages in readRegions
-	writing  bool // regular write holds the mount lock and updates clean pages on return
-	prevID   int
-	nextRead uint64
+	writeback bool   // opt in to sequential overwrites on a private volume
+	writeErr  uint64 // first deferred error, reported until unmount
+	cached    bool   // may own clean pages in readRegions
+	writing   bool   // regular write holds the mount lock and updates clean pages on return
+	prevID    int
+	nextRead  uint64
 
 	pages   [temporarySize / pageSize]uintptr
 	backing volumeFile
@@ -56,7 +58,7 @@ type appDisk struct {
 
 // Allocate the disk and its maps together. A small filesystem, including
 // the temporary one, still takes just one block.
-func newAppDisk(size uint64) *appDisk {
+func newAppDisk(size uint64, writeback bool) *appDisk {
 	const header = int(unsafe.Sizeof(appDisk{}))
 	n := fs.TableSize(size)
 	words := fs.ExtendWords * n
@@ -65,6 +67,9 @@ func newAppDisk(size uint64) *appDisk {
 	// final frame for larger system calls without allocating more RAM.
 	blocks := (bytes + block.MaxTransfer + blockMask) / blockSize
 	room := min(transferMax, blocks*blockSize-bytes) / block.MaxTransfer * block.MaxTransfer
+	if writeback && blocks*blockSize-bytes >= fs.MaxOverwrite {
+		room = fs.MaxOverwrite
+	}
 	at := frames.Run(blocks)
 	if at == 0 {
 		return nil
@@ -73,7 +78,7 @@ func newAppDisk(size uint64) *appDisk {
 	clear(b)
 	d := (*appDisk)(unsafe.Pointer(&b[0]))
 	d.blocks = blocks
-	d.buffer = b[header : header+room]
+	d.buffer = b[header : header+room : header+room]
 	b = b[header+room:]
 	d.used = unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), words)
 	b = b[8*words:]
@@ -94,9 +99,10 @@ func (p *process) mountFiles() bool {
 	if name != nil {
 		store.Lock()
 	}
-	d, target := openAppDisk(name, p.config.Grow)
+	d, target := openAppDisk(name, p.config.Grow, p.config.Writeback)
 	ok := d != nil && d.mount(name, target, p.appDirs())
 	if ok {
+		d.writeback = p.config.Writeback && d.Volume.BatchWrites && len(d.buffer) >= block.MaxBatch
 		p.app.disk = d
 	}
 	if name != nil {
@@ -110,9 +116,9 @@ func (p *process) mountFiles() bool {
 
 // Allocate the maps for the intended size, but leave the disk unchanged
 // until we have mounted its filesystem.
-func openAppDisk(name []byte, grow bool) (*appDisk, uint64) {
+func openAppDisk(name []byte, grow, writeback bool) (*appDisk, uint64) {
 	if name == nil {
-		return newAppDisk(temporarySize), 0
+		return newAppDisk(temporarySize, false), 0
 	}
 	id, err := store.Find(name)
 	if err != fs.OK || openFile(store, id) != nil {
@@ -127,7 +133,7 @@ func openAppDisk(name []byte, grow bool) (*appDisk, uint64) {
 		// A write to a chunk shared with a clone also needs a free chunk.
 		target = min(used-store.Common(id)+store.Free()-growReserve, fs.MaxNativeSize)
 	}
-	d := newAppDisk(max(size, target))
+	d := newAppDisk(max(size, target), writeback && store.BatchWrites)
 	if d == nil {
 		return nil, 0
 	}
@@ -203,6 +209,10 @@ func (d *appDisk) mount(name []byte, target uint64, dirs []string) bool {
 			return false
 		}
 	}
+	if d.backing.store != nil && d.backing.store.BatchWrites {
+		d.Volume.BatchWrites = true
+		d.large.BatchWrites = true
+	}
 	return true
 }
 
@@ -216,6 +226,7 @@ func (d *appDisk) mountStore() bool {
 func (d *appDisk) release() {
 	// A shell volume clone can be using the open handle across a yield.
 	if d.backing.store != nil {
+		d.syncWrites()
 		d.backing.settle()
 		d.backing.index = 0
 		d.forgetReads()
@@ -259,7 +270,7 @@ func (d *appDisk) ReadOnly() bool {
 // exec on a worker can read an entire executable from an SD card, long
 // enough to keep CPU 0 from feeding the watchdog otherwise.
 func (d *appDisk) Read(sector uint64, b []byte) bool {
-	if !block.Valid(d.Sectors(), sector, len(b)) {
+	if d.writeErr != 0 || !block.Valid(d.Sectors(), sector, len(b)) {
 		return false
 	}
 	if d.backing.store != nil {
@@ -273,7 +284,12 @@ func (d *appDisk) Read(sector uint64, b []byte) bool {
 }
 
 func (d *appDisk) Write(sector uint64, b []byte) bool {
-	if !block.Valid(d.Sectors(), sector, len(b)) {
+	// Only a locked regular write can supply more than one device
+	// buffer. The entire transfer must fit before we touch the store.
+	if len(b) > block.MaxTransfer && (!d.writing || !d.Volume.BatchWrites) {
+		return false
+	}
+	if d.writeErr != 0 || !block.ValidBatch(d.Sectors(), sector, len(b)) {
 		return false
 	}
 	if d.backing.store != nil {

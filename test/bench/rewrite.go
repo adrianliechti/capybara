@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	fileSize = 16 << 20
-	passes   = 4
+	totalBytes = 64 << 20
+	smallFile  = 16 << 20
 )
 
 func check(err error) {
@@ -25,7 +25,7 @@ func check(err error) {
 }
 
 func main() {
-	data, got := make([]byte, fileSize), make([]byte, fileSize)
+	data, got := make([]byte, totalBytes), make([]byte, 256<<10)
 	state := uint32(12345)
 	for i := range data {
 		state ^= state << 13
@@ -35,12 +35,21 @@ func main() {
 	}
 	for _, size := range []int{16 << 10, 64 << 10, 256 << 10} {
 		for _, every := range []int{64, 1} {
-			measure(data, got, size, every, 1)
+			measure(data[:smallFile], got, size, every, 1)
 		}
 	}
 	for _, every := range []int{64, 1} {
-		measure(data, got, 256<<10, every, 16)
+		measure(data[:smallFile], got, 256<<10, every, 16)
 	}
+	// Make one pass over a larger file with the same total byte count.
+	for _, size := range []int{16 << 10, 256 << 10} {
+		for _, every := range []int{64, 1} {
+			measure(data, got, size, every, 1)
+		}
+	}
+	// Aligned offsets need not come from aligned application memory.
+	measure(data[1:smallFile+1], got, 16<<10, 64, 1)
+	measure(data[1:smallFile+1], got, 256<<10, 64, 16)
 	fmt.Println("all rewrites verified")
 }
 
@@ -57,10 +66,12 @@ func measure(data, got []byte, size, every, parts int) {
 	check(f.Sync())
 	fd := int(f.Fd())
 	verify := func() {
-		n, err := f.ReadAt(got, 0)
-		check(err)
-		if n != len(data) || !bytes.Equal(data, got) {
-			panic("incorrect data after sync")
+		for at := 0; at < len(data); at += len(got) {
+			n, err := f.ReadAt(got, int64(at))
+			check(err)
+			if n != len(got) || !bytes.Equal(data[at:at+len(got)], got) {
+				panic("incorrect data after sync")
+			}
 		}
 	}
 	verify()
@@ -74,6 +85,7 @@ func measure(data, got []byte, size, every, parts int) {
 			iov[i] = syscall.Iovec{Base: &data[i*part], Len: uint64(part)}
 		}
 	}
+	passes := totalBytes / len(data)
 	var elapsed time.Duration
 	for pass := 1; pass <= passes; pass++ {
 		for i := range data {
@@ -111,6 +123,7 @@ func measure(data, got []byte, size, every, parts int) {
 		verify()
 	}
 	total := passes * len(data)
-	fmt.Printf("rewrite bytes %d buffers %d sync every %d writes %d ns %d MiB/s %.2f\n",
-		size, parts, every, total/size, elapsed.Nanoseconds(), float64(total)/(1<<20)/elapsed.Seconds())
+	skew := uintptr(unsafe.Pointer(&data[0])) % 16
+	fmt.Printf("rewrite MiB %d bytes %d buffers %d source +%d sync every %d writes %d ns %d MiB/s %.2f\n",
+		len(data)>>20, size, parts, skew, every, total/size, elapsed.Nanoseconds(), float64(total)/(1<<20)/elapsed.Seconds())
 }
