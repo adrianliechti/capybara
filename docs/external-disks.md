@@ -1,6 +1,6 @@
 # External disks
 
-Capybara can read and write ordinary files on clean exFAT, NTFS and ext4 USB disks. It mounts APFS read-only on discovery and has an experimental writer for a limited set of APFS volumes. The drivers are implemented in [Go](../internal/media) inside the kernel. No guest, filesystem package or conversion to WFS2 is required.
+Capybara automatically mounts eligible exFAT, NTFS, ext4 and APFS USB volumes read-write. It checks each volume independently. A volume outside the [supported layouts](#what-can-be-changed) stays read-only if the driver can read it safely. The drivers are implemented in [Go](../internal/media) inside the kernel. No guest, filesystem package or conversion to WFS2 is required.
 
 **Keep a backup before trying writes.** The drivers have been exercised with disk images and emulated USB controllers. Physical drives, enclosures and their power-loss behavior still need testing. Mounting only reads the medium.
 
@@ -52,12 +52,12 @@ A file upload can span many writes. Wait for success before renaming it on the s
 | `disk --json` | Include a `filesystems` list for a drive with mounted external filesystems. `first_sector` counts 512-byte sectors |
 | `disk unmount usb` | Release the filesystems on the first USB disk |
 | `disk mount usb ro` | Mount all readable external filesystems on the disk read-only |
-| `disk mount usb` | Request write access for each eligible filesystem, including APFS |
+| `disk mount usb` | Request write access for each eligible filesystem, just as on discovery |
 | `disk test ram / 4` | Test a fresh 4 MiB file on a temporary WFS2 disk in RAM |
 | `disk test ram /mnt/SHARE 4` | Run the 4 MiB test in memory, leaving the source unchanged |
 | `disk test /mnt/SHARE 4` | Write, read, verify and remove a 4 MiB test file on the disk |
 
-Unmount first to change modes. To try the APFS writer, use `disk unmount usb`, `disk mount usb` and `disk` in that order. Check the reported mode. A write request cannot override write protection, a dirty filesystem or an unsupported layout.
+To switch to read-only mode, run `disk unmount usb`, `disk mount usb ro` and `disk` in that order. This setting lasts for the current mount. Reconnecting a USB disk requests write access again. A write request cannot override write protection, a dirty filesystem or an unsupported layout.
 
 `usb` through `usb4` are temporary slots. Use the device path shown by `disk` to select a USB port. A secondary SATA disk can be scanned explicitly with `disk mount sata`. The main disk, WFS2 volumes and disks in use by guests have separate lifetimes.
 
@@ -81,7 +81,7 @@ The common operations include directory listing, create, offset read and write, 
 | exFAT | Contiguous and FAT-chained files, allocation bitmap, directory growth and long UTF-16 names. Checks both boot regions, entry sets, name hashes, the uppercase table and allocation chains. Dual-FAT layouts and dirty volumes stay read-only. |
 | NTFS | Clean NTFS 3.1 volumes with supported MFT records, resident and nonresident data and directory indexes. Checks update sequences, the MFT mirror, allocation runs and the log restart pages. A hibernation file prevents writable mounting. Files with extended attributes such as those created by Linux NTFS3 can be read-only on an otherwise writable volume. Compressed or encrypted streams, reparse points and complex attribute layouts are outside the writer. |
 | ext4 | Extent-based files with 1, 2 or 4 KiB blocks, including sparse files, unwritten extents, 64-bit descriptors, metadata checksums and supported hash-indexed directories. Checks journal and orphan state, inode and allocation metadata and protected block ranges. No journal replay, bigalloc or external journal support. |
-| APFS | Read ordinary files on supported unencrypted volumes. Writing requires a clean single-volume container, 4 KiB blocks, supported space-manager and tree layouts, ordinary files and directories and ASCII names. Snapshots, clones, hard links, extra attributes, encryption, volume groups and Fusion are outside the writer. It validates the catalog, cross-checks physical references and reconstructs the allocation maps. |
+| APFS | Writing requires a clean, unencrypted single-volume container, 4 KiB blocks, supported space-manager and tree layouts, ordinary files and directories and ASCII names. Both case modes are supported. The writer preserves the observed 11-byte inline `com.apple.provenance` attribute. Other extended attributes, resource forks, snapshots, clones, hard links, symlinks, volume groups and Fusion remain outside the writer. |
 
 The fixed working space per mount bounds directory indexes, extent fragmentation and the size of one edit. The APFS writer holds up to 4,096 catalog records in 232 KiB and 2,048 data ranges, with further limits on tree depth, object maps and pending frees. Use small transfers for large files. A request that exceeds a bound can fail even with free space. Unsupported layouts may remain read-only or fail to mount.
 
@@ -110,7 +110,7 @@ Timings include lookup, transfer, metadata work and synchronous writes. They exc
 
 **On the host**, the comparison starts each run on a fresh image, rotates the starting filesystem and reports medians in decimal MB/s (1,000,000 bytes per second). Individual results include MiB/s (1,048,576 bytes per second) and IOPS. A fresh mount checks the live file before deletion. WFS2 uses the same positioned operations and verifies its stored file checksum after remounting. A [positioned write](../internal/fs/replace.go) copies only the affected 4 KiB blocks in the normal case. Memory-backed flushes cost very little, so these rates do not predict USB flash performance.
 
-**In kernel RAM**, specify 1–4 MiB. The `/` target formats a private memory device and never opens the main disk. For an external mount, a dry run reads the original pages into private memory. The timed run starts from those saved originals and cannot access the device. Neither run writes to the original disk. A read-only source, including an automatically mounted APFS disk, works if the private copy qualifies for writes. Either test temporarily takes 18 MiB of kernel memory. The external test tracks up to 2,040 distinct 4 KiB pages. A very fragmented image can exceed that limit.
+**In kernel RAM**, specify 1–4 MiB. The `/` target formats a private memory device and never opens the main disk. For an external mount, a dry run reads the original pages into private memory. The timed run starts from those saved originals and cannot access the device. Neither run writes to the original disk. A read-only source works if the private copy qualifies for writes. Either test temporarily takes 18 MiB of kernel memory. The external test tracks up to 2,040 distinct 4 KiB pages. A very fragmented image can exceed that limit.
 
 **On the mounted disk**, specify 1–64 MiB, up to 4 MiB on APFS. Leave room for metadata and copy-on-write updates. After an interruption, check for the named file before retrying. Each phase reports block read, write and flush counts. Device time includes flush time, and both percentages use total phase time as the denominator. The original `disk test` without a mount path measures a temporary WFS2 block volume.
 
@@ -150,8 +150,9 @@ For the hardware check, start with a known image and keep its file hashes elsewh
 | `go test ./internal/media ./internal/usb` | [Formatter images](../internal/media/testdata/README.md), model-based edits, partition fences, malformed metadata, power cuts, full disks, reads and writes |
 | `make test-media` | Fresh images checked independently with exfatprogs, Sleuth Kit, e2fsprogs and NTFS-3G in an isolated Docker container, including byte comparisons on all three formats |
 | `sh test/media/check-linux.sh ../scratch/linux` | [Linux driver round trip](../test/media/check-linux.sh) in QEMU with exFAT, NTFS3 and ext4 |
-| `make test-media-apfs` | Apple’s `fsck_apfs -n` on disposable edited images, including a sparse 64 GiB container and grouped overwrites |
-| `make PLATFORM=pc test` | QEMU USB with mixed partitions and a 4 KiB logical-sector device |
+| `make test-media-apfs` | Apple’s `fsck_apfs -n` on temporary images, including a sparse 64 GiB container, grouped overwrites, a full volume and interrupted replacements. No mounts. |
+| `make test-media-apfs-native` | [macOS round trips](#apfs-on-macos) including all offline checks, native mounts, metadata comparisons and unsupported features |
+| `make PLATFORM=pc test` | QEMU USB with mixed partitions and 4 KiB logical-sector exFAT and APFS devices |
 | `make PLATFORM=pc test-ssh` | Pipelined SFTP uploads, random writes, cold readback, metadata changes, rename, hot unplug and replacement with a cloned disk |
 | [Pi 5 host shell tests](host-shell.md#test) | Zsh and SFTP on mixed USB filesystems, UUID shortcuts, large directory listings and stale handles |
 | `make bench-media-ram MEDIA_RUNS=5` | Host RAM comparison with five passes per filesystem |
@@ -166,6 +167,16 @@ go test -count=1 -v -run '^Test(WritebackLoss|EveryCommitBoundary|ValidDataLengt
 ```
 
 [TestWritebackLoss](../internal/media/writeback_test.go) drops every write since the last successful flush. It interrupts each flush of an append, truncate, cross-directory replacement and unlink. [TestEveryCommitBoundary](../internal/media/failure_test.go) separately interrupts individual sectors and flushes during a file replacement. [TestValidDataLength](../internal/media/valid_data_test.go) leaves nonzero disk bytes beyond the initialized prefix of a file and checks partial writes on both sides of the boundary.
+
+### APFS on macOS
+
+Use `make test-media-apfs-native` on a Mac that can attach disk images. The [script](../test/media/check-apfs.sh) creates its own scratch files, checks them offline and mounts them at a private path. It never takes a device argument. The Mac reads Capybara's output on both case-sensitive and case-insensitive volumes, changes files, ejects the image and hands it back for a second edit. The final Mac mount checks contents, names, permissions and extended attributes. A Mac can add `com.apple.provenance` during ordinary file operations. The writer keeps the record with its inode through writes and renames. It neither creates that attribute nor interprets its payload.
+
+Separate Mac images exercise refusal for an unknown attribute, Finder metadata, a resource fork, a clone, a hard link, a symlink and a non-ASCII name. Each must remain readable and reject edits without writing or flushing.
+
+[Interrupted replacements](../internal/media/apfs_edit_test.go) must recover both original files or the complete replacement. A deliberate tear can cause `fsck_apfs` to report a bad checksum for the unpublished descriptor. Only that test accepts the specific diagnostic, and the checker must still accept the container. Both readers must select the original files, and a retry must pass a clean check. [Reordered-write tests](../internal/media/apfs_provenance_test.go) also exercise partial persistence before each flush after the checkpoint ring wraps.
+
+Before relying on a physical device, run the [hardware checks](#deciding-when-to-allow-writes) on disposable media. For each USB bridge, verify acknowledged data on macOS after a power cycle. Interrupt an unacknowledged replacement, check recovery before any repair, then repeat the edit and verify the next cold mount. Record the macOS version and both the filesystem block size and USB sector size.
 
 ### Linux driver round trip
 

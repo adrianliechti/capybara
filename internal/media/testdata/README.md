@@ -86,3 +86,5 @@ make test-media-apfs
 ```
 
 Use `make test-media-apfs` on macOS. It checks the modified raw files with `fsck_apfs -n` in a temporary directory. The large outputs are sparse files.
+
+`make test-media-apfs-native` also mounts temporary images, formats fresh case-sensitive and case-insensitive volumes and exchanges edits with macOS. The [portable provenance tests](../apfs_provenance_test.go) synthesize distinct inline values for each inode. No provenance bytes from the host need to be checked in.

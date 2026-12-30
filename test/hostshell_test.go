@@ -624,7 +624,7 @@ func TestBoardHostExternalFiles(t *testing.T) {
 	fail("rmdir " + root)
 	fail("rm -d " + key)
 	require("cd "+paths["APFS"]+" && cat 'File With Spaces.txt' && cat docs/hello.txt", "APFS filefrom the Mac")
-	fail("echo nope > " + paths["APFS"] + "/docs/hello.txt")
+	require("echo ' updated' >> "+paths["APFS"]+"/docs/hello.txt", "")
 	for _, table := range []string{"df -hT", "cat /proc/mounts", "cat /proc/self/mountinfo"} {
 		out := h.run(table)
 		for kind, path := range paths {
@@ -636,8 +636,6 @@ func TestBoardHostExternalFiles(t *testing.T) {
 			}
 		}
 	}
-	h.run("disk unmount usb")
-	h.run("disk mount usb")
 	require("echo copied > /source", "")
 	for _, kind := range []string{"exFAT", "NTFS", "ext4", "APFS"} {
 		dir := paths[kind]
@@ -690,6 +688,8 @@ func TestBoardHostExternalFiles(t *testing.T) {
 	h.run("disk unmount usb")
 	fail("cd " + root)
 	h.run("disk mount usb ro")
+	fail("echo nope > " + paths["APFS"] + "/docs/hello.txt")
+	require("cat "+paths["APFS"]+"/docs/hello.txt", "from the Mac updated\n")
 	require("cat "+key+"/result", "new\n")
 	fail("rm " + root + "/result")
 	fail("echo bad > " + key + "/result")

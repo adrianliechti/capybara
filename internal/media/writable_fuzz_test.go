@@ -21,8 +21,14 @@ func FuzzPlannedEdits(f *testing.F) {
 	change := bytes.Repeat([]byte("positioned update"), 59)
 	var disks []device
 	v := new(Volume)
-	for i, kind := range []string{"exFAT", "NTFS", "ext4", "APFS"} {
-		img := fixture(f, kind)
+	for i, kind := range []string{"exFAT", "NTFS", "ext4", "APFS", "APFS-provenance"} {
+		var img *image
+		if kind == "APFS-provenance" {
+			img = apProvenanceFixture(f, nil)
+			kind = "APFS"
+		} else {
+			img = fixture(f, kind)
+		}
 		part := block.Part{System: kind, Sectors: img.Sectors()}
 		*v = Volume{}
 		if r := v.Mount(img, part, false); r != fs.OK {

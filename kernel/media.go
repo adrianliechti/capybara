@@ -42,7 +42,7 @@ func (m *external) key(uuid bool) []byte {
 	return m.alias[:n]
 }
 
-func (u *unit) mountMedia(ro, automatic bool) fs.Result {
+func (u *unit) mountMedia(ro bool) fs.Result {
 	var parts [mediaPerUnit]media.Partition
 	logical := uint64(block.SectorSize)
 	if !u.isFixed() {
@@ -66,7 +66,7 @@ func (u *unit) mountMedia(ro, automatic bool) fs.Result {
 			clear(b)
 			m := (*external)(unsafe.Pointer(&b[0]))
 			m.frame = memory
-			why := m.MountFrom(&u.sharedDisk, part.Part, ro || part.ReadOnly || automatic && part.System == "APFS", slot)
+			why := m.MountFrom(&u.sharedDisk, part.Part, ro || part.ReadOnly, slot)
 			slot = m.NextVolume()
 			if why != fs.OK {
 				frames.ReleaseBlock(memory)
@@ -202,7 +202,7 @@ func mediaCommand(name []byte, mount, ro bool) {
 		commandError("error: unmount the disk first\n")
 	default:
 		u.reserved = true
-		r := u.mountMedia(ro, false)
+		r := u.mountMedia(ro)
 		u.reserved = false
 		u.reportMedia()
 		if r != fs.OK {

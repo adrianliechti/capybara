@@ -314,7 +314,7 @@ func (u *unit) arrive() bool {
 	} else {
 		if !u.isFixed() {
 			u.reserved = true
-			u.mountMedia(false, true)
+			u.mountMedia(false)
 			u.reserved = false
 		}
 		if u.media[0] != nil {

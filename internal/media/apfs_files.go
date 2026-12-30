@@ -4,6 +4,7 @@ import "github.com/adrianliechti/capybara/internal/fs"
 
 const (
 	apInodeRecord     = 3
+	apXattrRecord     = 4
 	apExtentRecord    = 8
 	apDirectoryRecord = 9
 )

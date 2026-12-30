@@ -3,8 +3,6 @@ package media
 import (
 	"bytes"
 	"encoding/binary"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/adrianliechti/capybara/internal/fs"
@@ -225,11 +223,7 @@ func TestAPFSFragmentedOverwrites(t *testing.T) {
 			}
 		}
 	}
-	if out := os.Getenv("MEDIA_APFS_OUT"); out != "" {
-		if err := os.WriteFile(filepath.Join(out, "APFS-fragmented.out"), img.data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	saveAPFSImage(t, "APFS-fragmented", img, model)
 }
 
 func TestAPFSCacheExpiry(t *testing.T) {

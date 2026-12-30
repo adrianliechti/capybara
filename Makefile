@@ -562,9 +562,12 @@ bench-media-pi4: pi-base $(BUILD)/disk
 
 # Independent formatters and checkers run on temporary files in the
 # container. The normal Go tests use compact copies of formatter images.
-.PHONY: test-media test-media-apfs
+.PHONY: test-media test-media-apfs test-media-apfs-native
 test-media-apfs:
 	sh test/media/check-apfs.sh
+
+test-media-apfs-native:
+	sh test/media/check-apfs.sh --native
 
 MEDIA_ARCH := $(shell go env GOHOSTARCH)
 test-media:

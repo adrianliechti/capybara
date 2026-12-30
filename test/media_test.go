@@ -98,11 +98,7 @@ func TestBoardExternalFiles(t *testing.T) {
 		if paths[kind] == "" {
 			t.Fatalf("missing %s in %q", kind, lines)
 		}
-		// Exercise discovery before the explicit mount below requests
-		// writes for every format, including APFS.
-		if kind != "APFS" {
-			m.expect("write "+paths[kind]+"/discovery "+kind, "")
-		}
+		m.expect("write "+paths[kind]+"/discovery "+kind, "")
 	}
 	m.expect("disk test / 1", "usage: disk test /mnt/NAME [MIB], up to 64 or 4 for APFS\n")
 	m.expect("disk test ram / 5", "usage: disk test ram / or /mnt/NAME [MIB], up to 4\n")
@@ -112,17 +108,8 @@ func TestBoardExternalFiles(t *testing.T) {
 	m.expect("rm /.capybara-disk-test", "")
 	m.expect("cat "+paths["APFS"]+"/docs/hello.txt", "from the Mac\n")
 	m.expect("cat \""+paths["APFS"]+"/File With Spaces.txt\"", "APFS file\n")
-	m.expect("write "+paths["APFS"]+"/test x", "error: filesystem is read-only\n")
 	m.expect("disk test "+paths["APFS"]+" 5", "usage: disk test /mnt/NAME [MIB], up to 64 or 4 for APFS\n")
-	m.expect("disk test "+paths["APFS"]+" 1", "APFS  1 MiB, one request at a time\nerror: filesystem is read-only\n")
 	m.expect("disk test ram "+paths["APFS"]+" 5", "usage: disk test ram / or /mnt/NAME [MIB], up to 4\n")
-	// Run against a read-only source before opting into APFS writes.
-	m.send("disk test ram " + paths["APFS"] + " 1")
-	ram := m.until(prompt)
-	if !strings.Contains(ram, "verified in RAM") || strings.Contains(ram, "device requests") {
-		t.Fatalf("read-only RAM test: %q", ram)
-	}
-	m.expect("write "+paths["APFS"]+"/test x", "error: filesystem is read-only\n")
 	m.expect("write /mnt/SHARE/.capybara-disk-test keep", "")
 	m.expect("disk test /mnt/SHARE", "exFAT  4 MiB, one request at a time\nerror: the test needs the name .capybara-disk-test\n")
 	m.expect("disk test ram /mnt/SHARE", "exFAT  4 MiB, one request at a time\nRAM copy, source unchanged\nerror: the test needs the name .capybara-disk-test\n")
@@ -135,10 +122,8 @@ func TestBoardExternalFiles(t *testing.T) {
 		if kind == "exFAT" {
 			root = "/mnt/SHARE"
 		}
-		if kind != "APFS" {
-			m.expect("cat "+root+"/discovery", kind+"\n")
-			m.expect("rm "+root+"/discovery", "")
-		}
+		m.expect("cat "+root+"/discovery", kind+"\n")
+		m.expect("rm "+root+"/discovery", "")
 		m.expect("mkdir "+root+"/inbox", "")
 		m.expect("write \""+root+"/inbox/my file\" testing", "")
 		m.expect("append \""+root+"/inbox/my file\"  "+kind, "")
@@ -164,6 +149,15 @@ func TestBoardExternalFiles(t *testing.T) {
 	m.expect("disk unmount usb", "usb unmounted\n")
 	m.expect("cat /mnt/SHARE/message", "error: no filesystem mounted\n")
 	m.ask(prompt, "disk mount usb ro", "read-only")
+	// A RAM test can exercise a private writable copy without changing
+	// the read-only mode of the original disk.
+	m.expect("disk test "+paths["APFS"]+" 1", "APFS  1 MiB, one request at a time\nerror: filesystem is read-only\n")
+	m.send("disk test ram " + paths["APFS"] + " 1")
+	ram := m.until(prompt)
+	if !strings.Contains(ram, "verified in RAM") || strings.Contains(ram, "device requests") {
+		t.Fatalf("read-only RAM test: %q", ram)
+	}
+	m.expect("write "+paths["APFS"]+"/test x", "error: filesystem is read-only\n")
 	for _, kind := range []string{"exFAT", "NTFS", "ext4", "APFS"} {
 		m.expect("cat "+paths[kind]+"/message", "testing "+kind+"\n")
 		m.expect("rm "+paths[kind]+"/message", "error: filesystem is read-only\n")
@@ -176,16 +170,25 @@ func TestBoardExternal4K(t *testing.T) {
 	if !pc && os.Getenv("TEST_BOARD") == "" {
 		t.Skip("needs a PC or Raspberry Pi USB controller")
 	}
+	for _, kind := range []string{"exfat-4k", "APFS"} {
+		t.Run(kind, func(t *testing.T) { testBoardExternal4K(t, pc, kind) })
+	}
+}
+
+func testBoardExternal4K(t *testing.T, pc bool, kind string) {
 	const sector = 4096
 	const start = 256
 	path := filepath.Join(t.TempDir(), "4kn.img")
-	data := mediaimage.Read(t, "exfat-4k")
+	data := mediaimage.Read(t, kind)
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mbr [sector]byte
 	mbr[450], mbr[510], mbr[511] = 7, 0x55, 0xaa
+	if kind == "APFS" {
+		mbr[450] = 0xaf
+	}
 	binary.LittleEndian.PutUint32(mbr[454:], start)
 	binary.LittleEndian.PutUint32(mbr[458:], uint32(len(data)/sector))
 	if _, err := f.Write(mbr[:]); err != nil {
@@ -211,12 +214,21 @@ func TestBoardExternal4K(t *testing.T) {
 	} else {
 		m, _ = bootCard(t, "base", opts...)
 	}
-	m.appears("exFAT mounted at /mnt/STICK")
+	if kind == "APFS" {
+		m.appears("APFS mounted at /mnt/STICK")
+		m.expect("append /mnt/STICK/docs/hello.txt  again", "")
+	} else {
+		m.appears("exFAT mounted at /mnt/STICK")
+	}
 	m.expect("write /mnt/STICK/f first", "")
 	m.expect("append /mnt/STICK/f  second", "")
 	m.expect("disk unmount usb", "usb unmounted\n")
 	m.ask(prompt, "disk mount usb", "/mnt/STICK")
 	m.expect("cat /mnt/STICK/f", "first second\n")
+	if kind == "APFS" {
+		m.expect("cat /mnt/STICK/docs/hello.txt", "from the Mac again\n")
+		m.expect("cat \"/mnt/STICK/File With Spaces.txt\"", "APFS file\n")
+	}
 	m.stop()
 	got, err := os.ReadFile(path)
 	if err != nil || len(got) != start*sector+len(data) || !bytes.Equal(got[:sector], mbr[:]) ||
@@ -252,7 +264,7 @@ func TestSSHExternalFiles(t *testing.T) {
 	paths := map[string]string{}
 	for _, drive := range drives {
 		for _, v := range drive.Filesystems {
-			if v.FirstSector == 0 || v.Bytes == 0 || v.UUID == "" || v.DuplicateUUID || v.Damaged || v.ReadOnly != (v.System == "APFS") {
+			if v.FirstSector == 0 || v.Bytes == 0 || v.UUID == "" || v.DuplicateUUID || v.Damaged || v.ReadOnly {
 				t.Fatalf("bad filesystem status: %+v", v)
 			}
 			if v.System == "exFAT" {
@@ -283,11 +295,6 @@ func TestSSHExternalFiles(t *testing.T) {
 		}
 	}
 	read(paths["APFS"]+"/docs/hello.txt", []byte("from the Mac"))
-	if err := c.Remove(paths["APFS"] + "/docs/hello.txt"); err == nil {
-		t.Fatal("removed a read-only file")
-	}
-	h.run("disk unmount usb")
-	h.run("disk mount usb")
 	data := make([]byte, (1<<20)+113)
 	for i := range data {
 		data[i] = byte(i*17 ^ i>>9 ^ i>>15)
@@ -424,6 +431,12 @@ func TestSSHExternalFiles(t *testing.T) {
 		t.Fatal("old file descriptor read from replacement")
 	}
 	read(path, []byte("different disk"))
+	h.run("disk unmount usb")
+	h.run("disk mount usb ro")
+	if err := c.Remove(paths["APFS"] + "/docs/hello.txt"); err == nil {
+		t.Fatal("removed a read-only file")
+	}
+	read(paths["APFS"]+"/docs/hello.txt", []byte("from the Mac"))
 	h.disconnect()
 	m.stop()
 }
