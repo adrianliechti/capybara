@@ -212,6 +212,8 @@ func main() {
 		err = serve()
 	} else if os.Args[1] == "nfsd" {
 		err = serveNFS(os.Args[2])
+	} else if os.Args[1] == "web" {
+		err = serveWeb()
 	} else if os.Args[1] == "inspect" {
 		var out string
 		out, _, err = inspect(os.Args[2])

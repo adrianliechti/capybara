@@ -95,6 +95,7 @@ type process struct {
 	tool         bool // the shell waits for it
 	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
+	web          bool // the web console, which is admin too
 	asks         bool // for a password on the console
 	silent       bool // ends without a message
 	output       int
@@ -202,7 +203,8 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.pgid, p.sid = p.pid, p.pid
 	p.inspect = string(cmd) == "inspect"
 	p.asks = string(cmd) == "password" || string(cmd) == "wifi"
-	p.slot, p.admin = slot, string(cmd) == "serve" || p.asks
+	p.web = string(cmd) == "web"
+	p.slot, p.admin = slot, string(cmd) == "serve" || p.web || p.asks
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
@@ -472,7 +474,7 @@ func step() {
 			serveControl()
 		}
 		superviseMachine()
-		superviseSSH()
+		superviseServices()
 		superviseGuests()
 		superviseTime()
 		superviseUpdate()
@@ -738,9 +740,7 @@ func (p *process) finish() {
 		printNumber(uint64(p.slot + 1))
 		printText(": ")
 	}
-	if p.admin {
-		printText("sshd")
-	} else if p.native() {
+	if p.admin || p.native() {
 		printBytes(nameOf(&p.name))
 	} else {
 		printText("Roomette")

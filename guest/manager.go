@@ -253,7 +253,7 @@ func hostHelp() {
 	if available("timmy") {
 		fmt.Println("  timmy           run containers, e.g. timmy run -it alpine sh")
 	}
-	fmt.Println("  system help     disk, volume, net, ssh, update, machine, guests,")
+	fmt.Println("  system help     disk, volume, net, ssh, nfs, web, update, machine, guests,")
 	fmt.Println("                  logs, ps, mem, temp, date and keyboard")
 	fmt.Println("\nConsole")
 	fmt.Println("  Pi overview     exit or Ctrl-D, then type to start again")
@@ -324,6 +324,7 @@ func runSystem(args []string) error {
 		"  nfs add NAME /DIR CLIENT  share read-write with an IP, CIDR or '*'\n" +
 		"  nfs add / CLIENT     share the host including mounted disks\n" +
 		"  nfs remove NAME      revoke an export\n" +
+		"  web [on|off]         show or change the web console\n" +
 		"  update [check]       show versions or verify a staged package\n" +
 		"  logs [-n COUNT]      show events from this boot or the last COUNT entries\n" +
 		"  machine, guests      host and guest inventory\n" +
@@ -393,8 +394,10 @@ func runSystem(args []string) error {
 	}
 	out, _, err := shellAt(line, "/")
 	// The original console suggests commands at its own prompt.
-	out = strings.NewReplacer("with ssh on.", "with system ssh on.", "Type ssh for", "Type system ssh for",
-		"or log sshd for errors.", "or return to the console for logs.",
+	out = strings.NewReplacer("with ssh on.", "with system ssh on.", "with web on.", "with system web on.", "Type ssh for", "Type system ssh for", "Type web for", "Type system web for",
+		"Use nfs on to start.", "Use system nfs on to start.", "Use nfs add ", "Use system nfs add ",
+		"with nfs on first.", "with system nfs on first.", "with nfs off and nfs on.", "with system nfs off and system nfs on.",
+		"or log webd for errors.", "or return to the console for logs.", "or log sshd for errors.", "or return to the console for logs.",
 		"with the command password.", "with password on the management console.",
 		"(update check to verify, reboot to install)", "(system update check to verify)").Replace(out)
 	if err != nil {

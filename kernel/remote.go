@@ -566,16 +566,16 @@ func hasFile(name string) bool {
 
 func sshProcess() *process {
 	for _, p := range processes {
-		if p != nil && p.admin && !p.asks {
+		if p != nil && p.admin && !p.asks && !p.web {
 			return p
 		}
 	}
 	return nil
 }
 
-// superviseSSH starts the service, again if it ended, and carries out a
-// delayed reboot.
-func superviseSSH() {
+// superviseServices starts SSH and the web console, again if they ended, and
+// carries out a delayed reboot.
+func superviseServices() {
 	now := counter()
 	if powerAt != 0 && now >= powerAt {
 		powerAction(powerWanted)
@@ -594,6 +594,7 @@ func superviseSSH() {
 		launch([]byte("sshd"), nil, []byte("serve"), []byte("22"))
 		capture.active = false
 	}
+	superviseWeb()
 }
 
 // On older disks these paths were ordinary files. Keep password access
@@ -632,9 +633,12 @@ func sshReady() bool {
 
 func sshCommand(args []byte) {
 	op, extra := shell.Word(args)
-	if caller != nil && caller.asks && string(op) == "reload" && len(extra) == 0 {
+	if caller != nil && (caller.asks || caller.web) && string(op) == "reload" && len(extra) == 0 {
 		if p := sshProcess(); p != nil {
 			p.end()
+		}
+		if p := webProcess(); p != nil && p != caller { // which ends the sessions itself
+			p.end() // with every session of the old password
 		}
 		sshCheck = 0
 		return

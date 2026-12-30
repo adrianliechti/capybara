@@ -201,7 +201,7 @@ func machineCommand(cmd, args []byte) shell.Action {
 	arg, more := shell.Word(args)
 	if hasHostShell() && (string(cmd) == "timmy" || string(cmd) == "mola" ||
 		string(cmd) == "start" && (string(arg) == "mola" || string(arg) == "timmy")) &&
-		(caller == nil || !caller.hostLauncher()) {
+		(caller == nil || !caller.hostLauncher() && !caller.web) {
 		commandError("Run that command in Zsh.\n")
 		return shell.Continue
 	}
@@ -231,6 +231,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		sshCommand(args)
 	case "nfs":
 		nfsCommand(args)
+	case "web":
+		webCommand(args)
 	case "password":
 		if len(arg) != 0 {
 			printText("usage: password, which asks for it\n")

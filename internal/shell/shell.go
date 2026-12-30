@@ -237,6 +237,7 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   nfs add NAME /DIR CLIENT  share read-write with an IP, CIDR or *
   nfs add / CLIENT    share the host including mounted disks
   nfs remove NAME     revoke an export
+  web [on|off]        show, start or stop the web console on port 8443
   password            choose the management password
   keyboard [LAYOUT]   show or choose what is on the keys: us, uk, de or ch
   date [sync]         show the time (UTC) and its source, ask the server now
@@ -270,7 +271,7 @@ func (s *Shell) protected(path []byte) bool {
 		return false
 	}
 	switch string(path) {
-	case "api.key", "ssh.key", fs.WifiKey:
+	case "api.key", "ssh.key", "web.key", fs.WifiKey:
 		return true
 	case "crash.log", "crash.stop", "keyboard":
 		return false
@@ -449,7 +450,7 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 // Both the user program and the kernel check this list.
 func SystemCommand(line []byte) bool {
 	switch string(line) {
-	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "update", "update check", "mem", "ps", "temp", "date", "keyboard", "wifi", "wifi scan":
+	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "web", "web on", "web off", "update", "update check", "mem", "ps", "temp", "date", "keyboard", "wifi", "wifi scan":
 		return true
 	}
 	if cmd, args := word(line); string(cmd) == "nfs" {
@@ -484,7 +485,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "nfs", "date", "update", "password", "keyboard", "wifi":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -555,7 +556,7 @@ func (s *Shell) execute(line []byte) Action {
 			s.Network(cmd, name, dst)
 		}
 	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp",
-		"volume", "disk", "ssh", "nfs", "date", "update", "password", "keyboard", "wifi", "crash":
+		"volume", "disk", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi", "crash":
 		if s.Machine == nil {
 			s.fail("unavailable on this console\n")
 			return Continue

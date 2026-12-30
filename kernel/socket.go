@@ -293,6 +293,9 @@ func (p *process) mayListen(port uint16) bool {
 		return port == nfsPort
 	}
 	if p.admin {
+		if p.web {
+			return port == webPort && webEnabled()
+		}
 		return !p.asks && port == sshPort && sshEnabled()
 	}
 	if p.network != &network {

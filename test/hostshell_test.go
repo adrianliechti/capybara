@@ -103,7 +103,10 @@ func TestHostShell(t *testing.T) {
 	slices.Sort(applets)
 	require("coreutils --list | sort", strings.Join(applets, "\n")+"\n")
 	require("mkdir /work && cd /work && echo hello > words && cat words", "hello\n")
-	if got := h.run("system nfs on"); !strings.Contains(got, "No exports.") {
+	require("system web", "The web console is off. Start it with system web on.\n")
+	require("web", "The web console is off. Start it with web on.\n")
+	require("system nfs", "NFS is off. Use system nfs on to start.\n")
+	if got := h.run("system nfs on"); !strings.Contains(got, "No exports. Use system nfs add ") {
 		t.Fatal(got)
 	}
 	if _, err := h.command("system nfs add work /work", ""); err == nil {

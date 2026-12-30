@@ -83,7 +83,7 @@ case "$scenario" in
         test "$(cat /mnt/docs/hello)" = from-capybara
         test "$(cat /mnt/alias/hello)" = from-capybara
         test -d /mnt/mnt/by-uuid
-        for f in password api.key .ssh ssh.key wifi.key .volumes .files update bin dev etc proc; do
+        for f in password api.key .ssh ssh.key web.key web.cert web.print web.mode wifi.key .volumes .files update bin dev etc proc; do
             deny stat "/mnt/$f"
             deny touch "/mnt/$f"
         done

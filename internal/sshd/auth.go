@@ -25,10 +25,10 @@ func authorized(data []byte, offered ssh.PublicKey) bool {
 	return false
 }
 
-// guesses slows down who tries passwords. An address has ten wrong ones, and then
+// Guesses slows down who tries passwords. An address has ten wrong ones, and then
 // another one every five seconds. Meanwhile not even the right one works there,
 // or the answer would tell. Existing connections and public keys are unaffected.
-type guesses struct {
+type Guesses struct {
 	mu    sync.Mutex
 	wrong map[netip.Addr]time.Time // when all of them are forgotten
 }
@@ -39,7 +39,7 @@ const (
 	maxAddresses = 1000
 )
 
-func (g *guesses) allow(from netip.Addr, now time.Time, right func() bool) bool {
+func (g *Guesses) Allow(from netip.Addr, now time.Time, right func() bool) bool {
 	from = from.Unmap()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -63,8 +63,8 @@ func (g *guesses) allow(from netip.Addr, now time.Time, right func() bool) bool 
 	return false
 }
 
-// forget makes room, for the price of some more guesses.
-func (g *guesses) forget(now time.Time) {
+// forget makes room, for the price of some more Guesses.
+func (g *Guesses) forget(now time.Time) {
 	for from, until := range g.wrong {
 		if until.Before(now) {
 			delete(g.wrong, from)

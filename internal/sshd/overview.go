@@ -208,7 +208,7 @@ func (s *Server) overview(ctx context.Context, ch ssh.Channel, w window, changes
 		if err != nil {
 			return err
 		}
-		err = s.Native.relay(ctx, ch, uintptr(id), &w, changes, keys)
+		err = s.Native.relay(ctx, ch, ch.Stderr(), uintptr(id), &w, changes, keys)
 		s.Native(closeShell, uintptr(id), 0, nil)
 		var status console.ExitStatus
 		if err != nil && !errors.As(err, &status) {
