@@ -105,23 +105,6 @@ func TestHostShell(t *testing.T) {
 	require("mkdir /work && cd /work && echo hello > words && cat words", "hello\n")
 	require("system web", "The web console is off. Start it with system web on.\n")
 	require("web", "The web console is off. Start it with web on.\n")
-	require("system nfs", "NFS is off. Use system nfs on to start.\n")
-	if got := h.run("system nfs on"); !strings.Contains(got, "No exports. Use system nfs add ") {
-		t.Fatal(got)
-	}
-	if _, err := h.command("system nfs add work /work", ""); err == nil {
-		t.Fatal("system accepted a share without a client rule")
-	}
-	if got := h.run("system nfs add work /work 10.0.2.2"); !strings.Contains(got, "/work  /work  10.0.2.2  read-write") {
-		t.Fatal(got)
-	}
-	if got := h.run("nfs remove work"); !strings.Contains(got, "No exports.") {
-		t.Fatal(got)
-	}
-	if got := h.run("system nfs add / / '*'"); !strings.Contains(got, "/  /  *  read-write") {
-		t.Fatal(got)
-	}
-	require("system nfs off", "NFS is off.\n")
 	metadata := func(path string) (int64, int64) {
 		t.Helper()
 		out := strings.Fields(h.run("stat -c '%s %Y' " + path))
@@ -265,7 +248,6 @@ func localShell(t *testing.T, m *machine) {
 		{"ls --version", "ls (uutils coreutils)"},
 		{"help", "system help"},
 		{"system help", "disk, volume"},
-		{"system nfs", "NFS is off."},
 		{"whoami", "\nroot\n"},
 		{"echo $ZSH_VERSION", "\n5.9.3\n"},
 		{"echoti cub1 | wc -c", "\n1\n"},

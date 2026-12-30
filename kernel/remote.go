@@ -19,7 +19,6 @@ const (
 	sysControl = 0x4350
 	sshPort    = 22
 
-	controlShare    = 14 // handle-relative file service for nfsd only
 	controlEvents   = 13 // last n system events, output, size -> bytes
 	controlShell    = 12 // SSH channel to a native shell family
 	controlExec     = 11 // attach to a running container through its launcher
@@ -144,12 +143,6 @@ func serveControl() {
 
 func (p *process) control(t *thread) uint64 {
 	x := &t.x
-	if p == export.worker {
-		if uint32(x[0]) == controlShare {
-			return export.files(t)
-		}
-		return unsupported
-	}
 	if p.inspect {
 		switch x[0] {
 		case controlState:

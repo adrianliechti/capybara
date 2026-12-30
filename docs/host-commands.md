@@ -179,9 +179,6 @@ The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `sys
 | `system volume` | Named volumes and free space | Yes |
 | `system net` | DHCP address, routes, DNS and network counters | Yes |
 | `system ssh`, `system ssh on`, `system ssh off` | Show or change SSH and SFTP. Stopping SSH disconnects all remote sessions | No |
-| `system nfs`, `system nfs on`, `system nfs off` | Show, start or stop [NFSv4.2](nfs.md). Starts without exports. Stopping clears the list | No |
-| `system nfs add NAME PATH CLIENT`, `system nfs remove NAME` | Grant or revoke a read-write export. Use an IPv4 address, CIDR or `'*'` for the client | No |
-| `system nfs add / CLIENT` | Shorthand for `system nfs add / / CLIENT`. Share the ordinary host tree and mounted disks | No |
 | `system web`, `system web on`, `system web off` | Show or change the [web console](machines.md#use-the-web-console) | No |
 | `system update`, `system update check` | Show boot slots or verify a staged update | Status only |
 | `system logs`, `system logs -n COUNT` | Show the current boot's system events in order, optionally limited to the last COUNT entries | No |
@@ -208,7 +205,6 @@ Press F2 on the yellow overview, press Ctrl-] in local Zsh, or use `ssh -t root@
 | `date`, `date sync`, `keyboard`, `keyboard us`, `keyboard uk`, `keyboard de`, `keyboard ch` | Go clock and keyboard setup |
 | `wifi`, `wifi scan`, `wifi join [NAME]`, `wifi forget` | Optional Pi Wi-Fi. Join and forget are local only. Remote scans use cached results |
 | `password`, `ssh`, `ssh on`, `ssh off`, `web`, `web on`, `web off` | Go password setup, SSH and web console supervisor. Choose the password locally |
-| `nfs`, `nfs on`, `nfs off`, `nfs add`, `nfs remove` | Manage [NFSv4.2 exports](nfs.md) with the same arguments as `system nfs` |
 | `disk`, `disk label`, `disk mount`, `disk unmount`, `disk test`, `disk test ram`, `disk format` | Go disk manager and storage tests |
 | `volume`, `volume create`, `volume clone`, `volume rm`, `volume format` | Go WFS2 volume manager |
 | `volume export`, `volume import`, `image import` | Go SSH stream handlers. Run as a direct SSH command without a PTY |
@@ -220,4 +216,4 @@ The original console accepts `--json` after `machine`, `guests`, `disk`, `volume
 
 ### Direct SSH commands
 
-`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `nfs`, `web`, `keyboard`, `wifi`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. `mola` and `timmy` run through Zsh on cards with host tools. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).
+`ssh root@HOST 'system disk --json'` runs Zsh and the new status program. The original one-shot SSH protocol still handles lines starting with `disk`, `volume`, `update`, `machine`, `guests`, `ssh`, `web`, `keyboard`, `wifi`, `password`, `start`, `attach`, `kill`, `log`, `logs`, `ps`, `mem`, `temp`, `usb`, `net`, `ping`, `nslookup`, `wget`, `reboot`, `poweroff`, `clear`, `write` or `append`. `mola` and `timmy` run through Zsh on cards with host tools. The SSH service handles binary transfers first. Use `system` in pipelines, for example `ssh root@HOST 'system ps | grep sshd'`. See the [SSH dispatcher](../internal/sshd/native.go).

@@ -244,7 +244,7 @@ func describeGuests(w *facts.Writer) {
 		w.Open("", '{')
 		w.Number("id", uint64(i+1))
 		w.Bytes("name", nameOf(&p.name))
-		service := p.admin || p.hostShell() || p == export.worker
+		service := p.admin || p.hostShell()
 		w.Flag("service", service)
 		if !service {
 			w.Bytes("guest", p.config.Kind)

@@ -233,10 +233,6 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   volume export NAME [--clone] [--gzip]             write SSH stdout
   disk                list the disks, test the speed, format one for Capybara
   ssh [on|off]        show, start or stop SSH and SFTP on port 22
-  nfs [on|off]        show, start or stop NFSv4.2 on TCP 2049
-  nfs add NAME /DIR CLIENT  share read-write with an IP, CIDR or *
-  nfs add / CLIENT    share the host including mounted disks
-  nfs remove NAME     revoke an export
   web [on|off]        show, start or stop the web console on port 8443
   password            choose the management password
   keyboard [LAYOUT]   show or choose what is on the keys: us, uk, de or ch
@@ -453,10 +449,6 @@ func SystemCommand(line []byte) bool {
 	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "web", "web on", "web off", "update", "update check", "mem", "ps", "temp", "date", "keyboard", "wifi", "wifi scan":
 		return true
 	}
-	if cmd, args := word(line); string(cmd) == "nfs" {
-		_, valid := ParseNFS(args)
-		return valid
-	}
 	return false
 }
 
@@ -485,7 +477,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "web", "date", "update", "password", "keyboard", "wifi":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -556,7 +548,7 @@ func (s *Shell) execute(line []byte) Action {
 			s.Network(cmd, name, dst)
 		}
 	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp",
-		"volume", "disk", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi", "crash":
+		"volume", "disk", "ssh", "web", "date", "update", "password", "keyboard", "wifi", "crash":
 		if s.Machine == nil {
 			s.fail("unavailable on this console\n")
 			return Continue

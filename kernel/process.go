@@ -413,9 +413,6 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if p == export.worker {
-		export.release()
-	}
 	if p.guestPID != 0 {
 		if q := byPID(p.guestPID); q != nil {
 			q.streaming = false // Ctrl-T, closed SSH channel or killed launcher

@@ -88,7 +88,6 @@ func mediaMoved(v *media.Volume, from, to []byte) {
 		if m == nil || &m.Volume != v {
 			continue
 		}
-		export.moved(m, from, to)
 		for j, p := range processes {
 			if p == nil || !p.hostShell() {
 				continue

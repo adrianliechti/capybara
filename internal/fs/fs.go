@@ -152,8 +152,8 @@ func (v *Volume) MountedAt() uint64 { return v.mountedAt }
 // NodeIDs are optional, in-memory identities for a single mount. No metadata
 // or format change is needed on disk. The caller chooses a fresh mount ID.
 type NodeIDs struct {
-	mount, serial uint64
-	generation    [MaxFiles]uint64
+	mount      uint64
+	generation [MaxFiles]uint64
 }
 
 func (v *Volume) TrackNodes(ids *NodeIDs, mount uint64) {
@@ -175,8 +175,7 @@ func (v *Volume) Identity(number int) (uint64, uint64) {
 
 func (v *Volume) invalidateNode(number int) {
 	if v.ids != nil {
-		v.ids.serial++
-		v.ids.generation[number-1] = v.ids.serial
+		v.ids.generation[number-1]++
 	}
 }
 

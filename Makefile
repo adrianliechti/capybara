@@ -441,7 +441,7 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go cloud.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
-MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/nfs/*.go internal/web/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/web/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(BUILD)/nettool/
@@ -532,10 +532,6 @@ guest_flags = $(call guests_flags,$(1),$(if $(filter guests,$(1)),$(GUEST_BITS),
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
-
-.PHONY: test-nfs
-test-nfs: all $(BUILD)/disk
-	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" sh test/nfs/check-linux.sh
 
 $(BUILD)/guests.elf: guests
 $(BUILD)/programs.bin: guests $(BUILD)/piimage

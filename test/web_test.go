@@ -105,8 +105,6 @@ func TestWeb(t *testing.T) {
 		session = in.Session
 	}
 	signIn()
-	// The NFS server is a host service, so it must not appear as a workload.
-	m.startNFS()
 	var live status.Live
 	if err := json.Unmarshal([]byte(text(do("GET", "api/live", ""))), &live); err != nil {
 		t.Fatal(err)
@@ -114,7 +112,6 @@ func TestWeb(t *testing.T) {
 	if live.Machine.Network.Address != "10.0.2.15" || live.Machine.CPUs < 1 || live.Total == 0 || live.Free == 0 || len(live.Guests) != 0 {
 		t.Fatalf("%+v", live)
 	}
-	m.expect("nfs off", "NFS is off.\n")
 
 	// The shell, whose answer goes on while others come and go.
 	r := do("GET", "api/terminal?open=machine", "")
