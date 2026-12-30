@@ -20,6 +20,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
 	"github.com/adrianliechti/capybara/internal/sshd"
 	"github.com/adrianliechti/capybara/internal/status"
@@ -40,7 +41,7 @@ func identity() (tls.Certificate, error) {
 	save := func(name string, b []byte) error {
 		return quiet("write " + name + " " + base64.StdEncoding.EncodeToString(b))
 	}
-	der, err := read("web.key")
+	der, err := read(fs.WebKey)
 	if err != nil {
 		return none, errors.New("cannot read the key of the web console")
 	}
@@ -52,13 +53,13 @@ func identity() (tls.Certificate, error) {
 		if der, err = x509.MarshalECPrivateKey(key); err != nil {
 			return none, err
 		}
-		if err := save("web.key", der); err != nil {
+		if err := save(fs.WebKey, der); err != nil {
 			return none, err
 		}
 	} else if key, err = x509.ParseECPrivateKey(der); err != nil {
 		return none, errors.New("cannot read the key of the web console")
 	}
-	old, err := read("web.cert")
+	old, err := read(fs.WebCert)
 	if err != nil {
 		old = nil
 	}
@@ -67,13 +68,13 @@ func identity() (tls.Certificate, error) {
 		return none, err
 	}
 	if string(cert) != string(old) {
-		if err := save("web.cert", cert); err != nil {
+		if err := save(fs.WebCert, cert); err != nil {
 			return none, err
 		}
 	}
 	print := web.Fingerprint(cert)
-	if previous, err := shell("cat web.print"); err != nil || strings.TrimSpace(previous) != print {
-		if err := quiet("write web.print " + print); err != nil {
+	if previous, err := shell("cat " + fs.WebPrint); err != nil || strings.TrimSpace(previous) != print {
+		if err := quiet("write " + fs.WebPrint + " " + print); err != nil {
 			return none, err
 		}
 	}

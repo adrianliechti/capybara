@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/cloud"
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/password"
 )
 
@@ -51,7 +51,7 @@ func joinCloud() error {
 	if !cloud.Known(here) || here.Serial == "" {
 		return nil
 	}
-	last, err := saved("cloud.id")
+	last, err := saved(fs.CloudFile)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func joinCloud() error {
 	}
 	disk := files.FS(files.Control)
 	keys, err := disk.ReadFile(cloudKeys, 64<<10)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	step := cloud.Next(here.Serial, last, record != "" || len(keys) != 0)
@@ -70,10 +70,12 @@ func joinCloud() error {
 		return nil
 	case cloud.Remember:
 		fmt.Fprintln(os.Stdout, "This machine has a password or keys already. They stay as they are.")
-		return quiet("write cloud.id " + here.Serial)
+		return quiet("write " + fs.CloudFile + " " + here.Serial)
 	case cloud.Renew:
 		// The disk is a copy. The services make new keys when they start.
-		for _, name := range []string{"ssh.key", "ssh.print", "web.key", "web.cert", "web.print"} {
+		for _, name := range []string{
+			fs.SSHKey, fs.SSHPrint, fs.WebKey, fs.WebCert, fs.WebPrint,
+		} {
 			if out, err := shell("rm " + name); err != nil || out != "" && out != "error: file not found\n" {
 				return fmt.Errorf("cannot replace %s: %s", name, strings.TrimSpace(out))
 			}
@@ -84,7 +86,7 @@ func joinCloud() error {
 		return err
 	}
 	if len(in.Keys) != 0 {
-		if _, err := disk.Stat("/.ssh"); errors.Is(err, fs.ErrNotExist) {
+		if _, err := disk.Stat("/.ssh"); errors.Is(err, os.ErrNotExist) {
 			if err := quiet("mkdir /.ssh"); err != nil {
 				return err
 			}
@@ -92,17 +94,17 @@ func joinCloud() error {
 		if err := disk.Update(cloudKeys, cloud.Merge(keys, in.Keys), false); err != nil {
 			return err
 		}
-		if err := quiet("write ssh.mode on"); err != nil {
+		if err := quiet("write " + fs.SSHMode + " on"); err != nil {
 			return err
 		}
 	}
 	if in.Name != "" {
-		if err := quiet("write hostname " + in.Name); err != nil {
+		if err := quiet("write " + fs.HostnameFile + " " + in.Name); err != nil {
 			return err
 		}
 	}
 	fmt.Fprintf(os.Stdout, "%s: server %s, name %q, %d SSH keys\n", here.Vendor, in.ID, in.Name, len(in.Keys))
-	return quiet("write cloud.id " + in.ID)
+	return quiet("write " + fs.CloudFile + " " + in.ID)
 }
 
 // askCloud waits for a service that may start later than the server.

@@ -11,9 +11,6 @@ import (
 // that before SSH starts, at the first start of each server, see internal/cloud
 // and guest/cloud.go. The kernel only knows from the firmware where it runs.
 const (
-	cloudFile = "cloud.id" // the serial number of the server that is set up
-	nameFile  = "hostname"
-
 	metadataIP = netstack.IP(169<<24 | 254<<16 | 169<<8 | 254)
 )
 
@@ -108,7 +105,7 @@ func superviseCloud() bool {
 	if cloud.asked || !inCloud() || !volume.Mounted() || volume.ReadOnly() || load32(bootToolSize) == 0 {
 		return false
 	}
-	if id, err := volume.Read([]byte(cloudFile)); err == fs.OK && string(id) == string(nameOf64(&firmware.serial)) {
+	if id, err := volume.Read(hostBytes(fs.CloudFile)); err == fs.OK && string(id) == string(nameOf64(&firmware.serial)) {
 		cloud.asked = true
 		return false
 	}
@@ -164,7 +161,7 @@ func hostName() []byte {
 	if cloud.size == 0 {
 		cloud.size = copy(cloud.name[:], "capybara")
 		if volume.Mounted() {
-			if name, err := volume.Read([]byte(nameFile)); err == fs.OK && len(name) != 0 && len(name) < len(cloud.name) {
+			if name, err := volume.Read(hostBytes(fs.HostnameFile)); err == fs.OK && len(name) != 0 && len(name) < len(cloud.name) {
 				cloud.size = copy(cloud.name[:], name)
 			}
 		}

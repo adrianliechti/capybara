@@ -11,7 +11,6 @@ import (
 // end disturbs SSH. It is off until somebody turns it on.
 const (
 	webPort = 8443
-	webMode = "web.mode" // on or off, persists across restarts
 )
 
 func webProcess() *process {
@@ -24,10 +23,10 @@ func webProcess() *process {
 }
 
 func webEnabled() bool {
-	if !hasFile(passwordFile) {
+	if !hasFile(fs.PasswordFile) {
 		return false
 	}
-	mode, err := volume.Read([]byte(webMode))
+	mode, err := volume.Read(hostBytes(fs.WebMode))
 	return err == fs.OK && string(mode) == "on"
 }
 
@@ -50,11 +49,11 @@ func webCommand(args []byte) {
 		return
 	}
 	if len(op) != 0 {
-		if string(op) == "on" && !hasFile(passwordFile) {
+		if string(op) == "on" && !hasFile(fs.PasswordFile) {
 			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}
-		if err := volume.Write([]byte(webMode), op, false); err != fs.OK {
+		if err := volume.SaveSetting(hostBytes(fs.WebMode), op); err != fs.OK {
 			printError(err)
 			return
 		}
@@ -78,7 +77,7 @@ func webCommand(args []byte) {
 	printText("Web console:  https://")
 	printIP(network.Address)
 	printText(":8443\nCompare the SHA-256 fingerprint of the certificate before logging in:\n")
-	hash, _ := volume.Read([]byte("web.print"))
+	hash, _ := volume.Read(hostBytes(fs.WebPrint))
 	printBytes(hash)
 	put('\n')
 }

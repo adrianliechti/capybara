@@ -1139,7 +1139,7 @@ test-storage: guest-mola all $(BUILD)/disk
 
 test-management: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword|TestSettingsMove)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest-mola all $(BUILD)/disk

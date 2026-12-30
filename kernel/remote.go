@@ -32,7 +32,6 @@ const (
 	controlCopy     = 5  // private volume transfer, see fs.CopyDisk
 	controlState    = 4  // what, output, size -> bytes of JSON, see state.go
 
-	sshMode = "ssh.mode" // on or off, persists across restarts
 )
 
 // endedLog keeps what a guest wrote last.
@@ -597,7 +596,7 @@ func superviseServices() {
 // during the upgrade, but never promote an existing key or boot package
 // to a management request without an administrator reviewing it first.
 func legacyAccess() bool {
-	_, err := volume.Stat([]byte(sshMode))
+	_, err := volume.Stat(hostBytes(fs.SSHMode))
 	return err == fs.NotFound && hasFile("api.on")
 }
 
@@ -606,17 +605,17 @@ func migrateAccess() {
 		return
 	}
 	if _, err := volume.Stat([]byte(".ssh/authorized_keys")); err == fs.NotFound && !staged() {
-		volume.Write([]byte(sshMode), []byte("on"), false)
+		volume.SaveSetting(hostBytes(fs.SSHMode), hostBytes("on"))
 	}
 }
 
 // An upgraded disk with no explicit SSH setting inherits its old remote
 // management switch. Leave the old settings intact for the fallback slot.
 func sshEnabled() bool {
-	if !hasFile(passwordFile) && !hasKeys() {
+	if !hasFile(fs.PasswordFile) && !hasKeys() {
 		return false
 	}
-	mode, err := volume.Read([]byte(sshMode))
+	mode, err := volume.Read(hostBytes(fs.SSHMode))
 	if err == fs.NotFound {
 		return hasFile("api.on")
 	}
@@ -644,11 +643,11 @@ func sshCommand(args []byte) {
 		return
 	}
 	if len(op) != 0 {
-		if string(op) == "on" && !hasFile(passwordFile) && !hasKeys() {
+		if string(op) == "on" && !hasFile(fs.PasswordFile) && !hasKeys() {
 			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}
-		if err := volume.Write([]byte(sshMode), op, false); err != fs.OK {
+		if err := volume.SaveSetting(hostBytes(fs.SSHMode), op); err != fs.OK {
 			printError(err)
 			return
 		}
@@ -672,7 +671,7 @@ func sshCommand(args []byte) {
 	printText("SSH and SFTP:  " + shell.SSHCommandPrefix)
 	printIP(network.Address)
 	printText("\nCompare the Ed25519 host key fingerprint before logging in:\n")
-	hash, _ := volume.Read([]byte("ssh.print"))
+	hash, _ := volume.Read(hostBytes(fs.SSHPrint))
 	printBytes(hash)
 	put('\n')
 	if legacyAccess() {

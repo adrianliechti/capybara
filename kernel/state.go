@@ -110,7 +110,7 @@ func describeMachine(w *facts.Writer) {
 	// A virtual machine always has a PS/2 keyboard, even if nobody is there.
 	w.Flag("ports", usbReady && !devices.PS2.Found)
 	w.Flag("found", devices.Keyboard != nil || devices.PS2.Presses != 0)
-	if layout, err := volume.Read([]byte(keyboardFile)); err == fs.OK {
+	if layout, err := volume.Read(hostBytes(fs.KeyboardFile)); err == fs.OK {
 		w.Bytes("layout", layout)
 	}
 	w.Close('}')

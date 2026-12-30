@@ -349,7 +349,7 @@ Build with `PI_WIFI=on` for an RTL8188CU USB adapter such as the Edimax EW-7811U
 | `wifi forget` | Locally leave the network and remove its saved key |
 
 - Networks need WPA2 with a password (CCMP), or no protection. WPA3 alone, WEP and company logins do not work. The adapter only has 2.4 GHz, and the driver uses the rates of 802.11b and g, up to 54 Mbit/s.
-- Capybara saves the network name and a derived key in `/wifi.key`. Anyone with the card can use this key to join the network.
+- Capybara saves the network name and a derived key in `/etc/wifi.key`. Anyone with the card can use this key to join the network.
 - A network cable goes first. Wi-Fi begins five seconds after there is none, with the Ethernet address of the Pi.
 - Guests with an [address of their own](machines.md#give-a-guest-its-own-address) need the cable, as access points accept only one address for each adapter.
 

@@ -110,8 +110,8 @@ func TestCloud(t *testing.T) {
 	if got := m.until(prompt); strings.Contains(got, question) {
 		t.Fatal(got)
 	}
-	m.expect("cat hostname", "web-1\n")
-	m.expect("cat cloud.id", "42\n")
+	m.expect("cat etc/hostname", "web-1\n")
+	m.expect("cat etc/cloud.id", "42\n")
 	waitCommand(t, m, "logs", `Cloud setup: Hetzner: server 42, name "web-1", 1 SSH keys`)
 	if asked.Load() != 3 {
 		t.Fatal(asked.Load(), "requests")
@@ -139,7 +139,7 @@ func TestCloud(t *testing.T) {
 	if err != nil || copied == print {
 		t.Fatal(copied, err)
 	}
-	m.expect("cat hostname", "web-2\n")
+	m.expect("cat etc/hostname", "web-2\n")
 	m.stop()
 
 	// An answer for another server changes nothing.
@@ -166,7 +166,7 @@ func TestCloud(t *testing.T) {
 	if asked.Load() != count {
 		t.Fatal("asked in an unknown network")
 	}
-	m.expect("cat cloud.id", "error: file not found\n")
+	m.expect("cat etc/cloud.id", "error: file not found\n")
 	m.stop()
 
 	// A machine that has a password keeps its access as it is.
@@ -176,7 +176,7 @@ func TestCloud(t *testing.T) {
 	m.stop()
 	m = start("Hetzner", "43", fresh)
 	m.until(prompt)
-	waitCommand(t, m, "cat cloud.id", "43\n")
+	waitCommand(t, m, "cat etc/cloud.id", "43\n")
 	m.expect("cat .ssh/authorized_keys", "error: file not found\n")
 	if asked.Load() != count {
 		t.Fatal("asked for a machine in use")

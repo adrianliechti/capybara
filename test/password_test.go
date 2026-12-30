@@ -3,6 +3,9 @@
 package test
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/password"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -103,7 +107,7 @@ func TestFirstStart(t *testing.T) {
 	}
 	record := func() string {
 		t.Helper()
-		m.send("cat password")
+		m.send("cat etc/password")
 		return strings.Split(m.until(prompt), "\n")[1]
 	}
 	if !password.Check(record(), secret) {
@@ -131,14 +135,14 @@ func TestFirstStart(t *testing.T) {
 	}
 	m.expect("keyboard ch", "The USB keyboard has the layout Swiss.\n")
 	m.expect("keyboard fr", "usage: keyboard [us|uk|de|ch]\n")
-	m.expect("cat keyboard", "ch\n")
+	m.expect("cat etc/keyboard", "ch\n")
 	m.stop()
 }
 
 // chooseByKeys sets a password with a keyboard whose layout nobody has chosen.
 func chooseByKeys(m *machine, command qemuCommand) {
 	m.t.Helper()
-	m.expect("rm keyboard", "") // where until answered the question
+	m.expect("rm etc/keyboard", "") // where until answered the question
 	m.asks = true
 	defer func() { m.asks = false }()
 	pressKeys(command, "p", "a", "s", "s", "w", "o", "r", "d", "ret")
@@ -153,7 +157,7 @@ func chooseByKeys(m *machine, command qemuCommand) {
 		pressKeys(command, "z", "semicolon", "minus", "y", "1", "2", "3", "4", "ret")
 		m.until(end)
 	}
-	m.send("cat password")
+	m.send("cat etc/password")
 	if got := m.until(prompt); !password.Check(strings.Split(got, "\n")[1], "yößz1234") {
 		m.t.Fatal("another password than on the keys")
 	}
@@ -219,5 +223,58 @@ func TestNewPassword(t *testing.T) {
 	m.expect("ssh off", "SSH and SFTP are off. Start them with ssh on.\n")
 	m.choose(secret)
 	m.expect("ssh", "SSH and SFTP are off. Start them with ssh on.\n")
+	m.stop()
+}
+
+// A disk from before /etc keeps its password, SSH key and settings.
+func TestSettingsMove(t *testing.T) {
+	if os.Getenv("NETWORK") != "on" {
+		t.Skip("run make test-management")
+	}
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path)
+	record, err := password.Record(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
+	signer, err := ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]string{
+		"password": record, "ssh.key": base64.StdEncoding.EncodeToString(seed), "ssh.mode": "on",
+		"keyboard": "ch", "hostname": "shop",
+	}
+	for name, content := range old {
+		file := filepath.Join(t.TempDir(), "setting")
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		image(t, "put", path, file, name)
+	}
+	port := freePort(t)
+	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", port), 1))
+	m := boot(t, diskArgs(path)...)
+	for range 2 { // the second start finds them in /etc
+		if got := m.until(prompt); strings.Contains(got, question) || strings.Contains(got, "cannot move") {
+			t.Fatal(got)
+		}
+		h := newHost(t, port)
+		h.login(ssh.FingerprintSHA256(signer.PublicKey()))
+		h.disconnect()
+		m.send("ls /")
+		root := m.until(prompt)
+		for name := range old {
+			if strings.Contains(root, name) {
+				t.Fatal(name, " is still in ", root)
+			}
+		}
+		m.expect("cat etc/hostname", "shop\n")
+		m.expect("cat etc/ssh/mode", "on\n")
+		m.expect("cat etc/keyboard", "ch\n")
+		m.send("reboot")
+	}
+	m.until(prompt)
 	m.stop()
 }

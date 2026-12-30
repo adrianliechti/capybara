@@ -56,6 +56,13 @@ func main() {
 			mainDisk.text(", first start")
 		}
 		store.mount(&mainDisk)
+		if err := volume.MoveSettings(); err != fs.OK && !volume.ReadOnly() {
+			var line eventLine
+			line.text("The settings of this machine cannot move to /etc: ")
+			line.text(err.String())
+			line.warning = true
+			line.record()
+		}
 		migrateAccess()
 	}
 	mainDisk.diskNotice(false)

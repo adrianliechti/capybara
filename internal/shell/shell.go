@@ -262,15 +262,18 @@ A path is like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
-func (s *Shell) protected(path []byte) bool {
+func (s *Shell) protected(d *fs.Volume, path []byte) bool {
 	if s.Internal {
 		return false
 	}
 	switch string(path) {
-	case "api.key", "ssh.key", "web.key", fs.WifiKey:
+	case "api.key", "ssh.key", "web.key", "wifi.key":
 		return true
 	case "crash.log", "crash.stop", "keyboard":
 		return false
+	}
+	if d == s.FS && fs.Setting(path) {
+		return s.Remote || fs.Secret(path)
 	}
 	return s.Remote && fs.ManagementFile(path)
 }
@@ -420,7 +423,7 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		if s.Mounts != nil && string(to) == "/" && string(name) == "mnt" {
 			return fs.BadName
 		}
-		if volume.native != nil && s.protected(name) {
+		if volume.native != nil && s.protected(volume.native, name) {
 			return fs.BadName
 		}
 	}
@@ -653,6 +656,10 @@ func (s *Shell) execute(line []byte) Action {
 		volume := d.native
 		if volume == nil {
 			result = fs.NoVolume
+			break
+		}
+		if volume == s.FS && fs.Setting(name) && cmd[0] == 'w' {
+			result = volume.SaveSetting(name, rest)
 			break
 		}
 		result = volume.Write(name, rest, cmd[0] == 'a')

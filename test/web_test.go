@@ -140,7 +140,7 @@ func TestWeb(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	// The keys of the machine stay out of reach.
-	do("POST", "api/terminal/"+id, "cat /web.key\r")
+	do("POST", "api/terminal/"+id, "cat /etc/web/key\r")
 	if got := until("site> "); strings.Contains(got, "MHc") || !strings.Contains(got, "error") {
 		t.Fatalf("%q", got)
 	}
@@ -209,8 +209,8 @@ func TestWeb(t *testing.T) {
 	refused("DELETE", "file?path=/files", "", "not empty")
 	want200("DELETE", "file?path=/files/big", "")
 	want200("DELETE", "file?path=/files", "")
-	refused("GET", "text?path=/web.key", "", "")
-	refused("PUT", "file?path=/web.mode&replace=1", "off", "")
+	refused("GET", "text?path=/etc/web/key", "", "")
+	refused("PUT", "file?path=/etc/web/mode&replace=1", "off", "")
 	refused("PUT", "file?path=/bad.vm", "what=ever", "")
 
 	// What cannot start leaves neither settings nor volumes.

@@ -835,7 +835,7 @@ func TestHostShellUSB(t *testing.T) {
 	if !strings.HasPrefix(main, "/mnt/by-uuid/") || len(main) != len("/mnt/by-uuid/")+36 {
 		t.Fatalf("wrong root alias %q", main)
 	}
-	for _, path := range []string{"password", "ssh.key", "update/capybara.update", ".ssh/authorized_keys", "foo.vm", "bin/ls"} {
+	for _, path := range []string{"password", "etc/password", "etc/ssh/key", "etc/ssh/mode", "update/capybara.update", ".ssh/authorized_keys", "foo.vm", "bin/ls"} {
 		if _, err := h.command("cat "+main+"/"+path, ""); err == nil {
 			t.Fatalf("read %s through the root UUID", path)
 		}

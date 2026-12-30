@@ -534,6 +534,12 @@ ssh root@192.168.1.20 'update check' &&
 
 QEMU's `virt` and `microvm` machines and PCs started from the removable EFI loader have no update slots. Start a new kernel there. A build version contains the date and Git commit, with `-changed` for a modified checkout. `make VERSION=NAME` overrides it.
 
+### Settings in /etc
+
+Capybara keeps its own settings and keys in `/etc` on the main disk: `password`, `hostname`, `keyboard`, `cloud.id` and `wifi.key`, and the folders `ssh` and `web`. Zsh, SFTP and containers cannot open them. `/etc` in Zsh shows other files, which the kernel makes. The keys of people stay in `/.ssh/authorized_keys`.
+
+A version from before 2027 has these files in the root of the disk. The first start of a newer version moves them. **A version from before 2027 then finds no password, so SSH stays off if you go back to it**, with `update switch` or because the new version fails its trial. Choose the password on the console again in that case.
+
 ### Moving from HTTPS management
 
 An older disk with management enabled starts SSH after the upgrade. A disk with management off stays local. The existing password and any SSH host key carry over. The new version has no `capy` client, and its [web console](#use-the-web-console) is off until you run `web on`. Until then, port 8443 is available to workloads.
