@@ -527,7 +527,7 @@ function machineShell() {
 // The page is in the address, so that a reload and Back keep the place.
 
 const command = (text) => { typed = text; location.hash = "#/shell"; };
-const kit = { command, span, percent, signOut, busy: () => [...use.values()].reduce((sum, u) => sum + u.now, 0), h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
+const kit = { command, span, percent, signOut, leave: () => { keep(""); show(); }, busy: () => [...use.values()].reduce((sum, u) => sum + u.now, 0), h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
 
 let page = null;
 function show() {

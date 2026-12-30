@@ -54,10 +54,11 @@ export function machinePage(kit) {
   };
   const service = async (name, on) => {
     if (!on && !await kit.ask(name === "ssh" ? "Turn SSH off?" : "Turn this console off?", name === "ssh" ? "Every SSH and SFTP session ends." : "You need the machine itself or SSH to turn it on again, with web on.", "Turn it off")) return;
-    act(async () => {
-      await call("POST", "access", JSON.stringify({ service: name, on }));
-      if (name === "web") setTimeout(() => kit.signOut(), 1000);
-    });
+    if (name === "web") {
+      try { await call("POST", "access", JSON.stringify({ service: name, on })); kit.leave(); } catch (e) { kit.problem(kit.say(e)); }
+      return;
+    }
+    act(() => call("POST", "access", JSON.stringify({ service: name, on })));
   };
 
   const draw = () => {
@@ -66,13 +67,13 @@ export function machinePage(kit) {
     set(heading, busy || (u.staged ? "An update is ready" : u.state === "trial" ? "A new version is on trial" : "Machine"));
     restart.hidden = u.staged;
     restart.disabled = off.disabled = !!busy || u.busy;
-    const slot = (kind, title, name, text, ...actions) => h("div", { class: `slot ${kind}` }, h("span", {}, title), h("b", {}, name), h("span", {}, text), h("div", { class: "actions" }, busy ? "" : actions));
+    const slot = (kind, title, name, text, ...actions) => h("div", { class: `slot ${kind}` }, h("span", {}, title), h("b", {}, name), h("span", {}, text), busy || !actions.some(Boolean) ? "" : h("div", { class: "actions" }, actions));
     const list = [];
     if (takes) list.push(slot("", "To fall back on", u.other || "None", u.taken_back ? `${u.taken_back} was taken back: ${u.reason}` : u.state === "trial" ? "It comes back unless the new one works" : "", u.other && u.state === "kept" && !u.staged ? button("Go back to it", () => power("switch")) : ""));
     list.push(slot("now", "Running now", u.version, u.state === "trial" ? (u.problem ? `On trial: ${u.problem}` : `On trial for ${u.seconds_left} s more`) : u.state === "restarting" ? "Restarting" : takes ? "Kept" : ""));
     if (takes) list.push(u.staged ? slot("next", "Uploaded", "Ready to install", "It is for this machine, and complete.", button("Install and restart", () => power("install"), true), button("Remove", () => act(() => call("DELETE", "file?path=/update/capybara.update"))))
       : slot("next", "Update", "Nothing uploaded", "A file such as capybara-default.update. Packages have no signature, so take only your own builds.", button("Upload an update", upload, true)));
-    else list.push(slot("", "Update", "Not on this machine", u.problem || "It starts without slots for updates."));
+    else list.push(slot("", "Update", "Not on this machine", u.problem ? `${u.problem[0].toUpperCase()}${u.problem.slice(1)}.` : "It starts without slots for updates."));
     slots.replaceChildren(...list);
     if (events.childElementCount !== v.events.length || events.lastChild?.textContent !== v.events.at(-1)) {
       events.replaceChildren(...v.events.map((e) => h("li", {}, e)));

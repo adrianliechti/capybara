@@ -223,7 +223,8 @@ dialog .field { margin-bottom: 20px; } dialog .field input { background: var(--p
 dialog .button { border-color: var(--paper); }
 
 @media (max-width: 760px) {
-  .top { gap: 0 16px; font-size: 14px; } .top nav { gap: 18px; } .top > a { display: none; }
+  .top { gap: 0 16px; font-size: 14px; } .top nav { gap: 18px; } .top > a, .top:has(nav a[href="#/machine"]) .end { display: none; }
+  .machine .head .actions { margin-left: 0; }
   .storage .head .actions { margin-left: 0; } .top .extra { display: none; }
   .lane .state { font-size: 13px; }
   .lane { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 56px; gap: 14px; }
