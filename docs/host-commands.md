@@ -179,6 +179,9 @@ The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `sys
 | `system volume` | Named volumes and free space | Yes |
 | `system net` | DHCP address, routes, DNS and network counters | Yes |
 | `system ssh`, `system ssh on`, `system ssh off` | Show or change SSH and SFTP. Stopping SSH disconnects all remote sessions | No |
+| `system nfs`, `system nfs on`, `system nfs off` | Show, start or stop [NFSv4.2](nfs.md). Starts without exports. Stopping clears the list | No |
+| `system nfs add NAME PATH CLIENT`, `system nfs remove NAME` | Grant or revoke a read-write export. Use an IPv4 address, CIDR or `'*'` for the client | No |
+| `system nfs add / CLIENT` | Shorthand for `system nfs add / / CLIENT`. Share the ordinary host tree and mounted disks | No |
 | `system update`, `system update check` | Show boot slots or verify a staged update | Status only |
 | `system logs`, `system logs -n COUNT` | Show the current boot's system events in order, optionally limited to the last COUNT entries | No |
 | `system machine` | Host inventory | Yes |

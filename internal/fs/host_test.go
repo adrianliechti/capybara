@@ -293,3 +293,36 @@ func TestOpenHostIdentity(t *testing.T) {
 		t.Fatal("reused mount identity")
 	}
 }
+
+func TestShareHandleReuse(t *testing.T) {
+	v, _ := large(t, 8)
+	ids := new(NodeIDs)
+	v.TrackNodes(ids, 9)
+	h := v.ShareHandles()
+	initial, unchanged := h.Handle(v, 1), h.Handle(v, MaxFiles)
+	last := initial
+	for range 20000 {
+		v.invalidateNode(1)
+		issued := h.Handle(v, 1)
+		if issued <= last || h.Number(v, issued) != 1 || h.Number(v, last) != 0 || h.Number(v, initial) != 0 {
+			t.Fatalf("old handle %d, new %d", last, issued)
+		}
+		last = issued
+	}
+	if h.Number(v, unchanged) != MaxFiles || h.Number(v, ShareRoot) != 0 || h.Number(v, ShareMask+1) != 0 {
+		t.Fatal("unrelated or reserved handle")
+	}
+	ids.serial = ShareMask
+	v.invalidateNode(1)
+	if h.Handle(v, 1) != 0 {
+		t.Fatal("wrapped a handle")
+	}
+	fresh := v.ShareHandles()
+	if fresh.Number(v, fresh.Handle(v, 1)) != 1 {
+		t.Fatal("old churn carried over to a new grant")
+	}
+	v.TrackNodes(ids, 10)
+	if h.Number(v, unchanged) != 0 || fresh.Handle(v, 1) != 0 {
+		t.Fatal("reused a handle on another mount")
+	}
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/bootlayout"
 	"github.com/adrianliechti/capybara/internal/update"
 )
 
@@ -131,7 +132,7 @@ func payload(machine elf.Machine, kernel, tool, launcher []byte, guests uint32) 
 	if err != nil {
 		return nil, err
 	}
-	if f.Machine != machine || f.Entry < 0x40020000 || f.Entry >= 0x40280000 {
+	if f.Machine != machine || f.Entry < bootlayout.EntryMin || f.Entry >= bootlayout.KernelLimit {
 		return nil, fmt.Errorf("no Capybara kernel for the CPU of the loader")
 	}
 	const fields = 7
@@ -141,14 +142,14 @@ func payload(machine elf.Machine, kernel, tool, launcher []byte, guests uint32) 
 	put(0, f.Entry)
 	low := uint64(0x40000000)
 	if machine == elf.EM_AARCH64 {
-		low = 0x40020000 // leave room for the loader's temporary translation tables
+		low = bootlayout.EntryMin // leave room for the loader's temporary translation tables
 	}
 	n := 0
 	for _, p := range f.Progs {
-		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
+		if p.Type != elf.PT_LOAD || p.Memsz == 0 && p.Filesz == 0 {
 			continue
 		}
-		if n == 8 || p.Paddr < low || p.Paddr >= 0x40280000 || p.Memsz > 0x40280000-p.Paddr || p.Filesz > p.Memsz {
+		if n == 8 || p.Paddr < low || !bootlayout.Fits(p.Paddr, p.Filesz, p.Memsz) {
 			return nil, fmt.Errorf("invalid kernel segment at %#x", p.Paddr)
 		}
 		data := make([]byte, p.Filesz)

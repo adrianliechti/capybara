@@ -229,6 +229,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		commandError("usage: machine [--json] or guests [--json]\n")
 	case "ssh":
 		sshCommand(args)
+	case "nfs":
+		nfsCommand(args)
 	case "password":
 		if len(arg) != 0 {
 			printText("usage: password, which asks for it\n")

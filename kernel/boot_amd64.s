@@ -25,7 +25,7 @@ TEXT _start(SB),NOSPLIT|NOFRAME,$0
 	JMP halt
 secondary:
 	// Its stack is in the direct map, which only the kernel's tables have.
-	MOVQ $0x40280000, AX
+	MOVQ $KERNEL_LIMIT, AX
 	MOVQ AX, CR3
 	MOVQ $0xffff800000000000, AX
 	ADDQ AX, R14

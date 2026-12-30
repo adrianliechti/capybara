@@ -76,6 +76,9 @@ done
 
 compiler=$(rustup which --toolchain "${RUST_TOOLCHAIN:-stable}" rustc)
 export PATH="$(dirname "$compiler"):${LLVM_PREFIX:-/opt/homebrew/opt/llvm}/bin:$PATH"
+# The pinned findutils release includes its symbol tables. Strip only
+# our extracted copies, before validating and checksumming the tools.
+llvm-strip --strip-all "$work/bin/find" "$work/bin/xargs"
 version=$(rustc --version)
 [[ $version == 'rustc 1.100.0 '* ]] || { echo "Need rustc 1.100.0, found $version" >&2; exit 1; }
 host=$(rustc -vV | awk '/^host: / {print $2}')

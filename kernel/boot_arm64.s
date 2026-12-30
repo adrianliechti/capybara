@@ -61,7 +61,7 @@ TEXT secondary(SB),NOSPLIT|NOFRAME,$0
 	MOVD R0, R19
 	CALL kernelWindow<>(SB)
 	CALL initCPU<>(SB)
-	ADD $0x40280000, R20, R0 // physical rootTable
+	ADD $KERNEL_LIMIT, R20, R0 // physical rootTable
 	ADD $0x5000, R0, R1 // directRoot
 	CALL startMMU<>(SB)
 	MOVD $0xffff000000000000, R0

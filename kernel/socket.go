@@ -289,6 +289,9 @@ func (p *process) checkPorts(c *guest.Config) string {
 }
 
 func (p *process) mayListen(port uint16) bool {
+	if p == export.worker {
+		return port == nfsPort
+	}
 	if p.admin {
 		return !p.asks && port == sshPort && sshEnabled()
 	}
@@ -311,6 +314,14 @@ func (p *process) accept(f *description, addr, length, flags uint64) uint64 {
 	p.settle(f)
 	if err != 0 {
 		return -uint64(err)
+	}
+	if p == export.worker {
+		peer, why := p.network.Peer(id)
+		if why != 0 || !export.allowed(peer.IP) {
+			p.network.SetAbortive(id, true)
+			p.network.Close(id)
+			return ^uint64(102) // ECONNABORTED, retry accept
+		}
 	}
 	fd := p.newFile(socketFile, 2|flags, id)
 	if int64(fd) < 0 {

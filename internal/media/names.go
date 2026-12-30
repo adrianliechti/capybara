@@ -161,6 +161,33 @@ func (v *Volume) equal(a, b []byte) bool {
 	return len(a) == 0 && len(b) == 0
 }
 
+// PathHash indexes open descriptions. Equal names on this filesystem
+// must land in the same bucket, including alternate UTF-8 spellings
+// matched by the volume's own uppercase table. Confirm hits with SameName.
+func (v *Volume) PathHash(path []byte) uint32 {
+	var hash uint32
+	for len(path) != 0 {
+		ch, n := uint32(path[0]), 1
+		switch v.part.System {
+		case "NTFS", "exFAT":
+			ch, n = decode(path)
+			if n == 0 {
+				return 0
+			}
+			if ch <= 65535 {
+				ch = uint32(v.upcase[ch])
+			}
+		case "APFS":
+			if v.ap.flags&1 != 0 && ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+		}
+		hash = hash*16777619 ^ ch
+		path = path[n:]
+	}
+	return hash
+}
+
 func hexSerial(out []byte, value uint64) {
 	const digits = "0123456789ABCDEF"
 	for i := len(out) - 1; i >= 0; i-- {

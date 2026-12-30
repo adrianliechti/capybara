@@ -66,7 +66,7 @@ The table shows the linked layout. On [ARM64 servers](#startup-through-uefi) the
 | Linked address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
-| `0x40280000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
+| `0x402c0000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
@@ -75,6 +75,8 @@ The table shows the linked layout. On [ARM64 servers](#startup-through-uefi) the
 | `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`uefi.go`](../kernel/uefi.go) |
 | `0x42000000` | Optional launcher of the guests, Mola and Timmy, up to 288 MiB |
 | All other RAM | Processes, their pages and translation tables, stacks of other CPUs |
+
+The [start of the page tables](../internal/bootlayout/layout.go) sets the upper bound for the kernel's loaded segments, including zero-filled data. The build checks `runtime.end` against that address. Keep the ELF symbol table for diagnostics and for the [Pi image builder](../cmd/piimage/card.go), which looks up `piStart`. The Pi and EFI packers copy only loadable kernel segments. Stripping ELF symbols saves no space in this region.
 
 | Device | ARM64 | AMD64 |
 | --- | --- | --- |

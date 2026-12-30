@@ -89,3 +89,14 @@ func (s *FileLocks) Release(file, owner int) {
 		}
 	}
 }
+
+// Held reports whether an owner still has any part of a file locked.
+func (s *FileLocks) Held(file, owner int) bool {
+	l := &s.tables[s.active]
+	for _, r := range l.entries[:l.n] {
+		if r.File == file && r.Owner == owner {
+			return true
+		}
+	}
+	return false
+}

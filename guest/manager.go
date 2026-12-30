@@ -320,6 +320,10 @@ func runSystem(args []string) error {
 		"  disk, volume         show storage and mounted filesystems\n" +
 		"  net                  show DHCP settings and traffic counters\n" +
 		"  ssh [on|off]         show or change the SSH and SFTP service\n" +
+		"  nfs [on|off]         show, start or stop NFSv4.2 on TCP 2049\n" +
+		"  nfs add NAME /DIR CLIENT  share read-write with an IP, CIDR or '*'\n" +
+		"  nfs add / CLIENT     share the host including mounted disks\n" +
+		"  nfs remove NAME      revoke an export\n" +
 		"  update [check]       show versions or verify a staged package\n" +
 		"  logs [-n COUNT]      show events from this boot or the last COUNT entries\n" +
 		"  machine, guests      host and guest inventory\n" +
@@ -352,10 +356,14 @@ func runSystem(args []string) error {
 		_, err = os.Stdout.Write(buf[:n])
 		return err
 	}
-	if len(args) > 2 {
+	if len(args) > 2 && args[0] != "nfs" {
 		return errors.New(strings.TrimSpace(help))
 	}
-	for _, arg := range args {
+	for i, arg := range args {
+		if i == 3 && len(args) == 5 && args[0] == "nfs" && args[1] == "add" && strings.HasPrefix(arg, "/") && strings.Contains(arg, " ") && !strings.ContainsAny(arg, "\"\t\r\n") {
+			args[i] = "\"" + arg + "\""
+			continue
+		}
 		if len(arg) == 0 || strings.ContainsAny(arg, " \t\r\n") {
 			return errors.New(strings.TrimSpace(help))
 		}

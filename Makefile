@@ -93,10 +93,17 @@ KERNEL_LDFLAGS = -X main.built=$${SOURCE_DATE_EPOCH:-$$(date +%s)} -X main.versi
 # somebody has changed files since.
 VERSION ?= $(or $(shell git log -1 --format=%cs-%h --abbrev=9 2>/dev/null)$(if $(shell git status --porcelain --untracked-files=no 2>/dev/null),-changed),unknown)
 include kernel/go.mk
+LAYOUT := internal/bootlayout/layout.go
+KERNEL_LIMIT := $(shell awk '$$1 == "const" && $$2 == "KernelLimit" {print $$4}' $(LAYOUT))
+AS += -D KERNEL_LIMIT=$(KERNEL_LIMIT)
+$(BUILD)/boot_$(ARCH).o: $(LAYOUT)
+$(LIB)/bootlayout.a: $(LAYOUT) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/bootlayout -o $@ $<
+$(BUILD)/kernel.elf: $(LIB)/bootlayout.a
 UPDATE := $(filter-out %_test.go,$(wildcard internal/update/*.go))
 # What the tools for images need.
 RECOVERY := $(filter-out %_test.go,$(wildcard internal/recovery/*.go))
-IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(UPDATE) $(RECOVERY)
+IMAGE := $(filter-out %_test.go,$(wildcard internal/bootimage/*.go)) $(LAYOUT) $(UPDATE) $(RECOVERY)
 VM := internal/vm/regions.go internal/vm/elf.go internal/vm/cpu.go internal/vm/shadow.go internal/vm/frames.go internal/vm/x86.go
 
 HOST := $(shell uname -sm)
@@ -222,7 +229,9 @@ all: $(BOOT) $(NETTOOL) check-size
 # kernel/mmu.go.
 .PHONY: check-size
 check-size: $(BUILD)/kernel.elf
-	@go tool nm $< | awk '$$3 == "runtime.end" && $$1 > "40280000" { print "the kernel is too large, it ends at " $$1; exit 1 }'
+	@end=$$(go tool nm $< | awk '$$3 == "runtime.end" { print "0x" $$1 }'); \
+	test -n "$$end" || { echo "missing runtime.end in $<"; exit 1; }; \
+	test "$$((end))" -le "$$(($(KERNEL_LIMIT)))" || { echo "kernel ends at $$end, page tables start at $(KERNEL_LIMIT)"; exit 1; }
 
 run: all guests $(DISK)
 	$(QEMU) $(DEFAULT_FLAGS) $(DRIVE)
@@ -426,7 +435,7 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
-MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/shell/*.go))
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/nfs/*.go internal/shell/*.go))
 
 $(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
 	cp guest/nettool.go guest/manager.go guest/ssh.go guest/update.go $(BUILD)/nettool/
@@ -517,6 +526,10 @@ guest_flags = $(call guests_flags,$(1),$(if $(filter guests,$(1)),$(GUEST_BITS),
 TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$(QEMU)" DISK_TOOL="$(BUILD_ABS)/disk" NETWORK="$(NETWORK)"
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
+
+.PHONY: test-nfs
+test-nfs: all $(BUILD)/disk
+	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" sh test/nfs/check-linux.sh
 
 $(BUILD)/guests.elf: guests
 $(BUILD)/programs.bin: guests $(BUILD)/piimage
