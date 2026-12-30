@@ -76,7 +76,7 @@ func (h *hostRef) get() []byte {
 	return path
 }
 
-func (s *hostSession) path(f *description) []byte { return s.paths[-1-f.owner].get() }
+func (s *hostSession) path(f *description) []byte { return s.ref(-1 - f.owner).get() }
 
 // External drivers operate on paths. A rename or unlink from any client
 // (including SFTP and recovery) must also update the native shell's paths.
@@ -101,9 +101,9 @@ func mediaMoved(v *media.Volume, from, to []byte) {
 				}
 			}
 			if !shared {
-				for k := range p.app.files {
-					if f := &p.app.files[k]; f.refs != 0 && hostFD(f) {
-						p.host.paths[k].moved(m, from, to)
+				for k := range p.app.fileEnd {
+					if f := p.app.description(k); f.refs != 0 && hostFD(f) {
+						p.host.ref(k).moved(m, from, to)
 					}
 				}
 			}

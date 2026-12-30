@@ -1,7 +1,7 @@
 package netstack
 
 const (
-	MaxHosts = 13 // this machine and a guest in each other process
+	MaxHosts = 13 // this machine and up to 12 private guest addresses
 
 	// SwitchFrames is how many frames wait on their way between hosts.
 	SwitchFrames = 1024
@@ -18,10 +18,18 @@ type Frame struct {
 // to another never gets to the wire. It waits in a queue meanwhile, because a
 // Stack cannot take a frame while it sends one.
 type Switch struct {
-	// LocalTCPBudget shares room on a small receive ring among TCP
-	// connections to peers on the wire. Zero uses the full socket buffers.
+	// LocalTCPBudget is the number of bytes that connections to peers
+	// on the wire may send in one burst. Zero omits the controller cap.
 	LocalTCPBudget int
-	share          int
+	// Buffers enables optional TCP window growth and pacing. Set once
+	// before joining hosts and service the switch with PollMicros.
+	Buffers     TCPBuffers
+	windowBytes int // extra ring storage across all attached hosts
+
+	share, senders       int    // cached by tcpShare
+	micros, nextSend     uint64 // current time and next pacing deadline
+	sampleAt             uint64 // first ACK of a delivery sample in microseconds
+	delivered, bandwidth int    // acknowledged bytes and estimated bytes/ms
 
 	link       Link
 	hosts      [MaxHosts]*Stack
@@ -142,7 +150,12 @@ func (w *Switch) Exchange() {
 }
 
 // Poll advances the timers of all hosts.
-func (w *Switch) Poll(now uint64) {
+func (w *Switch) Poll(now uint64) { w.PollMicros(now * 1000) }
+
+// PollMicros also services the short timers for paced TCP sends.
+func (w *Switch) PollMicros(us uint64) {
+	w.micros, w.nextSend = us, 0
+	now := us / 1000
 	w.share = 0
 	for _, h := range w.hosts {
 		if h != nil {

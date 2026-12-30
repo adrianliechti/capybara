@@ -38,6 +38,7 @@ type Stack struct {
 	neighbors    [8]neighbor
 	pending      [8]pending
 	sockets      []Socket
+	windowBytes  int
 	bulk         *BulkBuffer
 	top          int // no socket from here on is in use
 	dhcp         lease
@@ -80,7 +81,7 @@ func (s *Stack) dropAddress() {
 		switch {
 		case c.proto == 0 || c.bound == Loopback || c.proto == TCP && c.state == listening:
 		case c.closed || c.pending:
-			c.proto = 0
+			s.recycle(c)
 		case c.peer.IP != 0:
 			c.err = NetDown
 		}

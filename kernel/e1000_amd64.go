@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
@@ -225,7 +226,7 @@ func (d *e1000) Send(frame []byte) bool {
 			return false // e.g. without a cable
 		}
 	}
-	n := copy(d.out[slot][:], frame)
+	n := buffer.Copy(d.out[slot][:], frame)
 	command := uint64(n) | 0xb<<24 // end of packet, checksum, report the status
 	if d.queues {
 		command |= 0x23<<20 | uint64(n)<<46

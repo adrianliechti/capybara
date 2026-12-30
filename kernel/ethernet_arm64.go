@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
@@ -152,7 +153,7 @@ func (e *ethernet) printSpeed() {
 // device see it. Short frames get padding.
 func outgoing(slot uint32, header uintptr, frame []byte) uint32 {
 	at := direct(etherFrame(etherOut, slot))
-	n := uintptr(copy(bytesOf(at+header, etherBuffer-header), frame))
+	n := uintptr(buffer.Copy(bytesOf(at+header, etherBuffer-header), frame))
 	if n < etherLeast {
 		clear(bytesOf(at+header+n, etherLeast-n))
 		n = etherLeast

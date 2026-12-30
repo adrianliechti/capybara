@@ -79,7 +79,7 @@ The common operations include directory listing, create, offset read and write, 
 | Format | Write support and safeguards |
 | --- | --- |
 | exFAT | Contiguous and FAT-chained files, allocation bitmap, directory growth and long UTF-16 names. Checks both boot regions, entry sets, name hashes, the uppercase table and allocation chains. Dual-FAT layouts and dirty volumes stay read-only. |
-| NTFS | Clean NTFS 3.1 volumes with supported MFT records, resident and nonresident data and directory indexes. Checks update sequences, the MFT mirror, allocation runs and the log restart pages. A hibernation file prevents writable mounting. Compressed or encrypted streams, reparse points and complex attribute layouts are outside the writer. |
+| NTFS | Clean NTFS 3.1 volumes with supported MFT records, resident and nonresident data and directory indexes. Checks update sequences, the MFT mirror, allocation runs and the log restart pages. A hibernation file prevents writable mounting. Files with extended attributes such as those created by Linux NTFS3 can be read-only on an otherwise writable volume. Compressed or encrypted streams, reparse points and complex attribute layouts are outside the writer. |
 | ext4 | Extent-based files with 1, 2 or 4 KiB blocks, including sparse files, unwritten extents, 64-bit descriptors, metadata checksums and supported hash-indexed directories. Checks journal and orphan state, inode and allocation metadata and protected block ranges. No journal replay, bigalloc or external journal support. |
 | APFS | Read ordinary files on supported unencrypted volumes. Writing requires a clean single-volume container, 4 KiB blocks, supported space-manager and tree layouts, ordinary files and directories and ASCII names. Snapshots, clones, hard links, extra attributes, encryption, volume groups and Fusion are outside the writer. It validates the catalog, cross-checks physical references and reconstructs the allocation maps. |
 
@@ -128,6 +128,19 @@ To measure shared APFS checkpoints separately, use the command below. Each group
 GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkAPFSWriteGroup$' -cpu=1 -benchtime=1s -count=3 ./internal/media
 ```
 
+## Deciding when to allow writes
+
+Evaluate each filesystem, layout and device path separately. Use `disk --json` to check `read_only` and `damaged` under `filesystems` for the actual mount. Individual files can have additional restrictions. A successful RAM test leaves the USB write and flush path untested.
+
+| Check | Required result before widening write support |
+| --- | --- |
+| Discovery and refusal | Mounting issues no writes. Explicit read-only mode, write protection, a dirty volume or an unsupported edit cannot change the medium. A protected file stays intact when another file is edited. |
+| Successful edits | After a fresh mount, every acknowledged operation matches the expected names, lengths and bytes. Gaps read as zero. Unrelated files and neighboring partitions stay unchanged. Independent readers agree and checkers require no repairs. |
+| Interrupted edits | A write or flush error reaches the caller and stops further writes on that mount. A partial edit must never reopen writable. An interrupted in-place edit may need native repair. APFS must recover a complete checkpoint. |
+| Real devices | Repeat on disposable media with the target USB controllers, bridges and sector sizes. Verify the result on the original OS, including Windows for NTFS and exFAT. Record the device, filesystem features, test sequence and any failure. |
+
+For the hardware check, start with a known image and keep its file hashes elsewhere. Create, append, overwrite across a block boundary, shrink, extend, rename over another file and delete. Unmount, power-cycle and verify the surviving tree and free space from the other OS. Repeat near capacity. On a separate scratch copy, interrupt a transfer and check the next mount's mode and previously committed files before any repair. **One silent mismatch, unintended write, or writable partial state blocks rollout for that configuration.**
+
 ## Run the checks
 
 | Command | Coverage |
@@ -135,7 +148,8 @@ GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkAPFSWriteGroup$' -cpu=1 -b
 | `go test ./internal/fs ./internal/checksum` | CRC reference comparisons, partial overwrites, I/O budgets, torn sectors, full tables and remounts |
 | `GOEXPERIMENT=simd go test ./internal/checksum ./internal/fs ./internal/media ./internal/netstack` | Check accelerated operations on Go 1.27, including split and unaligned data |
 | `go test ./internal/media ./internal/usb` | [Formatter images](../internal/media/testdata/README.md), model-based edits, partition fences, malformed metadata, power cuts, full disks, reads and writes |
-| `make test-media` | New Linux-formatted images checked independently with exfatprogs, e2fsprogs and NTFS-3G in an isolated Docker container |
+| `make test-media` | Fresh images checked independently with exfatprogs, Sleuth Kit, e2fsprogs and NTFS-3G in an isolated Docker container, including byte comparisons on all three formats |
+| `sh test/media/check-linux.sh ../scratch/linux` | [Linux driver round trip](../test/media/check-linux.sh) in QEMU with exFAT, NTFS3 and ext4 |
 | `make test-media-apfs` | Apple’s `fsck_apfs -n` on disposable edited images, including a sparse 64 GiB container and grouped overwrites |
 | `make PLATFORM=pc test` | QEMU USB with mixed partitions and a 4 KiB logical-sector device |
 | `make PLATFORM=pc test-ssh` | Pipelined SFTP uploads, random writes, cold readback, metadata changes, rename, hot unplug and replacement with a cloned disk |
@@ -144,6 +158,24 @@ GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkAPFSWriteGroup$' -cpu=1 -b
 | `make PLATFORM=pc bench-media-pc` | Compare all five filesystems in kernel RAM and the four external formats on emulated PC USB |
 | `make bench-media-pi4` | Repeat the comparison on an emulated Raspberry Pi 4 |
 | `make bench-media` | Host RAM followed by the PC comparison |
+
+For a quick check of write safety, run the following against the in-memory fixtures.
+
+```sh
+go test -count=1 -v -run '^Test(WritebackLoss|EveryCommitBoundary|ValidDataLength|NTFSExtendedAttributes|UncleanMounts|MediaFullAndReuse|PartitionFences)$' ./internal/media
+```
+
+[TestWritebackLoss](../internal/media/writeback_test.go) drops every write since the last successful flush. It interrupts each flush of an append, truncate, cross-directory replacement and unlink. [TestEveryCommitBoundary](../internal/media/failure_test.go) separately interrupts individual sectors and flushes during a file replacement. [TestValidDataLength](../internal/media/valid_data_test.go) leaves nonzero disk bytes beyond the initialized prefix of a file and checks partial writes on both sides of the boundary.
+
+### Linux driver round trip
+
+The Linux check needs Docker, `qemu-system-aarch64`, `cpio`, `timeout` and a Linux Git checkout. It [builds an arm64 kernel](../test/media/build-linux.sh) from the checkout's committed `HEAD` in a temporary container. To reuse a kernel with the drivers built in, run `sh test/media/check-linux.sh /path/to/Image /path/to/static-arm64-busybox`. All mounts happen inside QEMU.
+
+For each format the script tests both 512-byte and 4 KiB logical sectors. Linux seeds the scratch image, then Capybara edits it. Independent tools check the edited, random-write and cleaned images before Linux can modify them. Fresh Linux boots verify the changed and untouched files, rename and append again, and check a separate 4 MiB file by SHA-256.
+
+The reference run used Linux `ec4bfec84a86`. The test design draws on its writeback cache and `dm-log-writes` documentation and the partial-write cases in `748ad4ba13cd` and `4d25a9e1d30f`.
+
+### Fuzzing
 
 For longer, randomized recovery tests run these commands individually. Each uses a private memory device.
 

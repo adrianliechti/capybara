@@ -379,8 +379,8 @@ func (p *process) chdir(id int) {
 }
 
 func (p *process) inUse(id int) bool {
-	for i := range p.app.files {
-		f := &p.app.files[i]
+	for i := range p.app.fileEnd {
+		f := p.app.description(i)
 		if f.refs != 0 && (f.id == id && f.diskEntry() || f.unix != nil && f.unix.node == id) {
 			return true
 		}

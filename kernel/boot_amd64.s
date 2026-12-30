@@ -82,6 +82,11 @@ TEXT ·releaseLock(SB),NOSPLIT|NOFRAME,$0-8
 	INCL 4(BX)
 	RET
 
+TEXT ·releaseFlag(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ addr+0(FP), AX
+	MOVL $0, (AX)
+	RET
+
 TEXT ·pause(SB),NOSPLIT|NOFRAME,$0
 	PAUSE
 	RET

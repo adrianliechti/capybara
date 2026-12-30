@@ -50,12 +50,13 @@ type thread struct {
 	lock              fs.RecordLock
 }
 
-// maxProcesses bounds the address space identifiers in mmu_arm64.go.
-const maxProcesses = 12
+// Native processes need one address space identifier each. Virtual machines
+// and the shadow MMU have separate limits, see hyp_arm64.go and shadow.go.
+const maxProcesses = 63
 
 const consoleOutput = 16 << 10 // what attach repeats
 
-// A process lives in a block of its own, behind the direct map.
+// A process lives in a contiguous run of kernel pages behind the direct map.
 type process struct {
 	execing bool
 	signals
@@ -116,12 +117,26 @@ type process struct {
 	history
 }
 
-var _ [blockSize - unsafe.Sizeof(process{})]byte
+const processPages = (int(unsafe.Sizeof(process{})) + pageMask) / pageSize
+
+var _ [vm.BlockPages - processPages]byte
+
+func newProcess() *process { return (*process)(kernelPages(processPages)) }
+
+func (p *process) freeProcess() { freeKernelPages(unsafe.Pointer(p), processPages) }
 
 var (
-	processes [maxProcesses]*process
-	lastID    uint64
+	processSlots [maxProcesses]*process
+	processes    []*process // prefix through the highest occupied slot
+	lastID       uint64
 )
+
+// Use the full table to allocate a slot or look one up by number. Keep
+// scheduler and system-call scans short when only a few slots are in use.
+func (p *process) install() {
+	processSlots[p.slot] = p
+	processes = processSlots[:max(len(processes), p.slot+1)]
+}
 
 func nextID() uint64 {
 	lastID++
@@ -173,19 +188,17 @@ const guestOverhead = 512 << 20
 // guest. It runs once the scheduler gets to it.
 func launch(name, config, cmd, arg []byte) *process {
 	slot := 0
-	for processes[slot] != nil {
+	for processSlots[slot] != nil {
 		if slot++; slot == maxProcesses {
 			printText("Too many processes.\n")
 			return nil
 		}
 	}
-	block := uintptr(frames.Block())
-	if block == 0 {
+	p := newProcess()
+	if p == nil {
 		printText("Out of memory.\n")
 		return nil
 	}
-	p := (*process)(unsafe.Pointer(direct(block)))
-	zeroPages(direct(block), (unsafe.Sizeof(*p)+pageMask)&^pageMask)
 	p.pid = nextID()
 	p.pgid, p.sid = p.pid, p.pid
 	p.inspect = string(cmd) == "inspect"
@@ -199,7 +212,7 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.textSize = copy(p.text[:], config)
 	p.truncated = p.textSize != len(config)
 	p.hz, p.started = frequency(), counter()
-	processes[slot] = p
+	p.install()
 	// A direct run parses a private copy in place. Keep the original command
 	// for the launcher. A file's contents can change while loading an image.
 	p.temporary = name == nil && cmd == nil
@@ -433,13 +446,14 @@ func (p *process) remove() {
 	p.closeFiles(false)
 	p.leaveNetwork()
 	p.notifyParent()
-	processes[p.slot] = nil
+	processSlots[p.slot] = nil
+	for len(processes) != 0 && processes[len(processes)-1] == nil {
+		processes = processes[:len(processes)-1]
+	}
 	if attached == p {
 		attached = nil
 	}
-	if !frames.ReleaseBlock(uint64(uintptr(unsafe.Pointer(p)) - directMap)) {
-		panicText("released a process that is not in use")
-	}
+	p.freeProcess()
 }
 
 // step serves the devices and lets one thread of this CPU run, or sleeps
@@ -471,8 +485,8 @@ func step() {
 	// Only the owning CPU completes waits. A wakeup can retry a disk
 	// operation or release the last reference to an unlinked file. Both
 	// may drop the kernel lock and let another CPU schedule a thread.
-	for i := 1; i <= maxProcesses; i++ {
-		p := processes[(c.turn+i)%maxProcesses]
+	for i, list := 1, processes; i <= len(list); i++ {
+		p := list[(c.turn+i)%len(list)]
 		if p == nil || p.cpu != int(c.index) || p.execing || p.stopped && !p.exited {
 			continue
 		}
@@ -489,12 +503,17 @@ func step() {
 		}
 		p.ready(now, &deadline)
 	}
+	// A paced connection can need its next batch before the next
+	// packet arrives. Leave the normal timer alone on idle links.
+	if us := lan.SendDelay(); us != 0 {
+		deadline = min(deadline, now+us*frequency()/1000000)
+	}
 	c.nextTimer = deadline
 	armTimer(deadline)
 	// Hold the lock continuously from selection until run marks the
 	// thread as running. Give each process a turn regardless of its size.
-	for i := 1; i <= maxProcesses; i++ {
-		p := processes[(c.turn+i)%maxProcesses]
+	for i, list := 1, processes; i <= len(list); i++ {
+		p := list[(c.turn+i)%len(list)]
 		if p == nil || p.execing || p.stopped || p.exited || !p.uses(c.index) {
 			continue
 		}
@@ -606,7 +625,7 @@ func (p *process) run() {
 				break
 			}
 		}
-		resume(&t.registers)
+		resume(&t.registers, t)
 		if t.irq != 0 {
 			finishIRQ()
 			c.yield = !early(c.nextTimer)

@@ -33,6 +33,14 @@ e2fsck -fyD ext4-indexed.img
 
 The last command can exit with status 1 after indexing. Use a recent e2fsprogs with metadata checksums and the orphan file enabled for `ext4.img`.
 
+For `ntfs3.gz`, the [Linux round trip](../../../test/media/check-linux.sh) seeds a plain file named `incoming` with NTFS-3G, then writes it and creates `untouched` with the kernel NTFS3 driver. The second file has `$EA_INFORMATION` and `$EA` records. To recreate the packed image, run these commands with a Linux checkout. The original used Linux `ec4bfec84a86`.
+
+```sh
+(cd "$repo" && MEDIA_NTFS3_OUT="$work/ntfs3.gz" sh test/media/check-linux.sh ../scratch/linux)
+cp "$work/ntfs3.gz" "$repo/internal/media/testdata/ntfs3.gz"
+(cd "$repo" && go test -count=1 -run '^TestNTFSExtendedAttributes$' ./internal/media)
+```
+
 For the Mac fixtures, use `hdiutil` on macOS. Create the input files from scratch. Finder metadata, extra attributes and unrelated files can change APFS write eligibility.
 
 ```sh

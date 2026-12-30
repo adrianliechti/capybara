@@ -584,6 +584,20 @@ test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
 
+SCALE_RUNS ?= 1
+.PHONY: test-scale bench-scale
+test-scale: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/scale.elf test/native/scale.go
+	$(TEST_ENV) TEST_SCALE="$(BUILD_ABS)/scale.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestNativeScale$$' -count=$(SCALE_RUNS) -v ./test
+
+bench-scale: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/scalebench.elf test/bench/scale.go
+	$(TEST_ENV) TEST_SCALEBENCH="$(BUILD_ABS)/scalebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestScaleThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
 PIPE_RUNS ?= 1
 .PHONY: bench-pipe
 bench-pipe: all $(BUILD)/disk
@@ -597,6 +611,8 @@ NET_MIB ?= 64
 NET_RUNS ?= 1
 NET_STREAMS ?= 4
 NET_RATE ?= 0
+NET_DELAY_US ?= 350
+NET_QUEUE ?= 64
 .PHONY: bench-net bench-net-pair bench-net-pi4 bench-net-pi5
 bench-net bench-net-pair: NET_ENV = $(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)"
 bench-net-pi4 bench-net-pi5: PI_IMAGE := base
@@ -608,6 +624,7 @@ bench-net bench-net-pair bench-net-pi4 bench-net-pi5: all $(BUILD)/disk
 	@test "$(NET_RUNS)" -gt 0 || { echo "NET_RUNS must be positive"; exit 1; }
 	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/netbench.elf ./test/netbench
 	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) \
+		NET_DELAY_US=$(NET_DELAY_US) NET_QUEUE=$(NET_QUEUE) \
 		TEST_NET_PAIR=$(if $(filter bench-net-pair,$@),on,off) TEST_NET_RATE=$(NET_RATE) TEST_TIMEOUT=5m TEST_LONG=1 \
 		go test -tags=integration -run '^TestNetworkThroughput$$' -count=$(NET_RUNS) -timeout=30m -v ./test
 
@@ -1103,7 +1120,7 @@ test-updates: all pc-base $(if $(TEST_LONG),pc-default) $(BUILD)/disk
 test-processes: guests all $(BUILD)/disk
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $(BUILD)/probe.elf test/process/probe.go test/process/$(ARCH).go
 	$(TEST_ENV) TEST_GUEST=probe QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,probe,$(BOOT_MOLA))" \
-		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestHostileNetwork|TestSlowDisk|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess|TestRestart)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestHostileProcess|TestHostileVolumes|TestCloneInUse|TestHostileNetwork|TestSlowDisk|TestGuestNetworkSlots|TestProcessSlots|TestParallelProcesses|TestProcessOnSeveralCPUs|TestTimeInProcess|TestRestart)$$' -count=1 -v ./test
 	$(TEST_ENV) TEST_GUEST=mola QEMUFLAGS="$(QEMUFLAGS) $(call guest_flags,guests,$(BOOT_MOLA))" \
 		go test -tags=integration -run '^(TestTwoGuests|TestGuestCycles|TestGuestOnSeveralCPUs|TestTimeInGuest|TestCloneOnFullDisk|TestRestart)$$' -count=1 -v ./test
 

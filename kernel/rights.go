@@ -189,7 +189,7 @@ func (p *process) putControl(m *unixControl, credentials bool, out []byte, h []u
 		}
 		file := m.files[count]
 		file.refs++
-		p.fds[fd] = fileDescriptor{file: file, cloexec: h[6]&msgCmsgCloexec != 0}
+		p.fds[fd] = newDescriptor(file, h[6]&msgCmsgCloexec != 0)
 		p.top = max(p.top, int(fd)+1)
 		*(*uint32)(unsafe.Pointer(&out[16+count*4])) = uint32(fd)
 		count++

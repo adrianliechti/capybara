@@ -41,7 +41,7 @@ func (m *memory) collapseBlock(va uint64, entry *uint64) bool {
 			continue
 		}
 		// An application or a virtual machine may have an alias.
-		if page&(sharedPage|aliased) != 0 {
+		if page&(sharedPage|aliased|copyOnWrite) != 0 {
 			return true
 		}
 		resident++

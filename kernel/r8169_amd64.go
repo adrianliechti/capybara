@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/netstack"
 )
 
@@ -172,7 +173,7 @@ func (d *r8169) Send(frame []byte) bool {
 			return false // e.g. without a cable
 		}
 	}
-	n := copy(d.out[slot][:], frame)
+	n := buffer.Copy(d.out[slot][:], frame)
 	if n < 60 {
 		clear(d.out[slot][n:60]) // not all of them fill up short frames
 		n = 60

@@ -7,18 +7,21 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 )
 
 // A slow link between QEMU's two stream backends. Each direction has
-// its own transmission clock and room for 64 full Ethernet frames.
+// its own transmission clock and a queue measured in full frames.
 // The propagation delay is additional to serialization and queueing.
 type line struct {
-	rate  int
-	free  time.Time
-	drops int
+	rate, frames int
+	delay        time.Duration
+	free         time.Time
+	drops        int
 }
 
 func (l *line) schedule(now time.Time, n int) (time.Time, bool) {
@@ -33,12 +36,12 @@ func (l *line) schedule(now time.Time, n int) (time.Time, bool) {
 		start = now
 	}
 	end := start.Add(duration(max(60, n) + 24))
-	if end.Sub(now) > duration(64*full) {
+	if end.Sub(now) > duration(l.frames*full) {
 		l.drops++
 		return time.Time{}, false
 	}
 	l.free = end
-	return end.Add(350 * time.Microsecond), true
+	return end.Add(l.delay), true
 }
 
 // Read and schedule even while the other end is waiting for delivery.
@@ -49,7 +52,9 @@ func (l *line) forward(src, dst net.Conn) {
 		n     int
 		frame [4 + 1518]byte // four-byte big-endian length, then the frame
 	}
-	queue := make(chan packet, 1200) // even a queue full of minimum-size frames
+	// Keep serialized frames in flight during propagation as well as
+	// frames waiting to transmit. Both directions have independent clocks.
+	queue := make(chan packet, max(1200, l.frames+int(l.delay/time.Microsecond)*l.rate/(84*8)+1))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -86,16 +91,37 @@ func (l *line) forward(src, dst net.Conn) {
 	}
 }
 
+func linkConfig(t *testing.T, rate int) line {
+	t.Helper()
+	option := func(name string, fallback, low, high int) int {
+		t.Helper()
+		value := os.Getenv(name)
+		if value == "" {
+			return fallback
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < low || n > high {
+			t.Fatalf("%s must be between %d and %d", name, low, high)
+		}
+		if rate == 0 && n != fallback {
+			t.Fatalf("%s requires bench-net-pair with NET_RATE greater than zero", name)
+		}
+		return n
+	}
+	return line{rate: rate, frames: option("NET_QUEUE", 64, 1, 4096),
+		delay: time.Duration(option("NET_DELAY_US", 350, 0, 50000)) * time.Microsecond}
+}
+
 // Connect each machine as it boots. With no rate limit the machines
 // connect to each other directly and none of the data enters this process.
-func limitedLink(t *testing.T, path string, rate int) func() {
+func limitedLink(t *testing.T, path string, config line) func() {
 	t.Helper()
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var ends []net.Conn
-	lines := [2]line{{rate: rate}, {rate: rate}}
+	lines := [2]line{config, config}
 	var wg sync.WaitGroup
 	t.Cleanup(func() {
 		ln.Close()
@@ -103,7 +129,7 @@ func limitedLink(t *testing.T, path string, rate int) func() {
 			end.Close()
 		}
 		wg.Wait()
-		t.Logf("Link %d Mbit/s, dropped %d frames from listener, %d from dialer", rate, lines[0].drops, lines[1].drops)
+		t.Logf("Link %d Mbit/s, dropped %d frames from listener, %d from dialer (%s each way, queue %d frames)", config.rate, lines[0].drops, lines[1].drops, config.delay, config.frames)
 	})
 	return func() {
 		t.Helper()
@@ -124,7 +150,7 @@ func limitedLink(t *testing.T, path string, rate int) func() {
 }
 
 func TestLinkQueue(t *testing.T) {
-	l := line{rate: 100}
+	l := line{rate: 100, frames: 64, delay: 350 * time.Microsecond}
 	now := time.Unix(0, 0)
 	const wireTime = 1538 * 80 * time.Nanosecond
 	for i := 1; i <= 64; i++ {
@@ -145,6 +171,26 @@ func TestLinkQueue(t *testing.T) {
 	}
 }
 
+func TestLinkDelay(t *testing.T) {
+	t.Setenv("NET_DELAY_US", "5000")
+	t.Setenv("NET_QUEUE", "2")
+	l := linkConfig(t, 1000)
+	now := time.Unix(0, 0)
+	const frame = 1538 * 8 * time.Nanosecond
+	for i := 1; i <= 2; i++ {
+		at, ok := l.schedule(now, 1514)
+		if !ok || at.Sub(now) != 5*time.Millisecond+time.Duration(i)*frame {
+			t.Fatalf("frame %d scheduled for %s", i, at.Sub(now))
+		}
+	}
+	if _, ok := l.schedule(now, 1514); ok {
+		t.Fatal("accepted a third queued frame")
+	}
+	if _, ok := l.schedule(now.Add(frame), 1514); !ok {
+		t.Fatal("propagating frame still held a queue slot")
+	}
+}
+
 func TestLinkFrames(t *testing.T) {
 	src, in := net.Pipe()
 	out, dst := net.Pipe()
@@ -153,7 +199,7 @@ func TestLinkFrames(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	src.SetDeadline(deadline)
 	dst.SetDeadline(deadline)
-	l := line{rate: 100}
+	l := line{rate: 100, frames: 64, delay: 350 * time.Microsecond}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/netstack"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -13,7 +14,9 @@ type pipe struct {
 	page           uint64
 	head, used     int
 	reader, writer *description
-	busy           bool // a splice is using this page during disk I/O
+	busy           bool                           // a splice is using this page during disk I/O
+	turn           struct{ next, serving uint32 } // serializes parallel transfers on this pipe
+	_              [72]byte                       // keep the turns of two busy pipes on different cache lines
 }
 
 func (p *process) newPipe(addr, flags uint64) uint64 {
@@ -35,20 +38,20 @@ func (p *process) newPipe(addr, flags uint64) uint64 {
 		}
 		*q = pipe{page: page}
 		r := p.newFile(pipeFile, flags, i)
-		w := p.newFile(pipeFile, flags|1, i)
-		if r == tooManyFiles || w == tooManyFiles {
-			if r != tooManyFiles {
-				q.reader = p.file(r)
-				q.reader.pipe = q
-				p.closeFD(r)
-			} else {
-				frames.ReleasePage(page)
-				q.page = 0
-			}
-			return tooManyFiles
+		if int64(r) < 0 {
+			frames.ReleasePage(page)
+			q.page = 0
+			return r
 		}
-		q.reader, q.writer = p.file(r), p.file(w)
-		q.reader.pipe, q.writer.pipe = q, q
+		q.reader = p.file(r)
+		q.reader.pipe = q
+		w := p.newFile(pipeFile, flags|1, i)
+		if int64(w) < 0 {
+			p.closeFD(r)
+			return w
+		}
+		q.writer = p.file(w)
+		q.writer.pipe = q
 		out[0] = r | w<<32
 		return 0
 	}
@@ -115,7 +118,6 @@ func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 	if q.busy {
 		return again
 	}
-	b := physicalMemory(q.page, pageSize)
 	var count uint64
 	if f == q.reader {
 		if q.used == 0 {
@@ -129,10 +131,7 @@ func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 		if dst == nil {
 			return badAddress
 		}
-		n := copy(dst, b[q.head:])
-		copy(dst[n:], b)
-		q.head = (q.head + int(count)) % pageSize
-		q.used -= int(count)
+		q.read(dst)
 	} else {
 		if q.reader == nil {
 			return brokenPipe
@@ -145,12 +144,67 @@ func (p *process) pipeTransfer(f *description, addr, size uint64) uint64 {
 		if src == nil {
 			return badAddress
 		}
-		n := copy(b[(q.head+q.used)%pageSize:], src)
-		copy(b, src[n:])
-		q.used += int(count)
+		q.write(src)
 	}
 	p.pipeChanged(f)
 	return count
+}
+
+func (q *pipe) read(dst []byte) {
+	b := physicalMemory(q.page, pageSize)
+	n := buffer.Copy(dst, b[q.head:])
+	buffer.Copy(dst[n:], b)
+	q.head = (q.head + len(dst)) % pageSize
+	q.used -= len(dst)
+}
+
+func (q *pipe) write(src []byte) {
+	b := physicalMemory(q.page, pageSize)
+	tail := (q.head + q.used) % pageSize
+	n := buffer.Copy(b[tail:], src)
+	buffer.Copy(b, src[n:])
+	q.used += len(src)
+}
+
+// The caller holds shared access to the process, descriptor and page
+// tables. Only this pipe's contents and the user buffer can change. If
+// an operation needs a fault, short transfer, wakeup, edge notification
+// or descriptor lifetime change, leave it entirely to ordinary dispatch.
+func (p *process) parallelPipe(fd, addr, size uint64, write bool) bool {
+	if p.exited || p.stopped || p.execing || size == 0 || size > pageSize {
+		return false
+	}
+	f := p.file(fd)
+	if !f.permitsIO(write) || f.kind != pipeFile {
+		return false
+	}
+	q := f.pipe
+	if q.busy || q.reader == nil || q.writer == nil || q.reader.watches != 0 || q.writer.watches != 0 || p.waitsForPipe(q) {
+		return false
+	}
+	if p.app.refs > 1 {
+		for _, other := range processes {
+			if other != nil && other != p && other.app == p.app && other.waitsForPipe(q) {
+				return false
+			}
+		}
+	}
+	if !p.resident(addr, size, !write) {
+		return false
+	}
+	acquire(&q.turn)
+	ok := false
+	if write {
+		if size <= uint64(pageSize-q.used) {
+			q.write(raw(addr, size))
+			ok = true
+		}
+	} else if size <= uint64(q.used) {
+		q.read(raw(addr, size))
+		ok = true
+	}
+	releaseLock(&q.turn)
+	return ok
 }
 
 func (p *process) pipeChanged(f *description) {

@@ -1,6 +1,6 @@
 # Run and manage virtual machines
 
-Capybara is the host. It can run up to 12 processes side by side. The default boot image includes two launchers that use [Roomette](https://github.com/adrianliechti/roomette). `mola` starts a Debian guest. `timmy run` gives one container its own Linux guest. Neither starts a workload on a fresh machine. `guests` lists running, waiting and saved instances. The host's `ps` also shows services such as `sshd`.
+Capybara is the host. It can run up to 63 processes side by side, including services and forked children. The default boot image includes two launchers that use [Roomette](https://github.com/adrianliechti/roomette). `mola` starts a Debian guest. `timmy run` gives one container its own Linux guest. Neither starts a workload on a fresh machine. `guests` lists running, waiting and saved instances. The host's `ps` also shows services such as `sshd`.
 
 **Run trusted guests only.** The shadow MMU and Roomette's generated code are not hardened against a hostile guest.
 
@@ -328,7 +328,7 @@ start web
 net
 ```
 
-The router gives the address by DHCP and learns the guest's name. `net` shows the address and the MAC of each guest, and `ps` and `guests` show the address. The MAC comes from the machine's MAC and the guest's name. It stays the same, so a router can always give the guest the same address. Two guests with one name cannot run with their own addresses at the same time. When a guest ends, Capybara returns its address to the router.
+Up to 12 guests can each have an address of their own. This limit is separate from the 63 process slots. Other guests can share the host address. The router gives the address by DHCP and learns the guest's name. `net` shows the address and the MAC of each guest, and `ps` and `guests` show the address. The MAC comes from the machine's MAC and the guest's name. It stays the same, so a router can always give the guest the same address. Two guests with one name cannot run with their own addresses at the same time. When a guest ends, Capybara returns its address to the router.
 
 To choose the address yourself, write `address=192.168.1.50/24,192.168.1.1` in place of `network=own`. Take one that the router does not give to others. Capybara first asks the network if somebody has it. In that case `net` shows the MAC of the other device, and Capybara asks again every 10 seconds.
 

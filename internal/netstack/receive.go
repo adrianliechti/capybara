@@ -1,15 +1,17 @@
 package netstack
 
+import "github.com/adrianliechti/capybara/internal/buffer"
+
 // A span is an interval of bytes in the receive ring beyond the first
 // hole. Offsets count from RCV.NXT. Reading the contiguous prefix does not
 // move that point in the ring, even when the buffer wraps.
 type span struct{ start, end uint32 }
 
 type reassembly struct {
-	spans  [8]span // sorted, nonempty and not adjacent
-	count  uint8
-	last   uint32 // offset of a FIN, if any
-	hasFIN bool
+	spans         [8]span // sorted, nonempty and not adjacent
+	count, recent uint8
+	last          uint32 // offset of a FIN, if any
+	hasFIN        bool
 }
 
 func (c *Socket) receiveTCP(seq uint32, data []byte, endOfStream bool) {
@@ -76,6 +78,7 @@ func (c *Socket) insert(start, end int, data []byte) {
 		copy(c.spans[i+1:], r[j:])
 		c.spans[i] = span{uint32(start), uint32(end)}
 		c.count = uint8(len(r) - (j - i) + 1)
+		c.recent = uint8(i)
 		return
 	}
 	if c.hasFIN {
@@ -85,6 +88,7 @@ func (c *Socket) insert(start, end int, data []byte) {
 	c.used += end
 	c.next += uint32(end)
 	c.count -= uint8(j)
+	c.recent = uint8(max(0, int(c.recent)-j))
 	for k, part := range r[j:] {
 		c.spans[k] = span{part.start - uint32(end), part.end - uint32(end)}
 	}
@@ -92,6 +96,6 @@ func (c *Socket) insert(start, end int, data []byte) {
 
 func (c *Socket) putAt(offset int, b []byte) {
 	at := (c.head + c.used + offset) % len(c.rx)
-	n := copy(c.rx[at:], b)
-	copy(c.rx[:], b[n:])
+	n := buffer.Copy(c.rx[at:], b)
+	buffer.Copy(c.rx[:], b[n:])
 }

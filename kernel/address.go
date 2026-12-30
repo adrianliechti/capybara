@@ -22,10 +22,7 @@ type host struct {
 
 const hostBlocks = 10
 
-var (
-	_ [hostBlocks*blockSize - unsafe.Sizeof(host{})]byte
-	_ [netstack.MaxHosts - 1 - maxProcesses]byte
-)
+var _ [hostBlocks*blockSize - unsafe.Sizeof(host{})]byte
 
 // lan connects the hosts. Capybara is the first.
 var lan netstack.Switch
@@ -41,6 +38,23 @@ func (*wire) Send(frame []byte) bool {
 		return sendWifi(frame)
 	}
 	return link.Send(frame)
+}
+
+// Allocate only for busy TCP streams on delayed paths. The switch
+// bounds their combined storage. Keep a reserve for other kernel work.
+func (*wire) AcquireTCP(size int) []byte {
+	if frames.Free() < uint64(size)+32<<20 {
+		return nil
+	}
+	p := kernelPages(size / pageSize)
+	if p == nil {
+		return nil
+	}
+	return unsafe.Slice((*byte)(p), size)
+}
+
+func (*wire) ReleaseTCP(b []byte) {
+	freeKernelPages(unsafe.Pointer(&b[0]), len(b)/pageSize)
 }
 
 // attach makes a controller the link of the machine, and asks for an address.
@@ -63,6 +77,7 @@ func attach(d controller, address netstack.MAC) string {
 	network.Attach(own.sockets[:])
 	network.AttachBulk(&own.bulk)
 	lan.Attach(own.queue[:])
+	lan.Buffers = &uplink
 	copy(network.Name[:], "capybara")
 	network.MAC = address
 	lan.Connect(&uplink)
@@ -133,6 +148,10 @@ func (p *process) joinNetwork() string {
 	}
 	if p.config.Address != 0 && lan.Has(p.config.Address, nil) {
 		return "The address of the configuration is in use on this machine. See net."
+	}
+	// Private MAC addresses are limited by the controller's filter slots.
+	if lan.Hosts() == netstack.MaxHosts {
+		return "No private network addresses left."
 	}
 	memory := frames.Run(hostBlocks)
 	if memory == 0 {

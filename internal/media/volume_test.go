@@ -67,17 +67,14 @@ func TestImages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &image{data: b}
-			if kind != "exFAT" {
-				v := mount(t, d, kind)
-				name := []byte("incoming")
-				if contents, r := v.Read(name); r != fs.NotFound {
-					if r != fs.OK || string(contents) != "native input" {
-						t.Fatalf("reading native file: %q %v", contents, r)
-					}
-					if _, r := v.HostIO(fs.HostAppend, name, 0, []byte(" modified"), testTime); r != fs.OK {
-						t.Fatal("appending to native file", r)
-					}
+			v := mount(t, &image{data: b}, kind)
+			name := []byte("incoming")
+			if contents, r := v.Read(name); r != fs.NotFound {
+				if r != fs.OK || string(contents) != "native input" {
+					t.Fatalf("reading native file: %q %v", contents, r)
+				}
+				if _, r := v.HostIO(fs.HostAppend, name, 0, []byte(" modified"), testTime); r != fs.OK {
+					t.Fatal("appending to native file", r)
 				}
 			}
 			exercise(t, &image{data: b}, kind)

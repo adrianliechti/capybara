@@ -74,7 +74,10 @@ $(LIB)/shell.a: $(SHELL_GO) $(LIB)/media.a
 	$(COMPILE) -p $(MODULE)/internal/shell -o $@ $(SHELL_GO)
 
 NET := $(filter-out %_test.go,$(wildcard internal/netstack/*.go))
-$(LIB)/netstack.a: $(NET) $(LIB)/checksum.a $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+$(LIB)/buffer.a: internal/buffer/copy.go $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/buffer -o $@ $<
+
+$(LIB)/netstack.a: $(NET) $(LIB)/buffer.a $(LIB)/checksum.a $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/netstack -o $@ $(NET)
 
 $(OBJECTS): $(BUILD)/%.o: $(KERNEL_DIR)/%.s $(MAKEFILE_LIST) $(TOOLCHAIN)

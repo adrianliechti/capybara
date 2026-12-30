@@ -412,20 +412,8 @@ func (p *process) hostOpen(path []byte, flags, mode uint64) uint64 {
 	if flags&3 == 3 {
 		return invalid
 	}
-	if flags&(createFile|truncateFile) != 0 {
-		// The process can have a free descriptor even when other processes
-		// in the family are using every open description. Check both before
-		// creating or truncating anything. Only CPU 0 runs host operations.
-		free := false
-		for i := range p.app.files {
-			if p.app.files[i].refs == 0 {
-				free = true
-				break
-			}
-		}
-		if !free {
-			return tooManyFiles
-		}
+	if why := p.reserveHostPath(); why != 0 {
+		return why
 	}
 	if program := hostBinary(path); program != nil {
 		if flags&(3|createFile|truncateFile) != 0 {
@@ -437,7 +425,7 @@ func (p *process) hostOpen(path []byte, flags, mode uint64) uint64 {
 		fd := p.newFile(executableFile, flags, len(virtualFiles))
 		if f := p.file(fd); f != nil {
 			f.program = program
-			p.host.paths[-1-f.owner].set(path)
+			p.host.ref(-1 - f.owner).set(path)
 		}
 		return fd
 	}
@@ -487,7 +475,7 @@ func (p *process) hostOpen(path []byte, flags, mode uint64) uint64 {
 	}
 	fd := p.newFile(kind, flags&^(createFile|exclusiveFile|truncateFile), 0)
 	if f := p.file(fd); f != nil {
-		p.host.paths[-1-f.owner].set(path)
+		p.host.ref(-1 - f.owner).set(path)
 	}
 	return fd
 }
@@ -501,12 +489,15 @@ func (p *process) hostMountTable(path []byte, flags uint64) uint64 {
 	if flags&(3|createFile|truncateFile) != 0 {
 		return readOnlyFS
 	}
+	if why := p.reserveHostPath(); why != 0 {
+		return why
+	}
 	fd := p.newFile(bundleFile, flags, len(virtualFiles))
 	f := p.file(fd)
 	if f == nil {
 		return fd
 	}
-	ref := &p.host.paths[-1-f.owner]
+	ref := p.host.ref(-1 - f.owner)
 	ref.set(path)
 	data := ref.data[ref.n:]
 	info := string(path) == "/proc/self/mountinfo"

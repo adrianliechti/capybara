@@ -18,6 +18,18 @@ ntfs_check() {
     ntfsresize -in "$1" > result 2>&1 || { cat result; exit 1; }
 }
 
+# Check a private copy of a round-trip image before another writer mounts it.
+if test "${1:-}" = verify; then
+    cat > disk
+    case "$2" in
+        exfat) fsck.exfat -n disk ;;
+        ntfs) ntfs_check disk ;;
+        ext4) e2fsck -fn disk ;;
+        *) exit 1 ;;
+    esac
+    exit 0
+fi
+
 for pair in 512:512 512:1024 512:2048 512:4096 512:8192 512:16384 512:32768 512:65536 4096:4096; do
     echo "NTFS sector and cluster $pair"
     truncate -s 0 ntfs.img
@@ -51,7 +63,13 @@ for pair in 512:512 512:1024 512:4096 512:65536 512:131072 4096:4096; do
     fsck.exfat -n exfat.out
     fsck.exfat -n exfat-random.out
     fsck.exfat -n exfat-cleaned.out
-    rm exfat-random.out exfat-cleaned.out exfat-random.expected
+    # fsck checks the allocation structures. Read the actual files through
+    # a second implementation, without mounting an image on the host.
+    fcat -f exfat -b "${pair%:*}" /hello.txt exfat.out > exfat.data
+    printf ready | cmp - exfat.data
+    fcat -f exfat -b "${pair%:*}" /.capybara-disk-test exfat-random.out > exfat.data
+    cmp exfat-random.expected exfat.data
+    rm exfat-random.out exfat-cleaned.out exfat-random.expected exfat.data
     fsck.exfat -n exfat.growth
 done
 rm exfat.img exfat.out exfat.growth

@@ -515,6 +515,17 @@ func eventSets() {
 	}
 }
 
+// A runtime preemption signal may interrupt a blocking readiness call.
+func pipeCall(call func() (int, error)) int {
+	for {
+		n, err := call()
+		if err != syscall.EINTR {
+			check(err)
+			return n
+		}
+	}
+}
+
 // Use blocking descriptors directly so both the pipe waits and the
 // readiness calls run in the kernel, without Go's nonblocking poller.
 func pipeWaits() {
@@ -536,38 +547,44 @@ func pipeWaits() {
 		switch op {
 		case "select":
 			var set syscall.FdSet
-			set.Bits[rd/64] = 1 << (rd % 64)
-			timeout := syscall.Timeval{Sec: 3}
-			n, err := syscall.Select(rd+1, &set, nil, nil, &timeout)
-			check(err)
+			n := pipeCall(func() (int, error) {
+				timeout := syscall.Timeval{Sec: 3}
+				set.Bits[rd/64] = 1 << (rd % 64)
+				return syscall.Select(rd+1, &set, nil, nil, &timeout)
+			})
 			require(n == 1 && set.Bits[rd/64] != 0, "pipe select")
 		case "ppoll":
-			poll := uint64(rd) | 1<<32
-			timeout := syscall.Timespec{Sec: 3}
-			n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&poll)), 1, uintptr(unsafe.Pointer(&timeout)), 0, 8, 0)
-			require(e == 0 && n == 1 && poll>>48 == 1, "pipe ppoll")
+			for {
+				poll := uint64(rd) | 1<<32
+				timeout := syscall.Timespec{Sec: 3}
+				n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&poll)), 1, uintptr(unsafe.Pointer(&timeout)), 0, 8, 0)
+				if e != syscall.EINTR {
+					require(e == 0 && n == 1 && poll>>48 == 1, "pipe ppoll")
+					break
+				}
+			}
 		case "epoll":
 			ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 			check(err)
 			defer syscall.Close(ep)
 			check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, rd, &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: 42}))
 			var events [1]syscall.EpollEvent
-			n, err := syscall.EpollWait(ep, events[:], 3000)
-			check(err)
+			n := pipeCall(func() (int, error) { return syscall.EpollWait(ep, events[:], 3000) })
 			require(n == 1 && events[0].Fd == 42, "pipe epoll")
 		case "splice":
 			var dst [2]int
 			check(syscall.Pipe2(dst[:], syscall.O_CLOEXEC))
 			defer syscall.Close(dst[0])
 			defer syscall.Close(dst[1])
-			n, err := syscall.Splice(rd, nil, dst[1], nil, 1, 0)
-			check(err)
+			n := pipeCall(func() (int, error) {
+				count, err := syscall.Splice(rd, nil, dst[1], nil, 1, 0)
+				return int(count), err
+			})
 			require(n == 1, "pipe splice")
 			src = dst[0]
 		}
 		var b [1]byte
-		n, err := syscall.Read(src, b[:])
-		check(err)
+		n := pipeCall(func() (int, error) { return syscall.Read(src, b[:]) })
 		require(n == 1 && b[0] == 42, "pipe "+op+" lost data")
 		<-done
 	}
@@ -585,8 +602,7 @@ func pipeWaits() {
 		require(n == len(b) && bytes.Equal(b[:], full), "pipe drain")
 		done <- struct{}{}
 	}()
-	n, err = syscall.Write(wr, []byte{23})
-	check(err)
+	n = pipeCall(func() (int, error) { return syscall.Write(wr, []byte{23}) })
 	require(n == 1, "blocked pipe write")
 	<-done
 	var b [1]byte

@@ -21,6 +21,9 @@ func (s *Stack) TCPInfo(i int) [26]uint32 {
 	if c.scaled {
 		b[1] = 4<<8 | uint32(c.peerShift|windowShift<<4)<<16
 	}
+	if c.sack {
+		b[1] |= 2 << 8 // TCPI_OPT_SACK
+	}
 	b[2] = uint32(c.rto) * 1000 // microseconds
 	b[4], b[15], b[21] = uint32(c.mss), MTU, MTU-40
 	b[17], b[18] = uint32(c.srtt), uint32(c.rttvar)
