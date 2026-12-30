@@ -41,13 +41,18 @@ var _ [248]byte = [unsafe.Offsetof(registers{}.sp)]byte{}
 var _ [320]byte = [unsafe.Offsetof(registers{}.v)]byte{}
 var _ [832]byte = [unsafe.Offsetof(registers{}.clock)]byte{}
 
-var cpuFeatures vm.ARM64Features
+// swap32 reads this CPU's instruction support directly from g.
+var _ [56]byte = [unsafe.Offsetof(processor{}.hasLSE)]byte{}
 
+//go:noescape
 func readFeatures(registers *vm.ARM64Features)
+
 func hwcap() (uint64, uint64) {
-	readFeatures(&cpuFeatures)
-	return cpuFeatures.HWCAP()
+	var features vm.ARM64Features
+	readFeatures(&features)
+	return features.HWCAP()
 }
+
 func (r *registers) result(value uint64)   { r.x[0] = value }
 func (r *registers) second(value uint64)   { r.x[1] = value }
 func (r *registers) syscallNumber() uint64 { return r.x[8] }

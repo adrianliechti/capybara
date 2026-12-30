@@ -610,7 +610,7 @@ test-scale: all $(BUILD)/disk
 
 bench-scale: all $(BUILD)/disk
 	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
-	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/scalebench.elf test/bench/scale.go
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w$(if $(SCALE_CALL), -X main.singleCall=$(SCALE_CALL))" -o $(BUILD)/scalebench.elf test/bench/scale.go
 	$(TEST_ENV) TEST_SCALEBENCH="$(BUILD_ABS)/scalebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestScaleThroughput$$' -count=$(SCALE_RUNS) -v ./test
 

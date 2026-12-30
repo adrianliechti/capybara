@@ -307,7 +307,7 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 			return invalid
 		}
 		d := p.app.disk
-		if why := d.CreateFile(path, mode&^p.umask, fileTime(), true); why != fs.OK {
+		if why := d.CreateFile(path, p.maskMode(mode), fileTime(), true); why != fs.OK {
 			return fileError(why)
 		}
 		if why := d.Commit(); why != fs.OK {
@@ -578,7 +578,7 @@ func (p *process) diskOp(n, a, b, c, d, e uint64) uint64 {
 		if err == 0 {
 			return exists
 		}
-		return fileError(v.CreateDirectory(path, c&^p.umask, fileTime()))
+		return fileError(v.CreateDirectory(path, p.maskMode(c), fileTime()))
 	}
 	if err != 0 {
 		return err

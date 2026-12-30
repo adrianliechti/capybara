@@ -441,7 +441,7 @@ func (p *process) hostOpen(path []byte, flags, mode uint64) uint64 {
 		if why != 0 {
 			return why
 		}
-		if why := t.create(rel, false, mode&^p.umask); why != fs.OK {
+		if why := t.create(rel, false, p.maskMode(mode)); why != fs.OK {
 			return fileError(why)
 		}
 		st, e = p.hostInfo(path)
@@ -827,7 +827,7 @@ func (p *process) hostOp(n, a, b, c, d, e uint64) uint64 {
 		}
 		switch n {
 		case 34:
-			return fileError(t.create(rel, true, c&^p.umask))
+			return fileError(t.create(rel, true, p.maskMode(c)))
 		case 35:
 			if c&^0x200 != 0 {
 				return invalid

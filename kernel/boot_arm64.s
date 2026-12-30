@@ -264,6 +264,21 @@ TEXT ·storeFileFlags(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD R1, (R0)
 	RET
 
+TEXT ·swap32(SB),NOSPLIT|NOFRAME,$0-20
+	MOVD addr+0(FP), R0
+	MOVWU value+8(FP), R1
+	MOVBU 56(g), R4 // archCPU.hasLSE
+	CBZ R4, retry
+	SWPALW R1, (R0), R2
+	B done
+retry:
+	LDAXRW (R0), R2
+	STLXRW R1, (R0), R3
+	CBNZW R3, retry
+done:
+	MOVW R2, ret+16(FP)
+	RET
+
 TEXT ·load32(SB),NOSPLIT|NOFRAME,$0-12
 	MOVD addr+0(FP), R0
 	MOVWU (R0), R1

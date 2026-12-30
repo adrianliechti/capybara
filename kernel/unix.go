@@ -141,7 +141,7 @@ func (p *process) unixPath(f *description, name *unixAddress, bind bool) (*descr
 		if err != noEntry {
 			return nil, err
 		}
-		id, why := p.app.disk.Socket(path, 0777&^p.umask, fileTime())
+		id, why := p.app.disk.Socket(path, p.maskMode(0777), fileTime())
 		if why != fs.OK {
 			return nil, fileError(why)
 		}
