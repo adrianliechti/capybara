@@ -7,9 +7,9 @@ import "unsafe"
 // A process has as many CPUs as its configuration asks for, from its start to
 // its end. One of them, its home, wakes blocked threads and removes the
 // process. The kernel lock protects scheduling, memory and descriptors.
-// Clock queries, descriptor flag operations and small pipe transfers share
-// read access to the tables. CPU 0 handles the device interrupts, shell and
-// management service. It alone starts and stops top-level applications.
+// Clock queries, descriptor flags, small pipe and local TCP transfers,
+// and anonymous faults can share stable tables. CPU 0 handles interrupts,
+// the shell and management. It alone starts and stops top-level applications.
 const (
 	maxCPUs   = 8
 	firstCPU  = 0x40600000 // stack of CPU 0, see _start
@@ -40,9 +40,13 @@ type processor struct {
 	// stopUser can interrupt a CPU that is reentering the same thread.
 	inUser   uint32
 	stop     uint32
-	reading  uint32 // in a parallel system call, see tryRead
+	reading  uint32 // in a bounded shared operation, see tryRead
 	flush    bool
-	parallel bool // a recent call could use shared access
+	parallel bool // a recent operation could use shared access
+	batch    faultBatch
+	parked   bool
+	lastPark uint64
+	checked  *pipe // pipe with no observers, until the next writer
 }
 
 var (
@@ -55,26 +59,37 @@ var (
 	cpus     [maxCPUs]*processor
 	cpuCount int
 	started  uint32 // CPUs that have arrived in secondaryMain
-	big      struct{ next, serving uint32 }
-	readers  uint32 // CPUs that can enter a parallel call, protected by big
+	// Taking a ticket must not invalidate the cache line on which
+	// all the other CPUs are waiting. Isolate both words from neighbors.
+	big struct {
+		_       [128]byte
+		next    uint32
+		_       [124]byte
+		serving uint32
+		_       [124]byte
+	}
+	readers uint32 // CPUs that can enter a parallel call, protected by big
 )
 
 func thisCPU() *processor
 
 //go:noescape
-func acquire(lock *struct{ next, serving uint32 })
+func takeTicket(next, serving *uint32)
 
 //go:noescape
-func releaseLock(lock *struct{ next, serving uint32 })
+func advanceTicket(serving *uint32)
+
+func acquire(lock *struct{ next, serving uint32 })     { takeTicket(&lock.next, &lock.serving) }
+func releaseLock(lock *struct{ next, serving uint32 }) { advanceTicket(&lock.serving) }
 
 // releaseFlag stores zero with release ordering.
 func releaseFlag(addr uintptr)
 
 func lock() {
-	acquire(&big)
+	takeTicket(&big.next, &big.serving)
 	// Taking a ticket stops new readers. A CPU that already announced
 	// itself either finishes one bounded operation or sees the ticket
-	// and backs out. No reader can sleep, fault in pages or take big.
+	// and backs out. No reader can sleep or take big.
 	if readers != 0 {
 		barrier()
 		for i, c := range cpus[:cpuCount] {
@@ -85,6 +100,18 @@ func lock() {
 			}
 		}
 		barrier()
+		// Drain only after all refills have finished. The allocator and
+		// family counters are now exclusively ours again.
+		for i, c := range cpus[:cpuCount] {
+			if readers&(1<<i) != 0 {
+				if c.checked != nil {
+					c.checked = nil
+				}
+				if c.batch.n != 0 {
+					c.batch.drop(&c.active.memory)
+				}
+			}
+		}
 	}
 	for dying != 0 {
 		pause() // another CPU crashed
@@ -97,7 +124,7 @@ func lock() {
 	}
 }
 
-func unlock() { releaseLock(&big) }
+func unlock() { advanceTicket(&big.serving) }
 
 // stopUser is called with the kernel lock. A CPU waiting to perform
 // a parallel call can have interrupts masked. Ask it to join the lock
@@ -117,7 +144,7 @@ func (c *processor) stopUser() {
 
 // A native thread owns its registers while inUser is set. Its identity
 // is fixed until all CPUs have left this address space. Return immediately
-// for an interrupt or fault, and periodically check signals and scheduling
+// for an interrupt or unhandled fault. Check signals and scheduling
 // even in a long sequence of independent calls. A shadow guest (nil t)
 // must always return its system calls to its own Linux kernel.
 func resume(r *registers, t *thread) {
@@ -136,11 +163,46 @@ func resume(r *registers, t *thread) {
 	unlock()
 	for i := 0; ; i++ {
 		enter(r)
-		if t == nil || i == 255 || r.irq != 0 || r.trap() != trapSyscall {
+		if t == nil || i == 255 || r.irq != 0 {
+			break
+		}
+		if why := r.trap(); why != trapSyscall {
+			if !shared || !r.pageAbort() || !c.tryRead(shared) {
+				break
+			}
+			ok := p.parallelFault(c, r.far, why)
+			c.endRead()
+			if ok {
+				continue
+			}
 			break
 		}
 		n := r.syscallNumber()
 		switch n {
+		case 232: // mincore
+			// Checking the result vector first makes a short query
+			// read-only with respect to the page tables. Larger ranges
+			// and faults in the vector use ordinary dispatch.
+			if r.x[1] > 32*pageSize || !c.tryRead(shared) {
+				goto done
+			}
+			if !p.resident(r.x[2], (r.x[1]+pageMask)/pageSize, true) {
+				c.endRead()
+				goto done
+			}
+			r.result(p.mincore(r.x[0], r.x[1], r.x[2]))
+			c.endRead()
+		case 124: // sched_yield
+			if !shared || !c.tryRead(shared) {
+				goto done
+			}
+			alone := p.noYieldTarget(c)
+			c.endRead()
+			if !alone {
+				c.parallel = false
+				goto done
+			}
+			r.result(0)
 		case 166: // umask
 			r.result(p.setUmask(r.x[0]))
 		case 172: // getpid
@@ -176,13 +238,13 @@ func resume(r *registers, t *thread) {
 			if !shared || !c.tryRead(shared) {
 				goto done
 			}
-			ok := p.parallelPipe(r.x[0], r.x[1], r.x[2], n == 64)
+			result, ok := p.parallelIO(c, r.x[0], r.x[1], r.x[2], n == 64)
 			c.endRead()
 			if !ok {
 				c.parallel = false
 				goto done
 			}
-			r.result(r.x[2])
+			r.result(result)
 		case 113, 114, 169: // clock_gettime, clock_getres, gettimeofday
 			if !c.tryRead(shared) {
 				goto done
@@ -304,6 +366,10 @@ func (p *process) uses(cpu uint32) bool { return p.cpus>>(cpu&31)&1 != 0 }
 
 // share wakes a CPU of the process that sleeps, for a thread that can run.
 func (p *process) share() {
+	if mask := spinning & p.cpus; mask != 0 {
+		spinning &^= mask & -mask // release one of the polling CPUs
+		return
+	}
 	for i, c := range cpus[:cpuCount] {
 		if p.uses(uint32(i)) && c.asleep && c != thisCPU() {
 			c.asleep = false
@@ -380,4 +446,53 @@ func (p *process) end() {
 		pause()
 		lock()
 	}
+}
+
+// Only the home CPU completes waits. On any CPU, a runnable
+// sibling or another process warrants a normal scheduler pass.
+// The shared path remains interruptible and bounded by resume.
+func (p *process) noYieldTarget(c *processor) bool {
+	if p.stopped || p.exited || p.execing || p.pending.bits != 0 {
+		return false
+	}
+	for _, q := range processes {
+		if q != nil && q != p && q.uses(c.index) {
+			return false
+		}
+	}
+	for i := range p.threads[:p.threadEnd] {
+		t := &p.threads[i]
+		if t.running || t.status == unused {
+			continue
+		}
+		if t.status == runnable || t.pending.bits != 0 {
+			return false
+		}
+		if p.cpu != int(c.index) || t.status == waiting || t.status == sleeping {
+			continue
+		}
+		if t.status != polling || !p.idleEpoll(t.blocked) {
+			return false
+		}
+	}
+	return true
+}
+
+// Sole writers hold the kernel lock. Each polling CPU checks its bit
+// without taking the lock and must reacquire the lock before scheduling.
+var spinning uint32
+
+// During a burst of futex sleeps, a thread may become runnable before
+// the CPU can finish going idle. Poll only on the first idle pass and
+// never beyond the next timer deadline.
+func (c *processor) shortIdle() {
+	mask := uint32(1) << c.index
+	spinning |= mask
+	until := min(c.nextTimer, counter()+frequency()/250000)
+	unlock()
+	for load32(uintptr(unsafe.Pointer(&spinning)))&mask != 0 && counter() < until {
+		pause()
+	}
+	lock()
+	spinning &^= mask
 }

@@ -34,7 +34,7 @@ type registers struct {
 
 	// Only the shadow MMU's frame has a scale, see setClock.
 	clock, clockAt, clockScale, clocks uint64
-	_                                  [4]uint64 // for the size of a thread
+	_                                  [2]uint64 // for the size of a thread
 }
 
 // Offsets used by the interrupt and SYSCALL stubs in user_amd64.s.

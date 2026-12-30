@@ -121,7 +121,7 @@ func (p *process) mincore(addr, length, vec uint64) uint64 {
 			return badAddress
 		}
 		out[0] = 0
-		if entry, _ := p.leaf(at, false); entry != nil && *entry&userAccess != 0 {
+		if entry, _ := p.leaf(at, false); entry != nil && loadLeaf(entry)&userAccess != 0 {
 			out[0] = 1
 		}
 	}

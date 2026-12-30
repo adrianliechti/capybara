@@ -236,3 +236,121 @@ func TestTCPWindowDuplex(t *testing.T) {
 		t.Fatal("compressed ACK burst increased rate too fast", w.bandwidth)
 	}
 }
+
+// Short paths stay within the controller's original flight limit. A
+// single busy sender can borrow a bigger queue. It must also work with
+// a full buffer pool or when the controller is shared.
+func TestTCPShortSend(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		full, shared bool
+		want         int
+	}{
+		{"single", false, false, firstWindow},
+		{"pressure", true, false, len(BulkBuffer{})},
+		{"shared", false, true, len(BulkBuffer{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, w, store, fd := delayedPeer(t, 500)
+			store.full = tc.full
+			p.s.AttachBulk(new(BulkBuffer))
+			if tc.shared {
+				q, _ := host(16)
+				if !w.Join(q) {
+					t.Fatal("second host")
+				}
+				i := open(t, q, TCP)
+				q.sockets[i].linkWindow = 8192
+				w.PollMicros(w.micros + 10)
+			}
+			c := &p.s.sockets[fd]
+			c.cwnd = firstWindow
+			c.txHead = len(c.tx) - 23
+			b := make([]byte, firstWindow)
+			for i := range b {
+				b[i] = byte(i*13 + i/257)
+			}
+			n, e := p.s.Write(fd, b[:8192], Endpoint{})
+			if e != 0 || n != 8192 || len(store.live) != 0 {
+				t.Fatal("small write", n, e)
+			}
+			n, e = p.s.Write(fd, b[8192:], Endpoint{})
+			if e != 0 || n+8192 != tc.want || len(c.tx) != tc.want || c.sent > w.tcpShare() || w.SendDelay() != 0 || p.s.windowBytes != w.windowBytes {
+				t.Fatal("bad short-path queue", n, e, c.sent, len(c.tx), w.windowBytes)
+			}
+			if tx, rx := p.s.TCPBufferSizes(fd); tx != tc.want || rx != len(c.rx) {
+				t.Fatal("active capacities", tx, rx)
+			}
+			if (len(store.live) == 1) != (tc.want == firstWindow) {
+				t.Fatal("unexpected loan")
+			}
+			got := make([]byte, 0, tc.want)
+			for len(got) < tc.want {
+				end := len(got) + c.sent
+				if end <= len(got) || c.sent > w.tcpShare() {
+					t.Fatal("bad flight", c.sent)
+				}
+				for len(got) < end {
+					frame := p.take(ack | psh)
+					got = append(got, frame[20:]...)
+				}
+				p.ack += uint32(c.sent)
+				p.send(ack, nil)
+			}
+			if !bytes.Equal(got, b[:tc.want]) || len(store.live) != 0 || w.windowBytes != 0 || len(c.tx) != len(c.ownTX) {
+				t.Fatal("bad delivery or release")
+			}
+			if tx, rx := p.s.TCPBufferSizes(fd); tx != len(c.ownTX) || rx != len(c.rx) {
+				t.Fatal("released capacities", tx, rx)
+			}
+		})
+	}
+}
+
+// A delayed handshake alone cannot justify throttling an otherwise
+// local transfer. One compressed ACK on a delayed path is not enough
+// evidence to stop pacing, either.
+func TestTCPDataRTTAfterSlowHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		flight [2]uint64
+		pace   bool
+	}{
+		{"short", [2]uint64{200, 150}, false},
+		{"compressed", [2]uint64{10000, 150}, true},
+		{"delayed", [2]uint64{150, 10000}, true},
+		{"boundary", [2]uint64{1000, minDelay / 2}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, w, _, i := delayedPeer(t, 10000)
+			c := &p.s.sockets[i]
+			data := make([]byte, c.mss)
+			for _, delay := range tc.flight {
+				if c.delay == 0 {
+					t.Fatal("stopped pacing after only one data sample")
+				}
+				w.PollMicros(max(w.micros, c.nextSend))
+				if n, e := p.s.Write(i, data, Endpoint{}); n != len(data) || e != 0 {
+					t.Fatal("write", n, e)
+				}
+				frame := p.take(ack | psh)
+				if len(frame)-20 != len(data) {
+					t.Fatal("segment size", len(frame))
+				}
+				w.PollMicros(w.micros + delay)
+				p.ack += uint32(len(data))
+				p.send(ack, nil)
+			}
+			if (c.delay != 0) != tc.pace || !tc.pace && c.nextSend != 0 || c.sent != 0 || c.txLen != 0 {
+				t.Fatal("wrong pacing state", c.delay, c.nextSend, c.sent, c.txLen)
+			}
+			if !tc.pace {
+				c.cwnd = len(c.ownTX)
+				n, e := p.s.Write(i, make([]byte, c.cwnd), Endpoint{})
+				if n != c.cwnd || e != 0 || c.sent != n || w.SendDelay() != 0 {
+					t.Fatal("still throttled after two short flights", n, e, c.sent, w.SendDelay())
+				}
+			}
+		})
+	}
+}

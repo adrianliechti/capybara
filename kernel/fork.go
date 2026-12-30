@@ -164,6 +164,9 @@ func (p *process) stopPeers() {
 // mprotect must still preserve the other process's snapshot. Borrowed
 // pages stay with the shared object or file snapshot inherited below.
 func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
+	if shift == 12 {
+		return m.copyLeaves(pageTable(dst), pageTable(src))
+	}
 	for i, entry := range pageTable(src) {
 		if entry == 0 {
 			continue
@@ -174,7 +177,7 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 			*out = entry // supervisor direct map and kernel RAM
 			continue
 		}
-		if shift > 12 && isTable(entry) {
+		if isTable(entry) {
 			next := m.allocate()
 			if next == 0 {
 				return false
@@ -185,14 +188,7 @@ func (m *memory) copyTable(dst, src uintptr, shift uint) bool {
 			}
 			continue
 		}
-		if shift == 12 && entry&borrowedPages != 0 {
-			*out = entry &^ aliased
-			continue
-		}
-		if shift != 12 && (shift != 21 || !isBlock(entry)) {
-			return false
-		}
-		if !m.shareFrame(entry) {
+		if shift != 21 || !isBlock(entry) || !m.shareBlock(pa) {
 			return false
 		}
 		value := forkPage(entry &^ aliased)
@@ -324,7 +320,7 @@ func (p *process) fork(t *thread, flags, sp uint64) uint64 {
 	first.result(0)
 	q.install()
 	if flags&0x4000 != 0 {
-		t.status, t.futex, t.deadline = forkWait, q.pid, 0
+		t.status, t.waitPID, t.deadline = forkWait, q.pid, 0
 		thisCPU().yield = true
 	}
 	q.kick()
@@ -341,7 +337,7 @@ func (p *process) releaseParent() {
 	if parent := byPID(p.parent); parent != nil {
 		for i := range parent.threads[:parent.threadEnd] {
 			t := &parent.threads[i]
-			if t.status == forkWait && t.futex == p.pid {
+			if t.status == forkWait && t.waitPID == p.pid {
 				t.status = runnable
 				parent.kick()
 				return

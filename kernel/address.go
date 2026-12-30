@@ -40,7 +40,7 @@ func (*wire) Send(frame []byte) bool {
 	return link.Send(frame)
 }
 
-// Allocate only for busy TCP streams on delayed paths. The switch
+// Allocate only for busy TCP streams. The switch
 // bounds their combined storage. Keep a reserve for other kernel work.
 func (*wire) AcquireTCP(size int) []byte {
 	if frames.Free() < uint64(size)+32<<20 {

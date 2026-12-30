@@ -252,6 +252,13 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 // range keep their contents, or are zero beyond the old end. Keep the file
 // number through renames, even for an unlinked private file.
 func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified uint64) Result {
+	return v.RewriteCached(number, offset, src, size, modified, nil)
+}
+
+// RewriteCached accepts an optional exact copy of the committed bytes
+// covered by src. The caller owns the mount lock and guarantees their
+// identity. Consume the copy before any device I/O can reclaim it.
+func (v *Volume) RewriteCached(number int, offset uint64, src []byte, size, modified uint64, previous []byte) Result {
 	if size > maxLength || offset > size || uint64(len(src)) > size-offset {
 		return TooLarge
 	}
@@ -291,15 +298,35 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 		return v.Commit()
 	}
 
+	// Only complete blocks need no old bytes at the edges. Check
+	// equality byte for byte before omitting a data write.
+	cached := size == e.Size && len(previous) == len(src) &&
+		offset%BlockSize == 0 && len(src)%BlockSize == 0
+	if cached && string(previous) == string(src) {
+		mode, _ := v.Attributes(number)
+		accessed, _, _ := v.Times(number)
+		// A legacy record may lack room for the access time. The
+		// normal rewrite can move its extents to continuation records.
+		if err := v.SetMetadata(number, mode, accessed, modified, modified); err != NoSpace {
+			return err
+		}
+	}
+
 	// Copy on write only the intersecting blocks for a partial overwrite
 	// or a write extending through EOF. A fragmented file can exhaust the
 	// free continuation slots. A fresh contiguous copy may still fit.
 	if (size == e.Size || end == size && size > e.Size) && (offset != 0 || end < e.Size) {
+		// A borrowed page can disappear at the first device wait.
+		// Compute the complete CRC delta while it is still available.
+		var diff uint32
+		if cached {
+			diff = v.crc.Difference(0, previous, src)
+		}
 		if err := v.startRewrite(slot, false, modified); err != OK {
 			return err
 		}
 		v.begin()
-		if err := v.finishDraft(v.replaceBlocks(offset, src, size)); err != Full {
+		if err := v.finishDraft(v.replaceBlocks(offset, src, size, cached, diff)); err != Full {
 			return err
 		}
 	}

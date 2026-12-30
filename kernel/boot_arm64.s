@@ -100,9 +100,9 @@ TEXT ·thisCPU(SB),NOSPLIT|NOFRAME,$0-8
 	RET
 
 // A ticket lock, so that every CPU gets its turn.
-TEXT ·acquire(SB),NOSPLIT|NOFRAME,$0-8
-	MOVD lock+0(FP), R0
-	ADD $4, R0, R4
+TEXT ·takeTicket(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD next+0(FP), R0
+	MOVD serving+8(FP), R4
 ticket:
 	LDAXRW (R0), R1
 	ADDW $1, R1, R2
@@ -117,9 +117,8 @@ spin:
 mine:
 	RET
 
-TEXT ·releaseLock(SB),NOSPLIT|NOFRAME,$0-8
-	MOVD lock+0(FP), R0
-	ADD $4, R0
+TEXT ·advanceTicket(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD serving+0(FP), R0
 	MOVWU (R0), R1
 	ADDW $1, R1
 	STLRW R1, (R0)
@@ -250,6 +249,28 @@ size:
 	ORR R1, R0
 	MSR R0, SCTLR_EL1
 	ISB $15
+	RET
+
+TEXT ·loadLeaf(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD entry+0(FP), R0
+	LDAR (R0), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·publishEmpty(SB),NOSPLIT|NOFRAME,$0-17
+	MOVD entry+0(FP), R0
+	MOVD value+8(FP), R1
+again:
+	LDAXR (R0), R2
+	CBNZ R2, present
+	STLXR R1, (R0), R3
+	CBNZW R3, again
+	MOVD $1, R4
+	MOVB R4, ret+16(FP)
+	RET
+present:
+	CLREX
+	MOVB ZR, ret+16(FP)
 	RET
 
 TEXT ·loadFileFlags(SB),NOSPLIT|NOFRAME,$0-16

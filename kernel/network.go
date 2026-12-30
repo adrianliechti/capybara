@@ -24,6 +24,10 @@ type virtioNet struct {
 	seen    uint16
 	batch   bool
 	pending uint16
+
+	lastRX          uint64
+	recent          uint16
+	polling, single bool
 }
 
 // The payloads occupy a dedicated part of the boot I/O frame. Unlike
@@ -127,7 +131,9 @@ func (d *virtioNet) Send(frame []byte) bool {
 	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out)) - directMap), uint32(netHeader + len(frame)), 0, 0}
 	t.publish(slot)
 	d.pending++
-	if !d.batch || d.pending >= min(16, t.size/2) {
+	// Bound the delay even on a long run of sends. Never leave more
+	// than half of a small ring waiting for a notification.
+	if !d.batch || d.pending >= min(32, t.size/2) {
 		d.flush()
 	}
 	return true
@@ -189,17 +195,64 @@ func (d *virtioNet) acknowledge() {
 	}
 }
 
+// A busy MMIO queue can cost two register accesses per interrupt.
+// Switch to short timer-driven polls only after sustained traffic.
+// CPU 0 starts this from step so there is always a timer to poll it.
+func (d *virtioNet) moderate() {
+	r := &d.rx
+	if d.polling || r.base == 0 || r.far != nil || d.recent < r.size/2 ||
+		r.completed()-d.seen < r.size/8 || counter()-d.lastRX >= frequency()/4000 {
+		return
+	}
+	d.polling = true
+	d.single = false
+	r.avail.flags = 1 // VRING_AVAIL_F_NO_INTERRUPT
+	barrier()
+}
+
+// Restore interrupts after a quiet 250 us or two singleton batches.
+// Recheck after publishing the flags so no completion can go unnoticed
+// between the last look at the ring and enabling notifications.
+func (d *virtioNet) rxEnd() uint16 {
+	r := &d.rx
+	end := r.completed()
+	n := end - d.seen
+	if r.far != nil || n == 0 && !d.polling {
+		return end
+	}
+	now := counter()
+	quiet := now-d.lastRX >= frequency()/4000
+	if d.polling && (n == 0 && quiet || n == 1 && d.single) {
+		d.polling = false
+		r.avail.flags = 0
+		barrier()
+		end = r.completed()
+		n = end - d.seen
+	}
+	if n != 0 {
+		if quiet || n <= 2 {
+			d.recent = 0
+		}
+		d.recent = min(r.size, d.recent+n)
+		d.lastRX = now
+		d.single = n == 1
+	}
+	return end
+}
+
 func (d *virtioNet) receive() bool {
 	r := &d.rx
 	if r.base == 0 || d.tx.base == 0 {
+		d.polling = false
 		return false
 	}
-	end := r.completed()
+	end := d.rxEnd()
 	if end == d.seen {
 		return false
 	}
 	barrier()
 	if end-d.seen > r.size {
+		d.polling = false
 		r.fail()
 		return false
 	}
@@ -208,10 +261,13 @@ func (d *virtioNet) receive() bool {
 	// descriptors are published immediately and none stay pending
 	// after this bounded receive pass.
 	d.batch = true
+	lan.BeginInput()
 	for d.seen != end {
 		used := r.used.ring[d.seen%r.size]
 		if used.id >= uint32(r.size) {
+			lan.EndInput()
 			d.endBatch()
+			d.polling = false
 			r.fail()
 			return false
 		}
@@ -221,6 +277,7 @@ func (d *virtioNet) receive() bool {
 		r.publish(uint16(used.id))
 		d.seen++
 	}
+	lan.EndInput()
 	d.endBatch()
 	r.notify()
 	return true

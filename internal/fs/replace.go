@@ -55,7 +55,7 @@ func (v *Volume) keepRange(old node, c *cursor, end int) Result {
 // replaceBlocks uses fresh blocks for every touched page, including both
 // partial edges. The old version stays readable until the root sector
 // commits. On error discard releases only the new blocks.
-func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64) Result {
+func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64, cached bool, diff uint32) Result {
 	w := &v.draft
 	old := node(w.old[:])
 	end := offset + uint64(len(data))
@@ -66,12 +66,11 @@ func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64) Result {
 		return err
 	}
 	w.at = w.last
-	var diff uint32
 	limit := min(size, uint64(w.replaceEnd)*BlockSize)
 	for pos := uint64(w.kept) * BlockSize; pos < limit; pos += MaxSize {
 		stop := min(pos+MaxSize, limit)
 		from, to := max(pos, offset), min(end, stop)
-		if pos < old.size() {
+		if !cached && pos < old.size() {
 			before := min(stop, old.size())
 			if err := v.load(old, &at, pos, v.staging[:round(int(before-pos))]); err != OK {
 				return err

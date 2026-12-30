@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -206,6 +207,11 @@ func snapshot() {
 	start := uintptr(unsafe.Pointer(&mem[0]))
 	aligned := (start + block - 1) &^ (uintptr(block) - 1)
 	huge := mem[aligned-start : aligned-start+block]
+	// One shared page is present at fork and one will be faulted in
+	// by the grandchild. Neither should become a private copy.
+	shared, err := syscall.Mmap(-1, 0, 2*page, rw, syscall.MAP_SHARED|syscall.MAP_ANON)
+	check(err)
+	shared[0] = 34
 	data, err := syscall.Mmap(-1, 0, 5*page, rw, anon)
 	check(err)
 	addr := uintptr(unsafe.Pointer(&data[0]))
@@ -283,6 +289,10 @@ func snapshot() {
 			if data[page] != 29 || data[2*page] != 6 || huge[0] != 77 {
 				syscall.RawSyscall(syscall.SYS_EXIT, 21, 0, 0)
 			}
+			if shared[0] != 34 || shared[page] != 0 {
+				syscall.RawSyscall(syscall.SYS_EXIT, 22, 0, 0)
+			}
+			shared[0], shared[page] = 35, 36
 			data[page], data[2*page], huge[block-1] = 71, 72, 73
 			syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
 			for {
@@ -309,6 +319,8 @@ func snapshot() {
 	require(data[0] == 4 && data[page] == 5 && data[2*page] == 6 && data[3*page] == 7 && data[4*page] == 8, "private mapping changed in child")
 	require(huge[0] == 5 && huge[page] == 2 && huge[block-1] == 3, "huge mapping changed in child")
 	require(image[0] == 0x7f && image[page] == 55, "file page changed in child")
+	require(shared[0] == 35 && shared[page] == 36, "shared mapping lost across fork")
+	check(syscall.Munmap(shared))
 	check(syscall.Munmap(image))
 	huge[page]++
 	data[page]++
@@ -395,13 +407,22 @@ func forkDuringIO() {
 			check(syscall.Pipe2(fd[:], syscall.O_CLOEXEC))
 			defer syscall.Close(fd[0])
 			defer syscall.Close(fd[1])
-			buf, err := syscall.Mmap(-1, 0, 8192, rw, anon)
+			buf, err := syscall.Mmap(-1, 0, 34*4096, rw, anon)
 			check(err)
-			dst := buf[4001:5025]
+			dst, fresh := buf[4001:5025], buf[8192:]
 			var src [1024]byte
 			pid, tid := syscall.Getpid(), syscall.Gettid()
 			var prev syscall.Timespec
 			for j := 0; j < 1500 || !stop.Load(); j++ {
+				// Race faults in a private mapping with snapshots and COW.
+				if j%64 == 0 {
+					check(syscall.Madvise(fresh, syscall.MADV_DONTNEED))
+					for k := 0; k < len(fresh); k += 4096 {
+						require(fresh[k] == 0, "dirty page during fork")
+						fresh[k] = byte(i + 1)
+					}
+				}
+				require(fresh[(j%32)*4096] == byte(i+1), "lost page during fork")
 				src[j%len(src)] = byte(i + j)
 				pipeIO(fd[1], src[:], true)
 				pipeIO(fd[0], dst, false)
@@ -767,6 +788,317 @@ func sharedUmask() {
 	fmt.Println("shared umask exchange and inheritance ok")
 }
 
+// Each worker writes its own byte of the same fresh page. No store can
+// disappear when two CPUs try to install different frames in one slot.
+func faultRaces() {
+	const workers = 8
+	const page = 4096
+	const count = 4096
+	data, err := syscall.Mmap(-1, 0, count*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(data)
+	vec := make([]byte, count)
+	checkResidency := func(stride int) {
+		_, _, e := syscall.RawSyscall(syscall.SYS_MINCORE, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&vec[0])))
+		if e != 0 {
+			panic(e)
+		}
+		for i, v := range vec {
+			require((v&1 != 0) == (stride > 0 && i%stride == 0), "unexpected resident page")
+		}
+	}
+	for _, stride := range []int{1, 17, 1, 3} {
+		check(syscall.Madvise(data, syscall.MADV_DONTNEED))
+		checkResidency(0)
+		var ready, done sync.WaitGroup
+		start := make(chan struct{})
+		ready.Add(workers)
+		done.Add(workers)
+		for w := range workers {
+			go func() {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				ready.Done()
+				<-start
+				for i := 0; i < count; i += stride {
+					offset := i*page + w*128
+					require(data[offset] == 0, "dirty fresh page")
+					data[offset] = byte(1 + (i+w)%251)
+				}
+				done.Done()
+			}()
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+		checkResidency(stride)
+		for i := 0; i < count; i += stride {
+			for w := range workers {
+				require(data[i*page+w*128] == byte(1+(i+w)%251), "lost first write")
+			}
+		}
+	}
+	fmt.Println("racing faults and sparse residency ok")
+}
+
+// A short query may write across a page boundary. A missing or
+// protected result page must still take the ordinary fault path.
+func shortResidency() {
+	const page = 4096
+	const rw = syscall.PROT_READ | syscall.PROT_WRITE
+	b, err := syscall.Mmap(-1, 0, 36*page, rw, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(b)
+	base := uintptr(unsafe.Pointer(&b[0]))
+	out := base + 35*page - 16
+	for i := 0; i < 33; i += 2 {
+		b[i*page] = 1
+	}
+	for _, n := range []int{32, 31, 32, 33, 32} {
+		_, _, e := syscall.RawSyscall(syscall.SYS_MINCORE, base, uintptr(n*page-1), out)
+		require(e == 0, "split residency vector")
+		for i := range n {
+			require(b[35*page-16+i]&1 == byte(1-i%2), "incorrect residency")
+		}
+	}
+	check(syscall.Mprotect(b[35*page:], syscall.PROT_READ))
+	_, _, e := syscall.RawSyscall(syscall.SYS_MINCORE, base, 32*page, out)
+	require(e == syscall.EFAULT, "mincore wrote through read-only page")
+	_, _, e = syscall.RawSyscall(syscall.SYS_MINCORE, base+1, page, out)
+	require(e == syscall.EINVAL, "unaligned mincore")
+}
+
+// Move waiters onto a staging word one at a time. This avoids guessing
+// when any particular worker has actually entered the kernel.
+func requeue() {
+	const private = 128
+	const wake = 1
+	const move = 3
+	const compare = 4
+	const workers = 4
+	b, err := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	check(err)
+	defer syscall.Munmap(b)
+	from := uintptr(unsafe.Pointer(&b[0]))
+	ready, to := from+4, from+8
+	done := make(chan syscall.Errno, workers)
+	for range workers {
+		go func() {
+			timeout := syscall.NsecToTimespec(time.Now().Add(10 * time.Second).UnixNano())
+			const waitBitsetRealtime = 9 | 256
+			_, _, e := syscall.Syscall6(syscall.SYS_FUTEX, from, private|waitBitsetRealtime, 0, uintptr(unsafe.Pointer(&timeout)), 0, 2)
+			done <- e
+		}()
+	}
+	until := time.Now().Add(8 * time.Second)
+	for count := uintptr(0); count < workers; {
+		n, _, e := syscall.Syscall6(syscall.SYS_FUTEX, from, private|move, 0, 1, ready, 0)
+		require(e == 0 && n <= 1 && time.Now().Before(until), "futex requeue failed")
+		count += n
+		if n == 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	_, _, e := syscall.Syscall6(syscall.SYS_FUTEX, ready, private|compare, 1, 2, to, 1)
+	require(e == syscall.EAGAIN, "futex requeued despite wrong value")
+	_, _, e = syscall.Syscall6(syscall.SYS_FUTEX, ready, private|move, 0, 1, to+1, 0)
+	require(e == syscall.EINVAL, "unaligned futex target")
+	_, _, e = syscall.Syscall6(syscall.SYS_FUTEX, ready, private|move, 0, 1, 0, 0)
+	require(e == syscall.EFAULT, "unmapped futex target")
+	_, _, e = syscall.Syscall6(syscall.SYS_FUTEX, ready, private|move, 0, ^uintptr(0), to, 0)
+	require(e == syscall.EINVAL, "negative futex move count")
+	n, _, e := syscall.Syscall6(syscall.SYS_FUTEX, ready, private|compare, 1, 2, to, 0)
+	require(e == 0 && n == 3, "wrong number woken or moved")
+	const wakeBitset = 10
+	n, _, e = syscall.Syscall6(syscall.SYS_FUTEX, to, private|wakeBitset, workers, 0, 0, 1)
+	require(e == 0 && n == 0, "lost requeued wait mask")
+	for i, addr := range []uintptr{from, ready, to} {
+		n, _, e = syscall.Syscall6(syscall.SYS_FUTEX, addr, private|wake, workers, 0, 0, 0)
+		require(e == 0 && n == uintptr(i), "waiter on wrong word")
+	}
+	for range workers {
+		require(<-done == 0, "requeued waiter failed")
+	}
+	// Keep the timeout when the waiter changes word. Nobody wakes it.
+	go func() {
+		timeout := syscall.Timespec{Nsec: 250000000}
+		_, _, e := syscall.Syscall6(syscall.SYS_FUTEX, from, private, 0, uintptr(unsafe.Pointer(&timeout)), 0, 0)
+		done <- e
+	}()
+	for {
+		n, _, e := syscall.Syscall6(syscall.SYS_FUTEX, from, private|compare, 0, 1, to, 0)
+		require(e == 0 && n <= 1 && time.Now().Before(until), "timed futex requeue")
+		if n == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case e := <-done:
+		require(e == syscall.ETIMEDOUT, "requeue changed timeout result")
+	case <-time.After(3 * time.Second):
+		panic("requeue lost timeout")
+	}
+	n, _, e = syscall.Syscall6(syscall.SYS_FUTEX, to, private|wake, 1, 0, 0, 0)
+	require(e == 0 && n == 0, "expired waiter still on queue")
+	fmt.Println("futex requeue ok")
+}
+
+// Hold the connections open across short reads, nonblocking retries,
+// epoll changes, wraparound and a shutdown. Concurrent writers share
+// their endpoint through dup, so their transfers must use the same lock.
+func localStream() {
+	ln, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	check(err)
+	defer syscall.Close(ln)
+	check(syscall.Bind(ln, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	check(syscall.Listen(ln, 1))
+	addr, err := syscall.Getsockname(ln)
+	check(err)
+	tx, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	check(err)
+	defer syscall.Close(tx)
+	check(syscall.Connect(tx, addr))
+	rx, _, err := syscall.Accept(ln)
+	check(err)
+	defer syscall.Close(rx)
+	check(syscall.SetNonblock(tx, true))
+	check(syscall.SetNonblock(rx, true))
+
+	ep, err := syscall.EpollCreate1(0)
+	check(err)
+	defer syscall.Close(ep)
+	watch := func(set, fd int) {
+		ev := syscall.EpollEvent{Events: 1<<31 | syscall.EPOLLIN, Fd: int32(fd)}
+		check(syscall.EpollCtl(set, syscall.EPOLL_CTL_ADD, fd, &ev))
+	}
+	edges := func(set, want int) {
+		var events [3]syscall.EpollEvent
+		n, err := syscall.EpollWait(set, events[:], 0)
+		check(err)
+		require(n == want, "lost or repeated loopback edge")
+	}
+	watch(ep, rx)
+	copyOne := func() {
+		n, err := syscall.Write(tx, []byte{9, 11})
+		check(err)
+		require(n == 2, "short local write")
+		edges(ep, 1)
+		var b [1]byte
+		for _, want := range []byte{9, 11} {
+			n, err := syscall.Read(rx, b[:])
+			check(err)
+			require(n == 1 && b[0] == want, "local read")
+			edges(ep, 0)
+		}
+	}
+	for range 8 {
+		copyOne()
+	}
+	alias, err := syscall.Dup(rx)
+	check(err)
+	other, err := syscall.EpollCreate1(0)
+	check(err)
+	watch(ep, alias)
+	watch(other, rx)
+	_, err = syscall.Write(tx, []byte{19})
+	check(err)
+	edges(ep, 2)
+	edges(other, 1)
+	check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_DEL, alias, nil))
+	check(syscall.Close(alias))
+	check(syscall.Close(other))
+	// A stale watch hint must not dereference the freed epoll page.
+	var b [1]byte
+	n, err := syscall.Read(rx, b[:])
+	check(err)
+	require(n == 1 && b[0] == 19, "read after removing duplicate")
+	copyOne()
+
+	second, err := syscall.Dup(tx)
+	check(err)
+	defer syscall.Close(second)
+	const bytesPerWriter = 256 << 10
+	var writers sync.WaitGroup
+	for i, fd := range []int{tx, second} {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			block := bytes.Repeat([]byte{byte(i + 1)}, 4093)
+			for left := bytesPerWriter; left > 0; {
+				n, err := syscall.Write(fd, block[:min(left, len(block))])
+				if err == syscall.EAGAIN {
+					runtime.Gosched()
+					continue
+				}
+				check(err)
+				require(n > 0, "no local write progress")
+				left -= n
+			}
+		}()
+	}
+	var totals [3]int
+	var buf [1531]byte
+	for totals[1]+totals[2] < 2*bytesPerWriter {
+		n, err := syscall.Read(rx, buf[:])
+		if err == syscall.EAGAIN {
+			runtime.Gosched()
+			continue
+		}
+		check(err)
+		require(n > 0, "premature loopback EOF")
+		for _, v := range buf[:n] {
+			require(v == 1 || v == 2, "unexpected local data")
+			totals[v]++
+		}
+	}
+	writers.Wait()
+	require(totals[1] == bytesPerWriter && totals[2] == bytesPerWriter, "lost concurrent writes")
+	_, err = syscall.Read(rx, b[:])
+	require(err == syscall.EAGAIN, "empty stream was ready")
+	check(syscall.Shutdown(second, syscall.SHUT_WR))
+	edges(ep, 1)
+	n, err = syscall.Read(rx, b[:])
+	check(err)
+	require(n == 0, "missing loopback EOF")
+	fmt.Println("local stream and epoll edges ok")
+}
+
+// Add an observer to a pipe already in active use. Each drain must
+// clear the previous edge, even if the same CPU refills the pipe.
+func pipeObserver() {
+	var fds [2]int
+	check(syscall.Pipe2(fds[:], syscall.O_NONBLOCK))
+	r, w := fds[0], fds[1]
+	defer syscall.Close(r)
+	defer syscall.Close(w)
+	ep, err := syscall.EpollCreate1(0)
+	check(err)
+	defer syscall.Close(ep)
+	buf := []byte{17}
+	for range 16 {
+		pipeIO(w, buf, true)
+		pipeIO(r, buf, false)
+	}
+	check(syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, r, &syscall.EpollEvent{Events: syscall.EPOLLIN | 1<<31, Fd: 73}))
+	var events [1]syscall.EpollEvent
+	for range 16 {
+		pipeIO(w, buf, true)
+		n, err := syscall.EpollWait(ep, events[:], 0)
+		check(err)
+		require(n == 1 && events[0].Fd == 73, "lost edge on active pipe")
+		n, err = syscall.EpollWait(ep, events[:], 0)
+		check(err)
+		require(n == 0, "duplicate edge on active pipe")
+		// Exercise a shared descriptor lookup before draining the pipe.
+		// The level drops and rises again between two epoll calls.
+		_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(r), syscall.F_GETFL, 0)
+		require(errno == 0, "pipe status")
+		pipeIO(r, buf, false)
+	}
+	fmt.Println("active pipe observer ok")
+}
+
 func main() {
 	runtime.LockOSThread()
 	fmt.Println("active CPUs", runtime.NumCPU())
@@ -777,10 +1109,15 @@ func main() {
 	shadowSlots()
 	snapshot()
 	pipeBounds()
+	pipeObserver()
 	sharedPipe()
 	sharedStatus()
 	forkDuringIO()
 	leafRanges()
+	faultRaces()
+	shortResidency()
+	requeue()
+	localStream()
 	pressure()
 	sharedUmask()
 	fmt.Println("scaling checks passed")

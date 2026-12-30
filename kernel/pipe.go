@@ -167,30 +167,37 @@ func (q *pipe) write(src []byte) {
 }
 
 // The caller holds shared access to the process, descriptor and page
-// tables. Only this pipe's contents and the user buffer can change. If
-// an operation needs a fault, short transfer, wakeup, edge notification
-// or descriptor lifetime change, leave it entirely to ordinary dispatch.
-func (p *process) parallelPipe(fd, addr, size uint64, write bool) bool {
+// tables. Local sockets check their own readiness rules. Leave pipe
+// faults, short transfers, wakeups and edges to ordinary dispatch.
+func (p *process) parallelIO(c *processor, fd, addr, size uint64, write bool) (uint64, bool) {
 	if p.exited || p.stopped || p.execing || size == 0 || size > pageSize {
-		return false
+		return 0, false
 	}
 	f := p.file(fd)
-	if !f.permitsIO(write) || f.kind != pipeFile {
-		return false
+	if !f.permitsIO(write) {
+		return 0, false
+	}
+	if f.kind != pipeFile {
+		return p.parallelLocal(f, addr, size, write)
 	}
 	q := f.pipe
-	if q.busy || q.reader == nil || q.writer == nil || q.reader.watches != 0 || q.writer.watches != 0 || p.waitsForPipe(q) {
-		return false
-	}
-	if p.app.refs > 1 {
-		for _, other := range processes {
-			if other != nil && other != p && other.app == p.app && other.waitsForPipe(q) {
-				return false
+	// A writer invalidates this check before any waiter, watcher,
+	// splice or endpoint can change. Only the ring can change under us.
+	if c.checked != q {
+		if q.busy || q.reader == nil || q.writer == nil || q.reader.watches != 0 || q.writer.watches != 0 || p.waitsForPipe(q) {
+			return 0, false
+		}
+		if p.app.refs > 1 {
+			for _, other := range processes {
+				if other != nil && other != p && other.app == p.app && other.waitsForPipe(q) {
+					return 0, false
+				}
 			}
 		}
+		c.checked = q
 	}
 	if !p.resident(addr, size, !write) {
-		return false
+		return 0, false
 	}
 	acquire(&q.turn)
 	ok := false
@@ -204,7 +211,7 @@ func (p *process) parallelPipe(fd, addr, size uint64, write bool) bool {
 		ok = true
 	}
 	releaseLock(&q.turn)
-	return ok
+	return size, ok
 }
 
 func (p *process) pipeChanged(f *description) {

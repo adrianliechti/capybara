@@ -614,6 +614,35 @@ bench-scale: all $(BUILD)/disk
 	$(TEST_ENV) TEST_SCALEBENCH="$(BUILD_ABS)/scalebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestScaleThroughput$$' -count=$(SCALE_RUNS) -v ./test
 
+.PHONY: bench-memory
+bench-memory: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/memorybench.elf test/bench/memory.go
+	$(TEST_ENV) TEST_MEMORYBENCH="$(BUILD_ABS)/memorybench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestMemoryThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-futex
+bench-futex: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/futexbench.elf test/bench/futex.go
+	$(TEST_ENV) TEST_FUTEXBENCH="$(BUILD_ABS)/futexbench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestFutexThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-rewrite
+bench-rewrite: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/rewritebench.elf test/bench/rewrite.go
+	$(TEST_ENV) TEST_REWRITEBENCH="$(BUILD_ABS)/rewritebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestRewriteThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-stdlib
+bench-stdlib: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	mkdir -p $(BUILD)/go-bench
+	$(TARGET) $(NATIVE_GO) test -c -trimpath -ldflags="-s -w" -o $(BUILD)/go-bench/ runtime sync net
+	$(TEST_ENV) TEST_GO_BENCH="$(BUILD_ABS)/go-bench" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestStandardBenchmarks$$' -count=$(SCALE_RUNS) -timeout=35m -v ./test
+
 PIPE_RUNS ?= 1
 .PHONY: bench-pipe
 bench-pipe: all $(BUILD)/disk
@@ -626,6 +655,7 @@ bench-pipe: all $(BUILD)/disk
 NET_MIB ?= 64
 NET_RUNS ?= 1
 NET_STREAMS ?= 4
+NET_PINGS ?= 0
 NET_RATE ?= 0
 NET_DELAY_US ?= 350
 NET_QUEUE ?= 64
@@ -639,7 +669,7 @@ bench-net bench-net-pair bench-net-pi4 bench-net-pi5: all $(BUILD)/disk
 	@test "$(NETWORK)" = on || { echo "Network benchmarks require NETWORK=on"; exit 1; }
 	@test "$(NET_RUNS)" -gt 0 || { echo "NET_RUNS must be positive"; exit 1; }
 	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/netbench.elf ./test/netbench
-	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) \
+	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) NET_PINGS=$(NET_PINGS) \
 		NET_DELAY_US=$(NET_DELAY_US) NET_QUEUE=$(NET_QUEUE) \
 		TEST_NET_PAIR=$(if $(filter bench-net-pair,$@),on,off) TEST_NET_RATE=$(NET_RATE) TEST_TIMEOUT=5m TEST_LONG=1 \
 		go test -tags=integration -run '^TestNetworkThroughput$$' -count=$(NET_RUNS) -timeout=30m -v ./test

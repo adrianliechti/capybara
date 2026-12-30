@@ -40,7 +40,8 @@ type Stack struct {
 	sockets      []Socket
 	windowBytes  int
 	bulk         *BulkBuffer
-	top          int // no socket from here on is in use
+	pendingACK   *Socket // at most one per host during a receive batch
+	top          int     // no socket from here on is in use
 	dhcp         lease
 }
 

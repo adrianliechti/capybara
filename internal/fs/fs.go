@@ -120,6 +120,13 @@ type Volume struct {
 	pinned   *File // at most one long read on this mount
 	changes  int
 
+	// Hint for the next copy-on-write allocation. Any intervening
+	// change to the volume invalidates the sequence.
+	lastReplace struct {
+		slot, revision int
+		end            int // block after the last replacement
+	}
+
 	// The host can keep descriptors open across calls from several clients.
 	// A slot number alone is not an identity after removal and reuse.
 	ids *NodeIDs

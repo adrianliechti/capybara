@@ -295,6 +295,11 @@ func TestNative(t *testing.T) {
 	if data := image(t, "--native", "cat", home, "persistent"); data != "first" {
 		t.Fatalf("exported application data %q", data)
 	}
+	pages := bytes.Repeat([]byte{37}, 3*4096)
+	pages[4096]++
+	if data := image(t, "--native", "cat", home, "pages"); data != string(pages) {
+		t.Fatal("lost aligned rewrite on remount")
+	}
 	if files := image(t, "--native", "ls", home); strings.Contains(files, ".open-") {
 		t.Fatalf("unlinked names left on the volume\n%s", files)
 	}

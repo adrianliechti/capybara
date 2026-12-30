@@ -42,7 +42,12 @@ type appDisk struct {
 	chunks []uint32
 	outer  []uint32
 	blocks int
-	buffer [block.MaxTransfer]byte
+	buffer []byte
+
+	cached   bool // may own clean pages in readRegions
+	writing  bool // regular write holds the mount lock and updates clean pages on return
+	prevID   int
+	nextRead uint64
 
 	pages   [temporarySize / pageSize]uintptr
 	backing volumeFile
@@ -56,16 +61,20 @@ func newAppDisk(size uint64) *appDisk {
 	n := fs.TableSize(size)
 	words := fs.ExtendWords * n
 	bytes := header + 8*words + 2*4*n + fs.StoreMemory(n)
-	blocks := (bytes + blockMask) / blockSize
+	// Give each disk at least one device buffer. Use padding in the
+	// final frame for larger system calls without allocating more RAM.
+	blocks := (bytes + block.MaxTransfer + blockMask) / blockSize
+	room := min(transferMax, blocks*blockSize-bytes) / block.MaxTransfer * block.MaxTransfer
 	at := frames.Run(blocks)
 	if at == 0 {
 		return nil
 	}
-	b := physicalMemory(at, uint64(bytes))
+	b := physicalMemory(at, uint64(bytes+room))
 	clear(b)
 	d := (*appDisk)(unsafe.Pointer(&b[0]))
 	d.blocks = blocks
-	b = b[header:]
+	d.buffer = b[header : header+room]
+	b = b[header+room:]
 	d.used = unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), words)
 	b = b[8*words:]
 	d.chunks = unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), n)
@@ -149,7 +158,7 @@ func (d *appDisk) mount(name []byte, target uint64, dirs []string) bool {
 	// the 8 MiB home, without enough space for a store. Check the padding
 	// even after a restart between growing and formatting the disk.
 	end := uint64(n) * (fs.ChunkSize / block.SectorSize)
-	emptyStore := end <= fs.Sectors || end < fs.StoreSectors && block.BlankRange(d, d.buffer[:], fs.Sectors, end)
+	emptyStore := end <= fs.Sectors || end < fs.StoreSectors && block.BlankRange(d, d.buffer, fs.Sectors, end)
 	if f := &d.backing; f.store != nil && target > f.Size() {
 		// Check an existing store at its original size. Enlarging the
 		// disk could otherwise hide a bad map or resize an invalid image.
@@ -209,6 +218,7 @@ func (d *appDisk) release() {
 	if d.backing.store != nil {
 		d.backing.settle()
 		d.backing.index = 0
+		d.forgetReads()
 	}
 	for _, at := range d.pages {
 		if at != 0 && !frames.ReleasePage(uint64(at)) {
@@ -269,6 +279,11 @@ func (d *appDisk) Write(sector uint64, b []byte) bool {
 	if d.backing.store != nil {
 		c := thisCPU()
 		c.away = true
+		// A regular write to complete pages refreshes them under
+		// the mount lock. Any other write can change file identities.
+		if !d.writing {
+			d.forgetReads()
+		}
 		err := store.Write(&d.backing.Handle, sector*block.SectorSize, b)
 		c.away = false
 		return err == fs.OK

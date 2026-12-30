@@ -11,6 +11,9 @@ func TestSocketPair(t *testing.T) {
 	if err != 0 || s.localSocket(TCP, 3, 0) != nil || s.Events(a) != Writable || s.Events(b) != Writable {
 		t.Fatal("pair creation", a, b, err)
 	}
+	if s.LoopbackPair(a) != -1 || s.LoopbackPair(b) != -1 {
+		t.Fatal("Unix sockets entered TCP path")
+	}
 	if n, err := s.Write(a, []byte("ok"), Endpoint{}); n != 2 || err != 0 || s.Shutdown(a) != 0 {
 		t.Fatal("short write or failed shutdown", n, err)
 	}
@@ -57,6 +60,9 @@ func TestLoopbackTCP(t *testing.T) {
 		s.Events(l) != Readable || s.Events(other) != 0 || len(w.frames) != 0 {
 		t.Fatal("crossed a loopback namespace")
 	}
+	if s.LoopbackPair(l) != -1 || s.LoopbackPair(a) != -1 {
+		t.Fatal("pair ready before accept")
+	}
 	next := openIn(5)
 	if s.Connect(next, to) != Refused {
 		t.Fatal("exceeded backlog")
@@ -64,6 +70,9 @@ func TestLoopbackTCP(t *testing.T) {
 	b, err := s.Accept(l)
 	if err != 0 || s.Local(b) != to || s.Local(a).IP != Loopback {
 		t.Fatal("bad local endpoints")
+	}
+	if s.LoopbackPair(a) != min(a, b) || s.LoopbackPair(b) != min(a, b) {
+		t.Fatal("endpoints disagree on loopback pair")
 	}
 	if remote, err := s.Peer(b); err != 0 || remote != s.Local(a) {
 		t.Fatal("bad peer")
@@ -87,6 +96,9 @@ func TestLoopbackTCP(t *testing.T) {
 	s.dropAddress()
 	if s.Shutdown(a) != 0 || s.Events(b)&ReadClosed == 0 {
 		t.Fatal("missing half close")
+	}
+	if s.LoopbackPair(a) != -1 || s.LoopbackPair(b) != -1 {
+		t.Fatal("half-closed pair entered parallel transfer")
 	}
 	if m, _, e := s.Read(b, got[k:]); m != len(buf)-k || e != 0 || !bytes.Equal(got, buf) {
 		t.Fatal("bad bytes")

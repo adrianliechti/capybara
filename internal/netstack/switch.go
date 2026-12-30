@@ -35,6 +35,7 @@ type Switch struct {
 	link       Link
 	hosts      [MaxHosts]*Stack
 	count      int
+	batch      bool
 	queue      []Frame
 	head, tail uint // free running
 }
@@ -69,6 +70,7 @@ func (w *Switch) Join(s *Stack) bool {
 func (w *Switch) Leave(s *Stack) {
 	for i, h := range w.hosts {
 		if h == s {
+			s.pendingACK = nil
 			w.hosts[i] = nil
 			w.count--
 		}
@@ -114,6 +116,25 @@ func (w *Switch) Send(b []byte) bool {
 		}
 	}
 	return w.link.Send(b)
+}
+
+// BeginInput groups a bounded set of frames already available to the
+// driver. Always call EndInput before waiting for another frame.
+func (w *Switch) BeginInput() { w.batch = true }
+
+// EndInput sends any last cumulative ACK. Nothing waits for a timer.
+func (w *Switch) EndInput() {
+	w.batch = false
+	for _, s := range w.hosts {
+		if s == nil || s.pendingACK == nil {
+			continue
+		}
+		c := s.pendingACK
+		s.pendingACK = nil
+		if c.err == 0 {
+			s.acknowledge(c)
+		}
+	}
 }
 
 // Input takes a frame from the wire.

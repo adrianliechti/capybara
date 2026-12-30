@@ -221,14 +221,17 @@ func (m *memory) release() {
 // freeTable descends only into tables of this process. The kernel's are not
 // among the frames, and its mappings of RAM are not for user mode.
 func (m *memory) freeTable(addr uintptr, shift uint) {
+	if shift == 12 {
+		m.freeLeaves(pageTable(addr))
+		m.freePage(addr)
+		return
+	}
 	for i, entry := range pageTable(addr) {
 		if entry == 0 || shift == 39 && i >= 256 {
 			continue
 		}
 		pa := uintptr(entry & physMask)
 		switch {
-		case shift == 12:
-			m.freeLeaf(entry)
 		case isTable(entry):
 			if frames.Contains(uint64(pa)) {
 				m.freeTable(pa, shift-9)
@@ -414,15 +417,20 @@ func (m *memory) resolved(va, access uint64) bool {
 	return entry != nil && *entry&userAccess != 0 && permits(*entry, access)
 }
 
-// A shared kernel operation must never allocate or change a mapping.
 // Check the complete user range before making a write or consuming data.
+// Under shared access another CPU can publish a fresh page but cannot
+// remove a present mapping or change its permissions.
 func (m *memory) resident(addr, size uint64, write bool) bool {
 	if addr >= vm.Limit || size > vm.Limit-addr {
 		return false
 	}
 	for va := addr &^ pageMask; va < addr+size; va += pageSize {
 		e, _ := m.leaf(va, false)
-		if e == nil || *e&userAccess == 0 || write && !writable(*e) {
+		if e == nil {
+			return false
+		}
+		entry := loadLeaf(e)
+		if entry&userAccess == 0 || write && !writable(entry) {
 			return false
 		}
 	}

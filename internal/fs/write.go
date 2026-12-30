@@ -161,7 +161,15 @@ func (v *Volume) grow(want int) Result {
 	}
 	// A small replacement inside a large file should fill gaps instead
 	// of claiming a new 1 MiB store chunk per write.
-	start, count := v.allocate(after, want, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
+	prefer := want
+	// When consecutive calls replace adjacent blocks, start in a
+	// longer hole so later calls can extend this extent in place.
+	prev := &v.lastReplace
+	if w.replaceEnd != 0 && w.kept == w.blocks && w.n >= BlockSize && node(w.old[:]).size() >= ChunkSize &&
+		prev.revision == v.changes && prev.slot == w.slot && prev.end == w.kept {
+		prefer = max(prefer, chunkBlocks)
+	}
+	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
 	if count == 0 {
 		return NoSpace
 	}
@@ -238,6 +246,10 @@ func (v *Volume) finishDraft(err Result) Result {
 	}
 	if err != OK {
 		v.discard()
+	}
+	if w.replaceEnd != 0 && err == OK {
+		prev := &v.lastReplace
+		prev.slot, prev.end, prev.revision = w.slot, w.replaceEnd, v.changes+1
 	}
 	w.active = false
 	v.end()

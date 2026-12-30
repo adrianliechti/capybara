@@ -11,11 +11,12 @@ type TCPBuffers interface {
 }
 
 const (
-	totalWindows = 32 << 20 // shared by all hosts on the switch
-	maxWindow    = 2 << 20  // per ring, fits the negotiated scale
-	hostWindows  = 16 << 20 // shared by all sockets of a host
-	minDelay     = 4000     // microseconds, leave short links on their original rings
-	sampleTime   = 1500     // microseconds, enough to span a batch of ACKs
+	totalWindows = 32 << 20  // shared by all hosts on the switch
+	firstWindow  = 128 << 10 // also fits a short link with a single sender
+	maxWindow    = 2 << 20   // per ring, fits the negotiated scale
+	hostWindows  = 16 << 20  // shared by all sockets of a host
+	minDelay     = 4000      // microseconds, start pacing and receive growth beyond this RTT
+	sampleTime   = 1500      // microseconds, enough to span a batch of ACKs
 	staleSample  = initialRTO * 1000
 )
 
@@ -67,7 +68,7 @@ func moveRing(dst, src []byte, head, n int) {
 // Retain the unacknowledged prefix, including any losses being repaired.
 // New transmit rings are all larger than the fixed, shared bulk ring.
 func (s *Stack) growSend(c *Socket) {
-	b := s.allocateWindow(min(maxWindow, max(128<<10, 2*len(c.tx))))
+	b := s.allocateWindow(min(maxWindow, max(firstWindow, 2*len(c.tx))))
 	if b == nil {
 		return
 	}
@@ -118,6 +119,9 @@ func (s *Stack) tuneReceive(c *Socket, n int) {
 // The last close can precede the last ACK. Recycle the buffers only
 // when the connection itself leaves the socket table.
 func (s *Stack) recycle(c *Socket) {
+	if s.pendingACK == c {
+		s.pendingACK = nil
+	}
 	if len(c.rx) > len(c.ownRX) {
 		s.freeWindow(c.rx)
 		c.rx = c.ownRX[:]

@@ -59,6 +59,9 @@ type description struct {
 	signalOwner        uint64 // f_owner_ex (type and PID)
 	unix               *unixSocket
 	reuseAddr          bool
+	localOps           uint8 // successful transfers on a loopback TCP connection
+	watchSet           uint8
+	watchIndex         uint16
 	watches            uint32                           // epoll interests in this open description
 	recvTime, sendTime uint64                           // socket timeouts in counter ticks
 	data               [len(auxiliaryVector{}) * 8]byte // a snapshot for /proc or /etc
@@ -80,6 +83,9 @@ var _ [pageSize - unsafe.Sizeof(descriptionPage{})]byte
 type descriptionPage [descriptionsPerPage]description
 
 type application struct {
+	// Start the pipe array on the page boundary so the hot fields of
+	// adjacent pipes never share a 128-byte cache line.
+	pipes      [128]pipe
 	sources    fileSnapshots
 	copies     forkRefs
 	shared     [64]sharedMemory
@@ -96,7 +102,6 @@ type application struct {
 	control    [64]unixControl
 	auto       uint32
 	epolls     [32]epollSet
-	pipes      [128]pipe
 	disk       *appDisk
 	path       [64]byte
 	pathLen    int
@@ -234,7 +239,7 @@ func (p *process) dropFile(f *description) {
 		return
 	}
 	p.app.nextFile = min(p.app.nextFile, -1-f.owner)
-	if f.kind == eventFile || f.kind == pipeFile || f.kind == socketFile || p.hostShell() && f.kind == consoleFile {
+	if f.watches != 0 {
 		p.unwatch(f)
 	}
 	switch f.kind {
@@ -483,6 +488,10 @@ func (f *description) permitsIO(write bool) bool {
 	return flags&pathOnly == 0 && (write && flags&3 != 0 || !write && flags&3 != 1)
 }
 
+// Avoid registering new shared readers for short-lived connections
+// that do just one request and one response.
+const localThreshold = 2
+
 func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 	f := p.file(fd)
 	if !f.permitsIO(write) {
@@ -490,7 +499,13 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 	}
 	switch f.kind {
 	case socketFile:
-		return p.socketIO(f, write, addr, count, 0, 0, 0)
+		n := p.socketIO(f, write, addr, count, 0, 0, 0)
+		if f.localOps == localThreshold {
+			thisCPU().parallel = true
+		} else if int64(n) > 0 && f.unix == nil && p.network.LoopbackPair(f.id) >= 0 {
+			f.localOps++
+		}
+		return n
 	case eventFile:
 		return p.event(f, addr, count, write)
 	case consoleFile:
@@ -565,6 +580,11 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 }
 
 func (p *process) vectorTransfer(t *thread, f *description, fd, addr, n, offset uint64, write, positioned, atEnd bool) uint64 {
+	if f.kind == regularFile && write && !atEnd && n > 1 {
+		if result, ok := p.overwriteVector(f, addr, n, offset, !positioned); ok {
+			return result
+		}
+	}
 	done := uint64(0)
 	for i := range n {
 		v := p.words(addr+i*16, 2, vm.Read)

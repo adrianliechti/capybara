@@ -289,6 +289,16 @@ func (s *Stack) Status(i int) int {
 
 func (s *Stack) Protocol(i int) byte { return s.sockets[i].proto }
 
+// TCPBufferSizes returns the current capacities in bytes, including any
+// borrowed rings. Loopback sends go directly into the peer's receive ring.
+func (s *Stack) TCPBufferSizes(i int) (send, receive int) {
+	c := &s.sockets[i]
+	if c.bound == Loopback && c.pair != 0 {
+		return len(s.sockets[c.pair-1].rx), len(c.rx)
+	}
+	return len(c.tx), len(c.rx)
+}
+
 func (s *Stack) SetBroadcast(i int, on bool) { s.sockets[i].broadcast = on }
 func (s *Stack) Broadcast(i int) bool        { return s.sockets[i].broadcast }
 

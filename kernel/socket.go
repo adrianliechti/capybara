@@ -225,6 +225,49 @@ func (p *process) putSource(f *description, addr, length uint64, from *socketAdd
 	return p.putEndpoint(addr, length, from.ip)
 }
 
+// Both endpoints, including duplicates and inherited descriptors, use
+// the lower socket number. Different stacks can safely share a turn.
+var localTurns [maxSockets]struct {
+	turn struct{ next, serving uint32 }
+	_    [120]byte
+}
+
+// The shared section pins the descriptors, socket topology, epoll slots
+// and resident mappings. Only transfer on an established local stream.
+// Blocking, deferred accepts, signals and multiple epoll registrations
+// all stay with the ordinary dispatcher.
+func (p *process) parallelLocal(f *description, addr, size uint64, write bool) (uint64, bool) {
+	if f.kind != socketFile || f.localOps < localThreshold || loadFileFlags(&f.flags)&nonblock == 0 {
+		return 0, false
+	}
+	w := p.soleWatch(f)
+	if f.watches != 0 && w == nil {
+		return 0, false
+	}
+	i := p.network.LoopbackPair(f.id)
+	if i < 0 || !p.resident(addr, size, !write) {
+		return 0, false
+	}
+	turn := &localTurns[i].turn
+	acquire(turn)
+	var n, err int
+	if write {
+		n, err = p.network.Write(f.id, raw(addr, size), netstack.Endpoint{})
+	} else {
+		n, _, err = p.network.Read(f.id, raw(addr, size))
+	}
+	// Record a falling edge while still holding the lock over both
+	// rings. A simultaneous refill must be visible as a fresh edge.
+	if w != nil && w.reported != 0 {
+		w.reported &= p.network.Events(f.id)
+	}
+	releaseLock(turn)
+	if err == netstack.Again {
+		return again, true
+	}
+	return uint64(n), err == 0
+}
+
 func (p *process) socketIO(f *description, write bool, data, count, addr, length, flags uint64) uint64 {
 	if flags&^(msgPeek|msgTrunc|msgDontWait|msgNoSignal) != 0 {
 		return noOperation
@@ -780,6 +823,12 @@ func (p *process) socketOption(f *description, set bool, level, key, addr, lengt
 		}
 	case level == 1 && key == 4 && !set: // SO_ERROR
 		v = int32(p.network.Status(id))
+	case level == 1 && (key == 7 || key == 8) && !set && tcp && f.unix == nil: // SO_SNDBUF, SO_RCVBUF
+		send, receive := p.network.TCPBufferSizes(id)
+		v = int32(send)
+		if key == 8 {
+			v = int32(receive)
+		}
 	case level == 1 && key == 30 && !set: // SO_ACCEPTCONN
 		if p.network.Accepting(id) {
 			v = 1
