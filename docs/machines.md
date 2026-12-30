@@ -568,14 +568,14 @@ sudo build/disk update /dev/DEVICE build/pi/capybara-default.update
 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has run in QEMU and on a [Hetzner Cloud server](hetzner.md), never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc pc` and copy `build/amd64/efi-default/EFI` to a USB stick with FAT32.
 
-A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
+A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA or SCSI disk if there is none. On a cloud server, use [the snapshot script](hetzner.md). Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
 - The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB or PS/2 keyboard, whose layout `keyboard` changes.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 
-`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
+`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner-debian.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
 
 | Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |
