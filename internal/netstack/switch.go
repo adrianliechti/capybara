@@ -22,6 +22,12 @@ type Switch struct {
 	// split by the TCP ring boundary. A false result requests the
 	// ordinary software path. Only a single host may use this shortcut.
 	TCPOutput TCPOutput
+	// Segments accepts TCPv4 groups for resolved external destinations.
+	Segments TCPSegments
+	// CoalesceTCP allows a short burst of consecutive full segments
+	// on a local link. The driver must bracket completed descriptors
+	// with BeginInput and EndInput.
+	CoalesceTCP bool
 	// LocalTCPBudget is the number of bytes that connections to peers
 	// on the wire may send in one burst. Zero omits the controller cap.
 	LocalTCPBudget int
@@ -45,7 +51,10 @@ type Switch struct {
 }
 
 // Connect supplies the network controller.
-func (w *Switch) Connect(link Link) { w.link = link; w.TCPOutput = nil }
+func (w *Switch) Connect(link Link) {
+	w.link, w.TCPOutput, w.Segments = link, nil, nil
+	w.CoalesceTCP = false
+}
 
 // Attach supplies the memory for the queue. Without it, hosts do not reach
 // each other.
@@ -148,7 +157,7 @@ func (w *Switch) Input(b []byte) { w.InputChecked(b, false) }
 // controller. Never trust a guest-to-guest packet or a tunnel here.
 func (w *Switch) InputChecked(b []byte, tcpChecked bool) {
 	if w.count == 1 && w.hosts[0] != nil {
-		w.hosts[0].input(b, tcpChecked)
+		w.hosts[0].input(b, tcpChecked, false)
 		return
 	}
 	w.deliver(b)

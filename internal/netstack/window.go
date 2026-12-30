@@ -84,7 +84,8 @@ func (s *Stack) releaseSend(c *Socket) {
 	c.tx, c.txHead, c.triedBulk = c.ownTX[:], 0, false
 }
 
-// Grow only for a reader that consumed half the ring in two round trips.
+// Grow for readers that consumed half the ring within two round trips
+// or within one clock tick on a short path with segmentation.
 // Spans beyond a hole retain their offsets relative to the next ACK.
 func (s *Stack) tuneReceive(c *Socket, n int) {
 	if len(c.rx) == maxWindow || c.eof || c.readClosed {
@@ -98,7 +99,7 @@ func (s *Stack) tuneReceive(c *Socket, n int) {
 		return
 	}
 	c.readBytes = 0
-	if uint32(s.now)-c.readAt > 2*c.delay/1000 || c.linkWindow != 0 && len(c.rx) >= s.lan.wireWindow(c) {
+	if uint32(s.now)-c.readAt > max(1, 2*c.delay/1000) || c.linkWindow != 0 && len(c.rx) >= s.lan.wireWindow(c) {
 		return
 	}
 	b := s.allocateWindow(2 * len(c.rx))
@@ -237,10 +238,18 @@ func (w *Switch) deliveryWindow(c *Socket) int {
 	return max(4*c.mss, n/max(w.senders, 1))
 }
 
-// On a short path all outstanding data can arrive as one burst. A
-// paced path can have one ring share in flight per millisecond of RTT.
+func (w *Switch) segmented(c *Socket) bool {
+	return c.delay == 0 && c.linkWindow != 0 && c.scaled && w != nil && w.Segments != nil && w.Buffers != nil
+}
+
+// On a short path all outstanding data can arrive as one burst.
+// Count 16 KiB per descriptor with segmentation instead of 1 KiB.
+// Paced paths use the original share per millisecond of RTT.
 func (w *Switch) wireWindow(c *Socket) int {
 	n := w.tcpShare()
+	if w.segmented(c) {
+		return min(maxWindow, n*16)
+	}
 	if c.delay == 0 {
 		return n
 	}

@@ -13,20 +13,34 @@ import (
 // The VirtIO controller filters nothing before a driver asks for that, so it
 // also receives frames for the MACs of guests.
 const (
-	netHeader = 12 // modern virtio_net_hdr, including num_buffers
+	netHeader = netstack.VirtIOHeader
 	netBuffer = netHeader + 14 + netstack.MTU
 	netMAC    = 1 << 5
+	// CSUM, GUEST_CSUM, GUEST_TSO4, HOST_TSO4. Without MRG_RXBUF
+	// every RX descriptor must hold a full 65562-byte packet.
+	netLarge = 1<<0 | 1<<1 | 1<<7 | 1<<11
+	netRX    = 65600 // round up to a cache line
+	netTX    = 128<<10 - netRX
 )
 
+type largePackets struct {
+	buffers [queueSize][netRX]byte
+	out     [queueSize][netTX]byte
+}
+
 type virtioNet struct {
-	rx, tx  queue // the rings are in kernel data
-	packets *netPackets
-	seen    uint16
-	pending uint16
+	large    *largePackets
+	issued   uint16 // number of TX descriptors issued at least once
+	groups   uint64
+	combined uint64
+	rx, tx   queue // the rings are in kernel data
+	packets  *netPackets
+	seen     uint16
+	pending  uint16
 
 	lastRX          uint64
 	recent          uint16
-	polling, single bool
+	polling, sparse bool
 }
 
 // The payloads occupy a dedicated part of the boot I/O frame. Unlike
@@ -54,8 +68,46 @@ var link controller
 
 func milliseconds() uint64 { return counter() / (frequency() / 1000) }
 
+// Commit the DMA storage before accepting segmentation. Keep small
+// machines, small backends and allocation failures on the MTU path.
+func (d *virtioNet) features(features uint32) uint32 {
+	if features&(netMAC|netLarge) != netMAC|netLarge || frames.Free() < 256<<20 {
+		return features &^ netLarge
+	}
+	size := uint64(unsafe.Sizeof(largePackets{}))
+	pa := frames.Run(int((size + blockSize - 1) / blockSize))
+	if pa == 0 {
+		return features &^ netLarge
+	}
+	d.large = (*largePackets)(unsafe.Pointer(direct(uintptr(pa))))
+	clear(physicalMemory(pa, size))
+	return features
+}
+
+// A rejected feature set or queue configuration occurs before
+// DRIVER_OK. Once the device can use the buffers, keep them pinned.
+func (d *virtioNet) discardPackets() {
+	if d.large == nil {
+		return
+	}
+	base := uint64(uintptr(unsafe.Pointer(d.large)) - directMap)
+	for i := uint64(0); i < uint64(unsafe.Sizeof(*d.large)); i += blockSize {
+		if !frames.ReleaseBlock(base + i) {
+			panicText("network block not in use")
+		}
+	}
+	d.large = nil
+}
+
+func (d *virtioNet) inputSlot(i uint32) []byte {
+	if d.large != nil {
+		return d.large.buffers[i][:]
+	}
+	return d.packets.buffers[i][:]
+}
+
 func (d *virtioNet) init() string {
-	if msg := d.rx.negotiate(1, netMAC); msg != "" {
+	if msg := d.rx.negotiate(1, netMAC|netLarge); msg != "" {
 		return msg
 	}
 	return d.start()
@@ -78,12 +130,14 @@ func (d *virtioNet) start() string {
 	d.tx.base, d.tx.far = r.base, r.far
 	if r.features&netMAC == 0 || !r.configureNetwork(0) || !d.tx.configureNetwork(1) {
 		r.fail()
+		d.discardPackets()
 		return "VirtIO network setup failed"
 	}
 	lo, hi := r.read(0x100), r.read(0x104)
 	mac := netstack.MAC{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}
 	for i := range r.size {
-		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&d.packets.buffers[i])) - directMap), netBuffer, descWrite, 0}
+		b := d.inputSlot(uint32(i))
+		r.desc[i] = descriptor{uint64(uintptr(unsafe.Pointer(&b[0])) - directMap), uint32(len(b)), descWrite, 0}
 		r.publish(i)
 	}
 	r.ready()
@@ -98,6 +152,15 @@ func (d *virtioNet) start() string {
 	// Parallel senders can fill even a 128-entry ring before their
 	// peer drains it. Leave room for the ACKs in the other direction.
 	lan.LocalTCPBudget = int(min(r.size, d.tx.size)) << 10
+	if d.large != nil {
+		// A data descriptor can now hold over 62 KiB. Budget 16 KiB
+		// per entry on a local stream. Paced paths still send one
+		// packet per descriptor.
+		lan.Segments = d
+	} else if r.far == nil {
+		// MMIO backends without TSO pay for every individual ACK.
+		lan.CoalesceTCP = true
+	}
 	findAddresses()
 	waitForAddress(4)
 	return ""
@@ -105,30 +168,86 @@ func (d *virtioNet) start() string {
 
 func (d *virtioNet) filter() {}
 
-func (d *virtioNet) printLink() {}
+func (d *virtioNet) printLink() {
+	if d.large != nil {
+		printText("VirtIO TCPv4 groups  RX ")
+		printNumber(d.combined)
+		printText("  TX ")
+		printNumber(d.groups)
+		put(10)
+	}
+}
 
-func (d *virtioNet) Send(frame []byte) bool {
-	if len(frame) > netBuffer-netHeader || d.tx.base == 0 {
+func (d *virtioNet) SendSegments(header, first, second []byte, mss int) bool {
+	if d.large == nil || link != d || wifiCarries() || len(header) != 54 ||
+		mss <= 0 || mss > netstack.MTU-40 || netHeader+len(header)+len(first)+len(second) > netTX {
 		return false
 	}
-	// The device completes frames in ring order. A full queue can mean
-	// the peer needs us to drain our own receive ring. Give the slot
-	// up to a millisecond, then drop this frame and keep the NIC alive.
+	slot, ok := d.reserve()
+	if !ok {
+		return false
+	}
+	out := d.large.out[slot][:]
+	netstack.VirtIOTCP(out[:netHeader], mss)
+	n := netHeader + buffer.Copy(out[netHeader:], header)
+	n += buffer.Copy(out[n:], first)
+	n += buffer.Copy(out[n:], second)
+	d.groups++
+	d.enqueue(slot, out[:n])
+	return true
+}
+
+func (d *virtioNet) Send(frame []byte) bool {
+	if len(frame) > netBuffer-netHeader {
+		return false
+	}
+	slot, ok := d.reserve()
+	if !ok {
+		return false
+	}
+	// The small packet buffer always has an empty offload header.
+	out := &d.packets.out[slot]
+	buffer.Copy(out[netHeader:], frame)
+	d.enqueue(slot, out[:netHeader+len(frame)])
+	return true
+}
+
+// Each send after the first ringful consumes one used entry. The
+// device may complete out of order. Use the returned ID, never the
+// position of the used entry, to find the reusable DMA buffer.
+func (d *virtioNet) reserve() (uint16, bool) {
 	t := &d.tx
+	if t.base == 0 {
+		return 0, false
+	}
+	if d.issued < t.size {
+		id := d.issued
+		d.issued++
+		return id, true
+	}
+	// A full queue can mean the peer needs us to drain our own RX.
+	// Give the slot up to a millisecond, then drop this frame.
 	if t.avail.index-t.completed() >= t.size {
 		d.flush()
 		start := counter()
 		for t.avail.index-t.completed() >= t.size {
 			if d.rx.completed() != d.seen || counter()-start > frequency()/1000 {
-				return false
+				return 0, false
 			}
 		}
 	}
-	slot := t.avail.index % t.size
-	// No checksum or segmentation offload. The zero header is permanent.
-	out := &d.packets.out[slot]
-	buffer.Copy(out[netHeader:], frame)
-	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(out)) - directMap), uint32(netHeader + len(frame)), 0, 0}
+	barrier()
+	id := t.used.ring[(t.avail.index-t.size)%t.size].id
+	if id >= uint32(t.size) {
+		t.fail()
+		return 0, false
+	}
+	return uint16(id), true
+}
+
+func (d *virtioNet) enqueue(slot uint16, b []byte) {
+	t := &d.tx
+	t.desc[slot] = descriptor{uint64(uintptr(unsafe.Pointer(&b[0])) - directMap), uint32(len(b)), 0, 0}
 	t.publish(slot)
 	d.pending++
 	// Bound the delay even on a long run of sends. Never leave more
@@ -136,7 +255,6 @@ func (d *virtioNet) Send(frame []byte) bool {
 	if !batchSends || d.pending >= min(32, t.size/2) {
 		d.flush()
 	}
-	return true
 }
 
 // A call to Write or a bounded pass over incoming frames can fill
@@ -209,17 +327,24 @@ func (d *virtioNet) acknowledge() {
 // CPU 0 starts this from step so there is always a timer to poll it.
 func (d *virtioNet) moderate() {
 	r := &d.rx
-	if d.polling || r.base == 0 || r.far != nil || d.recent < r.size/2 ||
-		r.completed()-d.seen < r.size/8 || counter()-d.lastRX >= frequency()/4000 {
+	if d.polling || r.base == 0 || r.far != nil || counter()-d.lastRX >= frequency()/4000 {
+		return
+	}
+	// With one packet per descriptor, sustained short batches can
+	// still cause an interrupt on nearly every packet.
+	if d.large == nil && d.recent < 16 ||
+		d.large != nil && (d.recent < r.size/2 || r.completed()-d.seen < r.size/8) {
 		return
 	}
 	d.polling = true
-	d.single = false
+	d.sparse = false
 	r.avail.flags = 1 // VRING_AVAIL_F_NO_INTERRUPT
 	barrier()
 }
 
-// Restore interrupts after a quiet 250 us or two singleton batches.
+// Restore interrupts after 250 us of quiet or on short isolated
+// batches. A request followed by a single ACK should not keep two
+// peers polling for each other.
 // Recheck after publishing the flags so no completion can go unnoticed
 // between the last look at the ring and enabling notifications.
 func (d *virtioNet) rxEnd() uint16 {
@@ -230,8 +355,11 @@ func (d *virtioNet) rxEnd() uint16 {
 		return end
 	}
 	now := counter()
-	quiet := now-d.lastRX >= frequency()/4000
-	if d.polling && (n == 0 && quiet || n == 1 && d.single) {
+	gap := now - d.lastRX
+	quiet := gap >= frequency()/4000
+	short := n <= 2 && gap >= frequency()/20000
+	isolated := n == 1 && d.large != nil || short
+	if d.polling && (n == 0 && quiet || isolated && d.sparse) {
 		d.polling = false
 		r.avail.flags = 0
 		barrier()
@@ -239,12 +367,12 @@ func (d *virtioNet) rxEnd() uint16 {
 		n = end - d.seen
 	}
 	if n != 0 {
-		if quiet || n <= 2 {
+		if quiet || short || d.large != nil && n <= 2 {
 			d.recent = 0
 		}
 		d.recent = min(r.size, d.recent+n)
 		d.lastRX = now
-		d.single = n == 1
+		d.sparse = isolated
 	}
 	return end
 }
@@ -279,8 +407,16 @@ func (d *virtioNet) receive() bool {
 			r.fail()
 			return false
 		}
-		if used.length >= netHeader && used.length <= netBuffer {
-			lan.Input(d.packets.buffers[used.id][netHeader:used.length])
+		b := d.inputSlot(used.id)
+		if used.length >= netHeader && used.length <= uint32(len(b)) {
+			if d.large != nil {
+				if b[1] != 0 {
+					d.combined++
+				}
+				lan.InputVirtIO(b[:used.length])
+			} else {
+				lan.Input(b[netHeader:used.length])
+			}
 		}
 		r.publish(uint16(used.id))
 		d.seen++

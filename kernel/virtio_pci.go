@@ -141,7 +141,7 @@ var (
 )
 
 func (d *virtioNet) open(p pciDevice) string {
-	if msg := d.rx.openVirtIO(&nicPCI, p, netMAC); msg != "" {
+	if msg := d.rx.openVirtIO(&nicPCI, p, netMAC|netLarge); msg != "" {
 		return msg
 	}
 	nicPolled = !nicPCI.interrupt(p)

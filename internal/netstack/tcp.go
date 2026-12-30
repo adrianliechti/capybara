@@ -137,7 +137,7 @@ func (c *Socket) room() int {
 	return free >> windowShift << windowShift
 }
 
-func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
+func (s *Stack) tcpHeader(c *Socket, flags byte, seq uint32, size int) int {
 	if s.pendingACK == c && flags&ack != 0 {
 		s.pendingACK = nil // also covered by a piggybacked ACK
 	}
@@ -152,10 +152,12 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	permit := flags == syn || flags&syn != 0 && c.sack
 	if permit {
 		h += 4
-	} else if flags == ack && c.sack && c.count != 0 {
+	} else if size == 0 && flags == ack && c.sack && c.count != 0 {
+		// Only pure ACKs have room for SACK options. A data segment
+		// without PSH can still fill the entire MTU.
 		h += 4 + 8*min(int(c.count), 4)
 	}
-	p := s.payload(h + size)
+	p := s.payload(h)
 	clear(p[:h])
 	put16(p, c.port)
 	put16(p[2:], c.peer.Port)
@@ -182,7 +184,13 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	} else if flags == ack && h > 20 {
 		c.writeSACK(p[20:h])
 	}
-	if s.lan != nil && s.lan.TCPOutput != nil && s.wireTCP(c, h, offset, size) {
+	return h
+}
+
+func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
+	h := s.tcpHeader(c, flags, seq, size)
+	p := s.payload(h + size)
+	if s.lan != nil && s.lan.TCPOutput != nil && s.wireTCP(c, h, offset, size, false) {
 		return
 	}
 	if size > 0 {
@@ -220,7 +228,7 @@ func (s *Stack) tryBulk(c *Socket) {
 	// A single sender on a short link can use the controller's share
 	// without increasing the fixed memory reserved for every host.
 	// Fall back to the shared ring if the bounded pool is full.
-	if w := s.lan; c.delay == 0 && c.linkWindow != 0 && w.Buffers != nil && w.tcpShare() >= firstWindow {
+	if w := s.lan; c.delay == 0 && c.linkWindow != 0 && w.Buffers != nil && w.wireWindow(c) >= firstWindow {
 		s.growSend(c)
 		if len(c.tx) > len(c.ownTX) {
 			return
@@ -253,7 +261,13 @@ func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 		return 0, BrokenPipe
 	}
 	if len(data) > len(c.tx)-c.txLen && c.window > len(c.tx) {
-		if c.delay != 0 && len(c.tx) < maxWindow && c.cwnd >= len(c.tx)/2 && s.lan.deliveryWindow(c) > len(c.tx)/2 {
+		// Only expand an existing loan once the congestion window
+		// can use it. Otherwise tryBulk handles the first loan.
+		local := s.lan.segmented(c) && len(c.tx) >= firstWindow &&
+			len(c.tx) < s.lan.wireWindow(c) && c.cwnd >= len(c.tx)*3/4
+		paced := c.delay != 0 && len(c.tx) < maxWindow && c.cwnd >= len(c.tx)/2 &&
+			s.lan.deliveryWindow(c) > len(c.tx)/2
+		if local || paced {
 			s.growSend(c)
 		}
 		if !c.triedBulk && len(c.tx) == len(c.ownTX) && c.cwnd >= len(c.tx) {
@@ -275,6 +289,10 @@ func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 	return n, 0
 }
 
+func (s *Stack) coalesce(c *Socket) bool {
+	return s.lan != nil && s.lan.CoalesceTCP && c.scaled && c.linkWindow > 0 && c.delay == 0
+}
+
 func (s *Stack) flushTCP(c *Socket) {
 	limit := min(c.window, c.cwnd)
 	if c.linkWindow > 0 && c.txLen > 0 {
@@ -286,8 +304,24 @@ func (s *Stack) flushTCP(c *Socket) {
 		end = s.pace(c, end)
 	}
 	for c.sent < end {
-		n := min(c.mss, end-c.sent)
-		s.segment(c, ack|psh, c.txNext(), c.sent, n)
+		// A TSO group still spends the ordinary congestion and receive
+		// window. Never combine repairs or a paced stream.
+		left := end - c.sent
+		if left > c.mss && c.delay == 0 && s.lan != nil && s.lan.Segments != nil {
+			n := min(44*c.mss, left) // at most 64240 bytes with our MTU
+			h := s.tcpHeader(c, ack|psh, c.txNext(), n)
+			if s.wireTCP(c, h, c.sent, n, true) {
+				c.sent += n
+				continue
+			}
+		}
+		n := min(c.mss, left)
+		flags := byte(ack | psh)
+		if left > n && s.coalesce(c) {
+			// Push the last packet in this run, including short tails.
+			flags = ack
+		}
+		s.segment(c, flags, c.txNext(), c.sent, n)
 		c.sent += n
 	}
 	if c.sent > before && c.timed == 0 && c.recovering == 0 {
@@ -698,10 +732,25 @@ func (s *Stack) receiveTCP(src IP, b []byte, checked bool) bool {
 			s.lan.inboundAt = s.lan.micros
 		}
 		before := c.next
-		// Pair only full in-order segments on unpaced links. Reassembly,
-		// FIN, a shrinking window and every second segment get an ACK now.
-		pair := s.lan != nil && s.lan.batch && s.pendingACK == nil && c.delay == 0 &&
+		// Only combine full in-order segments already in this batch.
+		// Normally acknowledge every second segment. On a busy local
+		// stream, a single cumulative ACK can cover a longer run.
+		// EndInput flushes it before waiting for another frame.
+		deferACK := s.lan != nil && s.lan.batch && c.delay == 0 &&
 			seq == before && len(data) == MTU-40 && flags&^(ack|psh) == 0 && c.count == 0 && !c.hasFIN
+		if deferACK {
+			limit := 2
+			if s.coalesce(c) && c.sent == 0 && h == 20 && c.advertised >= 12*(MTU-40) {
+				limit = 16
+				if flags&psh != 0 {
+					limit = 1
+				}
+			}
+			if s.pendingACK == nil {
+				s.pendingCount = 0
+			}
+			deferACK = (s.pendingACK == nil || s.pendingACK == c) && s.pendingCount+1 < limit
+		}
 		c.receiveTCP(seq, data, flags&fin != 0)
 		if c.linkWindow > 0 && c.next != before {
 			// Grow by at most the amount received. If our share fell,
@@ -714,8 +763,9 @@ func (s *Stack) receiveTCP(src IP, b []byte, checked bool) bool {
 			share := s.lan.wireWindow(c)
 			c.linkWindow = max(c.advertised-consumed, min(c.linkWindow+n, share))
 		}
-		if pair && c.next-before == uint32(len(data)) && c.room() >= 2*(MTU-40) {
+		if deferACK && c.next-before == uint32(len(data)) && c.room() >= 2*(MTU-40) {
 			s.pendingACK = c
+			s.pendingCount++
 		} else {
 			s.acknowledge(c)
 		}
@@ -724,12 +774,15 @@ func (s *Stack) receiveTCP(src IP, b []byte, checked bool) bool {
 	return true
 }
 
-// Only bypass the switch on a resolved unicast route with one host.
+// Only group packets on a resolved, external unicast route.
 // Queued ARP packets and traffic between guests need software checksums.
-func (s *Stack) wireTCP(c *Socket, header, offset, size int) bool {
+func (s *Stack) wireTCP(c *Socket, header, offset, size int, group bool) bool {
 	w := s.lan
 	dst := c.peer.IP
-	if w.count != 1 || w.hosts[0] != s || !unicast(dst) || s.isBroadcast(dst) {
+	if !group && (w.count != 1 || w.hosts[0] != s) {
+		return false
+	}
+	if !unicast(dst) || s.isBroadcast(dst) {
 		return false
 	}
 	hop := dst
@@ -742,13 +795,27 @@ func (s *Stack) wireTCP(c *Socket, header, offset, size int) bool {
 	for i := range s.neighbors {
 		e := &s.neighbors[i]
 		if e.ip == hop && e.expires > s.now && e.mac[0]&1 == 0 {
+			if group && !w.external(s, e.mac) {
+				return false
+			}
 			s.ethernet(e.mac, etherIP)
-			s.buildIP(dst, TCP, header+size)
+			ip := s.buildIP(dst, TCP, header+size)
 			var a, b []byte
 			if size > 0 {
 				start := (c.txHead + offset) % len(c.tx)
 				n := min(size, len(c.tx)-start)
 				a, b = c.tx[start:start+n], c.tx[:size-n]
+			}
+			if group {
+				put16(ip[10:], checksum(ip, 0))
+				put16(s.payload(header)[16:], ^checksum(nil, pseudo(s.Address, dst, TCP, header+size)))
+				if !w.Segments.SendSegments(s.frame[:34+header], a, b, c.mss) {
+					return false
+				}
+				packets := (size + c.mss - 1) / c.mss
+				s.nextID += uint16(packets - 1)
+				s.Sent += uint64(packets)
+				return true
 			}
 			if !w.TCPOutput.SendTCP(s.frame[:34+header], a, b) {
 				return false

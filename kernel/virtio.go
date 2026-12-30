@@ -198,13 +198,20 @@ func (d *queue) setup(wanted uint32) bool {
 	}
 	d.write(deviceFeaturesSel, 0)
 	d.features = d.read(deviceFeatures) & wanted
+	if d == &nic.rx {
+		d.features = nic.features(d.features)
+	}
 	d.write(driverFeaturesSel, 1)
 	d.write(driverFeatures, version1)
 	d.write(driverFeaturesSel, 0)
 	d.write(driverFeatures, d.features)
 	const ready = acknowledge | driver | featuresOK
 	d.write(deviceStatus, ready)
-	return d.read(deviceStatus)&featuresOK != 0
+	ok := d.read(deviceStatus)&featuresOK != 0
+	if !ok && d == &nic.rx {
+		nic.discardPackets()
+	}
+	return ok
 }
 
 func (d *queue) configure(number, size uint16, irq bool) bool {
