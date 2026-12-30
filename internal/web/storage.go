@@ -222,7 +222,10 @@ func (s *Server) upload(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	replace := r.URL.Query().Get("replace") != ""
+	return s.store(r, name, r.URL.Query().Get("replace") != "")
+}
+
+func (s *Server) store(r *http.Request, name string, replace bool) error {
 	if r.ContentLength < 0 {
 		return refuse(http.StatusLengthRequired, "The size of the file is missing.")
 	}

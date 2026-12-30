@@ -25,8 +25,10 @@ import (
 // System is what the console needs from the kernel.
 type System struct {
 	Password func(string) bool
-	Live     func() (*status.Live, error)
-	Run      func(line string) (string, error) // of the shell
+	// SetPassword also ends the SSH sessions of the old one.
+	SetPassword func(string) error
+	Live        func() (*status.Live, error)
+	Run         func(line string) (string, error) // of the shell
 
 	// Attach shows the console of a workload from its last output on until
 	// the workload ends. Enter starts a shell in a container, and Shell one of
@@ -36,6 +38,7 @@ type System struct {
 	Shell  func(ctx context.Context, columns, rows uint32, in io.Reader, out io.Writer) error
 
 	Storage func() (*status.Storage, error)
+	Update  func() (any, error) // the versions
 	Files   files.FS
 	Volumes sshd.Volumes
 }
@@ -51,6 +54,7 @@ type Server struct {
 	pages    map[string]page
 	sessions sessions
 	guesses  sshd.Guesses
+	edit     sync.Mutex // one change of the keys or the update after the other
 
 	mu        sync.Mutex // for what follows
 	live      []byte
@@ -186,6 +190,23 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 		return s.runNew(w, r)
 	case "POST compose":
 		return s.runProject(w, r)
+	case "GET system":
+		return s.showSystem(w)
+	case "POST key":
+		return s.addKey(w, r)
+	case "DELETE key":
+		return s.removeKey(r)
+	case "POST password":
+		return s.changePassword(w, r, id)
+	case "POST access":
+		return s.changeAccess(w, r)
+	case "DELETE others":
+		s.endOthers(id)
+		return nil
+	case "PUT update":
+		return s.takeUpdate(r)
+	case "POST power":
+		return s.changePower(w, r)
 	case "GET storage":
 		return s.showStorage(w)
 	case "POST volume", "POST volume/clone", "DELETE volume":

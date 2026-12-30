@@ -1,5 +1,6 @@
 // The web console. It asks the machine for its state every second and changes
 // what is different in the page.
+import { machinePage } from "./machine.js";
 import { editPage, runPage } from "./run.js";
 import { storagePage } from "./storage.js";
 import { Terminal } from "./terminal.js";
@@ -205,8 +206,8 @@ function fill(title, text, fields, action) {
 function band(amber) {
   const host = h("span", { class: "extra" });
   const node = h("header", { class: `top ${amber ? "amber" : ""}` }, h("a", { href: "#" }, h("b", {}, "Capybara OS")),
-    h("nav", { "aria-label": "Main" }, [["#", "Workloads"], ["#/storage", "Storage"], ["#/shell", "Shell"]].map(([href, text]) => {
-      const here = location.hash.startsWith("#/s") ? href !== "#" && location.hash.startsWith(href) : href === "#";
+    h("nav", { "aria-label": "Main" }, [["#", "Workloads"], ["#/storage", "Storage"], ["#/machine", "Machine"], ["#/shell", "Shell"]].map(([href, text]) => {
+      const here = /^#\/(storage|machine|shell)/.test(location.hash) ? href !== "#" && location.hash.startsWith(href) : href === "#";
       return h("a", { href, "aria-current": here ? "page" : undefined }, text);
     })),
     h("div", { class: "end" }, host, h("button", { class: "link", onclick: signOut }, "Sign out")));
@@ -525,7 +526,8 @@ function machineShell() {
 
 // The page is in the address, so that a reload and Back keep the place.
 
-const kit = { h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
+const command = (text) => { typed = text; location.hash = "#/shell"; };
+const kit = { command, span, percent, signOut, busy: () => [...use.values()].reduce((sum, u) => sum + u.now, 0), h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
 
 let page = null;
 function show() {
@@ -542,11 +544,11 @@ function show() {
     document.title = "Capybara OS";
   } else {
     const inside = kind === "workload" && name ? workload(name) : kind === "edit" && name ? editPage(kit, name) : kind === "run" ? runPage(kit)
-      : kind === "storage" ? storagePage(kit) : kind === "shell" ? machineShell() : overview();
+      : kind === "storage" ? storagePage(kit) : kind === "machine" ? machinePage(kit) : kind === "shell" ? machineShell() : overview();
     const top = band(!!kind);
     page = { update: () => { top.update(); inside.update?.(); }, close: () => inside.close?.(), ready: () => inside.ready?.() };
     root.replaceChildren(top, note, inside);
-    document.title = `${name || { shell: "Shell", run: "Run", storage: "Storage" }[kind] || "Workloads"} · Capybara OS`;
+    document.title = `${name || { shell: "Shell", run: "Run", storage: "Storage", machine: "Machine" }[kind] || "Workloads"} · Capybara OS`;
     page.update();
     look();
   }

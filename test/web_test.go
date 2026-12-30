@@ -34,14 +34,15 @@ func TestWeb(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	image(t, "create", path, "16384")
 	port := freePort(t)
-	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port)
+	remote := newHost(t, freePort(t))
+	forward := fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443,hostfwd=tcp:%s-:22", port, remote.address)
 	t.Setenv("QEMUFLAGS", strings.Replace(os.Getenv("QEMUFLAGS"), "ipv6=off", forward, 1))
 	m := boot(t, diskArgs(path)...)
 	m.until(prompt)
 	const off = "The web console is off. Start it with web on.\n"
 	m.expect("web", off)
 	m.expect("web on", "The machine has no password yet. Choose one with the command password.\n")
-	m.choose(secret)
+	remote.login(findPrint(m.choose(secret)))
 	m.expect("web", off)
 	print := func() string {
 		t.Helper()
@@ -234,7 +235,29 @@ func TestWeb(t *testing.T) {
 	}
 	signIn()
 
-	// A new password ends every session of the old one.
+	// A new password from here ends the others, over SSH too, but not this one.
+	refused("POST", "password", `{"old":"wrong","new":"`+another3+`"}`, "not the current password")
+	remote.run("pwd")
+	want200("POST", "password", `{"old":"`+secret+`","new":"`+another3+`"}`)
+	want200("GET", "live", "")
+	refused("POST", "session", `{"password":"`+secret+`"}`, "not the password")
+	want200("POST", "session", `{"password":"`+another3+`"}`)
+	if out, err := remote.command("pwd", ""); err == nil {
+		t.Fatal("the SSH session goes on", out)
+	}
+	var system struct {
+		SSH    bool
+		Events []string
+		Update struct{ Version string }
+	}
+	if out := want200("GET", "system", ""); json.Unmarshal([]byte(out), &system) != nil || !system.SSH || len(system.Events) == 0 || system.Update.Version == "" {
+		t.Fatal(out)
+	}
+	// This machine has no slots, so it keeps no package either.
+	refused("PUT", "update", strings.Repeat("x", 4096), "")
+	refused("POST", "power", `{"action":"install"}`, "no update")
+
+	// So does one from the console of the machine, for all of them.
 	m.choose(another2)
 	client.CloseIdleConnections()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -254,4 +277,74 @@ func TestWeb(t *testing.T) {
 	m.send("poweroff")
 }
 
-const another2 = "a different one, please"
+const (
+	another2 = "a different one, please"
+	another3 = "one more password"
+)
+
+// A new version comes, starts and stays without anything but the web console.
+func TestUpdateWeb(t *testing.T) {
+	u := newUpdated(t)
+	port := freePort(t)
+	u.flags = strings.Replace(u.flags, "ipv6=off", fmt.Sprintf("ipv6=off,hostfwd=tcp:127.0.0.1:%d-:8443", port), 1)
+	u.start()
+	u.fill()
+	u.send("web on")
+	u.until(prompt)
+	waitCommand(t, u.machine, "web", "https://")
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // TestWeb checks it
+	session := ""
+	do := func(method, path string, body io.Reader, size int64) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, fmt.Sprintf("https://127.0.0.1:%d/api/%s", port, path), body)
+		req.ContentLength = size
+		req.Header.Set("Authorization", "Session "+session)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		out, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.StatusCode, string(out)
+	}
+	post := func(path, text string) (int, string) {
+		return do("POST", path, strings.NewReader(text), int64(len(text)))
+	}
+	var in struct{ Session string }
+	if _, out := post("session", `{"password":"`+secret+`"}`); json.Unmarshal([]byte(out), &in) != nil || in.Session == "" {
+		t.Fatal(out)
+	}
+	session = in.Session
+	two := u.pad("two")
+	good, err := os.ReadFile(u.release("two", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(b []byte) (int, string) {
+		return do("PUT", "update", bytes.NewReader(b), int64(len(b)))
+	}
+	bad := bytes.Clone(good)
+	bad[len(bad)/2] ^= 1
+	if code, out := put(bad); code != 409 || !strings.Contains(out, "checksum is wrong") {
+		t.Fatal(code, out)
+	}
+	if got := u.status(); strings.Contains(got, "staged") {
+		t.Fatal(got)
+	}
+	if code, out := put(good); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, out := post("power", `{"action":"restart"}`); code != 409 {
+		t.Fatal(code, out)
+	}
+	if code, out := post("power", `{"action":"install"}`); code != 200 {
+		t.Fatal(code, out)
+	}
+	client.CloseIdleConnections()
+	u.confirm(two, "B")
+	// The console is on in the new version too.
+	waitCommand(t, u.machine, "web", "https://")
+}

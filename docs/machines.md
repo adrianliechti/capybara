@@ -405,7 +405,7 @@ Connect your database client to `127.0.0.1:15432`. SSH forwards only to TCP port
 
 ### Use the web console
 
-The web console shows what runs, how busy it is and what it prints. It can start, stop and restart a workload, and open a shell in a container or on the machine. **Run** starts a container, a Compose project, a Debian virtual machine or an uploaded Linux program. **Storage** manages volumes, USB drives and files. **It is off by default.** Choose a password first, then turn it on at the machine or over SSH.
+The web console shows what runs, how busy it is and what it prints. It can start, stop and restart a workload, and open a shell in a container or on the machine. **Run** starts a container, a Compose project, a Debian virtual machine or an uploaded Linux program. **Storage** manages volumes, USB drives and files. **Machine** has updates, restart, health, events, SSH keys and the password. **It is off by default.** Choose a password first, then turn it on at the machine or over SSH.
 
 ```text
 web on
@@ -423,6 +423,8 @@ web
 - **Download** of a volume takes a [snapshot](#back-up-and-restore-volumes) and gives a `.gz` file, like `volume export NAME --clone --gzip`. **From a file** makes a new volume of such a backup or of a raw disk.
 - **Remove** deletes the settings of a workload that is off. Its volumes stay until you delete them in **Storage**.
 - Formatting a drive needs the shell or SSH.
+- **Upload an update** takes the same `.update` package as [SFTP](#update-capybara), and keeps it only if the check succeeds. **Install and restart** then writes the free slot. Sign in again after the restart.
+- A new password needs the current one. It ends every other session, here and over SSH. New SSH keys go to `/.ssh/authorized_keys`, whose other lines stay as they are.
 - While the console is on, it needs TCP port 8443. If a workload publishes that port, `log webd` says so.
 
 With QEMU, `FORWARD=8443 make run` leads `https://127.0.0.1:8443` to the console.

@@ -165,6 +165,32 @@ th.right, td.right { text-align: right; white-space: nowrap; }
 .drive > div { flex: 1; } .drive .link { text-decoration: underline; text-underline-offset: 5px; } .drive b { font-size: 18px; }
 .halves h2 { margin-bottom: 14px; } .halves .head h2 { margin: 0; }
 
+/* Machine */
+.machine > section, .machine .split > section { padding: 32px var(--side) 32px; }
+.machine h1 { font-size: 44px; line-height: 1.1; font-weight: 600; letter-spacing: -.04em; }
+.machine h2 { font-size: 22px; line-height: 1.2; margin-bottom: 10px; }
+.machine .head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; margin-bottom: 24px; }
+.machine .head .actions { margin-left: auto; }
+.slots { display: flex; flex-wrap: wrap; gap: 16px; }
+.slot { flex: 1 1 300px; display: flex; flex-direction: column; gap: 8px; padding: 24px; border: 2px solid var(--edge); font-size: 14px; }
+.slot b { font-size: 22px; line-height: 1.25; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.slot .actions { margin-top: auto; padding-top: 12px; }
+.slot.now { background: var(--amber); border-color: var(--amber); color: var(--paper); }
+.slot.next { background: var(--deep); border-color: var(--amber); }
+.vitals { display: flex; flex-wrap: wrap; gap: 24px 40px; margin-top: 28px; }
+.vitals .vital { flex: 1 1 160px; color: var(--soft); } .vitals .vital b { color: var(--ink); }
+.vitals .bar { background: var(--line); } .vitals .bar i { background: var(--amber); }
+.machine .split { border-top: 1px solid var(--line); } .machine .split > section { flex: 1 1 440px; }
+.machine .split .events { background: var(--deep); }
+.machine .events ol { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; font-size: 14px; }
+.machine .events li { padding: 4px 0; overflow-wrap: anywhere; }
+.access { display: flex; flex-wrap: wrap; gap: 24px 40px; }
+.access > div { flex: 1 1 260px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 14px; border-top: 2px solid var(--paper); font-size: 14px; }
+.access b { font-size: 18px; } .access .actions { margin-top: auto; padding-top: 10px; }
+.key { display: flex; gap: 16px; width: 100%; align-items: center; border-top: 1px solid rgb(35 38 43 / .35); }
+.key span { flex: 1; overflow-wrap: anywhere; }
+.key .link { min-height: 44px; border: 0; background: none; padding: 0; text-decoration: underline; }
+
 /* Terminal */
 .terminal { flex: 1 1 420px; height: 420px; position: relative; overflow: auto; padding: 20px var(--side); background: var(--deep); color: var(--ink); font-size: 14px; line-height: 1.25; outline: 0; }
 .terminal .screen { position: relative; width: max-content; min-width: 100%; }
@@ -205,7 +231,7 @@ dialog .button { border-color: var(--paper); }
   .prompt { font-size: 16px; padding: 0 14px; } .prompt span { font-size: 14px; }
   .name .actions { margin-left: 0; }
   .about, .run aside { padding-inline: var(--side); }
-  .run h1, .storage h1 { font-size: 34px; }
+  .run h1, .storage h1, .machine h1 { font-size: 34px; }
   .vital { min-width: 104px; }
 }
 #page { flex: 1; display: flex; flex-direction: column; }

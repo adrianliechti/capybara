@@ -626,11 +626,11 @@ func sshReady() bool {
 
 func sshCommand(args []byte) {
 	op, extra := shell.Word(args)
-	if caller != nil && caller.asks && string(op) == "reload" && len(extra) == 0 {
+	if caller != nil && (caller.asks || caller.web) && string(op) == "reload" && len(extra) == 0 {
 		if p := sshProcess(); p != nil {
 			p.end()
 		}
-		if p := webProcess(); p != nil {
+		if p := webProcess(); p != nil && p != caller { // which ends the sessions itself
 			p.end() // with every session of the old password
 		}
 		sshCheck = 0

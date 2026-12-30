@@ -76,6 +76,30 @@ func (s *sessions) end(id string) {
 	delete(s.open, sha256.Sum256([]byte(id)))
 }
 
+// only ends all the others.
+func (s *sessions) only(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	own := sha256.Sum256([]byte(id))
+	for key := range s.open {
+		if key != own {
+			delete(s.open, key)
+		}
+	}
+}
+
+func (s *sessions) count(now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, o := range s.open {
+		if !o.over(now) {
+			n++
+		}
+	}
+	return n
+}
+
 func sessionOf(r *http.Request) string {
 	scheme, id, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	if scheme != "Session" {

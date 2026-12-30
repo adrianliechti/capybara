@@ -22,12 +22,13 @@ import (
 )
 
 type fake struct {
-	mu    sync.Mutex
-	lines []string
-	reply string
-	live  status.Live
-	fail  string // the start of a command that does not work
-	files files.FS
+	mu       sync.Mutex
+	lines    []string
+	reply    string
+	live     status.Live
+	fail     string // the start of a command that does not work
+	files    files.FS
+	password string
 }
 
 func (f *fake) run(line string) (string, error) {
@@ -87,16 +88,18 @@ func (c *client) logIn() {
 }
 
 func setup(t *testing.T) (*client, *fake) {
-	f := &fake{live: status.Live{Guests: []*status.Guest{
+	f := &fake{password: "right", live: status.Live{Guests: []*status.Guest{
 		{Name: "db", State: "running", ID: 2, Kind: "container", Log: true, Settings: &status.Settings{}},
 		{Name: "app", State: "running", ID: 4, Kind: "process"},
 		{Name: "web", State: "off", Kind: "container", Settings: &status.Settings{}},
 	}}}
 	s := New(System{
-		Password: func(text string) bool { return text == "right" },
-		Live:     func() (*status.Live, error) { return &f.live, nil },
-		Run:      f.run,
-		Storage:  func() (*status.Storage, error) { return &status.Storage{Drives: []status.Drive{{Name: "usb"}}}, nil },
+		Password:    func(text string) bool { return text == f.password },
+		Live:        func() (*status.Live, error) { return &f.live, nil },
+		SetPassword: func(text string) error { f.password = text; return nil },
+		Update:      func() (any, error) { return map[string]string{"version": "one"}, nil },
+		Run:         f.run,
+		Storage:     func() (*status.Storage, error) { return &status.Storage{Drives: []status.Drive{{Name: "usb"}}}, nil },
 		Files: func(op uintptr, name string, offset uint64, b []byte) (int, error) {
 			return f.files(op, name, offset, b)
 		},

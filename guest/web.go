@@ -20,6 +20,7 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/password"
 	"github.com/adrianliechti/capybara/internal/sshd"
 	"github.com/adrianliechti/capybara/internal/status"
 	"github.com/adrianliechti/capybara/internal/web"
@@ -149,6 +150,17 @@ func serveWeb() error {
 			}
 			return err
 		},
+		SetPassword: func(text string) error {
+			record, err := password.Record(text)
+			if err != nil {
+				return err
+			}
+			if err := quiet("write " + password.File + " " + record); err != nil {
+				return err
+			}
+			return quiet("ssh reload")
+		},
+		Update:  func() (any, error) { return readVersions() },
 		Storage: source.Storage,
 		Files:   files.Control,
 		Volumes: sshd.Volumes{Stage: stageVolume, Publish: publishVolume, Open: openVolume},
