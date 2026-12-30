@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/sshd"
 	"github.com/adrianliechti/capybara/internal/status"
 )
 
@@ -29,6 +30,7 @@ type fake struct {
 	fail     string // the start of a command that does not work
 	files    files.FS
 	password string
+	changes  <-chan sshd.Window
 }
 
 func (f *fake) run(line string) (string, error) {
@@ -110,8 +112,9 @@ func setup(t *testing.T) (*client, *fake) {
 			io.WriteString(out, name+"\n")
 			return echo(ctx, in, out)
 		},
-		Shell: func(ctx context.Context, columns, rows uint32, in io.Reader, out io.Writer) error {
-			fmt.Fprintf(out, "%dx%d\n", columns, rows)
+		Shell: func(ctx context.Context, size sshd.Window, changes <-chan sshd.Window, in io.Reader, out io.Writer) error {
+			fmt.Fprintf(out, "%dx%d\n", size.Columns, size.Rows)
+			f.changes = changes
 			return echo(ctx, in, out)
 		},
 	})
@@ -214,7 +217,7 @@ func TestChange(t *testing.T) {
 }
 
 func TestTerminal(t *testing.T) {
-	c, _ := setup(t)
+	c, f := setup(t)
 	c.logIn()
 	open := func(query string) (*http.Response, string) {
 		t.Helper()
@@ -243,6 +246,20 @@ func TestTerminal(t *testing.T) {
 		other.logIn()
 		if code, _, _ := other.do("POST", "/api/terminal/"+id, "x"); code != 404 {
 			t.Fatal("typed into the terminal of another session", code)
+		}
+		// Only the last size counts, if there are several at once.
+		for _, size := range []string{"columns=90&rows=30", "columns=1&rows=40"} {
+			if code, _, _ := c.do("POST", "/api/size/"+id+"?"+size, ""); code != 200 {
+				t.Fatal("did not take the size", code)
+			}
+		}
+		if code, _, _ := other.do("POST", "/api/size/"+id, ""); code != 404 {
+			t.Fatal("resized the terminal of another session", code)
+		}
+		if strings.HasPrefix(query, "open=machine") {
+			if size := <-f.changes; size.Columns != 20 || size.Rows != 40 || len(f.changes) != 0 {
+				t.Fatal(size)
+			}
 		}
 	}
 	for _, query := range []string{"open=shell&name=app", "open=console&name=web", "open=console&name=other", "open=other"} {

@@ -35,7 +35,7 @@ type System struct {
 	// the machine. Both end with the context.
 	Attach func(ctx context.Context, name string, in io.Reader, out io.Writer) error
 	Enter  func(ctx context.Context, name string, in io.Reader, out io.Writer) error
-	Shell  func(ctx context.Context, columns, rows uint32, in io.Reader, out io.Writer) error
+	Shell  func(ctx context.Context, size sshd.Window, changes <-chan sshd.Window, in io.Reader, out io.Writer) error
 
 	Storage func() (*status.Storage, error)
 	Update  func() (any, error) // the versions
@@ -238,6 +238,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 	}
 	if name, ok := strings.CutPrefix(route, "POST terminal/"); ok {
 		return s.typeInto(w, r, id, name)
+	}
+	if name, ok := strings.CutPrefix(route, "POST size/"); ok {
+		return s.resize(r, id, name)
 	}
 	if name, ok := strings.CutPrefix(route, "GET log/"); ok {
 		return s.showLog(w, name)

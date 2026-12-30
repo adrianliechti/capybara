@@ -143,8 +143,8 @@ func serveWeb() error {
 			}()
 			return follow(ctx, console.Target{Name: own, ID: slot, Follow: true}, in, out)
 		},
-		Shell: func(ctx context.Context, columns, rows uint32, in io.Reader, out io.Writer) error {
-			err := native.Terminal(ctx, "", columns, rows, in, out)
+		Shell: func(ctx context.Context, size sshd.Window, changes <-chan sshd.Window, in io.Reader, out io.Writer) error {
+			err := native.Terminal(ctx, "", size, changes, in, out)
 			if errors.Is(err, syscall.ENOSYS) {
 				return remote.Shell(ctx, in, out, true)
 			}

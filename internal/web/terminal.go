@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/console"
+	"github.com/adrianliechti/capybara/internal/sshd"
 )
 
 // A terminal is one answer that goes on for as long as somebody looks. What
@@ -22,6 +23,19 @@ type terminal struct {
 	in      *io.PipeWriter
 	mu      sync.Mutex // one piece of input after the other
 	stop    context.CancelFunc
+	changes chan sshd.Window // the last size that the shell does not know yet
+}
+
+func sizeOf(r *http.Request) sshd.Window {
+	q := r.URL.Query()
+	size := func(key string, low, high, normal int) uint32 {
+		n, err := strconv.Atoi(q.Get(key))
+		if err != nil {
+			n = normal
+		}
+		return uint32(min(max(n, low), high))
+	}
+	return sshd.Window{Columns: size("columns", 20, 300, 80), Rows: size("rows", 5, 120, 24)}
 }
 
 const (
@@ -32,14 +46,7 @@ const (
 
 func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request, session string) error {
 	q := r.URL.Query()
-	size := func(key string, low, high, normal int) uint32 {
-		n, err := strconv.Atoi(q.Get(key))
-		if err != nil {
-			n = normal
-		}
-		return uint32(min(max(n, low), high))
-	}
-	columns, rows := size("columns", 20, 300, 80), size("rows", 5, 120, 24)
+	changes := make(chan sshd.Window, 1)
 	var run func(context.Context, io.Reader, io.Writer) error
 	name := q.Get("name")
 	switch q.Get("open") {
@@ -65,7 +72,7 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request, session st
 		}
 	case "machine":
 		run = func(ctx context.Context, in io.Reader, out io.Writer) error {
-			return s.sys.Shell(ctx, columns, rows, in, out)
+			return s.sys.Shell(ctx, sizeOf(r), changes, in, out)
 		}
 	default:
 		return refuse(http.StatusBadRequest, "There is no such terminal.")
@@ -80,7 +87,7 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request, session st
 	var number [16]byte
 	rand.Read(number[:])
 	id := base64.RawURLEncoding.EncodeToString(number[:])
-	t := &terminal{session: session, in: typed, stop: stop}
+	t := &terminal{session: session, in: typed, stop: stop, changes: changes}
 	s.mu.Lock()
 	if len(s.terminals) >= maxTerminals {
 		s.mu.Unlock()
@@ -141,6 +148,22 @@ func (s *Server) typeInto(w http.ResponseWriter, r *http.Request, session, id st
 	if _, err := t.in.Write(b); err != nil {
 		return refuse(http.StatusNotFound, "This terminal is closed.")
 	}
+	return nil
+}
+
+// resize follows the window of the browser.
+func (s *Server) resize(r *http.Request, session, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.terminals[id]
+	if t == nil || t.session != session {
+		return refuse(http.StatusNotFound, "This terminal is closed.")
+	}
+	select {
+	case <-t.changes: // an older one that nobody took
+	default:
+	}
+	t.changes <- sizeOf(r)
 	return nil
 }
 

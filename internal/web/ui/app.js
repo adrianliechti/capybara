@@ -359,7 +359,21 @@ function connect(label, query, { first = "", fits = false } = {}) {
   };
   const term = new Terminal(label, send);
   const node = h("div", { class: "work" }, term.node, ended);
-  const size = () => { if (!fits) term.scale(); };
+  // The shell of the machine follows the window. A workload keeps its size.
+  let told = "", later = 0;
+  const tell = () => {
+    if (!id) return;
+    const [columns, rows] = term.fill(), now = `columns=${columns}&rows=${rows}`;
+    if (now === told) return;
+    told = now;
+    const to = id;
+    queue = queue.then(() => call("POST", `size/${to}?${now}`)).catch(() => {});
+  };
+  const size = () => {
+    if (!fits) return term.scale();
+    clearTimeout(later);
+    later = setTimeout(tell, 100);
+  };
   const watch = new ResizeObserver(size);
   node.open = async () => {
     const [columns, rows] = fits ? term.fill() : [80, 24];
@@ -368,6 +382,8 @@ function connect(label, query, { first = "", fits = false } = {}) {
     try {
       const r = await call("GET", `terminal?${new URLSearchParams({ ...query, columns, rows })}`, undefined, { signal: stop.signal });
       id = r.headers.get("Terminal");
+      told = `columns=${columns}&rows=${rows}`;
+      if (fits) size();
       // The questions in old output are answered already.
       term.replays = query.open === "console";
       setTimeout(() => { term.replays = false; }, 500);
@@ -388,7 +404,7 @@ function connect(label, query, { first = "", fits = false } = {}) {
     ended.hidden = false;
     look();
   };
-  node.close = () => { stop.abort(); watch.disconnect(); };
+  node.close = () => { clearTimeout(later); stop.abort(); watch.disconnect(); };
   node.focusTerminal = () => term.focus();
   node.term = term;
   return node;

@@ -29,6 +29,9 @@ const (
 
 type window struct{ Columns, Rows, Width, Height uint32 }
 
+// Window is the size of a terminal.
+type Window = window
+
 func (w window) size() uintptr {
 	return uintptr(min(w.Rows, 65535))<<16 | uintptr(min(w.Columns, 65535))
 }
@@ -169,8 +172,7 @@ func (call ShellControl) relay(ctx context.Context, stdout, stderr io.Writer, pi
 
 // Terminal runs a line, or an interactive shell without one, for a client
 // other than SSH. It returns ENOSYS on images that only have the Go console.
-func (call ShellControl) Terminal(ctx context.Context, line string, columns, rows uint32, in io.Reader, out io.Writer) error {
-	w := window{Columns: columns, Rows: rows}
+func (call ShellControl) Terminal(ctx context.Context, line string, w Window, changes <-chan Window, in io.Reader, out io.Writer) error {
 	flags := w.size()<<16 | 1
 	var command []byte
 	if line != "" {
@@ -182,5 +184,5 @@ func (call ShellControl) Terminal(ctx context.Context, line string, columns, row
 		return err
 	}
 	defer call(closeShell, uintptr(id), 0, nil)
-	return call.relay(ctx, out, out, uintptr(id), &w, nil, console.NewKeyboard(ctx, in))
+	return call.relay(ctx, out, out, uintptr(id), &w, changes, console.NewKeyboard(ctx, in))
 }
