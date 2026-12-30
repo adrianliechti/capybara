@@ -1,6 +1,6 @@
 # External disks
 
-Capybara can read and write ordinary files on clean exFAT, NTFS and ext4 USB disks. It mounts APFS read-only on discovery and has an experimental writer for a limited set of APFS volumes. The drivers are implemented in [Go](../internal/media) inside the kernel. No guest, filesystem package or conversion to WFS2 is required.
+Capybara automatically mounts eligible exFAT, NTFS, ext4 and APFS USB volumes read-write. It checks each volume independently. A volume outside the [supported layouts](#what-can-be-changed) stays read-only if the driver can read it safely. The drivers are implemented in [Go](../internal/media) inside the kernel. No guest, filesystem package or conversion to WFS2 is required.
 
 **Keep a backup before trying writes.** The drivers have been exercised with disk images and emulated USB controllers. Physical drives, enclosures and their power-loss behavior still need testing. Mounting only reads the medium.
 
@@ -52,12 +52,12 @@ A file upload can span many writes. Wait for success before renaming it on the s
 | `disk --json` | Include a `filesystems` list for a drive with mounted external filesystems. `first_sector` counts 512-byte sectors |
 | `disk unmount usb` | Release the filesystems on the first USB disk |
 | `disk mount usb ro` | Mount all readable external filesystems on the disk read-only |
-| `disk mount usb` | Request write access for each eligible filesystem, including APFS |
+| `disk mount usb` | Request write access for each eligible filesystem, just as on discovery |
 | `disk test ram / 4` | Test a fresh 4 MiB file on a temporary WFS2 disk in RAM |
 | `disk test ram /mnt/SHARE 4` | Run the 4 MiB test in memory, leaving the source unchanged |
 | `disk test /mnt/SHARE 4` | Write, read, verify and remove a 4 MiB test file on the disk |
 
-Unmount first to change modes. To try the APFS writer, use `disk unmount usb`, `disk mount usb` and `disk` in that order. Check the reported mode. A write request cannot override write protection, a dirty filesystem or an unsupported layout.
+To switch to read-only mode, run `disk unmount usb`, `disk mount usb ro` and `disk` in that order. This setting lasts for the current mount. Reconnecting a USB disk requests write access again. A write request cannot override write protection, a dirty filesystem or an unsupported layout.
 
 `usb` through `usb4` are temporary slots. Use the device path shown by `disk` to select a USB port. A secondary SATA disk can be scanned explicitly with `disk mount sata`. The main disk, WFS2 volumes and disks in use by guests have separate lifetimes.
 
@@ -110,7 +110,7 @@ Timings include lookup, transfer, metadata work and synchronous writes. They exc
 
 **On the host**, the comparison starts each run on a fresh image, rotates the starting filesystem and reports medians in decimal MB/s (1,000,000 bytes per second). Individual results include MiB/s (1,048,576 bytes per second) and IOPS. A fresh mount checks the live file before deletion. WFS2 uses the same positioned operations and verifies its stored file checksum after remounting. A [positioned write](../internal/fs/replace.go) copies only the affected 4 KiB blocks in the normal case. Memory-backed flushes cost very little, so these rates do not predict USB flash performance.
 
-**In kernel RAM**, specify 1–4 MiB. The `/` target formats a private memory device and never opens the main disk. For an external mount, a dry run reads the original pages into private memory. The timed run starts from those saved originals and cannot access the device. Neither run writes to the original disk. A read-only source, including an automatically mounted APFS disk, works if the private copy qualifies for writes. Either test temporarily takes 18 MiB of kernel memory. The external test tracks up to 2,040 distinct 4 KiB pages. A very fragmented image can exceed that limit.
+**In kernel RAM**, specify 1–4 MiB. The `/` target formats a private memory device and never opens the main disk. For an external mount, a dry run reads the original pages into private memory. The timed run starts from those saved originals and cannot access the device. Neither run writes to the original disk. A read-only source works if the private copy qualifies for writes. Either test temporarily takes 18 MiB of kernel memory. The external test tracks up to 2,040 distinct 4 KiB pages. A very fragmented image can exceed that limit.
 
 **On the mounted disk**, specify 1–64 MiB, up to 4 MiB on APFS. Leave room for metadata and copy-on-write updates. After an interruption, check for the named file before retrying. Each phase reports block read, write and flush counts. Device time includes flush time, and both percentages use total phase time as the denominator. The original `disk test` without a mount path measures a temporary WFS2 block volume.
 
@@ -176,7 +176,7 @@ Separate Mac images exercise refusal for an unknown attribute, Finder metadata, 
 
 [Interrupted replacements](../internal/media/apfs_edit_test.go) must recover both original files or the complete replacement. A deliberate tear can cause `fsck_apfs` to report a bad checksum for the unpublished descriptor. Only that test accepts the specific diagnostic, and the checker must still accept the container. Both readers must select the original files, and a retry must pass a clean check. [Reordered-write tests](../internal/media/apfs_provenance_test.go) also exercise partial persistence before each flush after the checkpoint ring wraps.
 
-Keep automatic APFS mounting read-only until the [hardware checks](#deciding-when-to-allow-writes) pass on the target devices. For each USB bridge, verify acknowledged data on macOS after a power cycle. Interrupt an unacknowledged replacement on disposable media, check recovery before any repair, then repeat the edit and verify the next cold mount. Record the macOS version and both the filesystem block size and USB sector size.
+Before relying on a physical device, run the [hardware checks](#deciding-when-to-allow-writes) on disposable media. For each USB bridge, verify acknowledged data on macOS after a power cycle. Interrupt an unacknowledged replacement, check recovery before any repair, then repeat the edit and verify the next cold mount. Record the macOS version and both the filesystem block size and USB sector size.
 
 ### Linux driver round trip
 

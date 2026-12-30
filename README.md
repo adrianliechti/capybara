@@ -145,7 +145,7 @@ In Mola try `curl -fsS https://example.com`. Use `NETWORK=off task run` to omit 
 
 ## Try the Capybara filesystem
 
-Plug in an [external USB disk](docs/external-disks.md) to use exFAT, NTFS, ext4 or APFS files directly in the shell and SFTP. APFS mounts read-only automatically. The other formats allow writes on supported, clean volumes. Use `disk test /mnt/NAME` for verified sequential and random file I/O. For a RAM-only test, use `disk test ram /mnt/NAME` for an external filesystem or `disk test ram /` for WFS2.
+Plug in an [external USB disk](docs/external-disks.md) to use exFAT, NTFS, ext4 or APFS files directly in the shell and SFTP. Clean, supported volumes mount read-write automatically. Check the mode with `disk`. To switch to read-only, run `disk unmount usb` and `disk mount usb ro` for the appropriate slot. Use `disk test /mnt/NAME` for verified sequential and random file I/O. For a RAM-only test, use `disk test ram /mnt/NAME` for an external filesystem or `disk test ram /` for WFS2.
 
 Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) using SFTP. Use [SSH volume transfers](docs/machines.md#back-up-and-restore-volumes) for a guest disk.
 
