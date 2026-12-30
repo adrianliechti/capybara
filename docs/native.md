@@ -338,25 +338,39 @@ go run ./cmd/disk --native check home.img
 go run ./cmd/disk --native ls home.img
 ```
 
-### Buffered overwrites
+### Buffered writes
 
-A private `files=` volume normally commits each successful write before returning. For applications that can lose recent unsynced data after a sudden stop, add `writeback=on` to the native configuration. For example, with the `home` volume and `program` image above, use the following configuration.
+**Private native `files=` volumes now buffer ordinary writes by default.** This applies to existing configurations on their next start. A successful `write` means the kernel has accepted the bytes. A crash can still lose recent unsynced data. Applications that depend on a durable result should check the return value of a sync operation before reporting success.
+
+The common case needs no configuration change. To keep the earlier commit-on-every-write policy for one application, add `writeback=off` to its `.vm` file and restart it. For example, to configure `app` with the private volume `home`, use these commands.
 
 ```text
-write app.vm guest=native image=program files=home cpus=2 writeback=on
+write app.vm guest=native image=program files=home cpus=2 writeback=off
 start app
 ```
 
-For an existing application, keep its other settings and add `writeback=on` to its `.vm` file before restarting it. This is most useful for a series of small adjacent overwrites followed by one sync. Leave it off for applications that need each successful write to be durable. An application that already calls `fsync` after every write leaves little to combine.
+Remove the option or set `writeback=on` to restore buffering. Raw volumes, the shell filesystem and RAM filesystems have separate I/O paths. A Linux VM manages its own page cache.
 
-The [buffer](../kernel/writeback.go) combines consecutive `write` or `pwrite` calls on the same file. They must overwrite whole 4 KiB pages within the existing length and one 2 MiB region. The first write starts a **5 ms** timer. Further writes cannot extend it. This is a scheduling target. Device waits and time spent in the kernel can delay completion.
+#### Choosing a durability boundary
 
-- The window starts in the mount’s existing 256 or 512 KiB buffer. When it fills, a continuous run can grow to **2 MiB** if memory and disk space allow. The kernel keeps at most one such window across all mounts. It commits at capacity, at the end of a 2 MiB region or file, on a conflicting file operation, on close and at unmount. A regular file read or a new mapping sees the new data.
-- The main disk must use the VirtIO block driver. Mounts without enough buffer space and low-space writes stay synchronous. The kernel also commits appends, extensions, partial pages, vectored writes and writes with `O_SYNC`, `O_DSYNC` or `O_DIRECT` synchronously. The flag leaves raw volumes, private RAM filesystems and the shell filesystem alone.
-- Use [`fsync` or `fdatasync`](https://man7.org/linux/man-pages/man2/fsync.2.html) before reporting durable success. [`syncfs`](https://man7.org/linux/man-pages/man2/sync.2.html) on a regular file or directory also waits for the private volume. `sync` waits and returns zero. Check the results of sync calls that return errors and of `close`. A deferred error stays visible on that mount until unmount.
-- A power cut can lose the pending range of up to 2 MiB. WFS2 still writes changed pages to fresh blocks, flushes them, publishes metadata and flushes again. [Recovery tests](../internal/fs/replace_test.go) check the old and new versions at interrupted commits. Durability depends on the device honoring flushes.
+| Application requirement | Linux ABI on Capybara |
+| --- | --- |
+| Combine ordinary writes | `write`, `pwrite`, `writev`, `pwritev` and `pwritev2` can buffer adjacent data, including partial pages and appends. |
+| Commit a transaction | Check [`fdatasync(fd)` or `fsync(fd)`](https://man7.org/linux/man-pages/man2/fsync.2.html). Both wait for the file’s data and WFS2 metadata, including bytes written through another descriptor. |
+| Commit every write through one open description | Pass [`O_DSYNC` or `O_SYNC`](https://man7.org/linux/man-pages/man2/open.2.html) at open. Both include the WFS2 metadata commit. Duplicates inherit the setting. `F_SETFL` cannot change it. |
+| Commit one vector write | Use [`pwritev2`](https://man7.org/linux/man-pages/man2/readv.2.html) with `RWF_DSYNC` or `RWF_SYNC`. The next ordinary call uses the original flags. `RWF_APPEND` and `RWF_NOAPPEND` also apply only to one call. |
+| Bypass the native file data cache | Set `O_DIRECT` at open or with [`F_SETFL`](https://man7.org/linux/man-pages/man2/F_SETFL.2const.html) on a regular file. Capybara still copies through kernel buffers and commits synchronously. For portable Linux code, request durability separately. |
+| Commit the mount | [`syncfs(fd)`](https://man7.org/linux/man-pages/man2/sync.2.html) waits on the private volume and reports errors. `sync()` waits and returns zero. |
 
-Omit the setting or specify `writeback=off` to keep the default.
+A database can write its log normally, then call `fdatasync` once for a group of transactions. A database that already requests synchronous writes needs no new setting. Check for short writes and errors, including errors from `close`. A failed deferred commit remains visible on the affected mount until unmount. For a portable file replacement, sync the new file before rename and its parent directory afterwards.
+
+#### Limits and recovery
+
+The [buffer](../kernel/writeback.go) holds up to **2 MiB total** across private mounts. One file can use the entire budget. Up to four files can share it in 512 KiB ranges. The first write starts a **5 ms** timer. Later writes cannot postpone it. Device waits and time in the kernel can delay completion. Always use a sync call for a durability guarantee.
+
+Capybara commits on a full range, at a 2 MiB boundary, on a conflicting operation, when closing the file and at unmount. A reader or a new private mapping sees the updated file. A read or sync of another file can leave the first file buffered. Operations that need a consistent filesystem view can commit all files. Holes, insufficient memory or disk space, and transfers that do not fit can take the synchronous path.
+
+WFS2 keeps its existing ordering. It flushes changed data before publishing metadata, then flushes the publication. [Append and overwrite recovery tests](../internal/fs/batch_test.go) interrupt writes and flushes and verify the file after remount. Durability depends on the device honoring its write and flush contract.
 
 ## Linux ABI coverage
 
@@ -410,7 +424,7 @@ make CPUS=8 bench-memory SCALE_RUNS=6
 make CPUS=8 bench-futex SCALE_RUNS=6
 make CPUS=8 bench-stdlib SCALE_RUNS=4
 make CPUS=4 bench-rewrite SCALE_RUNS=6
-make CPUS=4 bench-rewrite WRITEBACK=on SCALE_RUNS=8
+make CPUS=4 bench-rewrite WRITEBACK=off SCALE_RUNS=6
 ```
 
 The [memory program](../test/bench/memory.go) checks dense, interleaved and sparse first writes. The [futex program](../test/bench/futex.go) separates token exchanges from wakes that must find a queued thread. With multiple pairs, time per operation divides elapsed time by all completed operations. The standard benchmarks use Go’s `runtime`, `sync` and `net` test binaries.

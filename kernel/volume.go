@@ -29,15 +29,17 @@ const (
 // are in the store too.
 type volumeStore struct {
 	fs.Store
-	disk    block.Device
-	files   *fs.Volume
-	unit    *unit // nil for the main disk
-	busy    bool
-	pending writeWindow
-	used    []uint64 // for files that are larger than 64 KiB
-	chunks  []uint32
-	memory  [2]uint64 // of the files and of the store
-	blocks  [2]int
+	disk       block.Device
+	files      *fs.Volume
+	unit       *unit // nil for the main disk
+	busy       bool
+	pending    *writeWindow // earliest deadline, or nil
+	windows    [4]writeWindow
+	writeFrame uint64   // one shared block, zero while using the mount buffer
+	used       []uint64 // for files that are larger than 64 KiB
+	chunks     []uint32
+	memory     [2]uint64 // of the files and of the store
+	blocks     [2]int
 }
 
 var nextMountID uint64
@@ -49,7 +51,7 @@ func (s *volumeStore) Lock() {
 	s.commitWrites()
 }
 
-// Only a potential continuation of an overwrite may skip the drain.
+// Writeback and file-specific sync manage pending ranges themselves.
 func (s *volumeStore) acquire() {
 	for s.busy {
 		breathe()

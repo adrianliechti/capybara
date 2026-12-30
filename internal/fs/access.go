@@ -317,7 +317,11 @@ func (v *Volume) rewrite(number int, offset uint64, src []byte, size, modified u
 		}
 		err := v.appendZeros(offset - e.Size)
 		if err == OK {
-			err = v.Append(src)
+			if offset == e.Size && v.BatchIO && len(stable) > MaxSize && len(stable) <= MaxOverwrite {
+				err = v.appendBuffer(stable)
+			} else {
+				err = v.Append(src)
+			}
 		}
 		if err == OK {
 			err = v.appendZeros(size - end)

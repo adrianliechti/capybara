@@ -308,3 +308,69 @@ func TestBatchRead(t *testing.T) {
 	check(large, large, true, large)
 	check(large+block.SectorSize, large, true)
 }
+
+// Start on both sides of sector, block and staging boundaries. A
+// header in the old final sector must survive the new, unaligned tail.
+func TestAppendBatch(t *testing.T) {
+	for _, start := range []int{0, 1, block.SectorSize - 1, block.SectorSize, BlockSize - 1, MaxSize - 1, MaxSize + 37} {
+		v, base := small(t)
+		d := &measuredDisk{memoryDisk: base}
+		batch := &batchDisk{Device: d}
+		want(t, mount(v, batch), OK)
+		v.BatchIO = true
+		name := []byte("journal")
+		data := noise(start+MaxOverwrite-41, 77)
+		want(t, v.Write(name, data[:start], false), OK)
+		e, r := v.Stat(name)
+		want(t, r, OK)
+		d.flushes = 0
+		want(t, v.RewriteCached(e.Number, e.Size, data[start:], uint64(len(data)), 12, nil), OK)
+		if len(batch.requests) == 0 || d.flushes != 2 {
+			t.Fatal(start, batch.requests, d.flushes)
+		}
+		want(t, mount(v, d), OK)
+		want(t, v.Verify(name), OK)
+		content(t, v, string(name), data)
+	}
+}
+
+// Cut power across an append that starts inside a sector and crosses
+// a store chunk. Lose a subset of each unflushed transfer. Either the
+// original length or the entire new range must survive.
+func TestAppendBatchRecovery(t *testing.T) {
+	mem := newFlaky(8)
+	want(t, Format(mem), OK)
+	want(t, new(Store).Format(mem), OK)
+	disk := &batchDisk{Device: mem}
+	fillHome(t, disk)
+	v := privateFiles(t, disk)
+	name := []byte("journal")
+	data := noise(2*ChunkSize+17, 132)
+	before := data[:ChunkSize-37]
+	want(t, v.Write(name, before, false), OK)
+	e, why := v.Stat(name)
+	want(t, why, OK)
+	initial := mem.durable
+	rng := rand.New(rand.NewPCG(19, 92))
+	for cut := 1; cut <= 128; cut++ {
+		mem.durable = maps.Clone(initial)
+		v = privateFiles(t, disk)
+		mem.budget = cut
+		result := v.RewriteCached(e.Number, e.Size, data[len(before):], uint64(len(data)), 9, nil)
+		if result != OK && result != IOError {
+			t.Fatal("unexpected append result", cut, result)
+		}
+		mem.powerCycle(rng)
+		want(t, mount(v, disk), OK)
+		want(t, v.Verify(name), OK)
+		got, r := read(v, string(name))
+		want(t, r, OK)
+		if v.Damaged() || v.ReadOnly() || !bytes.Equal(got, data) && (result == OK || !bytes.Equal(got, before)) {
+			t.Fatal("incomplete append after recovery", cut, result, len(got))
+		}
+		if result == OK {
+			return
+		}
+	}
+	t.Fatal("append never finished")
+}

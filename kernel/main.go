@@ -137,8 +137,8 @@ func powerAction(action shell.Action) {
 	if action == shell.Reboot {
 		tryNext()
 	}
-	// Finish the last pending native overwrite on an orderly stop.
-	if store != nil && store.pending.disk != nil {
+	// Drain buffered writes on an orderly stop.
+	if store != nil && store.pending != nil {
 		store.Lock()
 		store.Unlock()
 	}

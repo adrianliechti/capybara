@@ -197,7 +197,7 @@ func TestNativeWriteback(t *testing.T) {
 			image(t, "import-image", path, "program", elf)
 			m := withDisk(t, path)
 			m.expect("volume create home 64", "")
-			m.expect("write writer.vm guest=native image=program files=home cpus=4 writeback=on arg=writeback arg="+mode, "")
+			m.expect("write writer.vm guest=native image=program files=home cpus=4 arg=writeback arg="+mode, "")
 			free := m.free()
 			m.send("start writer")
 			if out := m.until(prompt); !strings.Contains(out, "Started process") {
@@ -236,7 +236,7 @@ func TestNativeWriteback(t *testing.T) {
 			const page = 4096
 			for i := 0; i < len(raw)/page; i++ {
 				var want byte
-				if i < 10 {
+				if i < 14 {
 					want = byte(i + 1)
 				}
 				if mode == "busy" && i >= 64 {

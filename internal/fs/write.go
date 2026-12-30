@@ -123,6 +123,32 @@ func (v *Volume) Append(src []byte) Result {
 	return OK
 }
 
+// appendBuffer adds a stable range larger than one staging buffer at
+// EOF. Let Append merge any partial first and last sectors. The middle
+// can go straight to the device in bounded, extent-aware transfers.
+func (v *Volume) appendBuffer(src []byte) Result {
+	w := &v.draft
+	if w.n != 0 {
+		first := MaxSize - int(w.base%MaxSize) - w.n
+		if err := v.Append(src[:first]); err != OK {
+			return err
+		}
+		src = src[first:]
+	}
+	n := len(src) / block.SectorSize * block.SectorSize
+	if n != 0 {
+		w.sum = v.crc.Update(w.sum, src[:n])
+		v.begin()
+		err := v.writeData(src[:n])
+		v.end()
+		if err != OK {
+			return err
+		}
+		w.base += uint64(n)
+	}
+	return v.Append(src[n:])
+}
+
 // writeStaging writes the staging buffer.
 func (v *Volume) writeStaging() Result {
 	w := &v.draft

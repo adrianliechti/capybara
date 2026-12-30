@@ -26,7 +26,7 @@ type Config struct {
 	Image, Kind   []byte
 	Run           []byte // the image of a container, for Timmy
 	Files         []byte // private WFS2 volume for a native application
-	Writeback     bool   // coalesce short overwrites to a native files volume
+	Writeback     bool   // buffer writes on eligible private native volumes
 	Grow          bool   // that volume takes the free space of the disk at each start
 	Args          [MaxArgs][]byte
 	ArgCount      int
@@ -68,6 +68,7 @@ func (c *Config) parse(text []byte, project bool) string {
 	if len(text) > MaxConfig {
 		return "configuration too long"
 	}
+	explicitWriteback := false
 	for len(text) > 0 {
 		n := 0
 		for n < len(text) && text[n] > ' ' {
@@ -91,6 +92,9 @@ func (c *Config) parse(text []byte, project bool) string {
 				return "expected ASCII"
 			}
 		}
+		if string(word[:split]) == "writeback" {
+			explicitWriteback = true
+		}
 		before := c.ForwardCount
 		if problem := c.set(word[:split], value); problem != "" {
 			return problem
@@ -101,6 +105,9 @@ func (c *Config) parse(text []byte, project bool) string {
 			}
 			c.Forwards[before].Service = byte(c.ArgCount)
 		}
+	}
+	if !explicitWriteback {
+		c.Writeback = c.Files != nil
 	}
 	return c.validate()
 }

@@ -44,7 +44,7 @@ type appDisk struct {
 	blocks int
 	buffer []byte
 
-	writeback bool   // opt in to sequential overwrites on a private volume
+	writeback bool   // buffer ordinary writes on a private volume
 	writeErr  uint64 // first deferred error, reported until unmount
 	writing   bool   // regular write holds the mount lock and updates clean pages on return
 	readCache
@@ -100,7 +100,7 @@ func (p *process) mountFiles() bool {
 	d, target := openAppDisk(name, p.config.Grow, p.config.Writeback)
 	ok := d != nil && d.mount(name, target, p.appDirs())
 	if ok {
-		d.writeback = p.config.Writeback && d.Volume.BatchIO && len(d.buffer) >= block.MaxBatch
+		d.writeback = p.config.Writeback && d.backing.store != nil && len(d.buffer) >= transferMax
 		p.app.disk = d
 	}
 	if name != nil {
@@ -131,7 +131,7 @@ func openAppDisk(name []byte, grow, writeback bool) (*appDisk, uint64) {
 		// A write to a chunk shared with a clone also needs a free chunk.
 		target = min(used-store.Common(id)+store.Free()-growReserve, fs.MaxNativeSize)
 	}
-	d := newAppDisk(max(size, target), writeback && store.BatchIO)
+	d := newAppDisk(max(size, target), writeback)
 	if d == nil {
 		return nil, 0
 	}
@@ -297,7 +297,7 @@ func (d *appDisk) Write(sector uint64, b []byte) bool {
 	if d.backing.store != nil {
 		c := thisCPU()
 		c.away = true
-		// A regular write to complete pages refreshes them under
+		// A regular write updates affected pages under
 		// the mount lock. Any other write can change file identities.
 		if !d.writing {
 			d.forgetReads()

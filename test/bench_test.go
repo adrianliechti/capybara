@@ -82,11 +82,14 @@ func runProbe(t *testing.T, program string, mib int, success string, files bool,
 	if files {
 		config += " files=scratch"
 		switch os.Getenv("TEST_WRITEBACK") {
-		case "", "off":
+		case "off":
+			config += " writeback=off"
 			t.Log("commit each write")
+		case "":
+			t.Log("buffer adjacent writes by default")
 		case "on":
 			config += " writeback=on"
-			t.Log("buffer adjacent overwrites")
+			t.Log("buffer adjacent writes")
 		default:
 			t.Fatal("use WRITEBACK=on or WRITEBACK=off")
 		}

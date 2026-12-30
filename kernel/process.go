@@ -491,7 +491,7 @@ func step() {
 	}
 	now := counter()
 	deadline := now + frequency()/100
-	if store != nil && store.pending.disk != nil && !store.busy {
+	if store != nil && store.pending != nil && !store.busy {
 		if now >= store.pending.deadline {
 			store.Lock()
 			store.Unlock()

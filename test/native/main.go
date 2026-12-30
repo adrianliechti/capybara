@@ -168,6 +168,39 @@ func readRanges(f *os.File, data []byte) {
 		copy(data[off:], value)
 		probe(off-4, len(value)+8)
 	}
+	// A direct write must invalidate clean pages held for another
+	// description. Changing O_DIRECT on a duplicate changes both.
+	probe(0, len(b))
+	dup, err := unix.Dup(int(g.Fd()))
+	check(err)
+	_, err = unix.FcntlInt(uintptr(dup), unix.F_SETFL, unix.O_DIRECT)
+	check(err)
+	flags, err := unix.FcntlInt(g.Fd(), unix.F_GETFL, 0)
+	check(err)
+	require(flags&unix.O_DIRECT != 0, "O_DIRECT not shared")
+	direct, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	check(err)
+	copy(direct, data)
+	direct[4] ^= 0x13
+	direct[4095] ^= 0x94
+	count, err = unix.Pwrite(int(g.Fd()), direct, 0)
+	check(err)
+	require(count == len(direct), "short direct write")
+	copy(data, direct)
+	probe(0, len(b))
+	data[5] ^= 1
+	_, err = f.WriteAt(data[5:6], 5)
+	check(err)
+	count, err = unix.Pread(dup, direct, 0)
+	check(err)
+	require(count == len(direct) && bytes.Equal(data[:len(direct)], direct), "stale direct read")
+	check(unix.Munmap(direct))
+	_, err = unix.FcntlInt(g.Fd(), unix.F_SETFL, 0)
+	check(err)
+	flags, err = unix.FcntlInt(uintptr(dup), unix.F_GETFL, 0)
+	check(err)
+	require(flags&unix.O_DIRECT == 0, "O_DIRECT stuck")
+	check(unix.Close(dup))
 	probe(0, len(b))
 	probe(len(b), len(b))
 	check(g.Truncate(24577))
@@ -1717,6 +1750,90 @@ func readCache(mode string) {
 	fmt.Println("cache ok")
 }
 
+// The same open description can mix ordinary and synchronized writes.
+// Verify the bytes again offline after exit or an abrupt stop.
+func syncFlags(f *os.File) {
+	const page = 4096
+	fd := int(f.Fd())
+	for i, flag := range []int{unix.RWF_DSYNC, unix.RWF_SYNC} {
+		data := bytes.Repeat([]byte{byte(i + 11)}, page)
+		n, err := unix.Pwritev2(fd, [][]byte{data[:17], nil, data[17:]}, int64((10+i)*page), flag)
+		check(err)
+		require(n == page, "short synchronized vector")
+	}
+	const syncMask = unix.O_SYNC | unix.O_DSYNC
+	_, err := unix.FcntlInt(f.Fd(), unix.F_SETFL, syncMask)
+	check(err)
+	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
+	check(err)
+	require(flags&syncMask == 0, "changed sync flags on ordinary descriptor")
+	for i, flag := range []int{unix.O_DSYNC, unix.O_SYNC} {
+		s, err := unix.Open("record", unix.O_RDWR|flag, 0)
+		check(err)
+		_, err = unix.FcntlInt(uintptr(s), unix.F_SETFL, unix.O_APPEND)
+		check(err)
+		flags, err := unix.FcntlInt(uintptr(s), unix.F_GETFL, 0)
+		check(err)
+		require(flags&syncMask == flag && flags&unix.O_APPEND != 0, "lost open flags")
+		data := bytes.Repeat([]byte{byte(i + 13)}, page)
+		n, err := unix.Pwritev2(s, [][]byte{data}, int64((12+i)*page), unix.RWF_NOAPPEND)
+		check(err)
+		require(n == page, "short synchronized write")
+		check(unix.Close(s))
+	}
+}
+
+// Interleave short headers and bodies from independent open descriptions.
+// File positions and O_APPEND must include prior buffered growth.
+func journalWrites() {
+	a, err := unix.Open("journal", unix.O_CREAT|unix.O_RDWR|unix.O_APPEND, 0600)
+	check(err)
+	b, err := unix.Open("journal", unix.O_RDWR, 0)
+	check(err)
+	side, err := os.Create("side")
+	check(err)
+	const header, records = 7, 150
+	var want []byte
+	body := bytes.Repeat([]byte{7}, 4096)
+	for i := range records {
+		head := []byte{byte(i), 1, 2, 3, 4, 5, 6}
+		n, err := unix.Write(a, head)
+		check(err)
+		require(n == len(head), "short append")
+		want = append(want, head...)
+		n, err = unix.Pwritev2(b, [][]byte{body[:19], nil, body[19:]}, 0, unix.RWF_APPEND)
+		check(err)
+		require(n == len(body), "short appended vector")
+		want = append(want, body...)
+		_, err = side.Write(head)
+		check(err)
+		if i%17 == 0 {
+			check(unix.Fdatasync(b))
+		}
+	}
+	pos, err := unix.Seek(a, 0, io.SeekCurrent)
+	check(err)
+	require(pos == int64(len(want)-len(body)), "wrong append position")
+	pos, err = unix.Seek(b, 0, io.SeekCurrent)
+	check(err)
+	require(pos == 0, "positioned append moved cursor")
+	check(unix.Close(a))
+	check(unix.Close(b))
+	check(side.Close())
+	got, err := os.ReadFile("journal")
+	check(err)
+	require(bytes.Equal(got, want), "mixed journal writes")
+	got, err = os.ReadFile("side")
+	check(err)
+	require(len(got) == records*header, "lost interleaved writes")
+	for i := range records {
+		at := i * (header + len(body))
+		require(bytes.Equal(got[i*header:(i+1)*header], want[at:at+header]), "bad header")
+	}
+	check(os.Remove("journal"))
+	check(os.Remove("side"))
+}
+
 // Write a durable prefix, then leave the last write to close, exit or
 // the timer. The power-loss case changes whole pages until QEMU stops.
 func writeback(mode string) {
@@ -1741,6 +1858,7 @@ func writeback(mode string) {
 	}
 	if mode == "exit" {
 		overwritePeers()
+		journalWrites()
 	}
 	put(0)
 	put(1)
@@ -1774,6 +1892,7 @@ func writeback(mode string) {
 	}
 	_, _, errno := syscall.Syscall(syncfs, f.Fd(), 0, 0)
 	require(errno == 0, "syncfs")
+	syncFlags(f)
 	put(9)
 	switch mode {
 	case "exit":
@@ -1794,6 +1913,9 @@ func writeback(mode string) {
 				check(err)
 			}
 			if generation == 1 {
+				// Require one complete generation even if QEMU stops
+				// before the last unsynced tail reaches the device.
+				check(f.Sync())
 				fmt.Println("writing pages")
 			}
 		}
