@@ -98,6 +98,11 @@ func TestBoardExternalFiles(t *testing.T) {
 		if paths[kind] == "" {
 			t.Fatalf("missing %s in %q", kind, lines)
 		}
+		// Exercise discovery before the explicit mount below requests
+		// writes for every format, including APFS.
+		if kind != "APFS" {
+			m.expect("write "+paths[kind]+"/discovery "+kind, "")
+		}
 	}
 	m.expect("disk test / 1", "usage: disk test /mnt/NAME [MIB], up to 64 or 4 for APFS\n")
 	m.expect("disk test ram / 5", "usage: disk test ram / or /mnt/NAME [MIB], up to 4\n")
@@ -129,6 +134,10 @@ func TestBoardExternalFiles(t *testing.T) {
 		root := paths[kind]
 		if kind == "exFAT" {
 			root = "/mnt/SHARE"
+		}
+		if kind != "APFS" {
+			m.expect("cat "+root+"/discovery", kind+"\n")
+			m.expect("rm "+root+"/discovery", "")
 		}
 		m.expect("mkdir "+root+"/inbox", "")
 		m.expect("write \""+root+"/inbox/my file\" testing", "")

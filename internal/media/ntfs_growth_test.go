@@ -10,6 +10,60 @@ import (
 	"github.com/adrianliechti/capybara/internal/fs"
 )
 
+// ntfscp created incoming. Linux ntfs3 then created untouched with
+// extended attributes on the same volume. Only the latter is protected.
+func TestNTFSExtendedAttributes(t *testing.T) {
+	d := fixture(t, "ntfs3")
+	v := mount(t, d, "NTFS")
+	protected, plain := []byte("untouched"), []byte("incoming")
+	record := func() ntFile {
+		t.Helper()
+		var e fs.HostEntry
+		id, r := v.StatInode(protected, &e)
+		if r != fs.OK || e.Mode&0222 != 0 || v.ReadOnly() || v.Damaged() {
+			t.Fatalf("protected file on writable volume: %v, mode %o", r, e.Mode)
+		}
+		var m ntFile
+		if r := v.ntGet(id, &m); r != fs.OK || m.attr(0xd0) == nil || m.attr(0xe0) == nil {
+			t.Fatal("expected $EA_INFORMATION and $EA", r)
+		}
+		if b, r := v.Read(protected); r != fs.OK || string(b) != "guard data" {
+			t.Fatal("protected data", r)
+		}
+		return m
+	}
+	before := record()
+	for _, op := range []uint64{fs.HostPut, fs.HostAppend, fs.HostWrite, fs.HostResize, fs.HostUnlink} {
+		var data []byte
+		if op != fs.HostResize && op != fs.HostUnlink {
+			data = []byte("overwrite")
+		}
+		if n, r := v.HostIO(op, protected, 0, data, testTime); n != 0 || r != fs.ReadOnly {
+			t.Fatalf("op %d: %d, %v", op, n, r)
+		}
+	}
+	if r := v.Rename(protected, []byte("moved"), false, testTime); r != fs.ReadOnly {
+		t.Fatal("rename protected file", r)
+	}
+	if r := v.Rename(plain, protected, true, testTime); r != fs.ReadOnly {
+		t.Fatal("replace protected file", r)
+	}
+	if d.writes != 0 || d.flushes != 0 {
+		t.Fatal("protected operation reached the disk", d.writes, d.flushes)
+	}
+	suffix := []byte(" modified")
+	if n, r := v.HostIO(fs.HostAppend, plain, 0, suffix, testTime); r != fs.OK || n != len(suffix) {
+		t.Fatal("append plain file", n, r)
+	}
+	v = mount(t, d, "NTFS")
+	if b, r := v.Read(plain); r != fs.OK || string(b) != "native input modified" {
+		t.Fatal("plain data", r)
+	}
+	if record() != before {
+		t.Fatal("editing a neighboring file changed the protected MFT record")
+	}
+}
+
 // Interleave MFT growth with nonresident user data and directory indexes.
 // Growing by one record per allocation can exhaust the space for the
 // MFT's own runlist while most of the disk is still free.
