@@ -122,6 +122,22 @@ func superviseCloud() bool {
 	return cloud.active
 }
 
+// awaitCloud gives a new server time to get its keys, before the console asks
+// for a password that it may not need. A key on the console ends the wait.
+func awaitCloud() bool {
+	if !inCloud() {
+		return false
+	}
+	printText("Waiting for the SSH keys of this server. Press Enter to go on without them.\n")
+	// The program gives up after a minute. The network may take a moment too.
+	end := counter() + 75*frequency()
+	for (cloud.active || !cloud.asked) && !typed() && counter() < end {
+		working()
+		step()
+	}
+	return true
+}
+
 // joinedCloud goes on after the program has ended. What it said, one line, is
 // for the event log, which Zsh can show too.
 func (p *process) joinedCloud() {

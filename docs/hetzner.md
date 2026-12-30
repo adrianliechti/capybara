@@ -61,7 +61,7 @@ SERVER=203.0.113.10
 ssh -o UserKnownHostsFile=~/.ssh/known_hosts_capybara root@$SERVER
 ```
 
-Compare the fingerprint with the one that `system ssh` shows in the server's console. The second file for host keys avoids a warning if another system had the address before. Until you choose a password, only the keys open SSH, and the console asks for one at the first start. Choose one with `password` if you also want the [web console](machines.md#use-the-web-console).
+Compare the fingerprint with the one that `system ssh` shows in the server's console. The second file for host keys avoids a warning if another system had the address before. Until you choose a password, only the keys open SSH. The console asks for a password at the first start only if no key arrived. Choose one with `password` if you also want the [web console](machines.md#use-the-web-console).
 
 - This happens once for each server, before SSH starts. Keys that you change at Hetzner later have no effect. Edit `/.ssh/authorized_keys` instead.
 - A machine that has a password or keys already keeps them, and gets no others. That includes one that is updated from a version without this.

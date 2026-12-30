@@ -99,6 +99,9 @@ func main() {
 	if crashRow < recovery.MaxRow {
 		startConfigured(false)
 	}
+	if toBegin && awaitCloud() {
+		toBegin = wantsPassword()
+	}
 	if !toBegin || !askPassword(true) {
 		begin()
 	}

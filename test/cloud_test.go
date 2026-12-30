@@ -106,7 +106,10 @@ func TestCloud(t *testing.T) {
 	if _, _, err := login(stranger, 5*time.Second); err == nil {
 		t.Fatal("a stranger has access")
 	}
-	m.until(prompt) // answers the question for a password
+	// With a key, nobody has to choose a password.
+	if got := m.until(prompt); strings.Contains(got, question) {
+		t.Fatal(got)
+	}
 	m.expect("cat hostname", "web-1\n")
 	m.expect("cat cloud.id", "42\n")
 	waitCommand(t, m, "logs", `Cloud setup: Hetzner: server 42, name "web-1", 1 SSH keys`)
@@ -144,9 +147,13 @@ func TestCloud(t *testing.T) {
 	image(t, "create", fresh)
 	count := asked.Load()
 	m = start("Hetzner", "44", fresh)
-	m.until(prompt)
+	m.until("Press Enter to go on without them.\n")
 	for asked.Load() == count {
 		time.Sleep(100 * time.Millisecond)
+	}
+	m.send("") // does not wait for a minute, and is no answer to the question
+	if got := m.until(prompt); !strings.Contains(got, question) {
+		t.Fatal(got)
 	}
 	m.expect("cat .ssh/authorized_keys", "error: file not found\n")
 	m.stop()
