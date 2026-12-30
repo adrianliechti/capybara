@@ -247,12 +247,12 @@ The main disk uses [WFS2](../internal/fs/node.go). It has blocks of 4 KiB, and a
 | Sectors | Content |
 | --- | --- |
 | 0, 8 | Two copies of the WFS2 superblock with the secondary disk flag, UUID and label |
-| 16–12,287 | Data of files up to 64 KiB |
+| 16–12,287 | File data in the home area |
 | 12,288, 14,336 | Two copies of the table, with 2,048 sectors each |
 
 [Filesystem identity](../internal/fs/identity.go) lives in the two superblocks. A writable older filesystem gets a UUID on mount. The [mount lookup](../kernel/hostfiles.go) resolves `/` to the main disk, `/mnt/NAME` to a secondary disk and `/mnt/by-uuid/UUID` to any prepared disk. It rejects missing or ambiguous selectors before looking up a file. The controller and chain of USB ports identify a physical socket separately for raw disk passthrough. Each terminal supplies its [own working directory](../internal/shell/path.go). The shell resolves `.` and `..` before looking up a mount.
 
-A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. What a file has beyond 64 KiB goes to a hidden volume in the store below, so files and volumes share the space.
+A sector of the table has a CRC-32, a generation and two nodes of 240 bytes. A node is a file or a directory with its name, the directory that it is in, its size, the CRC-32 of its contents and up to 20 extents. More extents go to other nodes. A hidden volume in the store below lets files share space with volumes. As a file grows beyond 64 KiB the allocator normally prefers this store. On a private native VirtIO mount, a new file or full replacement can use existing gaps for up to 1 MiB in its first draft. Short-lived journal files can then avoid initializing a whole store chunk and publishing a new map. Later appends use the usual placement.
 
 **Every change ends with the write of one sector, to the older of its two copies.** [New data](../internal/fs/write.go) goes to free blocks first and is flushed. A second flush completes the commit. An append writes only what is new, and the last sector again if it was not full. After a power loss a file has its old or its new contents, and a new or renamed one is there or not. Nothing on the disk lists the free blocks. [Mount](../internal/fs/mount.go) finds them out from the nodes, which also cleans up after an unfinished change.
 

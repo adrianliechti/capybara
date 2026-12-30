@@ -136,3 +136,39 @@ func TestReusePowerLoss(t *testing.T) {
 	}
 	t.Fatal("replacement never finished")
 }
+
+// New temporary files can use existing space without a store map
+// update. Further appends still favor a contiguous store extent.
+func TestPrivateFilePlacement(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		_, base := large(t, 6)
+		disk := &batchDisk{Device: base}
+		v := privateFiles(t, disk)
+		v.ReuseChunks = private
+		free := v.store.Free()
+		name := []byte("journal")
+		data := noise(ChunkSize+37, 23)
+		first := data[:block.MaxBatch+31]
+		for range 3 {
+			want(t, v.Write(name, nil, false), OK)
+			e, r := v.Stat(name)
+			want(t, r, OK)
+			want(t, v.RewriteCached(e.Number, 0, first, uint64(len(first)), 10, nil), OK)
+			content(t, v, string(name), first)
+			if (v.store.Free() == free) != private {
+				t.Fatal("unexpected first allocation", private, free, v.store.Free())
+			}
+			want(t, v.Remove(name), OK)
+			if v.store.Free() != free {
+				t.Fatal("space leaked on unlink")
+			}
+		}
+		want(t, v.Write(name, first, false), OK)
+		want(t, v.Write(name, data[len(first):], true), OK)
+		if v.store.Free() >= free {
+			t.Fatal("stream did not use the store")
+		}
+		want(t, mount(v, disk), OK)
+		content(t, v, string(name), data)
+	}
+}

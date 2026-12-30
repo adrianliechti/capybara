@@ -202,7 +202,15 @@ func (v *Volume) grow(want int) Result {
 		prev.revision == v.changes && prev.slot == w.slot && prev.end == w.kept {
 		prefer = max(prefer, chunkBlocks)
 	}
-	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
+	// A private file created or replaced in one draft can fit
+	// in a gap, saving the initialization and map commit of a
+	// fresh 1 MiB chunk. Keep the usual placement for streams
+	// that are already extending a previous draft.
+	threshold := MaxSize / BlockSize
+	if v.ReuseChunks && w.kept == 0 {
+		threshold = chunkBlocks
+	}
+	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > threshold)
 	if count == 0 {
 		return NoSpace
 	}
