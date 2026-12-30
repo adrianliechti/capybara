@@ -80,6 +80,9 @@ func startPCINIC() string {
 			continue
 		}
 		n := recognizeNIC(d.vendor(), d.read(0)>>16)
+		if connectXInfo && !n.connectx {
+			continue
+		}
 		if n.name == "" {
 			printText("no driver for the network controller ")
 			printID(d.vendor())

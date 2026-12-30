@@ -327,12 +327,8 @@ func (d *Device) OpenQueues(loopback bool) string {
 		return "bad device state"
 	}
 	if loopback {
-		up, why := d.Link()
-		if why != "" {
+		if why := d.RequireIsolation(); why != "" {
 			return why
-		}
-		if up || d.blockedLoopback {
-			return "loopback needs an isolated port"
 		}
 	}
 	if d.inlineMode > 1 {

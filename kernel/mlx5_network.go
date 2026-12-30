@@ -1,10 +1,11 @@
-//go:build baremetal && pcmlx5 && !mlx5check
+//go:build baremetal && pcmlx5 && !mlx5check && !mlx5info
 
 package main
 
 import "github.com/adrianliechti/capybara/internal/netstack"
 
 const connectXCheck = false
+const connectXInfo = false
 
 func (n *connectXNIC) run() string {
 	if why := attach(n, netstack.MAC(n.MAC)); why != "" {

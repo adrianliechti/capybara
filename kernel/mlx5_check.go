@@ -10,6 +10,7 @@ import (
 )
 
 const connectXCheck = true
+const connectXInfo = false
 
 func (n *connectXNIC) run() string {
 	printText("ConnectX offline test, firmware pages ")
@@ -441,7 +442,7 @@ func checkNetworkCPU(index uint32) {
 }
 
 func checkGroup(mode uint32, count int) bool {
-	if up, msg := connectX.Link(); msg != "" || up {
+	if connectX.RequireIsolation() != "" {
 		return false
 	}
 	job := mode<<8 | uint32(count)

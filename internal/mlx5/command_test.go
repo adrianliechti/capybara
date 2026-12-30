@@ -16,6 +16,9 @@ var be = binary.BigEndian
 var station = [6]byte{2, 0, 0, 0, 0, 9}
 
 type adapter struct {
+	uplink                                       bool
+	invalidState                                 bool
+	rate                                         uint16
 	t                                            *testing.T
 	reg                                          map[uint32]uint32
 	block                                        []byte
@@ -200,9 +203,33 @@ func (a *adapter) reply(op uint16, in, out []byte) {
 	case 0x754:
 		copy(out[0x106:], station[:])
 	case 0x750:
-		if a.link {
-			out[15] = 1
+		switch be.Uint16(in[6:]) {
+		case 0:
+			out[15] = 0x10
+			if a.link {
+				out[15]++
+			}
+		case 2:
+			out[15] = 0x20
+			if a.uplink {
+				out[15]++
+			}
+			if a.invalidState {
+				out[15] |= 7
+			}
+		default:
+			a.t.Fatal("unexpected port state selector")
 		}
+	case 0x805:
+		var want [80]byte
+		want[0], want[1], want[7] = 8, 5, 1
+		want[10], want[11] = 0x50, 4
+		want[17], want[19] = 1, 4
+		if len(out) != 80 || !bytes.Equal(in, want[:]) {
+			a.t.Fatal("expected a read-only Ethernet PTYS request")
+		}
+		be.PutUint16(out[22:], a.rate)
+		be.PutUint32(out[24:], 1<<6) // advertised capability alone is insufficient
 	case 0x755:
 		if be.Uint32(in[12:]) != 4 || 512+8*int(be.Uint16(in[0x1f2:])) != len(in) {
 			a.t.Fatal("vport list")
