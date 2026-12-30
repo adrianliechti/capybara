@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -166,6 +167,26 @@ func TestAccess(t *testing.T) {
 	req.Host = "capybara.example.com"
 	if r, err := http.DefaultClient.Do(req); err != nil || r.StatusCode != http.StatusMisdirectedRequest {
 		t.Fatal("accepted a name from the Internet", r, err)
+	}
+}
+
+// Nobody can hold a connection without a session by sending slowly.
+func TestSlowStranger(t *testing.T) {
+	s := New(System{Password: func(string) bool { return false }})
+	s.patience = 100 * time.Millisecond
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	for _, path := range []string{"/api/session", "/api/live", "/"} {
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{", path)
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.Copy(io.Discard, c); err != nil {
+			t.Errorf("%s: the connection stays open: %v", path, err)
+		}
 	}
 }
 

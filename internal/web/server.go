@@ -54,7 +54,8 @@ type Server struct {
 	pages    map[string]page
 	sessions sessions
 	guesses  sshd.Guesses
-	edit     sync.Mutex // one change of the keys or the update after the other
+	edit     sync.Mutex    // one change of the keys or the update after the other
+	patience time.Duration // with what somebody without a session sends
 
 	mu        sync.Mutex // for what follows
 	live      []byte
@@ -64,7 +65,7 @@ type Server struct {
 }
 
 func New(sys System) *Server {
-	return &Server{sys: sys, pages: pages(), terminals: map[string]*terminal{}, tickets: map[string]ticket{}}
+	return &Server{sys: sys, pages: pages(), patience: 10 * time.Second, terminals: map[string]*terminal{}, tickets: map[string]ticket{}}
 }
 
 // Serve owns the listener.
@@ -142,6 +143,11 @@ func protect(h http.Header) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	protect(w.Header())
+	// Uploads can take long, but only with a session. Without one, a body that
+	// never ends would hold one of the few connections.
+	if r.ContentLength != 0 && !s.sessions.valid(sessionOf(r), time.Now()) {
+		http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.patience))
+	}
 	err := s.answer(w, r)
 	if no := (*refusal)(nil); errors.As(err, &no) {
 		http.Error(w, no.text, no.code)
