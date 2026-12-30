@@ -62,6 +62,12 @@ func launch(mib int) {
 // two concurrent updates cannot undo one another.
 func calls(name string, workers int) {
 	const rounds = 300000
+	if name == "umask" {
+		// Process-wide state gives us a control that still needs the
+		// exclusive lock. Restore the initial mask after all workers finish.
+		previous := syscall.Umask(0022)
+		defer syscall.Umask(previous)
+	}
 	pid, parent := uintptr(os.Getpid()), uintptr(os.Getppid())
 	begin := make(chan struct{})
 	var ready, done sync.WaitGroup
@@ -98,6 +104,17 @@ func calls(name string, workers int) {
 					n, _, e := syscall.RawSyscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&ts)), 0)
 					if e != 0 || n != 0 || ts.Nsec < 0 || ts.Nsec >= 1e9 {
 						panic("bad monotonic clock")
+					}
+				}
+			case "umask":
+				for i := range rounds {
+					mask := uintptr(0022)
+					if i&1 != 0 {
+						mask = 0077
+					}
+					n, _, e := syscall.RawSyscall(syscall.SYS_UMASK, mask, 0, 0)
+					if e != 0 || n != 0022 && n != 0077 {
+						panic("bad file mode mask")
 					}
 				}
 			case "F_SETFL":
@@ -150,7 +167,7 @@ func main() {
 		launch(mib)
 	}
 	for workers := 1; workers <= min(runtime.NumCPU(), 8); workers *= 2 {
-		for _, name := range []string{"getpid", "getppid", "clock_gettime", "F_GETFD", "F_SETFD", "F_SETFL"} {
+		for _, name := range []string{"getpid", "getppid", "clock_gettime", "F_GETFD", "F_SETFD", "F_SETFL", "umask"} {
 			calls(name, workers)
 		}
 	}

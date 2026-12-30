@@ -466,37 +466,36 @@ func (m *memory) physical(va, access uint64) uintptr {
 func (m *memory) change(start, size, prot uint64, discard bool) bool {
 	changed, shared := false, false
 	ok := true
-	for addr := start; addr < start+size; {
-		entry, next := m.leaf(addr, false)
-		if entry != nil && *entry != 0 {
-			changed = true
-			shared = shared || *entry&aliased != 0
-			block := isBlock(*entry)
-			if block && (addr&blockMask != 0 || next > start+size) {
-				if ok = m.split(entry); !ok {
+	end := start + size
+	for addr := start; addr < end; {
+		// Walk once per leaf table. A sparse mapping can have just
+		// one resident page out of every 512 entries in each table.
+		slot, next := m.walk(addr, 21, false)
+		if slot == nil || *slot == 0 {
+			addr = next
+			continue
+		}
+		if isBlock(*slot) {
+			if addr&blockMask != 0 || next > end {
+				if ok = m.split(slot); !ok {
 					break
 				}
 				continue
 			}
-			pa := *entry & physMask
-			switch {
-			case discard:
-				old := *entry
-				*entry = 0
-				m.freeLeaf(old)
-			case *entry&filePage != 0 && prot&vm.Write != 0:
-				// Refault privately before allowing writes to a borrowed page.
-				*entry = 0
-			default:
-				val := pa | permissions(prot) | *entry&borrowedPages
-				if *entry&copyOnWrite != 0 {
-					// mprotect can allow a future write, never a shared one.
-					val = forkPage(val)
+			changed = true
+			shared = shared || *slot&aliased != 0
+			m.changeLeaf(slot, prot, discard)
+		} else if isTable(*slot) {
+			table := pageTable(uintptr(*slot & physMask))
+			first := (addr & blockMask) / pageSize
+			last := first + (min(next, end)-addr)/pageSize
+			for i := first; i < last; i++ {
+				if table[i] == 0 {
+					continue
 				}
-				if block {
-					val = toBlock(val)
-				}
-				*entry = val
+				changed = true
+				shared = shared || table[i]&aliased != 0
+				m.changeLeaf(&table[i], prot, discard)
 			}
 		}
 		addr = next
@@ -510,6 +509,28 @@ func (m *memory) change(start, size, prot uint64, discard bool) bool {
 		invalidateSpace(m.asid)
 	}
 	return ok
+}
+
+func (m *memory) changeLeaf(entry *uint64, prot uint64, discard bool) {
+	old := *entry
+	switch {
+	case discard:
+		*entry = 0
+		m.freeLeaf(old)
+	case old&filePage != 0 && prot&vm.Write != 0:
+		// Refault privately before allowing writes to a borrowed page.
+		*entry = 0
+	default:
+		val := old&physMask | permissions(prot) | old&borrowedPages
+		if old&copyOnWrite != 0 {
+			// mprotect can allow a future write, never a shared one.
+			val = forkPage(val)
+		}
+		if isBlock(old) {
+			val = toBlock(val)
+		}
+		*entry = val
+	}
 }
 
 // remap resizes a private anonymous mapping. Allocators such as musl's

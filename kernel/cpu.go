@@ -157,9 +157,9 @@ func resume(r *registers, t *thread) {
 			r.result(t.tid)
 		case 174, 175, 176, 177: // getuid, geteuid, getgid, getegid
 			r.result(0)
-		case 25: // F_GETFD, F_SETFD, F_GETFL, F_GETPIPE_SZ
+		case 25: // F_GETFD, F_SETFD, F_GETFL, F_SETFL, F_GETPIPE_SZ
 			switch r.x[1] {
-			case 1, 2, 3, 1032:
+			case 1, 2, 3, 4, 1032:
 			default:
 				goto done
 			}

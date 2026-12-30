@@ -453,6 +453,44 @@ func forkDuringIO() {
 	fmt.Println("concurrent fork and pipe I/O ok")
 }
 
+// A change can start or end within a leaf table, span complete ones
+// or split a huge mapping. Check both edges and the pages just outside.
+func leafRanges() {
+	const page, block = 4096, 2 << 20
+	const rw = syscall.PROT_READ | syscall.PROT_WRITE
+	for _, huge := range []bool{false, true} {
+		mem, err := syscall.Mmap(-1, 0, 6*block, rw, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+		check(err)
+		if huge {
+			check(syscall.Madvise(mem, 14))
+		} // MADV_HUGEPAGE
+		skip := -uintptr(unsafe.Pointer(&mem[0])) & (block - 1)
+		data := mem[skip : skip+5*block]
+		for _, span := range [][2]int{{page, 3 * page}, {block, 2 * block}, {block - page, block + page}, {2*block - page, 4*block + page}} {
+			start, end := span[0], span[1]
+			for i := start - page; i <= end; i += page {
+				data[i] = 91
+			}
+			check(syscall.Mprotect(data[start:end], syscall.PROT_READ))
+			for _, i := range []int{start, end - page} {
+				_, _, e := syscall.RawSyscall(syscall.SYS_UNAME, uintptr(unsafe.Pointer(&data[i])), 0, 0)
+				require(e == syscall.EFAULT && data[i] == 91, "writable protected page")
+			}
+			data[start-page]++
+			data[end]++
+			check(syscall.Mprotect(data[start:end], rw))
+			check(syscall.Madvise(data[start:end], syscall.MADV_DONTNEED))
+			require(data[start-page] == 92 && data[end] == 92, "discard crossed a mapping boundary")
+			for i := start; i < end; i += page {
+				require(data[i] == 0, "page retained after discard")
+				data[i] = 1
+			}
+		}
+		check(syscall.Munmap(mem))
+	}
+	fmt.Println("page-table boundaries ok")
+}
+
 // With a 576 MiB family allowance, 60K sparse pages and their leaf
 // tables occupy about 480 MiB. A clone runs out of room part way through
 // its 240 MiB of page tables while the parent still has space to run.
@@ -587,6 +625,70 @@ func shadowSlots() {
 	fmt.Println("shadow MMU limit and reuse ok")
 }
 
+// Status flags belong to the open description. Readers through a
+// duplicate must see a complete update, even during parallel pipe I/O.
+// A child shares this state but has its own close-on-exec bits.
+func sharedStatus() {
+	var fd [2]int
+	check(syscall.Pipe2(fd[:], syscall.O_CLOEXEC))
+	defer syscall.Close(fd[0])
+	defer syscall.Close(fd[1])
+	alias, err := syscall.Dup(fd[1])
+	check(err)
+	defer syscall.Close(alias)
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	for _, writer := range []int{fd[1], alias} {
+		ready.Add(1)
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			ready.Done()
+			<-start
+			for i := range 8000 {
+				x := uintptr(syscall.O_NONBLOCK)
+				if i&1 == 0 {
+					x = syscall.O_APPEND
+				}
+				_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(writer), syscall.F_SETFL, x)
+				require(e == 0, "set shared status")
+				v, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(alias), syscall.F_GETFL, 0)
+				require(e == 0 && (v == syscall.O_WRONLY|syscall.O_NONBLOCK || v == syscall.O_WRONLY|syscall.O_APPEND), "torn status flags")
+			}
+		}()
+	}
+	ready.Wait()
+	close(start)
+	var src, dst [64]byte
+	for i := range 4000 {
+		src[i%len(src)] = byte(i)
+		pipeIO(fd[1], src[:], true)
+		pipeIO(fd[0], dst[:], false)
+		require(src == dst, "transfer during status change")
+	}
+	done.Wait()
+	pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if pid == 0 {
+		_, _, err := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(alias), syscall.F_SETFL, syscall.O_NONBLOCK|syscall.O_APPEND)
+		syscall.RawSyscall(syscall.SYS_EXIT, uintptr(err), 0, 0)
+		for {
+		}
+	}
+	if e != 0 {
+		panic(e)
+	}
+	wait(int(pid))
+	v, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd[1]), syscall.F_GETFL, 0)
+	require(e == 0 && v == syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_APPEND, "inherited status")
+	for i, n := range []int{alias, fd[1]} {
+		v, _, e = syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(n), syscall.F_GETFD, 0)
+		require(e == 0 && v == uintptr(i)*syscall.FD_CLOEXEC, "descriptor flags changed with status")
+	}
+	fmt.Println("shared status flags ok")
+}
+
 func main() {
 	runtime.LockOSThread()
 	fmt.Println("active CPUs", runtime.NumCPU())
@@ -598,7 +700,9 @@ func main() {
 	snapshot()
 	pipeBounds()
 	sharedPipe()
+	sharedStatus()
 	forkDuringIO()
+	leafRanges()
 	pressure()
 	fmt.Println("scaling checks passed")
 }

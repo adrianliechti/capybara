@@ -353,6 +353,15 @@ func (p *process) dup(fd, target uint64, cloexec bool) uint64 {
 	return target
 }
 
+// The shared syscall path can read permissions while a different CPU
+// changes status flags. Always read the entire aligned word on that path.
+//
+//go:noescape
+func loadFileFlags(addr *uint64) uint64
+
+//go:noescape
+func storeFileFlags(addr *uint64, value uint64)
+
 func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 	f := p.file(fd)
 	if f == nil {
@@ -381,10 +390,15 @@ func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 		}
 		store32(flags, uint32(arg)&1)
 	case 3: // F_GETFL
-		return f.flags
-	case 4:
+		return loadFileFlags(&f.flags)
+	case 4: // F_SETFL
+		// Every caller replaces both mutable bits. All other bits stay
+		// fixed under shared access. A single store publishes the new
+		// pair to every duplicate, including descriptors inherited by
+		// a child. FIONBIO and close still take exclusive access.
 		const mutable = nonblock | appendFile
-		f.flags = f.flags&^mutable | arg&mutable
+		value := loadFileFlags(&f.flags)&^mutable | arg&mutable
+		storeFileFlags(&f.flags, value)
 	case 5, 6, 7, 36, 37, 38:
 		return p.recordLock(t, f, cmd, arg)
 	case 8, 9, 15, 16:
@@ -462,7 +476,11 @@ func (p *process) fileOwner(f *description, cmd, arg uint64) uint64 {
 }
 
 func (f *description) permitsIO(write bool) bool {
-	return f != nil && f.flags&pathOnly == 0 && (write && f.flags&3 != 0 || !write && f.flags&3 != 1)
+	if f == nil {
+		return false
+	}
+	flags := loadFileFlags(&f.flags)
+	return flags&pathOnly == 0 && (write && flags&3 != 0 || !write && flags&3 != 1)
 }
 
 func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {

@@ -126,6 +126,12 @@ func (s *Stack) recycle(c *Socket) {
 	c.proto = 0
 }
 
+// Data sharing the return path can hold ACKs in the queue and release
+// them together. Let the effect expire after one delivery sample.
+func (w *Switch) reverseTraffic() bool {
+	return w.inboundAt != 0 && w.micros-w.inboundAt < sampleTime
+}
+
 // Limit bursts by the current congestion window and the RTT. An idle
 // application cannot accumulate a whole window of transmission credit.
 func (s *Stack) pace(c *Socket, end int) int {
@@ -144,7 +150,13 @@ func (s *Stack) pace(c *Socket, end int) int {
 		if c.threshold != 0 {
 			rate = c.cwnd * 5 / 4
 		}
-		rate = min(rate, estimate+min(estimate/2, (64<<10)/max(w.senders, 1)))
+		// Allow about two extra 16-segment batches per RTT in total.
+		// When ACKs compete with data, probe with just one batch.
+		probe := 48 << 10
+		if w.reverseTraffic() {
+			probe /= 2
+		}
+		rate = min(rate, estimate+min(estimate/2, probe/max(w.senders, 1)))
 		// Batch at most 200 microseconds of data or 16 segments,
 		// leaving room in the descriptor ring for inbound ACKs.
 		burst := min(16, max(1, rate*200/rtt/c.mss)) * c.mss
@@ -196,9 +208,13 @@ func (w *Switch) measureDelivery(n int) {
 	}
 	sample := w.delivered * 1000 / int(elapsed)
 	if sample > w.bandwidth {
-		// Queues on the reverse path can deliver many ACKs at once.
-		// Limit the growth credited to any one such burst.
-		w.bandwidth += min((sample-w.bandwidth+1)/2, max(MTU/4, w.bandwidth/4))
+		// Give a possible burst of compressed ACKs half the weight
+		// of a sample from a quiet return path.
+		increase := (sample - w.bandwidth + 1) / 2
+		if w.reverseTraffic() {
+			increase = (increase + 1) / 2
+		}
+		w.bandwidth += min(increase, max(MTU/4, w.bandwidth/4))
 	} else {
 		w.bandwidth = (7*w.bandwidth + sample) / 8
 	}
