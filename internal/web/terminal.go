@@ -102,6 +102,8 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request, session st
 		s.changed()
 	}()
 
+	go s.watchSession(ctx, session, stop)
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set(terminalHeader, id)
 	out := &flusher{w: w, c: http.NewResponseController(w)}
@@ -115,6 +117,24 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request, session st
 		io.WriteString(out, "\r\n"+err.Error()+"\r\n")
 	}
 	return nil // the answer has begun, so an error cannot change it
+}
+
+// watchSession ends a terminal with its session. The answer began while the
+// session was good, and nothing else asks again.
+func (s *Server) watchSession(ctx context.Context, session string, stop context.CancelFunc) {
+	tick := time.NewTicker(s.recheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if !s.sessions.valid(session, time.Now()) {
+				stop()
+				return
+			}
+		}
+	}
 }
 
 type flusher struct {

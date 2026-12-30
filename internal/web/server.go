@@ -56,6 +56,7 @@ type Server struct {
 	guesses  sshd.Guesses
 	edit     sync.Mutex    // one change of the keys or the update after the other
 	patience time.Duration // with what somebody without a session sends
+	recheck  time.Duration // how often a terminal looks if its session is over
 
 	mu        sync.Mutex // for what follows
 	live      []byte
@@ -65,7 +66,7 @@ type Server struct {
 }
 
 func New(sys System) *Server {
-	return &Server{sys: sys, pages: pages(), patience: 10 * time.Second, terminals: map[string]*terminal{}, tickets: map[string]ticket{}}
+	return &Server{sys: sys, pages: pages(), patience: 10 * time.Second, recheck: 10 * time.Second, terminals: map[string]*terminal{}, tickets: map[string]ticket{}}
 }
 
 // Serve owns the listener.
@@ -182,6 +183,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 	id := sessionOf(r)
 	if !s.sessions.valid(id, time.Now()) {
 		return refuse(http.StatusUnauthorized, "There is no session, or it is over. Sign in again.")
+	}
+	if r.Header.Get(activeHeader) != "" {
+		s.sessions.use(id, time.Now())
 	}
 	switch route {
 	case "DELETE session":

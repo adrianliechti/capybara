@@ -22,6 +22,9 @@ const (
 	maxSessions = 16
 	idleSession = time.Hour
 	longSession = 12 * time.Hour
+
+	// The page sends it after a click, a key or a part of an upload.
+	activeHeader = "Active"
 )
 
 type sessions struct {
@@ -66,8 +69,17 @@ func (s *sessions) valid(id string, now time.Time) bool {
 	if o == nil || o.over(now) {
 		return false
 	}
-	o.used = now
 	return true
+}
+
+// use keeps a session from ending while somebody works with it. That a page is
+// open is not enough, because it asks for the state all the time.
+func (s *sessions) use(id string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o := s.open[sha256.Sum256([]byte(id))]; o != nil && !o.over(now) {
+		o.used = now
+	}
 }
 
 func (s *sessions) end(id string) {

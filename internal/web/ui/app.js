@@ -49,7 +49,7 @@ function send(method, path, file, progress) {
     const r = new XMLHttpRequest();
     r.open(method, `/api/${path}`);
     r.setRequestHeader("Authorization", `Session ${session}`);
-    r.upload.onprogress = (e) => progress(e.total ? e.loaded / e.total : 0);
+    r.upload.onprogress = (e) => { active = true; progress(e.total ? e.loaded / e.total : 0); };
     r.onerror = () => fail(new Error("the connection is lost"));
     r.onload = () => {
       if (r.status === 200) return done();
@@ -86,12 +86,20 @@ function measure() {
   for (const name of use.keys()) if (!names.has(name)) use.delete(name);
 }
 
+// Whether somebody did something since the last look. Only that keeps the
+// session, and not that the page is open.
+let active = false;
+for (const kind of ["pointerdown", "keydown", "input", "wheel"]) document.addEventListener(kind, () => { active = true; }, { capture: true, passive: true });
+
 let timer;
 async function look() {
   clearTimeout(timer);
   if (!session) return;
+  const was = active;
+  active = false;
   try {
-    const next = await (await call("GET", "live", undefined, { signal: AbortSignal.timeout(8000) })).json();
+    const headers = { Authorization: `Session ${session}`, ...(was && { Active: "yes" }) };
+    const next = await (await call("GET", "live", undefined, { headers, signal: AbortSignal.timeout(8000) })).json();
     away = false;
     if (!live || next.stamp_ms !== live.stamp_ms) {
       live = next;
@@ -99,6 +107,7 @@ async function look() {
     }
   } catch (e) {
     if (e instanceof Refusal && e.code === 401) return;
+    active ||= was;
     away = true;
   }
   page?.update?.();

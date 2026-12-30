@@ -415,7 +415,7 @@ web
 `web` shows the address, such as `https://192.168.1.20:8443`, and the SHA-256 fingerprint of the certificate. The machine makes its own certificate, so the browser warns at the first visit. **Compare the fingerprint in the browser's certificate details before entering the password.** Sign in with the password of `root`.
 
 - `web off` ends every session and keeps the console off across restarts. SSH goes on.
-- A session ends after an hour without use, after 12 hours or when the password changes. The page keeps it for its browser tab only.
+- A session ends after an hour without a click or a key, after 12 hours or when the password changes. Its terminals end with it, so output that you only watch stops too. An upload keeps the session. The page keeps it for its browser tab only.
 - Use the address of the machine or a local name such as `capybara.local`. The console refuses names from the Internet.
 - Stop and restart end a workload at once, like a loss of power.
 - **Run** shows the `NAME.vm` file that it saves, with the keys of [this table](#describe-a-guest). It makes a new volume if the name is not there yet. If the workload cannot start, neither the file nor the volume remains.

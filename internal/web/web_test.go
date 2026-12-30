@@ -63,6 +63,7 @@ type client struct {
 	t       *testing.T
 	url     string
 	session string
+	server  *Server
 }
 
 func (c *client) do(method, path, body string) (int, string, http.Header) {
@@ -121,7 +122,7 @@ func setup(t *testing.T) (*client, *fake) {
 	})
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	return &client{t: t, url: srv.URL}, f
+	return &client{t: t, url: srv.URL, server: s}, f
 }
 
 func TestAccess(t *testing.T) {
@@ -196,6 +197,16 @@ func TestSessionsEnd(t *testing.T) {
 	id := s.start(now)
 	if !s.valid(id, now.Add(idleSession)) || s.valid(id, now.Add(2*idleSession+time.Second)) || s.valid("", now) {
 		t.Fatal("wrong end of an idle session")
+	}
+	s.use(id, now.Add(idleSession))
+	if !s.valid(id, now.Add(2*idleSession)) {
+		t.Fatal("ended a session in use")
+	}
+	for at := time.Duration(0); at <= longSession; at += idleSession {
+		s.use(id, now.Add(at))
+	}
+	if s.valid(id, now.Add(longSession+time.Second)) {
+		t.Fatal("a session in use never ends")
 	}
 	id = s.start(now)
 	for range maxSessions {
@@ -297,6 +308,67 @@ func TestTerminal(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the terminal stays open")
+	}
+}
+
+// The page asks for the state and shows output without anybody there.
+func TestIdleTerminal(t *testing.T) {
+	c, _ := setup(t)
+	c.server.recheck = 20 * time.Millisecond
+	c.logIn()
+	req, _ := http.NewRequest("GET", c.url+"/api/terminal?open=console&name=db", nil)
+	req.Header.Set("Authorization", "Session "+c.session)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if _, err := io.ReadFull(r.Body, make([]byte, len("ready\r\n"))); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool)
+	go func() { io.Copy(io.Discard, r.Body); close(done) }()
+	age := func(by time.Duration) {
+		c.server.sessions.mu.Lock()
+		defer c.server.sessions.mu.Unlock()
+		for _, o := range c.server.sessions.open {
+			o.used = o.used.Add(-by)
+		}
+	}
+	live := func(active bool) int {
+		req, _ := http.NewRequest("GET", c.url+"/api/live", nil)
+		req.Header.Set("Authorization", "Session "+c.session)
+		if active {
+			req.Header.Set(activeHeader, "yes")
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	age(40 * time.Minute)
+	if code := live(true); code != 200 {
+		t.Fatal(code)
+	}
+	age(40 * time.Minute) // since somebody did something
+	if code := live(false); code != 200 {
+		t.Fatal(code)
+	}
+	select {
+	case <-done:
+		t.Fatal("the terminal ended before its session")
+	case <-time.After(100 * time.Millisecond):
+	}
+	age(40 * time.Minute)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the terminal goes on without its session")
+	}
+	if code := live(true); code != http.StatusUnauthorized {
+		t.Fatal("the session goes on", code)
 	}
 }
 
