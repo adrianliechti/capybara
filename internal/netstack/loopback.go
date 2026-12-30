@@ -70,6 +70,22 @@ func (s *Stack) disconnectLocal(c *Socket) {
 	}
 }
 
+// LoopbackPair identifies a connected TCP loopback pair by its lower slot.
+// While the socket table and connection state are stable, reads, writes
+// and readiness checks are confined to these two sockets.
+func (s *Stack) LoopbackPair(i int) int {
+	c := &s.sockets[i]
+	if c.bound != Loopback || c.proto != TCP || c.unix != 0 || c.state != established ||
+		c.pair == 0 || c.err != 0 || c.shutdown || c.eof || c.readClosed || c.delay != 0 {
+		return -1
+	}
+	d := &s.sockets[c.pair-1]
+	if d.readClosed || d.pending || c.pending {
+		return -1
+	}
+	return min(i, c.pair-1)
+}
+
 func (s *Stack) writeLocal(c *Socket, data []byte) (int, int) {
 	if c.state != established {
 		return 0, NotConnected

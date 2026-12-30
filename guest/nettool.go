@@ -22,9 +22,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/capybara/internal/console"
-	"github.com/adrianliechti/capybara/internal/files"
 	"github.com/adrianliechti/capybara/internal/fs"
-	"github.com/adrianliechti/capybara/internal/nfs"
 	"github.com/adrianliechti/capybara/internal/password"
 )
 
@@ -171,14 +169,6 @@ func command(ctx context.Context, w io.Writer, cmd, arg string) error {
 	return nil
 }
 
-func serveNFS(port string) error {
-	ln, err := net.Listen("tcp4", ":"+port)
-	if err != nil {
-		return err
-	}
-	return nfs.New().Serve(context.Background(), ln, files.ShareControl)
-}
-
 func main() {
 	switch os.Args[0] {
 	case "mola", "/bin/mola", "timmy", "/bin/timmy":
@@ -210,10 +200,14 @@ func main() {
 	var err error
 	if os.Args[1] == "serve" {
 		err = serve()
-	} else if os.Args[1] == "nfsd" {
-		err = serveNFS(os.Args[2])
+	} else if os.Args[1] == "cloud" {
+		err = joinCloud()
 	} else if os.Args[1] == "web" {
 		err = serveWeb()
+	} else if os.Args[1] == "mole" {
+		if err = serveMole(); errors.Is(err, errMole) {
+			os.Exit(moleGone)
+		}
 	} else if os.Args[1] == "inspect" {
 		var out string
 		out, _, err = inspect(os.Args[2])

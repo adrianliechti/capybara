@@ -57,9 +57,26 @@ func (s *epollSet) remove(i int) {
 	*s.watch(s.count) = interest{}
 }
 
+// A file usually has just one watch. Cache its indices so the hint
+// survives the release of a table page. Always validate it, since
+// removing another interest can move this one to a different slot.
+func (p *process) soleWatch(f *description) *interest {
+	if f.watches == 1 {
+		s := &p.app.epolls[f.watchSet]
+		if i := int(f.watchIndex); i < s.count && s.watch(i).file == f {
+			return s.watch(i)
+		}
+	}
+	return nil
+}
+
 // A registration survives a close if the same open description still
 // has a duplicate. Forget every registration before recycling its slot.
 func (p *process) unwatch(f *description) {
+	if p.soleWatch(f) != nil {
+		p.app.epolls[f.watchSet].remove(int(f.watchIndex))
+		return
+	}
 	for i := range p.app.epolls {
 		s := &p.app.epolls[i]
 		for j := s.count - 1; j >= 0; j-- {
@@ -119,9 +136,12 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 			return notPermitted
 		}
 		s := &p.app.epolls[ep.id]
-		i := 0
-		for i < s.count && (s.watch(i).file != f || s.watch(i).fd != arg) {
-			i++
+		i := s.count
+		if f.watches != 0 {
+			i = 0
+			for i < s.count && (s.watch(i).file != f || s.watch(i).fd != arg) {
+				i++
+			}
 		}
 		if op == 1 && i != s.count {
 			return exists
@@ -149,6 +169,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 				return noMemory
 			}
 		}
+		f.watchSet, f.watchIndex = uint8(ep.id), uint16(i)
 		*s.watch(i) = interest{file: f, fd: arg, tag: tag, mask: mask | netstack.Error | netstack.Hangup}
 		if op == 1 {
 			f.watches++
@@ -326,11 +347,22 @@ func (p *process) settle(f *description) {
 }
 
 func (p *process) retainEvents(f *description, ready uint32) {
+	if f.watches == 0 {
+		return
+	}
+	if w := p.soleWatch(f); w != nil {
+		w.reported &= ready
+		return
+	}
 	for i := range p.app.epolls {
 		s := &p.app.epolls[i]
 		for j := range s.count {
 			if w := s.watch(j); w.file == f {
 				w.reported &= ready
+				if f.watches == 1 {
+					f.watchSet, f.watchIndex = uint8(i), uint16(j)
+					return
+				}
 			}
 		}
 	}
@@ -539,4 +571,24 @@ func (p *process) selectReady(t *thread) (uint64, bool) {
 	}
 	p.selectRemaining(t)
 	return ready, true
+}
+
+// Event counters change only with exclusive access. A yield cannot
+// wake an epoll waiter whose interests are all idle counters. Never
+// sample sockets or alter edge state with shared access.
+func (p *process) idleEpoll(f *description) bool {
+	if f == nil || f.kind != epollFile {
+		return false
+	}
+	s := &p.app.epolls[f.id]
+	if s.count > 8 {
+		return false
+	}
+	for i := range s.count {
+		w := s.watch(i)
+		if w.file.kind != eventFile || p.events(w.file)&w.mask != 0 {
+			return false
+		}
+	}
+	return true
 }

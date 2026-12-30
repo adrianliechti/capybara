@@ -189,7 +189,8 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 	case "/etc/group":
 		f.size = copy(f.data[:], "root:x:0:\n")
 	case "/etc/hostname":
-		f.size = copy(f.data[:], "capybara\n")
+		f.size = copy(f.data[:], hostName())
+		f.size += copy(f.data[f.size:], "\n")
 	case "/etc/resolv.conf":
 		if !p.network.Up() {
 			return false

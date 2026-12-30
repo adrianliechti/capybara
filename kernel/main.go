@@ -56,6 +56,13 @@ func main() {
 			mainDisk.text(", first start")
 		}
 		store.mount(&mainDisk)
+		if err := volume.MoveSettings(); err != fs.OK && !volume.ReadOnly() {
+			var line eventLine
+			line.text("The settings of this machine cannot move to /etc: ")
+			line.text(err.String())
+			line.warning = true
+			line.record()
+		}
 		migrateAccess()
 	}
 	mainDisk.diskNotice(false)
@@ -99,6 +106,9 @@ func main() {
 	if crashRow < recovery.MaxRow {
 		startConfigured(false)
 	}
+	if toBegin && awaitCloud() {
+		toBegin = wantsPassword()
+	}
 	if !toBegin || !askPassword(true) {
 		begin()
 	}
@@ -127,6 +137,12 @@ func powerAction(action shell.Action) {
 	if action == shell.Reboot {
 		tryNext()
 	}
+	// Finish the last pending native overwrite on an orderly stop.
+	if store != nil && store.pending.disk != nil {
+		store.Lock()
+		store.Unlock()
+	}
+	stopConnectX()
 	keep(recovery.Ended)
 	if action == shell.PowerOff {
 		printText("Powering off.\n")

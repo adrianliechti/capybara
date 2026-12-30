@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	directFile     = 0x4000
 	directoryOnly  = 0x10000
 	noFollow       = 0x20000
 	exceptionLabel = " vector="
@@ -34,7 +35,7 @@ type registers struct {
 
 	// Only the shadow MMU's frame has a scale, see setClock.
 	clock, clockAt, clockScale, clocks uint64
-	_                                  [4]uint64 // for the size of a thread
+	_                                  [2]uint64 // for the size of a thread
 }
 
 // Offsets used by the interrupt and SYSCALL stubs in user_amd64.s.
@@ -275,6 +276,10 @@ func (r *registers) syscallNumber() uint64 {
 		return 67 // pread64
 	case 18:
 		return 68 // pwrite64
+	case 162:
+		return 81 // sync
+	case 306:
+		return 267 // syncfs
 	case 74:
 		return 82 // fsync
 	case 75:

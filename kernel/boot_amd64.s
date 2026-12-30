@@ -64,22 +64,23 @@ TEXT ·thisCPU(SB),NOSPLIT|NOFRAME,$0-8
 	RET
 
 // A ticket lock, so that every CPU gets its turn.
-TEXT ·acquire(SB),NOSPLIT|NOFRAME,$0-8
-	MOVQ lock+0(FP), BX
+TEXT ·takeTicket(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ next+0(FP), BX
+	MOVQ serving+8(FP), DX
 	MOVL $1, AX
 	LOCK
 	XADDL AX, (BX)
 spin:
-	CMPL AX, 4(BX)
+	CMPL AX, (DX)
 	JEQ mine
 	PAUSE
 	JMP spin
 mine:
 	RET
 
-TEXT ·releaseLock(SB),NOSPLIT|NOFRAME,$0-8
-	MOVQ lock+0(FP), BX
-	INCL 4(BX)
+TEXT ·advanceTicket(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ serving+0(FP), BX
+	INCL (BX)
 	RET
 
 TEXT ·releaseFlag(SB),NOSPLIT|NOFRAME,$0-8
@@ -117,6 +118,21 @@ TEXT ·sections(SB),NOSPLIT|NOFRAME,$0-32
 	MOVQ AX, data+16(FP)
 	LEAQ runtime·end(SB), AX
 	MOVQ AX, end+24(FP)
+	RET
+
+TEXT ·loadLeaf(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ entry+0(FP), BX
+	MOVQ (BX), AX
+	MOVQ AX, ret+8(FP)
+	RET
+
+TEXT ·publishEmpty(SB),NOSPLIT|NOFRAME,$0-17
+	MOVQ entry+0(FP), BX
+	MOVQ value+8(FP), CX
+	XORL AX, AX
+	LOCK
+	CMPXCHGQ CX, (BX)
+	SETEQ ret+16(FP)
 	RET
 
 TEXT ·loadFileFlags(SB),NOSPLIT|NOFRAME,$0-16

@@ -19,7 +19,6 @@ const (
 	sysControl = 0x4350
 	sshPort    = 22
 
-	controlShare    = 14 // handle-relative file service for nfsd only
 	controlEvents   = 13 // last n system events, output, size -> bytes
 	controlShell    = 12 // SSH channel to a native shell family
 	controlExec     = 11 // attach to a running container through its launcher
@@ -33,7 +32,6 @@ const (
 	controlCopy     = 5  // private volume transfer, see fs.CopyDisk
 	controlState    = 4  // what, output, size -> bytes of JSON, see state.go
 
-	sshMode = "ssh.mode" // on or off, persists across restarts
 )
 
 // endedLog keeps what a guest wrote last.
@@ -144,12 +142,6 @@ func serveControl() {
 
 func (p *process) control(t *thread) uint64 {
 	x := &t.x
-	if p == export.worker {
-		if uint32(x[0]) == controlShare {
-			return export.files(t)
-		}
-		return unsupported
-	}
 	if p.inspect {
 		switch x[0] {
 		case controlState:
@@ -566,14 +558,14 @@ func hasFile(name string) bool {
 
 func sshProcess() *process {
 	for _, p := range processes {
-		if p != nil && p.admin && !p.asks && !p.web {
+		if p != nil && p.admin && !p.asks && !p.web && !p.mole && !p.cloud {
 			return p
 		}
 	}
 	return nil
 }
 
-// superviseServices starts SSH and the web console, again if they ended, and
+// superviseServices starts SSH, the web console and Mole, again if they ended, and
 // carries out a delayed reboot.
 func superviseServices() {
 	now := counter()
@@ -584,6 +576,9 @@ func superviseServices() {
 		return
 	}
 	sshCheck = now + 2*frequency()
+	if superviseCloud() {
+		return // it may replace the host key
+	}
 	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && sshProcess() == nil && sshEnabled() {
 		capture.active, capture.size = true, 0 // no messages on the console
 		// Keep the inbox on the main filesystem, even if the boot device
@@ -595,13 +590,14 @@ func superviseServices() {
 		capture.active = false
 	}
 	superviseWeb()
+	superviseMole()
 }
 
 // On older disks these paths were ordinary files. Keep password access
 // during the upgrade, but never promote an existing key or boot package
 // to a management request without an administrator reviewing it first.
 func legacyAccess() bool {
-	_, err := volume.Stat([]byte(sshMode))
+	_, err := volume.Stat(hostBytes(fs.SSHMode))
 	return err == fs.NotFound && hasFile("api.on")
 }
 
@@ -610,17 +606,17 @@ func migrateAccess() {
 		return
 	}
 	if _, err := volume.Stat([]byte(".ssh/authorized_keys")); err == fs.NotFound && !staged() {
-		volume.Write([]byte(sshMode), []byte("on"), false)
+		volume.SaveSetting(hostBytes(fs.SSHMode), hostBytes("on"))
 	}
 }
 
 // An upgraded disk with no explicit SSH setting inherits its old remote
 // management switch. Leave the old settings intact for the fallback slot.
 func sshEnabled() bool {
-	if !hasFile(passwordFile) {
+	if !hasFile(fs.PasswordFile) && !hasKeys() {
 		return false
 	}
-	mode, err := volume.Read([]byte(sshMode))
+	mode, err := volume.Read(hostBytes(fs.SSHMode))
 	if err == fs.NotFound {
 		return hasFile("api.on")
 	}
@@ -648,11 +644,11 @@ func sshCommand(args []byte) {
 		return
 	}
 	if len(op) != 0 {
-		if string(op) == "on" && !hasFile(passwordFile) {
+		if string(op) == "on" && !hasFile(fs.PasswordFile) && !hasKeys() {
 			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}
-		if err := volume.Write([]byte(sshMode), op, false); err != fs.OK {
+		if err := volume.SaveSetting(hostBytes(fs.SSHMode), op); err != fs.OK {
 			printError(err)
 			return
 		}
@@ -676,7 +672,7 @@ func sshCommand(args []byte) {
 	printText("SSH and SFTP:  " + shell.SSHCommandPrefix)
 	printIP(network.Address)
 	printText("\nCompare the Ed25519 host key fingerprint before logging in:\n")
-	hash, _ := volume.Read([]byte("ssh.print"))
+	hash, _ := volume.Read(hostBytes(fs.SSHPrint))
 	printBytes(hash)
 	put('\n')
 	if legacyAccess() {

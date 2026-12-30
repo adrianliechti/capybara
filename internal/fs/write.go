@@ -126,11 +126,18 @@ func (v *Volume) Append(src []byte) Result {
 // writeStaging writes the staging buffer.
 func (v *Volume) writeStaging() Result {
 	w := &v.draft
-	n := node(w.node[:])
 	size := round(w.n)
 	clear(v.staging[w.n:size])
+	return v.writeData(v.staging[:size])
+}
+
+// Write complete sectors at the current draft position. The caller
+// keeps the source stable until the last device transfer finishes.
+func (v *Volume) writeData(b []byte) Result {
+	w := &v.draft
+	n := node(w.node[:])
 	offset := w.base
-	for b := v.staging[:size]; len(b) > 0; {
+	for len(b) > 0 {
 		inside := int(offset % BlockSize)
 		at := int(offset / BlockSize)
 		if at == w.blocks {
@@ -139,7 +146,7 @@ func (v *Volume) writeStaging() Result {
 			}
 		}
 		start, count := v.find(n, &w.at, at)
-		part := min(len(b), min(count, MaxSize/BlockSize+1)*BlockSize-inside)
+		part := min(len(b), block.MaxBatch, min(count, block.MaxBatch/BlockSize+1)*BlockSize-inside)
 		if err := v.transfer(start, uint64(inside), b[:part], true); err != OK {
 			return err
 		}
@@ -161,7 +168,15 @@ func (v *Volume) grow(want int) Result {
 	}
 	// A small replacement inside a large file should fill gaps instead
 	// of claiming a new 1 MiB store chunk per write.
-	start, count := v.allocate(after, want, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
+	prefer := want
+	// When consecutive calls replace adjacent blocks, start in a
+	// longer hole so later calls can extend this extent in place.
+	prev := &v.lastReplace
+	if w.replaceEnd != 0 && w.kept == w.blocks && w.n >= BlockSize && node(w.old[:]).size() >= ChunkSize &&
+		prev.revision == v.changes && prev.slot == w.slot && prev.end == w.kept {
+		prefer = max(prefer, chunkBlocks)
+	}
+	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
 	if count == 0 {
 		return NoSpace
 	}
@@ -238,6 +253,10 @@ func (v *Volume) finishDraft(err Result) Result {
 	}
 	if err != OK {
 		v.discard()
+	}
+	if w.replaceEnd != 0 && err == OK {
+		prev := &v.lastReplace
+		prev.slot, prev.end, prev.revision = w.slot, w.replaceEnd, v.changes+1
 	}
 	w.active = false
 	v.end()

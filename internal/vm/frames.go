@@ -14,14 +14,18 @@ type Block struct {
 	next, prev int32                   // one plus the neighbor's index in a list
 	count      uint16                  // used pages
 	present    bool
+	spare      uint16
 }
 
 // Frames hands out the physical memory of the whole machine. It never
 // touches that memory, and refuses to release what is not in use.
 type Frames struct {
+	spares [SpareBlocks]uint64
+
 	base           uint64
 	blocks         []Block
 	empty, partial int32 // lists of blocks, one plus the first index
+	last           int32 // tail of empty, where the read cache borrows memory
 	total, free    uint64
 }
 
@@ -55,12 +59,18 @@ func (f *Frames) push(list *int32, i int32) {
 	b.prev, b.next = 0, *list
 	if b.next != 0 {
 		f.blocks[b.next-1].prev = i + 1
+	} else if list == &f.empty {
+		f.last = i + 1
 	}
 	*list = i + 1
 }
 
 func (f *Frames) remove(list *int32, i int32) {
 	b := &f.blocks[i]
+	if b.spare != 0 {
+		f.spares[b.spare-1] = 0
+		b.spare = 0
+	}
 	if b.prev != 0 {
 		f.blocks[b.prev-1].next = b.next
 	} else {
@@ -68,6 +78,8 @@ func (f *Frames) remove(list *int32, i int32) {
 	}
 	if b.next != 0 {
 		f.blocks[b.next-1].prev = b.prev
+	} else if list == &f.empty {
+		f.last = b.prev
 	}
 	b.next, b.prev = 0, 0
 }
@@ -121,9 +133,20 @@ func (f *Frames) Run(n int) uint64 {
 
 // Page returns the address of one page, or zero.
 func (f *Frames) Page() uint64 {
+	addr, _ := f.PageBatch(1)
+	return addr
+}
+
+// PageBatch starts at the first available page and takes up to limit
+// consecutive pages in the same bitmap word. A short run is enough.
+// Each page is returned separately with ReleasePage.
+func (f *Frames) PageBatch(limit int) (uint64, int) {
+	if limit < 1 {
+		return 0, 0
+	}
 	if f.partial == 0 {
 		if f.empty == 0 {
-			return 0
+			return 0, 0
 		}
 		i := f.empty - 1
 		f.remove(&f.empty, i)
@@ -136,14 +159,19 @@ func (f *Frames) Page() uint64 {
 			continue
 		}
 		bit := lowestZero(b.used[w])
-		b.used[w] |= 1 << bit
-		if b.count++; b.count == BlockPages {
+		n := min(uint(limit), 64-bit)
+		if occupied := b.used[w] >> bit; n > 1 && occupied != 0 {
+			n = min(n, lowestZero(^occupied))
+		}
+		b.used[w] |= (uint64(1)<<n - 1) << bit
+		b.count += uint16(n)
+		if b.count == BlockPages {
 			f.remove(&f.partial, i)
 		}
-		f.free--
-		return f.address(i) + uint64(w*64+int(bit))*Page
+		f.free -= uint64(n)
+		return f.address(i) + uint64(w*64+int(bit))*Page, int(n)
 	}
-	return 0
+	return 0, 0
 }
 
 // PageRun reserves n consecutive pages in one block. File snapshots must
@@ -249,4 +277,34 @@ func (f *Frames) ReleaseBlock(addr uint64) bool {
 	f.push(&f.empty, i)
 	f.free += BlockPages
 	return true
+}
+
+// Free blocks can temporarily hold discardable data. A slot loses its
+// address as soon as an allocation takes any part of that block.
+// Bound the index, leaving the data on the free list. Each entry
+// describes at most 2 MiB and Block.spare stores one plus the index.
+const SpareBlocks = 1024
+const _ uint16 = SpareBlocks
+
+func (f *Frames) Spare(slot int) uint64 { return f.spares[slot] }
+
+// Lend leaves the block on the free list. The caller must check Spare
+// after any allocation or release of the allocator lock.
+func (f *Frames) Lend(slot int) uint64 {
+	if f.spares[slot] != 0 {
+		return f.spares[slot]
+	}
+	// Borrow from the opposite end to Block and Page. An unrelated
+	// allocation should only evict useful data under pressure.
+	for link := f.last; link != 0; {
+		i := link - 1
+		b := &f.blocks[i]
+		if b.spare == 0 {
+			f.spares[slot] = f.address(i)
+			b.spare = uint16(slot + 1)
+			return f.spares[slot]
+		}
+		link = b.prev
+	}
+	return 0
 }

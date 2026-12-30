@@ -105,8 +105,6 @@ func TestWeb(t *testing.T) {
 		session = in.Session
 	}
 	signIn()
-	// The NFS server is a host service, so it must not appear as a workload.
-	m.startNFS()
 	var live status.Live
 	if err := json.Unmarshal([]byte(text(do("GET", "api/live", ""))), &live); err != nil {
 		t.Fatal(err)
@@ -114,7 +112,6 @@ func TestWeb(t *testing.T) {
 	if live.Machine.Network.Address != "10.0.2.15" || live.Machine.CPUs < 1 || live.Total == 0 || live.Free == 0 || len(live.Guests) != 0 {
 		t.Fatalf("%+v", live)
 	}
-	m.expect("nfs off", "NFS is off.\n")
 
 	// The shell, whose answer goes on while others come and go.
 	r := do("GET", "api/terminal?open=machine", "")
@@ -143,7 +140,7 @@ func TestWeb(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	// The keys of the machine stay out of reach.
-	do("POST", "api/terminal/"+id, "cat /web.key\r")
+	do("POST", "api/terminal/"+id, "cat /etc/web/key\r")
 	if got := until("site> "); strings.Contains(got, "MHc") || !strings.Contains(got, "error") {
 		t.Fatalf("%q", got)
 	}
@@ -212,8 +209,8 @@ func TestWeb(t *testing.T) {
 	refused("DELETE", "file?path=/files", "", "not empty")
 	want200("DELETE", "file?path=/files/big", "")
 	want200("DELETE", "file?path=/files", "")
-	refused("GET", "text?path=/web.key", "", "")
-	refused("PUT", "file?path=/web.mode&replace=1", "off", "")
+	refused("GET", "text?path=/etc/web/key", "", "")
+	refused("PUT", "file?path=/etc/web/mode&replace=1", "off", "")
 	refused("PUT", "file?path=/bad.vm", "what=ever", "")
 
 	// What cannot start leaves neither settings nor volumes.

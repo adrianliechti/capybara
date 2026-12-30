@@ -31,6 +31,14 @@ func TestNetworkThroughput(t *testing.T) {
 	default:
 		t.Fatal("NET_STREAMS must be 2, 4, 8 or 16")
 	}
+	pings := os.Getenv("NET_PINGS")
+	if pings == "" {
+		pings = "0"
+	}
+	samples, err := strconv.Atoi(pings)
+	if err != nil || samples < 0 || samples > 1000 {
+		t.Fatal("NET_PINGS must be 0 to 1000")
+	}
 	flags := os.Getenv("QEMUFLAGS")
 	pair := os.Getenv("TEST_NET_PAIR") == "on"
 	rate, err := strconv.Atoi(os.Getenv("TEST_NET_RATE"))
@@ -70,6 +78,9 @@ func TestNetworkThroughput(t *testing.T) {
 	start := func(listen bool) *machine {
 		t.Helper()
 		settings := "guest=native image=probe cpus=2 memory=128 env=NET_STREAMS=" + streams
+		if samples > 0 {
+			settings += " env=NET_PINGS=" + pings
+		}
 		qemu := flags
 		if pair {
 			// No DHCP, NAT or external network on this point-to-point link.
@@ -139,6 +150,9 @@ func TestNetworkThroughput(t *testing.T) {
 		log := m.until(prompt)
 		if !strings.Contains(exit, "netbench exited with status 0") || !strings.Contains(log, "all transfers verified") {
 			t.Fatalf("netbench exit %s\nlog %s", exit, log)
+		}
+		if samples > 0 && !strings.Contains(log, "all latency probes verified") {
+			t.Fatal(log)
 		}
 		t.Log(log)
 		if !pair {

@@ -233,11 +233,10 @@ const machineHelp = `  wget URL [NAME]     download HTTP(S) to console or file
   volume export NAME [--clone] [--gzip]             write SSH stdout
   disk                list the disks, test the speed, format one for Capybara
   ssh [on|off]        show, start or stop SSH and SFTP on port 22
-  nfs [on|off]        show, start or stop NFSv4.2 on TCP 2049
-  nfs add NAME /DIR CLIENT  share read-write with an IP, CIDR or *
-  nfs add / CLIENT    share the host including mounted disks
-  nfs remove NAME     revoke an export
   web [on|off]        show, start or stop the web console on port 8443
+  mole                show the connection to Mole for temporary access
+  mole join URL TOKEN [/CA]  enroll there, mole leave ends it
+  mole ports [LIST|off]      tunnels to published ports, e.g. 8080=Shop,5432
   password            choose the management password
   keyboard [LAYOUT]   show or choose what is on the keys: us, uk, de or ch
   date [sync]         show the time (UTC) and its source, ask the server now
@@ -266,15 +265,18 @@ A path is like dir/name.
 Up recalls the last command. Ctrl-U clears the line. Ctrl-C cancels.
 `
 
-func (s *Shell) protected(path []byte) bool {
+func (s *Shell) protected(d *fs.Volume, path []byte) bool {
 	if s.Internal {
 		return false
 	}
 	switch string(path) {
-	case "api.key", "ssh.key", "web.key", fs.WifiKey:
+	case "api.key", "ssh.key", "web.key", "wifi.key":
 		return true
 	case "crash.log", "crash.stop", "keyboard":
 		return false
+	}
+	if d == s.FS && fs.Setting(path) {
+		return s.Remote || fs.Secret(path)
 	}
 	return s.Remote && fs.ManagementFile(path)
 }
@@ -424,7 +426,7 @@ func (s *Shell) rename(from, to []byte) fs.Result {
 		if s.Mounts != nil && string(to) == "/" && string(name) == "mnt" {
 			return fs.BadName
 		}
-		if volume.native != nil && s.protected(name) {
+		if volume.native != nil && s.protected(volume.native, name) {
 			return fs.BadName
 		}
 	}
@@ -453,8 +455,8 @@ func SystemCommand(line []byte) bool {
 	case "disk", "volume", "net", "ssh", "ssh on", "ssh off", "web", "web on", "web off", "update", "update check", "mem", "ps", "temp", "date", "keyboard", "wifi", "wifi scan":
 		return true
 	}
-	if cmd, args := word(line); string(cmd) == "nfs" {
-		_, valid := ParseNFS(args)
+	if cmd, args := word(line); string(cmd) == "mole" {
+		_, valid := ParseMole(args)
 		return valid
 	}
 	return false
@@ -485,7 +487,7 @@ func (s *Shell) execute(line []byte) Action {
 				break
 			}
 			fallthrough
-		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi":
+		case "wget", "poweroff", "reboot", "mola", "timmy", "start", "ps", "mem", "machine", "guests", "temp", "attach", "kill", "volume", "disk", "log", "logs", "ssh", "web", "mole", "date", "update", "password", "keyboard", "wifi":
 			s.fail("unavailable on this board\n")
 			return Continue
 		}
@@ -556,7 +558,7 @@ func (s *Shell) execute(line []byte) Action {
 			s.Network(cmd, name, dst)
 		}
 	case "zsh", "start", "attach", "kill", "log", "logs", "mola", "timmy", "ps", "mem", "machine", "guests", "temp",
-		"volume", "disk", "ssh", "nfs", "web", "date", "update", "password", "keyboard", "wifi", "crash":
+		"volume", "disk", "ssh", "web", "mole", "date", "update", "password", "keyboard", "wifi", "crash":
 		if s.Machine == nil {
 			s.fail("unavailable on this console\n")
 			return Continue
@@ -661,6 +663,10 @@ func (s *Shell) execute(line []byte) Action {
 		volume := d.native
 		if volume == nil {
 			result = fs.NoVolume
+			break
+		}
+		if volume == s.FS && fs.Setting(name) && cmd[0] == 'w' {
+			result = volume.SaveSetting(name, rest)
 			break
 		}
 		result = volume.Write(name, rest, cmd[0] == 'a')

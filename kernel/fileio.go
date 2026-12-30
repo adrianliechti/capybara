@@ -5,6 +5,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
@@ -28,8 +29,14 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 	if f.kind == regularFile {
 		v := p.app.disk
 		f.refs++
-		v.lock()
-		n := p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
+		var n uint64
+		if write && v.writeback {
+			store.acquire()
+			n = p.bufferedWrite(f, addr, count, offset, advance)
+		} else {
+			v.lock()
+			n = p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
+		}
 		v.unlock()
 		p.dropFile(f)
 		return n
@@ -87,6 +94,22 @@ func (p *process) regularTransfer(f *description, addr, count, offset uint64, wr
 		offset = f.pos
 	}
 	count = min(count, transferMax)
+	// A single overwrite can span several device requests. Copy
+	// the whole range under the kernel lock and commit it as one
+	// draft. Retain short-write behavior on a bad page or full disk.
+	d := p.app.disk
+	if d.writeErr != 0 {
+		return d.writeErr
+	}
+	if write && !atEnd && d.backing.store != nil && count > fs.MaxSize &&
+		count <= uint64(len(d.buffer)) && (offset|count)&pageMask == 0 {
+		if e, ok := d.Entry(f.id); ok && offset <= e.Size && count <= e.Size-offset {
+			done := p.regularIO(f, addr, count, offset, true, advance, false)
+			if done != noSpace && done != badAddress {
+				return done
+			}
+		}
+	}
 	n := uint64(0)
 	for n < count {
 		chunk := min(count-n, fs.MaxSize)
@@ -103,6 +126,51 @@ func (p *process) regularTransfer(f *description, addr, count, offset uint64, wr
 		}
 	}
 	return n
+}
+
+// Gather one vector before any I/O, so an aligned overwrite uses a
+// single copy-on-write draft. Keep the ordinary partial-transfer path
+// for page faults, appends, oversized vectors and allocation failures.
+func (p *process) overwriteVector(f *description, addr, n, offset uint64, advance bool) (uint64, bool) {
+	d := p.app.disk
+	if advance {
+		offset = f.pos
+	}
+	if d.backing.store == nil || offset&pageMask != 0 {
+		return 0, false
+	}
+	e, ok := d.Entry(f.id)
+	if !ok || offset >= e.Size || !p.resident(addr, 16*n, false) {
+		return 0, false
+	}
+	v := p.words(addr, 2*n, vm.Read)
+	if v == nil {
+		return 0, false
+	}
+	limit := min(uint64(len(d.buffer)), transferMax, e.Size-offset)
+	var copied uint64
+	for i := range n {
+		data, size := v[2*i], v[2*i+1]
+		if size == 0 {
+			continue
+		}
+		if size > limit-copied || !p.resident(data, size, false) {
+			return 0, false
+		}
+		buffer.Copy(d.buffer[copied:], raw(data, size))
+		copied += size
+	}
+	if copied == 0 || copied&pageMask != 0 {
+		return 0, false
+	}
+	if why := d.writeFileData(f.id, offset, d.buffer[:copied], e.Size, fileTime()); why != fs.OK {
+		err := fileError(why)
+		return err, err != noSpace
+	}
+	if advance {
+		f.pos = offset + copied
+	}
+	return copied, true
 }
 
 func (p *process) regularIO(f *description, addr, count, offset uint64, write, advance, atEnd bool) uint64 {
@@ -122,24 +190,18 @@ func (p *process) regularIO(f *description, addr, count, offset uint64, write, a
 		if in == nil {
 			return badAddress
 		}
-		copy(v.buffer[:], in)
-		if why := v.Rewrite(f.id, offset, v.buffer[:count], max(e.Size, offset+count), fileTime()); why != fs.OK {
+		buffer.Copy(v.buffer, in)
+		if why := v.writeFileData(f.id, offset, v.buffer[:count], e.Size, fileTime()); why != fs.OK {
 			return fileError(why)
 		}
 	} else {
 		if offset >= e.Size {
 			return 0
 		}
-		n, why := v.ReadBytes(f.id, offset, v.buffer[:count])
-		if why != fs.OK {
-			return fileError(why)
+		count = p.readFileData(f.id, addr, offset, min(count, e.Size-offset), e.Size)
+		if int64(count) < 0 {
+			return count
 		}
-		count = uint64(n)
-		dst := p.user(addr, count, vm.Write)
-		if dst == nil {
-			return badAddress
-		}
-		copy(dst, v.buffer[:count])
 	}
 	if advance {
 		f.pos = offset + count
@@ -227,7 +289,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		return f.pos
 	case 80:
 		return p.putStat(n, p.statData(f), a)
-	case 82, 83: // WFS2 commits each write
+	case 82, 83: // the mount lock drained any buffered overwrite
 		if f.kind == directoryFile || f.kind == regularFile {
 			return 0
 		}

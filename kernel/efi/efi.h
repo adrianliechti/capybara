@@ -53,6 +53,8 @@ struct system_table {
 // and its checksum, and where PCI has the drive with it. See kernel/update.go.
 struct chosen { u32 slot, sum, place; };
 #define CHOSEN { 0x4b38c3fd79ba431e, 0x117b04e9b089b997 }
+#define SMBIOS { 0x11d32d88eb9d2d31, 0x4dc13f279000169a }
+#define SMBIOS3 { 0x4a2c9794f2fd1544, 0x94e320cfbbe52e99 }
 #define ACPI { 0x11d3e4f18868e871, 0x81883cc7800022bc }
 
 static u64 configured(struct system_table *st, struct guid guid)

@@ -2,7 +2,10 @@
 
 package main
 
-import "github.com/adrianliechti/capybara/internal/block"
+import (
+	"github.com/adrianliechti/capybara/internal/block"
+	"github.com/adrianliechti/capybara/internal/netstack"
+)
 
 // The devices of a machine that has them on PCI, see uefi.go.
 
@@ -58,13 +61,9 @@ func pollPCI(now uint64, deadline *uint64) {
 		*deadline = min(*deadline, now+frequency()/125)
 	}
 	if nicPolled && link != nil {
-		// A millisecond per batch of ACKs stalls a single TCP stream.
-		// Poll at 50 us during a burst, then return to the idle rate.
-		second := frequency()
-		pause := second / 1000
-		if now-nicLastRX < second/500 {
-			pause = second / 20000
-		}
+		// Another CPU may have received a frame during a disk wait.
+		elapsed := max(now, nicLastRX) - nicLastRX
+		pause := netstack.PollInterval(frequency(), elapsed)
 		*deadline = min(*deadline, now+pause)
 	}
 }

@@ -180,6 +180,8 @@ func (d *gem) collect() {
 	}
 }
 
+func (*gem) flush() {} // every send starts transmission
+
 func (d *gem) Send(frame []byte) bool {
 	if !cable.up || len(frame) > etherLargest {
 		return false

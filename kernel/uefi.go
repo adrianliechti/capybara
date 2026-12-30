@@ -15,6 +15,7 @@ const (
 	bootRegions    = bootInfo + 44
 	bootRegion     = bootInfo + 64 // start and end of each
 	maxRegions     = 240
+	bootSMBIOS     = bootRegion + 16*maxRegions + 24 // behind the screen
 )
 
 func onPC() bool { return load32(bootPlatform) == 1 }
@@ -103,6 +104,7 @@ func initACPI() {
 	if acpi.ecam != 0 {
 		scanPCI()
 	}
+	readFirmware()
 }
 
 func load8(b []byte, at int) byte {

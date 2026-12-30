@@ -141,3 +141,149 @@ func TestFramesSplit(t *testing.T) {
 		t.Fatal("split block did not become whole")
 	}
 }
+
+// Page batches may stop at a bitmap boundary or at an occupied page.
+// Releasing one part must not free a neighbor that is still in use.
+func TestFrameBatches(t *testing.T) {
+	f := testFrames(3)
+	for _, n := range []int{-1, 0} {
+		if addr, got := f.PageBatch(n); addr != 0 || got != 0 || f.Free() != f.Total() {
+			t.Fatal(addr, got)
+		}
+	}
+	rng := rand.New(rand.NewPCG(9, 77))
+	var live [3 * BlockPages]bool
+	left := len(live)
+	for pass := range 100 {
+		for left > 0 {
+			limit := 1 + rng.IntN(128)
+			if pass == 0 {
+				limit = 64
+			}
+			addr, n := f.PageBatch(limit)
+			if addr%Page != 0 || n < 1 || n > min(limit, left) || pass == 0 && n != 64 {
+				t.Fatalf("requested %d, got %#x, %d", limit, addr, n)
+			}
+			for i := range n {
+				at := addr + uint64(i)*Page
+				if !f.Contains(at) || live[(at-(1<<30))/Page] {
+					t.Fatalf("bad page %#x", at)
+				}
+				live[(at-(1<<30))/Page] = true
+			}
+			left -= n
+			if f.Free() != uint64(left)*Page {
+				t.Fatal("bad allocation count")
+			}
+		}
+		if at, n := f.PageBatch(64); at != 0 || n != 0 {
+			t.Fatal("unaccounted free page")
+		}
+		for i := range live {
+			if pass == 99 || rng.IntN(3) == 0 {
+				if !f.ReleasePage(1<<30 + uint64(i)*Page) {
+					t.Fatal("missing page", i)
+				}
+				live[i] = false
+				left++
+			}
+		}
+		if f.Free() != uint64(left)*Page {
+			t.Fatal("bad release count")
+		}
+	}
+	if f.Run(3) != 1<<30 {
+		t.Fatal("batches prevented block reuse")
+	}
+}
+
+// Every way of taking a free block must revoke a cached address,
+// including a request for only one page out of that block.
+func TestSpareReclaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		take func(*Frames) uint64
+	}{
+		{"block", (*Frames).Block},
+		{"run", func(f *Frames) uint64 { return f.Run(2) }},
+		{"page", (*Frames).Page},
+		{"batch", func(f *Frames) uint64 { at, _ := f.PageBatch(32); return at }},
+		{"pages", func(f *Frames) uint64 { return f.PageRun(64) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testFrames(2)
+			second, first := f.Lend(1), f.Lend(0)
+			if first == 0 || second == 0 || first == second || f.Lend(2) != 0 || f.Lend(0) != first || f.Free() != 2*BlockSize {
+				t.Fatal("spare used allocator capacity")
+			}
+			if f.ReleaseBlock(first) || f.ReleasePage(second) {
+				t.Fatal("spare treated as allocated")
+			}
+			if got := tc.take(f); got != first || f.Spare(0) != 0 {
+				t.Fatal("lost allocation or stale spare", got, first, f.Spare(0))
+			}
+			if tc.name == "run" {
+				if f.Spare(1) != 0 || f.Free() != 0 {
+					t.Fatal("second block in run still cached")
+				}
+			} else if f.Spare(1) != second {
+				t.Fatal("unrelated spare reclaimed")
+			}
+		})
+	}
+}
+
+func TestSpareReuse(t *testing.T) {
+	f := testFrames(1)
+	for round := range 4 * SpareBlocks {
+		slot := round % SpareBlocks
+		cache := f.Lend(slot)
+		if cache == 0 || f.Page() != cache || f.Spare(slot) != 0 || f.Lend(slot) != 0 {
+			t.Fatal("partial block available to cache", round)
+		}
+		if !f.ReleasePage(cache) || f.Spare(slot) != 0 || f.Free() != BlockSize {
+			t.Fatal("stale data returned with free block", round)
+		}
+	}
+}
+
+// Borrow every slot, leaving space for unrelated allocations at the
+// front. Under pressure even the final loan must be reclaimable.
+func TestSparePressure(t *testing.T) {
+	const n = SpareBlocks + 2
+	f := testFrames(n)
+	var slots [SpareBlocks]uint64
+	for i := range slots {
+		slots[i] = f.Lend(i)
+		if slots[i] == 0 || f.Free() != n*BlockSize {
+			t.Fatal("missing loan or charged memory", i)
+		}
+	}
+	page, block := f.Page(), f.Block()
+	if page == 0 || block == 0 {
+		t.Fatal("lost free space")
+	}
+	for i, address := range slots {
+		if f.Spare(i) != address {
+			t.Fatal("evicted while unused blocks were free", i)
+		}
+	}
+	if !f.ReleasePage(page) || !f.ReleaseBlock(block) || f.Run(n) != f.base || f.Free() != 0 {
+		t.Fatal("could not reclaim whole run")
+	}
+	for i := range slots {
+		if f.Spare(i) != 0 || f.Lend(i) != 0 {
+			t.Fatal("stale address after reclaim", i)
+		}
+	}
+	// The empty list lost its tail. Rebuild it in a different order.
+	for i := range n {
+		if !f.ReleaseBlock(f.base + uint64(i)*BlockSize) {
+			t.Fatal("release", i)
+		}
+	}
+	last := f.Lend(0)
+	if last == 0 || f.PageRun(1) == last || f.Spare(0) != last {
+		t.Fatal("wrong tail after refill")
+	}
+}

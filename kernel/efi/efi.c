@@ -24,6 +24,7 @@ struct info {
 	struct chosen from;
 	struct { u64 start, end; } region[MAX_REGIONS];
 	struct { u64 address; u32 width, height, pitch, swapped; } screen;
+	u64 smbios;
 };
 
 static int usable(u32 type)
@@ -130,6 +131,9 @@ __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system
 	info->rsdp = configured(st, (struct guid)ACPI);
 	if (!info->rsdp)
 		return fail(st, u"no ACPI tables");
+	info->smbios = configured(st, (struct guid)SMBIOS3);
+	if (!info->smbios)
+		info->smbios = configured(st, (struct guid)SMBIOS);
 	struct chosen *from = (void *)configured(st, (struct guid)CHOSEN);
 	if (from)
 		info->from = *from;

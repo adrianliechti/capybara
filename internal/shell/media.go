@@ -25,7 +25,7 @@ func (s *Shell) at(path []byte) (mounted, []byte) {
 	}
 	if s.Find != nil {
 		d, rest := s.Find(path)
-		if !s.protected(rest) {
+		if !s.protected(d, rest) {
 			return mounted{native: d}, rest
 		}
 	} else if len(path) > 0 && path[0] == '/' {

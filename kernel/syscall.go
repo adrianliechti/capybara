@@ -110,17 +110,60 @@ func (p *process) words(addr, n, access uint64) []uint64 {
 	return unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), n)
 }
 
-func (p *process) wakeFutex(addr, count, mask uint64) uint64 {
-	woken := uint64(0)
-	for i := range p.threads[:p.threadEnd] {
-		w := &p.threads[i]
-		if w.status == waiting && w.futex == addr && w.waitSet&mask != 0 && woken < count {
-			w.status = runnable
-			p.share()
-			woken++
+// A waiter can move from a shared object onto a private word in the
+// process doing the requeue. Keep the identity of that word with the
+// waiter even when it belongs to a different process in the family.
+type futexKey struct{ owner, addr uint64 }
+
+func (p *process) futexKey(addr, op uint64) futexKey {
+	if op&0x80 == 0 {
+		if f := p.mapping(addr); f != nil && f.shared != nil {
+			return futexKey{addr: f.shared.key + (addr - f.base)}
 		}
 	}
-	return woken
+	return futexKey{owner: p.pid, addr: addr}
+}
+
+// The kernel lock covers the comparison, wakeups and changes of key.
+// Moving a waiter leaves its original bitset and timeout in place.
+type futexOp struct {
+	from, to         futexKey
+	wake, move, mask uint64
+	done             uint64
+}
+
+func (op *futexOp) apply(p *process) {
+	for i := range p.threads[:p.threadEnd] {
+		if op.done == op.wake+op.move {
+			return
+		}
+		w := &p.threads[i]
+		if w.status != waiting || w.futex != op.from || w.waitSet&op.mask == 0 {
+			continue
+		}
+		if op.done < op.wake {
+			w.status = runnable
+			p.share()
+		} else {
+			w.futex = op.to
+		}
+		op.done++
+	}
+}
+
+func (p *process) wakeFutex(op futexOp) uint64 {
+	op.apply(p)
+	if p.app.refs > 1 && op.done < op.wake+op.move {
+		for _, q := range processes {
+			if q != nil && q != p && q.app == p.app && !q.exited && !q.execing {
+				op.apply(q)
+				if op.done == op.wake+op.move {
+					break
+				}
+			}
+		}
+	}
+	return op.done
 }
 
 func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
@@ -142,15 +185,7 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 	if b == nil {
 		return badAddress
 	}
-	// FUTEX_PRIVATE_FLAG always addresses this process. Other futexes
-	// on a shared mapping identify the object and offset, so reusing an
-	// unmapped address cannot wake a waiter on the previous object.
-	key := addr
-	if op&0x80 == 0 {
-		if f := p.mapping(addr); f != nil && f.shared != nil {
-			key = f.shared.key + (addr - f.base)
-		}
-	}
+	key := p.futexKey(addr, op)
 	switch command {
 	case 0, 9: // FUTEX_WAIT, FUTEX_WAIT_BITSET
 		if *(*uint32)(unsafe.Pointer(&b[0])) != uint32(val) {
@@ -174,19 +209,22 @@ func (p *process) futex(t *thread, addr, op, val, timeout uint64) uint64 {
 		thisCPU().yield = true
 		return 0
 	case 1, 10: // FUTEX_WAKE, FUTEX_WAKE_BITSET
-		count := uint64(uint32(val))
-		woken := p.wakeFutex(key, count, mask)
-		if key != addr && woken < count {
-			for _, q := range processes {
-				if q != nil && q != p && q.app == p.app && !q.exited && !q.execing {
-					woken += q.wakeFutex(key, count-woken, mask)
-					if woken == count {
-						break
-					}
-				}
-			}
+		return p.wakeFutex(futexOp{from: key, wake: uint64(uint32(val)), mask: mask})
+	case 3, 4: // FUTEX_REQUEUE, FUTEX_CMP_REQUEUE
+		target := t.x[4]
+		if target%4 != 0 || int32(val) < 0 || int32(timeout) < 0 {
+			return invalid
 		}
-		return woken
+		if p.user(target, 4, vm.Read) == nil {
+			return badAddress
+		}
+		if command == 4 && *(*uint32)(unsafe.Pointer(&b[0])) != uint32(t.x[5]) {
+			return again
+		}
+		return p.wakeFutex(futexOp{
+			from: key, to: p.futexKey(target, op), wake: uint64(uint32(val)),
+			move: uint64(uint32(timeout)), mask: mask,
+		})
 	}
 	return unsupported
 }
@@ -282,6 +320,19 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.closeRange(uint32(a), uint32(b), uint32(c))
 	case 17, 34, 35, 36, 38, 43, 44, 45, 48, 49, 50, 52, 53, 54, 55, 56, 61, 78, 79, 80, 88, 276, 291, 439, 452:
 		return p.fileOp(n, a, b, c, d, x[4])
+	case 81, 267: // sync, syncfs
+		if n == 267 {
+			if f := p.file(a); f == nil || (f.kind != regularFile && f.kind != directoryFile) {
+				return badFD
+			}
+		}
+		if p.app != nil && p.app.disk != nil {
+			err := p.app.disk.syncWrites()
+			if n == 267 {
+				return err
+			}
+		}
+		return 0
 	case 46, 47, 62, 67, 68, 69, 70, 82, 83:
 		if p.volume(a) != nil {
 			return p.volumeCall(n, a, b, c, d)
@@ -323,7 +374,7 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.setUmask(a)
 	case 93:
 		if t.clearTID != 0 && p.putInt(t.clearTID, 0) {
-			p.wakeFutex(t.clearTID, 1, 0xffffffff)
+			p.wakeFutex(futexOp{from: p.futexKey(t.clearTID, 0), wake: 1, mask: 0xffffffff})
 		}
 		t.status = unused
 		for p.threadEnd > 0 && p.threads[p.threadEnd-1].status == unused {
@@ -366,8 +417,12 @@ func (p *process) call(t *thread, n uint64) uint64 {
 		return p.prlimit(a, b, c, d)
 	case 120, 121, 123: // sched_getscheduler, sched_getparam, sched_getaffinity
 		return p.scheduling(n, uint64(uint32(a)), b, c)
-	case 124:
-		thisCPU().yield = true
+	case 124: // sched_yield
+		// Only try shared access on the next call if this CPU has
+		// nobody else to run. Oversubscribed workers keep taking turns.
+		c := thisCPU()
+		c.parallel = p.noYieldTarget(c)
+		c.yield = true
 		return 0
 	case 129, 130, 131, 132, 133, 134, 135, 136, 137, 139:
 		return p.signalCall(t, n, a, b, c, d)

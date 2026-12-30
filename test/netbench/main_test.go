@@ -17,6 +17,7 @@ func TestTransfers(t *testing.T) {
 	server := endpoint{listener: ln, peer: ip}
 	for value, count := range map[string]int{"": 4, "16": 16} {
 		t.Setenv("NET_STREAMS", value)
+		t.Setenv("NET_PINGS", value)
 		done := make(chan error, 1)
 		go func() { done <- server.benchmark(1, count) }()
 		if err := run([]string{"connect", ln.Addr().String(), "1"}); err != nil {
@@ -52,5 +53,21 @@ func TestRejectBadData(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestLatencyMismatch(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	a.SetDeadline(time.Now().Add(2 * time.Second))
+	go func() { defer b.Close(); b.Write([]byte("wrong-id")) }()
+	if err := echo(a, false, make([]byte, 8), make([]byte, 8)); err == nil || !strings.Contains(err.Error(), "probe changed") {
+		t.Fatal("unexpected probe result", err)
+	}
+	for _, s := range []string{"-1", "1001", "many"} {
+		t.Setenv("NET_PINGS", s)
+		if err := new(endpoint).benchmark(1, 4); err == nil || !strings.Contains(err.Error(), "NET_PINGS") {
+			t.Fatal("accepted invalid count", s)
+		}
 	}
 }

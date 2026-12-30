@@ -77,6 +77,7 @@ func initMemory() {
 		bootTable(kernelRAM)[i] = kernelPhysical(ram+uintptr(i)<<21) | normal | noExec | 1
 	}
 	bootTable(directRoot)[0] = kernelPhysical(directL1) | tableDesc
+	programEnd := uint64(elfLimit)
 	switch {
 	case onPi():
 		mapPi()
@@ -85,19 +86,20 @@ func initMemory() {
 	default:
 		bootTable(directL1)[510] = device
 		bootTable(directL1)[1] = kernelRAM | tableDesc
-		for addr := uint64(ram + 1<<30); addr < ram+ramSize(); addr += 1 << 30 {
+		programEnd = ram + ramSize()
+		for addr := uint64(ram + 1<<30); addr < programEnd; addr += 1 << 30 {
 			bootTable(directL1)[addr>>30] = addr | normal | noExec | 1
 		}
 	}
 	enableMMU(rootTable+kernelOffset, directRoot+kernelOffset)
-	unpackPrograms()
+	unpackPrograms(programEnd)
 	switch {
 	case onPi():
 		addPiRAM()
 	case onPC():
 		addRegions()
 	default:
-		frames.addRAM(ram, ram+ramSize())
+		frames.addRAM(ram, programEnd)
 	}
 }
 

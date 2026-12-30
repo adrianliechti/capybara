@@ -100,6 +100,10 @@ type Volume struct {
 	UUID   UUID
 	label  [MaxLabel]byte
 
+	// Set after Mount if the device accepts synchronous transfers up to
+	// block.MaxBatch from the mount's transfer buffer.
+	BatchIO bool
+
 	dev      block.Device
 	readOnly bool
 	damaged  bool
@@ -119,6 +123,13 @@ type Volume struct {
 	draft    draft
 	pinned   *File // at most one long read on this mount
 	changes  int
+
+	// Hint for the next copy-on-write allocation. Any intervening
+	// change to the volume invalidates the sequence.
+	lastReplace struct {
+		slot, revision int
+		end            int // block after the last replacement
+	}
 
 	// The host can keep descriptors open across calls from several clients.
 	// A slot number alone is not an identity after removal and reuse.
@@ -141,8 +152,8 @@ func (v *Volume) MountedAt() uint64 { return v.mountedAt }
 // NodeIDs are optional, in-memory identities for a single mount. No metadata
 // or format change is needed on disk. The caller chooses a fresh mount ID.
 type NodeIDs struct {
-	mount, serial uint64
-	generation    [MaxFiles]uint64
+	mount      uint64
+	generation [MaxFiles]uint64
 }
 
 func (v *Volume) TrackNodes(ids *NodeIDs, mount uint64) {
@@ -164,8 +175,7 @@ func (v *Volume) Identity(number int) (uint64, uint64) {
 
 func (v *Volume) invalidateNode(number int) {
 	if v.ids != nil {
-		v.ids.serial++
-		v.ids.generation[number-1] = v.ids.serial
+		v.ids.generation[number-1]++
 	}
 }
 
@@ -407,11 +417,15 @@ func (v *Volume) ReadAt(f *File, offset uint64, b []byte) (int, Result) {
 func round(n int) int { return (n + block.SectorSize - 1) &^ (block.SectorSize - 1) }
 
 func (v *Volume) load(n node, c *cursor, offset uint64, b []byte) Result {
+	limit := MaxSize
+	if v.BatchIO {
+		limit = block.MaxBatch
+	}
 	for len(b) > 0 {
 		start, count := v.find(n, c, int(offset/BlockSize))
 		inside := offset % BlockSize
-		part := min(len(b), MaxSize)
-		if count <= MaxSize/BlockSize {
+		part := min(len(b), limit)
+		if count <= limit/BlockSize {
 			part = min(part, count*BlockSize-int(inside))
 		}
 		if err := v.transfer(start, inside, b[:part], false); err != OK {

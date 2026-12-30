@@ -381,7 +381,10 @@ func (p *process) fileOp(n, a, b, c, d, e uint64) uint64 {
 	}
 	if v := p.app.disk; v != nil {
 		v.lock()
-		result := p.diskOp(n, a, b, c, d, e)
+		result := v.writeErr
+		if result == 0 {
+			result = p.diskOp(n, a, b, c, d, e)
+		}
 		v.unlock()
 		return result
 	}

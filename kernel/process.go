@@ -36,15 +36,18 @@ const (
 
 type thread struct {
 	registers
+	// Keep the status scanned by pipe users away from registers
+	// written on every user/kernel transition on another CPU.
+	threadSignals
 	status                       int32
 	running                      bool // on some CPU
 	restoreMask                  bool
-	tid, deadline, futex         uint64
+	tid, deadline, waitPID       uint64
+	futex                        futexKey
 	blocked                      *description
 	source                       *description // input retained by a blocked transfer
 	ioAddr, ioSize               uint64
 	mask, alt, altSize, waitCall uint64
-	threadSignals
 	threadClock
 	waitSet, clearTID uint64
 	lock              fs.RecordLock
@@ -96,6 +99,8 @@ type process struct {
 	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
 	web          bool // the web console, which is admin too
+	mole         bool // the connection to Mole, also admin
+	cloud        bool // the setup of a server in a cloud, also admin
 	asks         bool // for a password on the console
 	silent       bool // ends without a message
 	output       int
@@ -204,7 +209,9 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.inspect = string(cmd) == "inspect"
 	p.asks = string(cmd) == "password" || string(cmd) == "wifi"
 	p.web = string(cmd) == "web"
-	p.slot, p.admin = slot, string(cmd) == "serve" || p.web || p.asks
+	p.mole = string(cmd) == "mole"
+	p.cloud = string(cmd) == "cloud"
+	p.slot, p.admin = slot, string(cmd) == "serve" || p.web || p.mole || p.asks || p.cloud
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
@@ -408,9 +415,6 @@ func (p *process) resources(config *guest.Config, external uint64) string {
 
 // remove releases everything that a process has.
 func (p *process) remove() {
-	if p == export.worker {
-		export.release()
-	}
 	if p.guestPID != 0 {
 		if q := byPID(p.guestPID); q != nil {
 			q.streaming = false // Ctrl-T, closed SSH channel or killed launcher
@@ -463,8 +467,13 @@ func (p *process) remove() {
 // until the next interrupt. The shell calls it whenever it waits.
 func step() {
 	c := thisCPU()
+	parked := c.parked
+	c.parked = false
 	c.irqs &^= irqKick
 	c.leave()
+	if c.index == 0 && c.irqs&irqNetwork != 0 && link == &nic {
+		nic.moderate()
+	}
 	serviceNetwork()
 	if c.provoked != 0 {
 		provoke(c.provoked)
@@ -482,6 +491,15 @@ func step() {
 	}
 	now := counter()
 	deadline := now + frequency()/100
+	if store != nil && store.pending.disk != nil && !store.busy {
+		if now >= store.pending.deadline {
+			store.Lock()
+			store.Unlock()
+			now = counter()
+		} else {
+			deadline = min(deadline, store.pending.deadline)
+		}
+	}
 	if c.index == 0 {
 		pollDevices(now, &deadline)
 	}
@@ -511,6 +529,9 @@ func step() {
 	if us := lan.SendDelay(); us != 0 {
 		deadline = min(deadline, now+us*frequency()/1000000)
 	}
+	if c.index == 0 && nic.polling {
+		deadline = min(deadline, now+frequency()/20000) // at most 50 us
+	}
 	c.nextTimer = deadline
 	armTimer(deadline)
 	// Hold the lock continuously from selection until run marks the
@@ -521,16 +542,47 @@ func step() {
 			continue
 		}
 		if id := p.pick(); id >= 0 {
-			c.turn, p.current = p.slot, id
-			t := &p.threads[id]
-			start := counter()
-			p.run()
-			p.accountTime(t, counter()-start)
+			c.turn = p.slot
+			p.dispatch(c, id, now)
 			return
 		}
 	}
 	if c.index != 0 || !typed() {
+		if parked && now-c.lastPark < frequency()/10000 {
+			c.shortIdle()
+			return
+		}
 		idle()
+	}
+}
+
+// In a lone process, voluntary yields and futex waits can
+// hand off directly to a runnable peer. Revisit devices and waiters
+// after at most 16 turns. Stop starting turns after 20 us, on an
+// interrupt or at the next timer, whichever comes first.
+func (p *process) dispatch(c *processor, id int, now uint64) {
+	limit := min(c.nextTimer, now+frequency()/50000)
+	for turns := 1; id >= 0; turns++ {
+		p.current = id
+		t := &p.threads[id]
+		start := counter()
+		rotate := p.run()
+		end := counter()
+		p.accountTime(t, end-start)
+
+		c.parked = false
+		if t.status == waiting && p.cpus&(p.cpus-1) != 0 {
+			c.parked = c.lastPark != 0 && end-c.lastPark < frequency()/10000
+			c.lastPark = end
+		}
+		if !rotate || c.irqs != 0 || end >= limit || turns == 16 {
+			return
+		}
+		if p.stopped || p.exited || p.execing || !p.uses(c.index) || p.pending.bits != 0 ||
+			len(processes) != 1 || processes[0] != p {
+			return
+		}
+		id = p.pick()
 	}
 }
 
@@ -617,10 +669,12 @@ func (p *process) pick() int {
 }
 
 // run lets the current thread go on until it blocks or its slice ends.
-func (p *process) run() {
+// It reports whether we may switch peers with the existing timer.
+func (p *process) run() (rotate bool) {
 	p.activate()
 	c, t := thisCPU(), &p.threads[p.current]
 	t.running = true
+	faulted := false
 	for c.yield = false; !c.yield && !p.exited && !p.execing && !p.stopped; {
 		if (p.pending.bits|t.pending.bits)&^t.mask != 0 {
 			p.handleSignals(t)
@@ -639,9 +693,15 @@ func (p *process) run() {
 		}
 		reason := t.trap()
 		if reason == trapSyscall {
+			faulted = false
 			t.syscall, t.arg = t.x[8], t.x[0]
 			n := t.syscallNumber()
 			result := p.call(t, n)
+			// A timed wait can hand off directly when the timer will
+			// already bring us back in time. Notify the home CPU
+			// of an earlier deadline below, as for any other wait.
+			rotate = c.yield && (n == 124 || n == 98 && t.status == waiting &&
+				(t.deadline == 0 || t.deadline >= c.nextTimer))
 			if (result == again || result == connectPending) && t.status == runnable {
 				p.waitIO(t, n, result)
 			}
@@ -656,6 +716,11 @@ func (p *process) run() {
 			continue
 		}
 		if reason != 0 && (p.fault(t.far, reason) || t.pageAbort() && p.resolved(t.far, reason)) {
+			// An isolated fault followed by a syscall rarely benefits from
+			// shared access. Opt in after two faults, and stay opted in
+			// if a queued writer just interrupted a shared attempt.
+			c.parallel = c.parallel || faulted
+			faulted = true
 			continue
 		}
 		if reason == 0 && p.emulate(&t.registers) {
@@ -685,6 +750,7 @@ func (p *process) run() {
 	if p.exited || t.status != runnable && t.deadline != 0 && t.deadline < cpus[p.cpu].nextTimer {
 		p.kick()
 	}
+	return
 }
 
 func (p *process) outOfMemory() bool {
@@ -718,6 +784,14 @@ func (p *process) finish() {
 	}
 	if p.asks {
 		p.asked()
+		return
+	}
+	if p.cloud {
+		p.joinedCloud()
+		return
+	}
+	if p.mole {
+		p.moleEnded()
 		return
 	}
 	if p.hostShell() && attached == p {

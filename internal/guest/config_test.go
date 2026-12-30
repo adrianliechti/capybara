@@ -157,3 +157,20 @@ func TestPublishedPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWriteback(t *testing.T) {
+	var c Config
+	if err := c.Parse([]byte("guest=native files=work writeback=on")); err != "" || !c.Writeback {
+		t.Fatal("writeback rejected", err)
+	}
+	for _, config := range []string{"guest=native files=work", "guest=native files=work writeback=off", "guest=native"} {
+		if err := c.Parse([]byte(config)); err != "" || c.Writeback {
+			t.Fatal("unexpected writeback", config, err)
+		}
+	}
+	for _, config := range []string{"guest=native writeback=on", "guest=timmy files=work writeback=on", "guest=native files=work writeback=yes"} {
+		if c.Parse([]byte(config)) == "" {
+			t.Fatal("accepted", config)
+		}
+	}
+}

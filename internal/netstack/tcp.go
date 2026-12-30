@@ -138,6 +138,9 @@ func (c *Socket) room() int {
 }
 
 func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
+	if s.pendingACK == c && flags&ack != 0 {
+		s.pendingACK = nil // also covered by a piggybacked ACK
+	}
 	h := 20
 	offer := flags == syn || flags&syn != 0 && c.scaled
 	if flags&syn != 0 {
@@ -179,6 +182,9 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	} else if flags == ack && h > 20 {
 		c.writeSACK(p[20:h])
 	}
+	if s.lan != nil && s.lan.TCPOutput != nil && s.wireTCP(c, h, offset, size) {
+		return
+	}
 	if size > 0 {
 		start := (c.txHead + offset) % len(c.tx)
 		n := buffer.Copy(p[h:], c.tx[start:])
@@ -211,6 +217,18 @@ func (s *Stack) acknowledge(c *Socket) {
 // closed by its application can still need its bytes for retransmission.
 func (s *Stack) tryBulk(c *Socket) {
 	c.triedBulk = true
+	// A single sender on a short link can use the controller's share
+	// without increasing the fixed memory reserved for every host.
+	// Fall back to the shared ring if the bounded pool is full.
+	if w := s.lan; c.delay == 0 && c.linkWindow != 0 && w.Buffers != nil && w.tcpShare() >= firstWindow {
+		s.growSend(c)
+		if len(c.tx) > len(c.ownTX) {
+			return
+		}
+	}
+	if s.bulk == nil {
+		return
+	}
 	for i := range s.sockets[:s.top] {
 		q := &s.sockets[i]
 		if q != c && q.proto == TCP && q.txLen != 0 && q.err == 0 {
@@ -238,7 +256,7 @@ func (s *Stack) writeTCP(c *Socket, data []byte) (int, int) {
 		if c.delay != 0 && len(c.tx) < maxWindow && c.cwnd >= len(c.tx)/2 && s.lan.deliveryWindow(c) > len(c.tx)/2 {
 			s.growSend(c)
 		}
-		if s.bulk != nil && !c.triedBulk && len(c.tx) == len(c.ownTX) && c.cwnd >= len(c.tx) {
+		if !c.triedBulk && len(c.tx) == len(c.ownTX) && c.cwnd >= len(c.tx) {
 			s.tryBulk(c)
 		}
 	}
@@ -296,8 +314,15 @@ func (c *Socket) measureRTT(n int, now uint64) {
 	}
 	// Handshakes can take longer than the shortest data RTT.
 	r := int(max(1, now-c.sentAt))
-	if c.delay != 0 && r < int(c.delay) {
-		c.delay = uint32(max(1000, r))
+	if c.delay != 0 {
+		// A scheduling pause during the handshake can put a short
+		// connection on the paced path. Require a fresh data sample
+		// and a prior smoothed RTT below half the entry threshold.
+		if now > c.sentAt && r < minDelay/2 && c.srtt > 0 && c.srtt < minDelay/2 {
+			c.delay, c.nextSend = 0, 0
+		} else if r < int(c.delay) {
+			c.delay = uint32(max(1000, r))
+		}
 	}
 	if c.srtt == 0 {
 		c.srtt, c.rttvar = r, r/2
@@ -489,8 +514,10 @@ func (c *Socket) takeOptions(options []byte) {
 	}
 }
 
-func (s *Stack) inputTCP(src IP, b []byte) bool {
-	if len(b) < 20 || checksum(b, pseudo(src, s.Address, TCP, len(b))) != 0 {
+func (s *Stack) inputTCP(src IP, b []byte) bool { return s.receiveTCP(src, b, false) }
+
+func (s *Stack) receiveTCP(src IP, b []byte, checked bool) bool {
+	if len(b) < 20 || !checked && checksum(b, pseudo(src, s.Address, TCP, len(b))) != 0 {
 		return false
 	}
 	h := int(b[12]>>4) * 4
@@ -585,6 +612,11 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 		}
 		return true
 	}
+	// Preserve the duplicate ACK for a gap or a retransmission. First
+	// acknowledge the preceding in-order data, then report the gap.
+	if s.pendingACK == c && seq != c.next {
+		s.acknowledge(c)
+	}
 	if flags&ack == 0 || flags&syn != 0 || int32(a-c.txNext()) > 0 {
 		s.acknowledge(c)
 		return false
@@ -666,6 +698,10 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			s.lan.inboundAt = s.lan.micros
 		}
 		before := c.next
+		// Pair only full in-order segments on unpaced links. Reassembly,
+		// FIN, a shrinking window and every second segment get an ACK now.
+		pair := s.lan != nil && s.lan.batch && s.pendingACK == nil && c.delay == 0 &&
+			seq == before && len(data) == MTU-40 && flags&^(ack|psh) == 0 && c.count == 0 && !c.hasFIN
 		c.receiveTCP(seq, data, flags&fin != 0)
 		if c.linkWindow > 0 && c.next != before {
 			// Grow by at most the amount received. If our share fell,
@@ -678,8 +714,48 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 			share := s.lan.wireWindow(c)
 			c.linkWindow = max(c.advertised-consumed, min(c.linkWindow+n, share))
 		}
-		s.acknowledge(c)
+		if pair && c.next-before == uint32(len(data)) && c.room() >= 2*(MTU-40) {
+			s.pendingACK = c
+		} else {
+			s.acknowledge(c)
+		}
 	}
 	s.flushTCP(c)
 	return true
+}
+
+// Only bypass the switch on a resolved unicast route with one host.
+// Queued ARP packets and traffic between guests need software checksums.
+func (s *Stack) wireTCP(c *Socket, header, offset, size int) bool {
+	w := s.lan
+	dst := c.peer.IP
+	if w.count != 1 || w.hosts[0] != s || !unicast(dst) || s.isBroadcast(dst) {
+		return false
+	}
+	hop := dst
+	if hop&s.Mask != s.Address&s.Mask {
+		hop = s.Gateway
+	}
+	if hop == 0 {
+		return false
+	}
+	for i := range s.neighbors {
+		e := &s.neighbors[i]
+		if e.ip == hop && e.expires > s.now && e.mac[0]&1 == 0 {
+			s.ethernet(e.mac, etherIP)
+			s.buildIP(dst, TCP, header+size)
+			var a, b []byte
+			if size > 0 {
+				start := (c.txHead + offset) % len(c.tx)
+				n := min(size, len(c.tx)-start)
+				a, b = c.tx[start:start+n], c.tx[:size-n]
+			}
+			if !w.TCPOutput.SendTCP(s.frame[:34+header], a, b) {
+				return false
+			}
+			s.Sent++
+			return true
+		}
+	}
+	return false
 }

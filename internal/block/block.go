@@ -5,10 +5,13 @@ package block
 const (
 	SectorSize  = 512
 	MaxTransfer = 64 << 10
+	MaxBatch    = 256 << 10
 )
 
-// A Device transfers whole contiguous sectors. Flush orders and commits
-// all preceding writes. No caller buffer is retained after a call.
+// A Device transfers whole contiguous sectors up to MaxTransfer.
+// A mounted filesystem can opt in to transfers up to MaxBatch when
+// supported by the device. Flush orders and commits all preceding
+// writes. No caller buffer is retained after a call.
 type Device interface {
 	Sectors() uint64
 	ReadOnly() bool
@@ -38,6 +41,11 @@ func CardStart(sector []byte) uint64 {
 }
 
 func Valid(capacity, sector uint64, size int) bool {
-	return size > 0 && size <= MaxTransfer && size%SectorSize == 0 &&
+	return size <= MaxTransfer && ValidBatch(capacity, sector, size)
+}
+
+// ValidBatch checks the entire range before a batch can be split.
+func ValidBatch(capacity, sector uint64, size int) bool {
+	return size > 0 && size <= MaxBatch && size%SectorSize == 0 &&
 		sector < capacity && uint64(size/SectorSize) <= capacity-sector
 }

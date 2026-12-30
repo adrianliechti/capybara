@@ -54,6 +54,10 @@ const (
 const filesName = ".files"
 
 type Store struct {
+	// This store can live on a different device from the filesystem.
+	// Set after Mount if the device accepts transfers up to block.MaxBatch.
+	BatchIO bool
+
 	dev      block.Device
 	tables   [2]page
 	active   int
@@ -146,7 +150,7 @@ func StoreMemory(chunks int) int { return block.MaxTransfer + 2*chunks }
 
 // Format writes an empty table.
 func (s *Store) Format(d block.Device) Result {
-	s.dev = nil
+	s.dev, s.BatchIO = nil, false
 	if StoreChunks(d.Sectors()) == 0 {
 		return TooSmall
 	}
@@ -220,7 +224,7 @@ func validTable(p *page) bool {
 // Mount reads the table and all maps. It keeps the caller's memory, see
 // StoreMemory.
 func (s *Store) Mount(d block.Device, memory []byte) Result {
-	s.dev = nil
+	s.dev, s.BatchIO = nil, false
 	n := StoreChunks(d.Sectors())
 	if n == 0 {
 		return TooSmall
@@ -723,16 +727,20 @@ func (h *Handle) Valid(offset uint64, size int) bool {
 }
 
 // part is the length of the transfer that one request and chunk can do.
-func part(offset uint64, size int) int {
-	return min(size, block.MaxTransfer, int(ChunkSize-offset%ChunkSize))
+func part(offset uint64, size, limit int) int {
+	return min(size, limit, int(ChunkSize-offset%ChunkSize))
 }
 
 func (s *Store) Read(h *Handle, offset uint64, b []byte) Result {
 	if !h.Valid(offset, len(b)) {
 		return IOError
 	}
+	limit := block.MaxTransfer
+	if s.BatchIO {
+		limit = block.MaxBatch
+	}
 	for len(b) > 0 {
-		n := part(offset, len(b))
+		n := part(offset, len(b), limit)
 		c := h.chunks[offset/ChunkSize]
 		have := n
 		if c == 0 {
@@ -761,8 +769,12 @@ func (s *Store) Write(h *Handle, offset uint64, b []byte) Result {
 	if !h.Valid(offset, len(b)) {
 		return IOError
 	}
+	limit := block.MaxTransfer
+	if s.BatchIO {
+		limit = block.MaxBatch
+	}
 	for len(b) > 0 {
-		n := part(offset, len(b))
+		n := part(offset, len(b), limit)
 		c := h.chunks[offset/ChunkSize]
 		if c == 0 || s.count(c) != 1 {
 			if err := s.Claim(h, offset); err != OK {

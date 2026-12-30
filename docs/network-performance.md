@@ -1,12 +1,14 @@
 # Network performance
 
+See [the ARM64 comparison](parallel-performance.md#networking) for paired Capybara and Linux runs with the same binaries and virtual links.
+
 [netbench](../test/netbench) moves a known pattern between two TCP endpoints. Each run has five transfers. The listener sends and receives on one stream, then sends and receives on multiple streams (four by default). The last transfer runs one stream in each direction simultaneously. Both ends report directions relative to the listener.
 
 Each transfer carries `NET_MIB` MiB **in total**, divided evenly among its streams. The rate is verified payload in decimal Mbit/s, summed over the streams. Timing at the listener starts with its ready signal after all connections have opened. It includes the pattern check on every 64 KiB block and the final acknowledgment from each receiver. Each block identifies its stream and position. Linux and Capybara also report retransmissions from the local sockets' TCP_INFO. Check the sending end for a retransmission count.
 
 ## Repeating the tests
 
-Choose a path according to what you want to measure.
+Choose a path according to what you want to measure. For a physical ConnectX-6 Lx, see [the optional driver and offline tests](connectx.md).
 
 | Command | Path |
 | --- | --- |
@@ -17,6 +19,8 @@ Choose a path according to what you want to measure.
 | `make bench-net-pair NET_RATE=1000 NET_MIB=64 NET_RUNS=3` | Compare single and parallel streams on a simulated gigabit link |
 | `make bench-net-pair NET_RATE=1000 NET_DELAY_US=5000 NET_QUEUE=64 NET_MIB=16 NET_RUNS=3` | Add 10 ms round trip with a short queue |
 | `make ARCH=arm64 PLATFORM=pc bench-net-pair` | Two UEFI ARM64 servers with VirtIO PCI |
+| `make ARCH=arm64 PLATFORM=pc NIC=e1000e bench-net-pair NET_PINGS=200` | ARM64 UEFI using the Intel 82574L. Other models include `igb` and `rtl8139`. |
+| `make ARCH=arm64 PLATFORM=pc NIC=igb bench-net-pair NET_MIB=127 NET_STREAMS=16 NET_PINGS=350` | Repeated ring wraps and a final partial batch. Repeat with `e1000e`, `rtl8139` and `virtio-net-pci`. |
 | `make ARCH=amd64 PLATFORM=pc NIC=igb bench-net` | A UEFI PC with an Intel 82576. Other choices include `e1000e`, `rtl8139` and `virtio-net-pci`. |
 | `make ARCH=amd64 PLATFORM=pc NIC=rtl8139 bench-net-pair NET_STREAMS=16` | Two PCs using the same emulated controller and independent Capybara stacks |
 | `make bench-net-pi4` | Emulated Pi 4 with the GENET driver |
@@ -26,11 +30,17 @@ The QEMU runs use disposable disks and the native Linux ABI. The single-guest te
 
 The default is one boot per machine and 64 MiB per transfer. For example, `make bench-net-pair NET_MIB=128 NET_STREAMS=8 NET_RUNS=3` performs three runs with a fresh pair each time. Use 1 to 1024 MiB and 2, 4, 8 or 16 parallel streams. Compare medians on the same host with similar load. A bad byte, timeout or failed guest fails the test. There is no host-dependent minimum speed. With Go 1.27, prefix the in-memory benchmark with `GOEXPERIMENT=simd` to use the kernel's default checksum implementation.
 
+Set `NET_PINGS=350` to add verified eight-byte request/reply measurements. The [listener](../test/netbench/latency.go) measures a steady exchange, an exchange after an untimed 64 KiB round trip, and an exchange after a 2 ms pause. Each phase discards a warm-up and reports p50, p95, p99 and maximum round-trip time in microseconds. Set `NET_PINGS=0` for throughput alone. These probes use an established TCP connection.
+
+The [PCI tests](../test/pc_test.go) exercise DHCP, ping, a 1 MiB transfer and reboot with each emulated adapter. ARM64 also boots with an Intel controller ahead of VirtIO to check the preference. USB and Raspberry Pi Ethernet drivers have separate tests. Emulation does not establish throughput, DMA coherence or interrupt behavior on a particular physical board.
+
 Only the pair supports `NET_RATE`. Zero connects the two QEMU processes directly. At 1 to 1000 Mbit/s a [relay](../test/netbench_link_test.go) schedules Ethernet frames separately in each direction. It includes minimum frame padding, CRC, preamble and interframe gap, then adds `NET_DELAY_US` microseconds each way (0 to 50,000, default 350). Each queue holds the wire time of `NET_QUEUE` full frames (1 to 4,096, default 64). The relay reports how many frames it discarded on overflow across all five transfers. Host scheduling can add delay. Allow for the five-minute timeout per machine and 30 minutes for all runs. Use smaller samples on slow links, for instance `NET_MIB=4` at 1 Mbit/s.
 
 On the delayed gigabit path, repeat with `NET_QUEUE=4096` to separate queue overflow from limits on outstanding bytes. A gigabit link with a round trip of 10 ms needs about 1.25 MB in flight. Check the relay drops and each sender's retransmissions alongside the rates. For a longer run, change `NET_MIB` to 64. The [measurements](kernel-scaling.md) include both queue sizes and a Linux control.
 
 `go test -run '^TestTCP(Window|SACK)' ./internal/netstack` exercises [window growth](../internal/netstack/window_test.go), retransmission, receive gaps, storage limits, cleanup and duplex traffic. The [selective acknowledgment tests](../internal/netstack/sack_test.go) cover negotiation, malformed options, out-of-order ranges and recovery. The [pacing test](../internal/netstack/pacing_test.go) runs four streams each way over a simulated 100 Mbit/s link with a 40 ms round trip. It checks every byte and rejects queue drops and retransmissions. Its clock advances in fixed steps so host scheduling does not change the result. `go test -tags=integration -run '^TestLink' ./test` checks the relay's serialization time, delay and queue accounting without starting a VM.
+
+The [pacing test](../internal/netstack/pacing_test.go) models a 1 Gbit/s link with 5 ms delay each way and batched acknowledgments. It checks four and sixteen streams and a duplex exchange. The slower profile uses eight streams in both directions at 100 Mbit/s. Run `go test -count=25 -run '^TestTCPWindowPacing$' ./internal/netstack` without starting QEMU.
 
 The [loss test](../internal/netstack/throughput_test.go) first warms up four connections, then discards the next four consecutive data segments from each one. All 128 KiB must arrive in order, with 16 retransmissions and no timer ticks. The [scripted peer](../internal/netstack/recovery_test.go) also checks the retransmission timer on a slow link, timeout recovery, wrapping sequence numbers, a shrinking receive window, and reopening after a rejected one-byte probe. The shared buffer test moves a send queue containing a gap across the end of the ring. It closes the sender before the last acknowledgment and checks that both streams arrive intact. In the regular [UEFI test](../test/pc_test.go), each supported NIC pings the gateway, downloads 1 MiB from a local HTTP server and reboots. The test compares the stored file byte for byte. This transfer wraps even a 512-entry receive ring.
 

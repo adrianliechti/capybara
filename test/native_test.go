@@ -182,6 +182,131 @@ func runNative(t *testing.T, m *machine, free int, want string) {
 	}
 }
 
+// Stop the emulator while the mount is live. Inspect the raw volume
+// from the host so a fresh mount cannot hide a stale read cache.
+func TestNativeWriteback(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	for _, mode := range []string{"exit", "idle", "busy"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "outer.img")
+			image(t, "create", path, "128")
+			image(t, "import-image", path, "program", elf)
+			m := withDisk(t, path)
+			m.expect("volume create home 64", "")
+			m.expect("write writer.vm guest=native image=program files=home cpus=4 writeback=on arg=writeback arg="+mode, "")
+			free := m.free()
+			m.send("start writer")
+			if out := m.until(prompt); !strings.Contains(out, "Started process") {
+				t.Fatal(out)
+			}
+			if mode == "exit" {
+				if exit := m.until(prompt); !strings.Contains(exit, "writer exited with status 0") {
+					m.send("log writer")
+					t.Fatal(exit, m.until(prompt))
+				}
+				if m.free() != free {
+					t.Fatal("writeback retained memory")
+				}
+				m.stop()
+			} else {
+				m.send("attach writer")
+				if mode == "idle" {
+					m.until("timer elapsed\n")
+				} else {
+					m.until("writing pages\n")
+					time.Sleep(9 * time.Millisecond)
+				}
+				if err := m.cmd.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				m.cmd.Wait()
+			}
+			home := filepath.Join(dir, "home.img")
+			image(t, "check", path)
+			image(t, "export", path, "home", home)
+			diskTool(t, "--native", "check", home)
+			raw := []byte(diskTool(t, "--native", "cat", home, "record"))
+			if len(raw) != 768<<10 {
+				t.Fatal("wrong file length", len(raw))
+			}
+			const page = 4096
+			for i := 0; i < len(raw)/page; i++ {
+				var want byte
+				if i < 10 {
+					want = byte(i + 1)
+				}
+				if mode == "busy" && i >= 64 {
+					want = raw[i*page]
+					if want == 0 {
+						t.Fatal("lost completed range", i)
+					}
+				}
+				if !bytes.Equal(raw[i*page:(i+1)*page], bytes.Repeat([]byte{want}, page)) {
+					t.Fatal("stale or torn page", i)
+				}
+			}
+		})
+	}
+}
+
+// Retain clean pages across successive opens. Replace the volume with
+// a clone in the same slot, then rewrite again. A stale page can give
+// the right new data but the wrong CRC, so verify both disks offline.
+func TestNativeReadCache(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "outer.img")
+	image(t, "create", path, "160")
+	image(t, "import-image", path, "program", elf)
+	m := withDisk(t, path)
+	m.expect("volume create home 64", "")
+	for _, mode := range []string{"seed", "original", "change", "changed"} {
+		m.expect("write "+mode+".vm guest=native image=program files=home writeback=on arg=readcache arg="+mode, "")
+	}
+	run := func(mode string) {
+		t.Helper()
+		free := m.free()
+		m.send("start " + mode)
+		if got := m.until(prompt); !strings.Contains(got, "Started process") {
+			t.Fatal(got)
+		}
+		exit := m.until(prompt)
+		m.send("log " + mode)
+		log := m.until(prompt)
+		if !strings.Contains(exit, mode+" exited with status 0") || !strings.Contains(log, "cache ok") {
+			t.Fatal(mode, exit, log)
+		}
+		if m.free() != free {
+			t.Fatal("retained allocated pages", mode)
+		}
+	}
+	run("seed")
+	run("original")
+	m.expect("volume clone home backup", "")
+	run("original")
+	run("change")
+	run("changed")
+	m.expect("volume rm home", "")
+	m.expect("volume clone backup home", "")
+	run("original")
+	run("change")
+	run("changed")
+	m.stop()
+	image(t, "check", path)
+	for _, name := range []string{"backup", "home"} {
+		vol := filepath.Join(dir, name+".img")
+		image(t, "export", path, name, vol)
+		diskTool(t, "--native", "check", vol)
+	}
+}
+
 func TestNative(t *testing.T) {
 	elf := os.Getenv("TEST_NATIVE")
 	if elf == "" {
@@ -287,6 +412,8 @@ func TestNative(t *testing.T) {
 	m.expect("write app.vm image=program guest=native files=home cpus=4", "")
 	runNative(t, m, free, "fresh")
 	runNative(t, m, free, "existing")
+	m.expect("write app.vm image=program guest=native files=home cpus=4 writeback=on", "")
+	runNative(t, m, free, "existing")
 	m.expect("cat private", "hidden\n")
 	m.stop()
 	home := filepath.Join(t.TempDir(), "home.img")
@@ -294,6 +421,11 @@ func TestNative(t *testing.T) {
 	image(t, "--native", "check", home)
 	if data := image(t, "--native", "cat", home, "persistent"); data != "first" {
 		t.Fatalf("exported application data %q", data)
+	}
+	pages := bytes.Repeat([]byte{37}, 3*4096)
+	pages[4096]++
+	if data := image(t, "--native", "cat", home, "pages"); data != string(pages) {
+		t.Fatal("lost aligned rewrite on remount")
 	}
 	if files := image(t, "--native", "ls", home); strings.Contains(files, ".open-") {
 		t.Fatalf("unlinked names left on the volume\n%s", files)

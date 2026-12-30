@@ -421,6 +421,32 @@ func TestDirectories(t *testing.T) {
 	}
 }
 
+// QEMU virt starts its RAM at the kernel base. On a small machine
+// the allocator must not offer the rest of the first GiB as free RAM.
+func TestSmallMemory(t *testing.T) {
+	const loader = "loader,addr=0x41fff014,data="
+	flags := os.Getenv("QEMUFLAGS")
+	if os.Getenv("TEST_ARCH") != "arm64" || !strings.Contains(flags, loader) {
+		t.Skip("requires the ARM64 direct loader")
+	}
+	args := strings.Fields(flags)
+	for i, arg := range args {
+		switch {
+		case arg == "-m":
+			args[i+1] = "192"
+		case strings.HasPrefix(arg, loader):
+			args[i] = loader + "192,data-len=4"
+		}
+	}
+	t.Setenv("QEMUFLAGS", strings.Join(args, " "))
+	m := boot(t)
+	checkKernel(t, m.until(prompt))
+	if free := m.free(); free < 96*1024 || free > (192-32)*1024 {
+		t.Fatalf("192 MiB machine reported %d KiB free", free)
+	}
+	m.stop()
+}
+
 func TestNoDisk(t *testing.T) {
 	m := boot(t)
 	missing := "no VirtIO block device"

@@ -26,6 +26,7 @@ type Config struct {
 	Image, Kind   []byte
 	Run           []byte // the image of a container, for Timmy
 	Files         []byte // private WFS2 volume for a native application
+	Writeback     bool   // coalesce short overwrites to a native files volume
 	Grow          bool   // that volume takes the free space of the disk at each start
 	Args          [MaxArgs][]byte
 	ArgCount      int
@@ -131,6 +132,8 @@ func (c *Config) set(key, value []byte) string {
 			return "files must name a volume on the main disk"
 		}
 		c.Files = value
+	case "writeback":
+		return option(&c.Writeback, value, "writeback must be on or off")
 	case "grow":
 		return option(&c.Grow, value, "grow must be on or off")
 	case "arg":
@@ -215,12 +218,15 @@ func (c *Config) set(key, value []byte) string {
 			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 		}
 	default:
-		return "unknown key, expected image, guest, run, files, grow, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
+		return "unknown key, expected image, guest, run, files, grow, writeback, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
 	}
 	return ""
 }
 
 func (c *Config) validate() string {
+	if c.Writeback && c.Files == nil {
+		return "writeback needs files"
+	}
 	if c.Grow && c.Files == nil {
 		return "grow needs files"
 	}

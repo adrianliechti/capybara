@@ -37,8 +37,6 @@ cd /
 
 The extra space after the second quote in the `append` command becomes part of the text. The Go console's `cat` shows the first 64 KiB. Zsh's `cat` streams the full file. To transfer files to another computer, use [SFTP](machines.md#work-with-files) as the administrator.
 
-For a [network mount](nfs.md), run `system nfs on` and `system nfs add photos /mnt/PHOTOS 192.168.1.20` in Zsh. This shares the mounted filesystem at `HOST:/photos` with one IPv4 client. Read-only disks stay read-only. Remove and re-add a named export after remounting its disk.
-
 ```text
 cd /mnt/SHARE/inbox
 get message.txt
@@ -156,7 +154,6 @@ For the hardware check, start with a known image and keep its file hashes elsewh
 | `make test-media-apfs-native` | [macOS round trips](#apfs-on-macos) including all offline checks, native mounts, metadata comparisons and unsupported features |
 | `make PLATFORM=pc test` | QEMU USB with mixed partitions and 4 KiB logical-sector exFAT and APFS devices |
 | `make PLATFORM=pc test-ssh` | Pipelined SFTP uploads, random writes, cold readback, metadata changes, rename, hot unplug and replacement with a cloned disk |
-| `make PLATFORM=pc test-nfs` | Linux NFSv4.2 writes to exFAT, NTFS, ext4 and APFS, cold readback, large directories and stale handles |
 | [Pi 5 host shell tests](host-shell.md#test) | Zsh and SFTP on mixed USB filesystems, UUID shortcuts, large directory listings and stale handles |
 | `make bench-media-ram MEDIA_RUNS=5` | Host RAM comparison with five passes per filesystem |
 | `make PLATFORM=pc bench-media-pc` | Compare all five filesystems in kernel RAM and the four external formats on emulated PC USB |

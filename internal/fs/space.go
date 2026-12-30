@@ -73,8 +73,9 @@ func (v *Volume) run(start, limit int) int {
 
 // allocate finds up to a number of blocks in one piece. A file goes on where
 // it ends. A large one then gets a chunk of the store for itself, and a small
-// one a place between the others.
-func (v *Volume) allocate(after, want int, large bool) (start, count int) {
+// one a place between the others. Prefer a longer hole for sequential
+// replacement, but only reserve the blocks in the current request.
+func (v *Volume) allocate(after, want, prefer int, large bool) (start, count int) {
 	outside := len(v.blocks) != 0
 	if after != 0 && (after >= homeBlocks || !large || !outside) {
 		if n := v.run(after, want); n != 0 {
@@ -86,26 +87,37 @@ func (v *Volume) allocate(after, want int, large bool) (start, count int) {
 			return start, v.run(start, want)
 		}
 	}
-	if start, count = v.gap(0, homeBlocks, want); count == want {
-		return start, count
+	if start, count = v.gap(0, homeBlocks, prefer); count >= prefer {
+		return start, want
 	}
 	if outside {
+		// Once the request fits, look at most 32 chunks farther.
+		left := 32
 		for c := range len(v.blocks) / 4 {
+			if count >= want {
+				if left == 0 {
+					return start, want
+				}
+				left--
+			}
 			if !v.mapped(c) || v.emptyChunk(c) {
 				continue
 			}
 			first := homeBlocks + c*chunkBlocks
-			if at, n := v.gap(first, first+chunkBlocks, want); n == want {
-				return at, n
+			if at, n := v.gap(first, first+chunkBlocks, prefer); n == prefer {
+				return at, want
 			} else if n > count {
 				start, count = at, n
 			}
+		}
+		if count >= want {
+			return start, want
 		}
 		if at := v.freshChunk(); at != 0 {
 			return at, v.run(at, want)
 		}
 	}
-	return start, count
+	return start, min(want, count)
 }
 
 // gap returns the first free place that is large enough, or the largest.

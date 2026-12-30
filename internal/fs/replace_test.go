@@ -470,3 +470,202 @@ func TestPositionedLongChain(t *testing.T) {
 		}
 	}
 }
+
+// Clean bytes from a locked mount can replace the read for the CRC delta.
+// Only exact matches can skip the data phase. A hit must still publish
+// metadata and a miss must still perform both durability barriers.
+func TestCachedRewrite(t *testing.T) {
+	v, base := large(t, 8)
+	v.UnixNames = true
+	d := &measuredDisk{memoryDisk: base}
+	want(t, mount(v, d), OK)
+	name := []byte("cache")
+	data := noise(4*MaxSize, 101)
+	want(t, v.Write(name, data, false), OK)
+	e, r := v.Stat(name)
+	want(t, r, OK)
+	want(t, v.SetMetadata(e.Number, 0640, 41, 42, 43), OK)
+	free := v.FreeBytes()
+	for i, tc := range []struct {
+		at, length int
+		hit, same  bool
+	}{
+		{MaxSize, MaxSize, true, true},
+		{MaxSize, MaxSize, true, false},
+		{2 * MaxSize, BlockSize, false, false},
+		{2*MaxSize + 1, BlockSize, true, false},       // unaligned
+		{BlockSize, MaxSize + BlockSize, true, false}, // two staging buffers
+	} {
+		part := data[tc.at : tc.at+tc.length]
+		var old []byte
+		if tc.hit {
+			old = part
+		}
+		patch := bytes.Clone(part)
+		if !tc.same {
+			patch[len(patch)-1] ^= 1
+		}
+		now := 100 + uint64(i)
+		d.read, d.written, d.flushes = 0, 0, 0
+		want(t, v.RewriteCached(e.Number, uint64(tc.at), patch, e.Size, now, old), OK)
+		if tc.same {
+			if d.written != block.SectorSize || d.flushes != 1 {
+				t.Fatal("identical data write", d.written, d.flushes)
+			}
+		} else if d.written < tc.length+block.SectorSize || d.flushes != 2 {
+			t.Fatal("missing data or flush", i, d.written, d.flushes)
+		}
+		eligible := tc.hit && tc.at%BlockSize == 0
+		if (d.read == 0) != eligible {
+			t.Fatal("unexpected old data read", i, d.read)
+		}
+		copy(part, patch)
+		want(t, mount(v, d), OK)
+		content(t, v, string(name), data)
+		mode, _ := v.Attributes(e.Number)
+		a, m, c := v.Times(e.Number)
+		if v.Damaged() || v.FreeBytes() != free || mode != 0640 || a != 41 || m != now || c != now {
+			t.Fatal("bad remount", i, mode, a, m, c)
+		}
+	}
+}
+
+// A full sequential pass after random writes should recover long runs
+// without reserving space beyond the requested blocks.
+func TestRewriteAfterRandomWrites(t *testing.T) {
+	v, d := large(t, 32)
+	v.UnixNames = true
+	want(t, mount(v, d), OK)
+	var ids [2]int
+	var data [2][]byte
+	for i, name := range []string{"one", "two"} {
+		data[i] = noise(8<<20, uint64(i+1))
+		want(t, v.Write([]byte(name), data[i], false), OK)
+		e, r := v.Stat([]byte(name))
+		want(t, r, OK)
+		ids[i] = e.Number
+	}
+	free := v.FreeBytes()
+	patch := noise(16<<10, 31)
+	perFile := len(data[0]) / len(patch)
+	write := func(j, value int) {
+		t.Helper()
+		i, at := j/perFile, j%perFile*len(patch)
+		put32(patch, uint32(value))
+		want(t, v.Rewrite(ids[i], uint64(at), patch, uint64(len(data[i])), 21), OK)
+		copy(data[i][at:], patch)
+	}
+	r := rand.New(rand.NewPCG(133, 631))
+	for i := range 3 * perFile {
+		write(r.IntN(2*perFile), i)
+	}
+	for i := range 2 * perFile {
+		write(i, 3*perFile+i)
+	}
+	want(t, mount(v, d), OK)
+	for i, name := range []string{"one", "two"} {
+		content(t, v, name, data[i])
+		n := v.node(ids[i] - 1)
+		var c cursor
+		for c.first < n.blocks() {
+			v.advance(n, &c, int(u32(v.extent(n, &c)[4:])))
+		}
+		t.Logf("%s after one pass: %d extents", name, c.index)
+		if c.index > 32 || v.FreeBytes() != free || v.Damaged() {
+			t.Fatal("fragmented or leaking after sequential rewrite", name, c.index, v.FreeBytes(), free)
+		}
+	}
+}
+
+// Commit ordinary writes, a single batch, and a two-batch draft.
+// Cut power at 64 KiB boundaries, both barriers and publication.
+// A metadata-only rewrite can be interrupted at publication too.
+func TestCachedRewriteRecovery(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { cachedRewriteRecovery(t, false, 4) })
+	t.Run("batch", func(t *testing.T) { cachedRewriteRecovery(t, true, 4) })
+	t.Run("two-batches", func(t *testing.T) { cachedRewriteRecovery(t, true, 8) })
+}
+
+func cachedRewriteRecovery(t *testing.T, batch bool, parts int) {
+	v, base := small(t)
+	v.UnixNames = true
+	name := []byte("write")
+	before := noise((parts+2)*MaxSize, 17)
+	want(t, v.Write(name, before, false), OK)
+	e, r := v.Stat(name)
+	want(t, r, OK)
+	want(t, v.SetMetadata(e.Number, 0600, 2, 3, 4), OK)
+	free, initial := v.FreeBytes(), bytes.Clone(base.b)
+	const sectors = MaxSize / block.SectorSize
+	old := before[MaxSize : (parts+1)*MaxSize]
+	for _, same := range []bool{false, true} {
+		next := bytes.Clone(before)
+		patch := next[MaxSize : (parts+1)*MaxSize]
+		var steps int
+		if !same {
+			copy(patch, noise(len(patch), 21))
+			steps = parts*sectors + 1
+		}
+		steps += 2 // root sector and its flush
+		for cut := 1; cut <= steps+1; cut++ {
+			if !same && cut <= parts*sectors && cut%sectors > 1 {
+				continue
+			}
+			for _, prefix := range []int{0, 257, block.SectorSize} {
+				copy(base.b, initial)
+				d := &interruptedDisk{memoryDisk: base, cut: cut, prefix: prefix}
+				if batch {
+					want(t, mount(v, &batchDisk{Device: d}), OK)
+					v.BatchIO = true
+				} else {
+					want(t, mount(v, d), OK)
+				}
+				r := v.RewriteCached(e.Number, MaxSize, patch, e.Size, 10, old)
+				if cut <= steps {
+					want(t, r, IOError)
+					if !v.ReadOnly() || d.after != 0 {
+						t.Fatal("continued on ambiguous write", cut, prefix)
+					}
+				} else {
+					want(t, r, OK)
+				}
+				want(t, mount(v, base), OK)
+				want(t, v.Verify(name), OK)
+				got, r := read(v, string(name))
+				want(t, r, OK)
+				a, m, c := v.Times(e.Number)
+				intact := bytes.Equal(got, before) && m == 3 && c == 4 && cut <= steps
+				changed := bytes.Equal(got, next) && m == 10 && c == 10 && cut >= steps-1
+				if v.Damaged() || v.ReadOnly() || a != 2 || v.FreeBytes() != free || !intact && !changed {
+					t.Fatalf("partial rewrite after cut %d, prefix %d, identical %t", cut, prefix, same)
+				}
+			}
+		}
+	}
+}
+
+// If a composite write needs too much scratch space the caller may
+// retry individual device transfers. The failed draft must leak nothing.
+func TestCachedRewriteFullDisk(t *testing.T) {
+	v, d := small(t)
+	data := noise(int(v.FreeBytes())-MaxSize, 17)
+	name := []byte("nearly-full")
+	want(t, v.Write(name, data, false), OK)
+	e, r := v.Stat(name)
+	want(t, r, OK)
+	patch := noise(4*MaxSize, 31)
+	want(t, v.RewriteCached(e.Number, 0, patch, e.Size, 2, data[:len(patch)]), NoSpace)
+	if v.FreeBytes() != MaxSize || v.ReadOnly() {
+		t.Fatal("failed draft did not release its blocks")
+	}
+	content(t, v, string(name), data)
+	for i := 0; i < len(patch); i += MaxSize {
+		want(t, v.Rewrite(e.Number, uint64(i), patch[i:i+MaxSize], e.Size, 3), OK)
+	}
+	copy(data, patch)
+	want(t, mount(v, d), OK)
+	content(t, v, string(name), data)
+	if v.FreeBytes() != MaxSize || v.Damaged() {
+		t.Fatal("blocks lost on short retry")
+	}
+}

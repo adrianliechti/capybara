@@ -222,6 +222,18 @@ func (v *Volume) SetMetadata(number int, mode, accessed, modified, changed uint6
 // ReadBytes allows a short or unaligned transfer. Only the caller's bytes,
 // never sector padding or data from the next file, leave the volume.
 func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) {
+	return v.readBytes(number, offset, dst, nil)
+}
+
+// ReadBuffer is like ReadBytes for a mount's stable transfer buffer.
+// Complete sectors within the file can go directly to the device.
+// On I/O failure discard the buffer, including any partial transfer.
+func (v *Volume) ReadBuffer(number int, offset uint64, dst []byte) (int, Result) {
+	return v.readBytes(number, offset, dst, dst)
+}
+
+// As in rewrite, keep ordinary callers' stack buffers out of device interfaces.
+func (v *Volume) readBytes(number int, offset uint64, dst, stable []byte) (int, Result) {
 	e, ok := v.Entry(number)
 	if !ok {
 		return 0, NotFound
@@ -233,6 +245,14 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 	var at cursor
 	if len(dst) > 0 && offset < e.Size && offset >= BlockSize*uint64(n.inlineCount()) && n.next() >= 0 {
 		at = v.seekBlock(n, number-1, int(offset/BlockSize))
+	}
+	if v.BatchIO && len(stable) > 0 && len(stable) <= block.MaxBatch &&
+		(offset|uint64(len(stable)))%block.SectorSize == 0 &&
+		offset < e.Size && uint64(len(stable)) <= e.Size-offset {
+		if err := v.load(n, &at, offset, stable); err != OK {
+			return 0, err
+		}
+		return len(stable), OK
 	}
 	done := 0
 	for len(dst) != 0 && offset < e.Size {
@@ -252,6 +272,24 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 // range keep their contents, or are zero beyond the old end. Keep the file
 // number through renames, even for an unlinked private file.
 func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified uint64) Result {
+	return v.rewrite(number, offset, src, size, modified, nil, nil)
+}
+
+// MaxOverwrite bounds a buffered draft. Each transfer still observes
+// the extent boundaries and the device's batch limit.
+const MaxOverwrite = 2 * block.MaxBatch
+
+// RewriteCached accepts an optional exact copy of the committed bytes
+// covered by src. The caller owns the mount lock and keeps src stable
+// until the call returns. Only previous can be reclaimed during I/O.
+func (v *Volume) RewriteCached(number int, offset uint64, src []byte, size, modified uint64, previous []byte) Result {
+	return v.rewrite(number, offset, src, size, modified, previous, src)
+}
+
+// Keep a separate reference to the mount's buffer. Passing an
+// arbitrary src to Device.Write would make stack buffers in ordinary
+// Rewrite callers escape to a heap that the kernel does not have.
+func (v *Volume) rewrite(number int, offset uint64, src []byte, size, modified uint64, previous, stable []byte) Result {
 	if size > maxLength || offset > size || uint64(len(src)) > size-offset {
 		return TooLarge
 	}
@@ -291,15 +329,38 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 		return v.Commit()
 	}
 
+	// Only complete blocks need no old bytes at the edges. Check
+	// equality byte for byte before omitting a data write.
+	full := size == e.Size && offset%BlockSize == 0 && len(src)%BlockSize == 0
+	cached := full && len(previous) == len(src)
+	if cached && string(previous) == string(src) {
+		mode, _ := v.Attributes(number)
+		accessed, _, _ := v.Times(number)
+		// A legacy record may lack room for the access time. The
+		// normal rewrite can move its extents to continuation records.
+		if err := v.SetMetadata(number, mode, accessed, modified, modified); err != NoSpace {
+			return err
+		}
+	}
+
 	// Copy on write only the intersecting blocks for a partial overwrite
 	// or a write extending through EOF. A fragmented file can exhaust the
 	// free continuation slots. A fresh contiguous copy may still fit.
 	if (size == e.Size || end == size && size > e.Size) && (offset != 0 || end < e.Size) {
+		// A borrowed page can disappear at the first device wait.
+		// Compute the complete CRC delta while it is still available.
+		edit := replacement{cached: cached}
+		if cached {
+			edit.diff = v.crc.Difference(0, previous, src)
+		}
+		if full && v.BatchIO && len(src) > MaxSize && len(src) <= MaxOverwrite {
+			edit.batch = stable
+		}
 		if err := v.startRewrite(slot, false, modified); err != OK {
 			return err
 		}
 		v.begin()
-		if err := v.finishDraft(v.replaceBlocks(offset, src, size)); err != Full {
+		if err := v.finishDraft(v.replaceBlocks(offset, src, size, edit)); err != Full {
 			return err
 		}
 	}

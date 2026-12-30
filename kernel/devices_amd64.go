@@ -18,7 +18,7 @@ func initLink() string {
 	startUSB()
 	startPS2()
 	tellUSB()
-	return startNIC()
+	return startPCINIC()
 }
 
 // startRandom prepares randomBytes.

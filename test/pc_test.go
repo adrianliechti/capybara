@@ -432,18 +432,16 @@ func TestPCNetwork(t *testing.T) {
 		data[i] = byte(i*193 + i/251)
 	}
 	url := servePage(t, data)
+	tail := data[len(data)-137:]
+	small := servePage(t, tail)
 	for device, name := range map[string]string{"e1000e": "Intel 82574L", "igb": "Intel 82576", "rtl8139": "Realtek RTL8139",
 		"virtio-net-pci": "VirtIO network", "virtio-net-pci,disable-legacy=on,vectors=0": "VirtIO network"} {
 		// Keep commas from the subtest name out of QEMU's -drive argument.
 		disk := filepath.Join(t.TempDir(), "network.img")
 		t.Run(device, func(t *testing.T) {
 			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device "+device+",netdev=net0"))
-			start := bootPC
-			if name == "VirtIO network" {
-				start = bootUEFI
-			}
 			image(t, "create", disk, "64")
-			m, banner := start(t, diskArgs(disk)...)
+			m, banner := bootUEFI(t, diskArgs(disk)...)
 			if !strings.Contains(banner, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(banner)
 			}
@@ -456,15 +454,31 @@ func TestPCNetwork(t *testing.T) {
 			if got := m.until(prompt); !strings.Contains(got, "\n"+name+"  /  10.0.2.15") {
 				t.Fatal(got)
 			}
+			// A short reply after reinitialization must not wait for
+			// another descriptor to fill a batch.
+			m.expect("wget "+small+" tail", fmt.Sprintf("saved %d bytes\n", len(tail)))
 			m.stop()
+			if got := image(t, "cat", disk, "tail"); got != string(tail) {
+				t.Fatal("bad short transfer after reboot")
+			}
 			if got := image(t, "cat", disk, "payload"); got != string(data) {
 				t.Fatalf("corrupted TCP transfer, read %d bytes", len(got))
 			}
 		})
 	}
+	if os.Getenv("TEST_ARCH") == "arm64" {
+		t.Run("prefer-virtio", func(t *testing.T) {
+			t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device e1000e -device virtio-net-pci,netdev=net0"))
+			m, banner := bootUEFI(t)
+			if !strings.Contains(banner, "\nVirtIO network  /  10.0.2.15") {
+				t.Fatal(banner)
+			}
+			m.stop()
+		})
+	}
 	t.Run("unknown", func(t *testing.T) {
 		t.Setenv("QEMUFLAGS", networkCard.ReplaceAllString(flags, "-device vmxnet3,netdev=net0 -device e1000e"))
-		m, banner := bootPC(t)
+		m, banner := bootUEFI(t)
 		if !strings.Contains(banner, "\nno driver for the network controller 15ad:07b0\nIntel 82574L  /  waiting for DHCP\n") {
 			t.Fatal(banner)
 		}

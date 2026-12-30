@@ -118,10 +118,14 @@ func TestSSH(t *testing.T) {
 	run("disk label / wrong", false)
 	run("disk test 0", false)
 	run("ssh bogus", false)
-	run("cat ssh.key", false)
-	run("cat password", false)
-	run("write password wrong", false)
-	run("rm ssh.mode", false)
+	run("cat etc/ssh/key", false)
+	run("cat /mnt/main/etc/ssh/key", false)
+	run("write mine x", true)
+	run("mv mine etc/ssh/mine", false)
+	run("rm mine", true)
+	run("cat etc/password", false)
+	run("write etc/password wrong", false)
+	run("rm etc/ssh/mode", false)
 	run("password", false)
 	run("attach sshd", false)
 	run("attach 1", false)
@@ -363,7 +367,7 @@ func TestSSHUpgrade(t *testing.T) {
 	h.put(stagedName, strings.NewReader("an ordinary file"))
 	h.disconnect()
 	m.expect("touch api.on", "")
-	m.expect("rm ssh.mode", "")
+	m.expect("rm etc/ssh/mode", "")
 	m.stop()
 	m = start()
 	h.login(m.print())
@@ -564,7 +568,7 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	check(err)
 	dirs := make(map[string]bool)
 	for _, entry := range root {
-		if entry.Name() == "password" || entry.Name() == "ssh.key" || entry.Name() == "api.key" {
+		if entry.Name() == "etc" || entry.Name() == "api.key" {
 			t.Fatalf("SFTP listed %s", entry.Name())
 		}
 		dirs[entry.Name()] = entry.IsDir()
@@ -600,7 +604,7 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	if stat.Size() != 16<<20 {
 		t.Fatal("disk changed")
 	}
-	for _, name := range []string{"api.key", "password", "/site/../ssh.key", alias + "/ssh.key", "/mnt/main/ssh.key", "/mnt/missing/file"} {
+	for _, name := range []string{"api.key", "/etc/password", "/site/../etc/ssh/key", alias + "/etc/ssh/key", "/mnt/main/etc/ssh/key", alias + "/etc", "/mnt/missing/file"} {
 		if _, err := fs.Open(name); err == nil {
 			t.Fatalf("read %s", name)
 		}
@@ -676,7 +680,7 @@ func transferSSH(t *testing.T, c *ssh.Client) {
 	if !bytes.Equal(data, want) {
 		t.Fatal("SFTP rename changed the data")
 	}
-	if err := fs.PosixRename(file+".bin", alias+"/ssh.key"); err == nil {
+	if err := fs.PosixRename(file+".bin", alias+"/etc/ssh/key"); err == nil {
 		t.Fatal("replaced a protected management key")
 	}
 	check(fs.Truncate(file+".bin", 7))

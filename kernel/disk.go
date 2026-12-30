@@ -47,10 +47,11 @@ const diskDMA = (maxCPUs+1)*block.MaxTransfer + fs.MaxSize
 // The I/O frame also has room for the main filesystem and the VirtIO
 // network payloads. Give each its own range outside the boot loader's
 // fixed kernel image window.
-const diskScratch = diskDMA + block.MaxTransfer
+const diskScratch = diskDMA + block.MaxBatch
 
 type ioScratch struct {
 	packets netPackets
+	regions readCacheIndex
 	files   fs.Volume
 	store   volumeStore
 	vectors [maxCPUs][2 * 1024]uint64 // snapshot of the caller's iovecs
@@ -74,6 +75,7 @@ func initDiskBuffers() {
 	b := bytesOf(diskBuffers+diskScratch, unsafe.Sizeof(ioScratch{}))
 	clear(b)
 	io := (*ioScratch)(unsafe.Pointer(&b[0]))
+	readRegions = &io.regions
 	volume, store, nic.packets = &io.files, &io.store, &io.packets
 }
 

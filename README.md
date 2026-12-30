@@ -1,6 +1,6 @@
 # Capybara OS
 
-Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management over [SSH and SFTP](docs/machines.md#use-ssh-and-sftp) or in a [web console](docs/machines.md#use-the-web-console). See [Run and manage virtual machines](docs/machines.md).
+Capybara is a Go operating system. On QEMU it boots on ARM64 and AMD64 to a serial shell with a persistent disk and IPv4 networking. It also runs several [Roomette](https://github.com/adrianliechti/roomette) guests with Linux side by side, with persistent disks, port forwarding or an address of their own in your network, and management over [SSH and SFTP](docs/machines.md#use-ssh-and-sftp), in a [web console](docs/machines.md#use-the-web-console) or through [Mole](docs/machines.md#use-mole-for-temporary-access). See [Run and manage virtual machines](docs/machines.md).
 
 For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-pi.md) with the same system. They run on a physical Pi 5. The Pi 4 has only been emulated so far.
 
@@ -149,8 +149,6 @@ Plug in an [external USB disk](docs/external-disks.md) to use exFAT, NTFS, ext4 
 
 Use `ls /` for the main disk and `ls /mnt` for other disks. Run `disk` to see [mount paths and UUIDs](docs/machines.md#choose-a-stable-disk-path). [Transfer ordinary files](docs/machines.md#work-with-files) using SFTP. Use [SSH volume transfers](docs/machines.md#back-up-and-restore-volumes) for a guest disk.
 
-On a trusted network, [export directories or mounted disks over NFSv4.2](docs/nfs.md). In Zsh, run `system nfs on`, then `system nfs add photos /mnt/PHOTOS 192.168.1.0/24`. Clients in that subnet can mount `HOST:/photos` read-write if the disk is writable. NFS has no login or encryption. Limit TCP 2049 with a firewall.
-
 Run `task run` and enter these commands at `capybara:/>`.
 
 ```text
@@ -231,7 +229,6 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
 | `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm, a run with `MMU=software` also starts concurrent services with the shadow MMU |
 | `make test-ssh` | Use OpenSSH and SFTP, verify password and public-key access, attach to guests, forward a local port and upgrade an older management disk |
-| `make test-nfs` | Mount Capybara from a separate Linux VM and check file operations and client rules. Add `PLATFORM=pc` for external disks |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |
 | `make test-nginx` (optional) | Serve a read-only bind mount with the official Nginx image and update its contents over SFTP while the published port stays live |
 | `make test-storage` | Keep Debian's files across a sudden end of the machine, and clone and export the volume of a guest that runs |

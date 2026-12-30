@@ -1,5 +1,7 @@
 # Filesystem throughput
 
+See [sequential rewrites on Capybara and Linux](parallel-performance.md#sequential-rewrites) for changed data, application sync intervals, and the optional write buffer on private native volumes.
+
 These measurements use Capybara’s [file benchmark](../internal/media/speed.go) on a Mac with an Apple M4, macOS 27.3 and Go 1.27.5. Rates are decimal MB/s. They measure one request at a time, including the metadata work and synchronous flushes for that request. A flush on a memory device completes immediately. The host was shared with other builds, so absolute rates varied. Each comparison uses its own matched runs. The group benchmark explicitly measures multiple outstanding requests.
 
 ## Host RAM

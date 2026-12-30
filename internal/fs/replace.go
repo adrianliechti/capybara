@@ -52,10 +52,18 @@ func (v *Volume) keepRange(old node, c *cursor, end int) Result {
 	return OK
 }
 
+// Either optimization can apply independently. Even on a cache miss,
+// a complete aligned range may need only one data write.
+type replacement struct {
+	batch  []byte // stable source for a single logical transfer
+	cached bool   // diff covers the entire overwrite
+	diff   uint32
+}
+
 // replaceBlocks uses fresh blocks for every touched page, including both
 // partial edges. The old version stays readable until the root sector
 // commits. On error discard releases only the new blocks.
-func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64) Result {
+func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64, edit replacement) Result {
 	w := &v.draft
 	old := node(w.old[:])
 	end := offset + uint64(len(data))
@@ -66,27 +74,36 @@ func (v *Volume) replaceBlocks(offset uint64, data []byte, size uint64) Result {
 		return err
 	}
 	w.at = w.last
-	var diff uint32
 	limit := min(size, uint64(w.replaceEnd)*BlockSize)
 	for pos := uint64(w.kept) * BlockSize; pos < limit; pos += MaxSize {
 		stop := min(pos+MaxSize, limit)
 		from, to := max(pos, offset), min(end, stop)
-		if pos < old.size() {
+		if !edit.cached && pos < old.size() {
 			before := min(stop, old.size())
 			if err := v.load(old, &at, pos, v.staging[:round(int(before-pos))]); err != OK {
 				return err
 			}
 			both := min(to, before)
-			diff = v.crc.Difference(diff, v.staging[from-pos:both-pos], data[from-offset:both-offset])
+			edit.diff = v.crc.Difference(edit.diff, v.staging[from-pos:both-pos], data[from-offset:both-offset])
 		}
-		copy(v.staging[from-pos:to-pos], data[from-offset:to-offset])
-		w.base, w.n = pos, int(stop-pos)
-		if err := v.writeStaging(); err != OK {
+		if edit.batch == nil {
+			copy(v.staging[from-pos:to-pos], data[from-offset:to-offset])
+			w.base, w.n = pos, int(stop-pos)
+			if err := v.writeStaging(); err != OK {
+				return err
+			}
+		}
+	}
+	if edit.batch != nil {
+		// We now have the checksum delta even on a cache miss.
+		// Submit complete blocks from the mount's stable buffer.
+		w.base, w.n = offset, len(edit.batch)
+		if err := v.writeData(edit.batch); err != OK {
 			return err
 		}
 	}
 	w.base, w.n = size, 0
-	w.sum = old.sum() ^ v.crc.Advance(diff, old.size()-min(end, old.size()))
+	w.sum = old.sum() ^ v.crc.Advance(edit.diff, old.size()-min(end, old.size()))
 	if end > old.size() {
 		w.sum = v.crc.Update(w.sum, data[old.size()-offset:])
 	}

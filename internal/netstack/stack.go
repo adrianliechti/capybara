@@ -10,6 +10,14 @@ type Link interface {
 	Send(frame []byte) bool
 }
 
+// PollInterval returns the delay in counter ticks for a link without
+// receive interrupts. Look for ACKs every 50 us during a burst. As the
+// link goes quiet, wait a tenth of the time since the last frame, up to
+// 1 ms. This avoids a sudden jump in latency between short exchanges.
+func PollInterval(hz, elapsed uint64) uint64 {
+	return max(1, min(hz/1000, max(hz/20000, elapsed/10)))
+}
+
 type MAC [6]byte
 type IP uint32 // e.g. 0x0a00020f is 10.0.2.15
 
@@ -40,7 +48,8 @@ type Stack struct {
 	sockets      []Socket
 	windowBytes  int
 	bulk         *BulkBuffer
-	top          int // no socket from here on is in use
+	pendingACK   *Socket // at most one per host during a receive batch
+	top          int     // no socket from here on is in use
 	dhcp         lease
 }
 
@@ -141,7 +150,9 @@ func (s *Stack) ethernet(dst MAC, typ uint16) {
 
 // Input consumes one Ethernet frame without its FCS. Ignore unrelated
 // traffic, malformed IP lengths, bad checksums and all fragments.
-func (s *Stack) Input(b []byte) {
+func (s *Stack) Input(b []byte) { s.input(b, false) }
+
+func (s *Stack) input(b []byte, tcpChecked bool) {
 	s.Received++
 	if len(b) >= 14 && (MAC(b[:6]) == s.MAC || MAC(b[:6]) == broadcast()) {
 		s.from = MAC(b[6:12])
@@ -151,7 +162,7 @@ func (s *Stack) Input(b []byte) {
 				return
 			}
 		case etherIP:
-			if s.inputIP(b[14:]) {
+			if s.inputIP(b[14:], tcpChecked) {
 				return
 			}
 		}
@@ -159,7 +170,7 @@ func (s *Stack) Input(b []byte) {
 	s.Dropped++
 }
 
-func (s *Stack) inputIP(b []byte) bool {
+func (s *Stack) inputIP(b []byte, tcpChecked bool) bool {
 	if len(b) < 20 || b[0]>>4 != 4 || b[8] == 0 || u16(b[6:])&0xbfff != 0 {
 		return false
 	}
@@ -185,7 +196,7 @@ func (s *Stack) inputIP(b []byte) bool {
 	case UDP:
 		return s.inputUDP(src, dst, data)
 	case TCP:
-		return s.inputTCP(src, data)
+		return s.receiveTCP(src, data, tcpChecked && n == 20)
 	}
 	return false
 }
@@ -202,7 +213,7 @@ func (s *Stack) isBroadcast(ip IP) bool {
 // The caller builds its segment directly after the IPv4 header.
 func (s *Stack) payload(n int) []byte { return s.frame[34 : 34+n] }
 
-func (s *Stack) output(dst IP, proto byte, n int) bool {
+func (s *Stack) buildIP(dst IP, proto byte, n int) []byte {
 	h := s.frame[14:34]
 	s.nextID++
 	h[0], h[1] = 0x45, 0
@@ -213,6 +224,11 @@ func (s *Stack) output(dst IP, proto byte, n int) bool {
 	put16(h[10:], 0)
 	put32(h[12:], uint32(s.Address))
 	put32(h[16:], uint32(dst))
+	return h
+}
+
+func (s *Stack) output(dst IP, proto byte, n int) bool {
+	h := s.buildIP(dst, proto, n)
 	put16(h[10:], checksum(h, 0))
 	if s.isBroadcast(dst) {
 		s.ethernet(broadcast(), etherIP)
@@ -298,6 +314,12 @@ func (s *Stack) inputARP(frame []byte) bool {
 	// Somebody who looks whether our address is free has none yet.
 	if op == 1 && src == 0 && mac == MAC(frame[6:12]) && mac[0]&1 == 0 {
 		return s.arp(0, mac, 2)
+	}
+	// A cloud gives a host a /32, and its metadata service on the same link asks
+	// with an address of its own. Answer, but only the router is a neighbor.
+	if op == 1 && ^s.Mask == 0 && unicast(src) && src != s.Address && src != s.Gateway &&
+		mac == MAC(frame[6:12]) && mac[0]&1 == 0 && mac != (MAC{}) {
+		return s.arp(src, mac, 2)
 	}
 	if (op != 1 && op != 2) || mac != MAC(frame[6:12]) || mac[0]&1 != 0 || mac == (MAC{}) ||
 		src == s.Address || src&s.Mask != s.Address&s.Mask && (src != s.Gateway || src == 0) || (op == 2 && MAC(b[18:24]) != s.MAC) {

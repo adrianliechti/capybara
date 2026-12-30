@@ -12,20 +12,16 @@ import (
 // and with the command password, a program asks for it on the console: see
 // internal/password. The kernel only has the file with its record, from which
 // nobody can tell the password.
-const (
-	passwordFile = "password"
-	keyboardFile = "keyboard" // the name of the layout
-
-	keyNews = 12 // Ctrl-L tells the program that a keyboard came or went
-)
+const keyNews = 12 // Ctrl-L tells the program that a keyboard came or went
 
 // toBegin is true at the first start, until the program has asked.
 var toBegin bool
 
 // wantsPassword tells whether this is the first start, or nobody has chosen a
-// password so far. Without a disk of its own, the machine could not keep one.
+// password so far, and no SSH key opens the machine either. Without a disk of its
+// own, the machine could not keep one.
 func wantsPassword() bool {
-	return volume.Mounted() && !volume.ReadOnly() && load32(bootToolSize) != 0 && !hasFile(passwordFile)
+	return volume.Mounted() && !volume.ReadOnly() && load32(bootToolSize) != 0 && !hasFile(fs.PasswordFile) && !sshEnabled()
 }
 
 // askPassword gives the console to the program.
@@ -113,7 +109,7 @@ func (p *process) asked() {
 
 // loadLayout has the keyboard mean what somebody chose.
 func loadLayout() {
-	if name, err := volume.Read([]byte(keyboardFile)); err == fs.OK {
+	if name, err := volume.Read(hostBytes(fs.KeyboardFile)); err == fs.OK {
 		devices.SetLayout(name)
 	}
 }
@@ -126,7 +122,7 @@ func keyboardCommand(args []byte) {
 			printText("usage: keyboard [us|uk|de|ch]\n")
 			return
 		}
-		if err := volume.Write([]byte(keyboardFile), name, false); err != fs.OK {
+		if err := volume.SaveSetting(hostBytes(fs.KeyboardFile), name); err != fs.OK {
 			printError(err)
 			return
 		}

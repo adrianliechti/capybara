@@ -67,13 +67,16 @@ func pollPS2() {}
 // controller, for which there is no driver.
 func (v *virtioPCI) interrupt(pciDevice) bool { return false }
 
+func (pciDevice) networkInterrupt() bool { return false }
+
+// Keep VirtIO first when firmware presents several controllers.
 func startNIC() string {
 	for _, d := range pciDevices() {
 		if d.isVirtIO(0x1000, 0x1041) {
 			return startVirtIONIC(d)
 		}
 	}
-	return "no supported network controller"
+	return startPCINIC()
 }
 
 var rngPCI virtioPCI

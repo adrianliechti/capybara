@@ -85,7 +85,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		case slots <- struct{}{}:
 			active.Go(func() {
 				defer func() { <-slots }()
-				s.connection(ctx, c, config, channels)
+				s.connection(ctx, c, config, channels, true)
 			})
 		default:
 			c.Close()
@@ -93,7 +93,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.ServerConfig, slots chan struct{}) {
+func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.ServerConfig, slots chan struct{}, ports bool) {
 	defer raw.Close()
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
@@ -111,7 +111,7 @@ func (s *Server) connection(ctx context.Context, raw net.Conn, config *ssh.Serve
 	defer cancel()
 	panel := conn.User() == consoleUser
 	for ch := range in {
-		if ch.ChannelType() != "session" && (panel || ch.ChannelType() != "direct-tcpip") {
+		if ch.ChannelType() != "session" && (panel || !ports || ch.ChannelType() != "direct-tcpip") {
 			ch.Reject(ssh.UnknownChannelType, "unsupported channel")
 			continue
 		}

@@ -152,7 +152,7 @@ func hostPath(name []byte, admin bool) (*fs.Volume, []byte, uint64) {
 			return nil, nil, invalid
 		}
 	}
-	if fs.ManagementFile(path) || !admin && d == volume && (fs.AdminTree(path) || savedGuest(path) != nil) {
+	if fs.ManagementFile(path) || d == volume && fs.Setting(path) || !admin && d == volume && (fs.AdminTree(path) || savedGuest(path) != nil) {
 		return nil, nil, accessDenied
 	}
 	return d, path, 0
@@ -494,7 +494,7 @@ func hostList(name []byte, list []fs.HostEntry, stat, admin bool) uint64 {
 	}
 	for i := 1; i <= fs.MaxFiles && n < len(list); i++ {
 		f, ok := d.In(dir, i)
-		if !ok || dir == 0 && (fs.ManagementFile(f.Name) || !admin && d == volume && (fs.AdminTree(f.Name) || savedGuest(f.Name) != nil)) || root && string(f.Name) == "mnt" {
+		if !ok || dir == 0 && (fs.ManagementFile(f.Name) || d == volume && fs.Setting(f.Name) || !admin && d == volume && (fs.AdminTree(f.Name) || savedGuest(f.Name) != nil)) || root && string(f.Name) == "mnt" {
 			continue
 		}
 		d.Describe(&list[n], f)

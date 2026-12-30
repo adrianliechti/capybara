@@ -17,7 +17,7 @@ import (
 
 const (
 	// File is where the record of the password is.
-	File = "password"
+	File = "etc/password"
 
 	shortest = 8   // characters
 	longest  = 128 // bytes

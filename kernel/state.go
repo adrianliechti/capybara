@@ -92,6 +92,11 @@ func describeMachine(w *facts.Writer) {
 	w.Number("dropped", network.Dropped)
 	w.Close('}')
 
+	w.Open("firmware", '{')
+	w.Bytes("vendor", nameOf64(&firmware.vendor))
+	w.Bytes("serial", nameOf64(&firmware.serial))
+	w.Close('}')
+
 	w.Open("recovery", '{')
 	w.Number("row", uint64(crashRow))
 	w.Flag("held", crashRow >= recovery.MaxRow)
@@ -105,7 +110,7 @@ func describeMachine(w *facts.Writer) {
 	// A virtual machine always has a PS/2 keyboard, even if nobody is there.
 	w.Flag("ports", usbReady && !devices.PS2.Found)
 	w.Flag("found", devices.Keyboard != nil || devices.PS2.Presses != 0)
-	if layout, err := volume.Read([]byte(keyboardFile)); err == fs.OK {
+	if layout, err := volume.Read(hostBytes(fs.KeyboardFile)); err == fs.OK {
 		w.Bytes("layout", layout)
 	}
 	w.Close('}')
@@ -239,7 +244,7 @@ func describeGuests(w *facts.Writer) {
 		w.Open("", '{')
 		w.Number("id", uint64(i+1))
 		w.Bytes("name", nameOf(&p.name))
-		service := p.admin || p.hostShell() || p == export.worker
+		service := p.admin || p.hostShell()
 		w.Flag("service", service)
 		if !service {
 			w.Bytes("guest", p.config.Kind)

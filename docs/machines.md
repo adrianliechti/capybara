@@ -429,6 +429,55 @@ web
 
 With QEMU, `FORWARD=8443 make run` leads `https://127.0.0.1:8443` to the console.
 
+### Use Mole for temporary access
+
+[Mole](https://github.com/adrianliechti/mole) gives people access to a machine for up to an hour, after an approval if you want that. Capybara connects to its controller by itself, so **this needs no open port, no password and no saved public key**. It works next to SSH or instead of it. The client is part of every image with a network. With [Zsh in the image](host-shell.md), a session opens there, and `mola` and `timmy` are at hand.
+
+In the Mole console, create an enrollment for **Linux**. Then enter the address of that console and paste the token, which works once and for ten minutes.
+
+```sh
+system mole join https://mole.example.com
+system mole
+```
+
+`system mole` then says `Connected to https://mole.example.com`. From your computer, open a shell.
+
+```sh
+mole ssh --service administrator --reason 'Look at the logs' capybara
+```
+
+After you have tried that, `ssh off` closes SSH. Keep a password for the machine's own console.
+
+- **Every session is root.** Capybara has no other accounts, so it offers only the profile `administrator` and refuses grants for `standard`.
+- Sessions run Zsh, single commands and SFTP. For ports use [tunnels](#open-a-tunnel-with-mole) rather than `ssh -L`.
+- A session ends when its grant does, or when somebody revokes it. A grant that is still valid goes on after a restart of the machine.
+- The connection starts by itself whenever the machine is enrolled. `system mole leave` ends it with every session and deletes the enrollment. Unenroll the machine in the Mole console too. If you do only that, Capybara deletes its side as soon as it hears of it.
+- `log moled` on the console, or `ssh root@HOST 'log moled'`, shows who got access and who connected since the start. The controller has the full audit log.
+- The clock must be right. On a machine without one, Mole waits for the [time server](#set-the-clock).
+- A machine that was offline for more than a week has to leave and join again.
+- For a controller without a public certificate, upload its `ca.pem` and use its address for agents, as in `system mole join --ca /ca.pem https://mole.example.com:8443`.
+- An image without Zsh has the same as `mole`, `mole leave`, `mole join URL TOKEN [/ca.pem]` and `mole ports 8080=Shop,5432`.
+
+#### Open a tunnel with Mole
+
+A tunnel leads from your computer to a TCP port that a workload publishes, also one on the loopback interface only. Somebody has to enable the port on the machine first, with a name if you like.
+
+```sh
+timmy run -d --name db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret postgres
+system mole ports 5432=Database 8080=Shop
+```
+
+Then open the tunnel on your computer, and use `127.0.0.1:5432` there.
+
+```sh
+mole tunnel --reason 'Check an order' capybara Database
+```
+
+- **Whoever may use a port gets no shell.** Mole does not treat it as elevated access, so it may need no second administrator. Enable only what those people may reach.
+- `system mole ports` shows the list. Setting it replaces the whole list, up to 32 ports. `system mole ports off` clears it. Access to a port that is no longer there ends at once, with its connections.
+- The ports of Capybara itself, such as SSH and the web console, are not available, and neither are those of guests with [their own address](#give-a-guest-its-own-address).
+- A new connection takes up to a second to open. After that, data flows without that delay.
+
 ### Commands and automation
 
 Use SSH exec for scripts. For example, `ssh root@192.168.1.20 'guests --json'` prints a JSON array, including `[]` on a fresh installation. Check the SSH exit status before using the result.
@@ -443,6 +492,7 @@ Use SSH exec for scripts. For example, `ssh root@192.168.1.20 'guests --json'` p
 | List block volumes, their sizes, owners and dependants | `volume` or `volume --json` |
 | Start, inspect, attach or stop a saved guest | `start web`, `log web`, `attach web`, `kill web` |
 | Show, start or stop the [web console](#use-the-web-console) | `web`, `web on`, `web off` |
+| Show, start or end the [connection to Mole](#use-mole-for-temporary-access) | `mole`, `mole join URL TOKEN`, `mole ports 8080=Shop`, `mole leave` |
 | Read or clear the last crash log | `cat /crash.log`, `rm /crash.log` |
 | Inspect running and fallback versions | `update` or `update --json` |
 | Restart or shut down the machine | `reboot`, `poweroff` |
@@ -534,6 +584,12 @@ ssh root@192.168.1.20 'update check' &&
 
 QEMU's `virt` and `microvm` machines and PCs started from the removable EFI loader have no update slots. Start a new kernel there. A build version contains the date and Git commit, with `-changed` for a modified checkout. `make VERSION=NAME` overrides it.
 
+### Settings in /etc
+
+Capybara keeps its own settings and keys in `/etc` on the main disk: `password`, `hostname`, `keyboard`, `cloud.id` and `wifi.key`, and the folders `ssh`, `web` and `mole`. Zsh, SFTP and containers cannot open them. `/etc` in Zsh shows other files, which the kernel makes. The keys of people stay in `/.ssh/authorized_keys`.
+
+A version from before 2027 has these files in the root of the disk. The first start of a newer version moves them. **A version from before 2027 then finds no password, so SSH stays off if you go back to it**, with `update switch` or because the new version fails its trial. Choose the password on the console again in that case.
+
 ### Moving from HTTPS management
 
 An older disk with management enabled starts SSH after the upgrade. A disk with management off stays local. The existing password and any SSH host key carry over. The new version has no `capy` client, and its [web console](#use-the-web-console) is off until you run `web on`. Until then, port 8443 is available to workloads.
@@ -568,14 +624,14 @@ sudo build/disk update /dev/DEVICE build/pi/capybara-default.update
 
 `make PLATFORM=pc run` starts an emulated PC with UEFI, an NVMe drive and an Intel 82574L. **This has run in QEMU and on a [Hetzner Cloud server](hetzner.md), never on a physical PC.** For a first attempt on hardware, build with `make PLATFORM=pc pc` and copy `build/amd64/efi-default/EFI` to a USB stick with FAT32.
 
-A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA disk if there is none. Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
+A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA or SCSI disk if there is none. On a cloud server, use [the snapshot script](hetzner.md). Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
 - The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB or PS/2 keyboard, whose layout `keyboard` changes.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
 - A device that Capybara does not know stays alone. Without a disk or a network, the shell still starts and says what is missing.
 
-`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC, and VirtIO for the network and the screen. There is no image of a disk that takes updates.
+`make PLATFORM=pc ARCH=arm64 run` starts an emulated **ARM64 server** with UEFI. It has run in QEMU and on a [Hetzner Cloud server](hetzner-debian.md). The [loader finds free RAM through UEFI](kernel.md#startup-through-uefi), so RAM can start anywhere within the supported physical address range. The server still expects devices like QEMU's `virt`, including a PL011 serial port and a GIC interrupt controller. It uses the same disks and USB devices as a PC and VirtIO for the screen. Networking prefers VirtIO. With no VirtIO network device it also runs with QEMU’s Intel 82574L, Intel 82576 and Realtek RTL8139C+ controllers, using polling. See [the emulator tests](network-performance.md#repeating-the-tests). There is no image of a disk that takes updates.
 
 | Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |
@@ -583,9 +639,9 @@ A PC that starts by itself, and takes [updates](#update-capybara), needs `build/
 | Disks | NVMe, SATA through AHCI, VirtIO SCSI with disks that are there at the start | Disks that turn, SATA behind a controller in RAID mode |
 | USB keyboards and disks | xHCI, the controller for USB 3 | Taking it over from the firmware, ports that an older chipset shares with USB 2 |
 | PS/2 keyboard | The controller of QEMU and of the server | One in a physical PC |
-| Network | VirtIO, Intel 82574L, Intel 82576 | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
+| Network | VirtIO, Intel 82574L, Intel 82576, Realtek RTL8139 in C+ mode | Intel 82579, I210, I211, I217, I218, I219, I225, I226, I350, 82583V. Realtek RTL8111 and RTL8168 |
 
-The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. If there are several, Capybara takes the first with a cable.
+The drivers for the network controllers in the last column follow what other systems do. The Intel I210, I211, I225, I226 and I350 are close to the 82576, and the I217 to I219 to the 82574L. The descriptors of the Realtek driver work with the RTL8139 in QEMU, but its other registers are different. There is no driver for Realtek's RTL8125 or for WiFi. The shell shows the number of a controller that it does not know. On x86-64, Capybara takes the first linked controller or VirtIO device it finds.
 
 ### Disks of a PC
 

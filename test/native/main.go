@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func check(err error) {
@@ -37,6 +39,144 @@ func require(ok bool, what string) {
 	if !ok {
 		panic(what)
 	}
+}
+
+// Consecutive short reads, a second open description and a truncate
+// exercise cached data in a persistent mount and the RAM fallback.
+func readRanges(f *os.File, data []byte) {
+	g, err := os.OpenFile(f.Name(), os.O_RDWR, 0)
+	check(err)
+	defer g.Close()
+	b := make([]byte, 16384)
+	probe := func(at, n int) {
+		k, err := f.ReadAt(b[:n], int64(at))
+		check(err)
+		require(k == n && bytes.Equal(b[:n], data[at:at+n]), "stale or incomplete read")
+	}
+	for range 2 {
+		for off := 0; off+len(b) <= len(data); off += len(b) {
+			probe(off, len(b))
+		}
+		probe(65531, 15)
+	}
+	// Prime an aligned range, rewrite it through another description
+	// and check timestamps even when the data is unchanged.
+	const at = 16 << 10
+	stamp := time.Unix(42, 0)
+	check(os.Chtimes(f.Name(), stamp, stamp))
+	var before, after syscall.Stat_t
+	check(syscall.Fstat(int(g.Fd()), &before))
+	probe(at, len(b))
+	_, err = g.WriteAt(data[at:at+len(b)], at)
+	check(err)
+	check(syscall.Fstat(int(f.Fd()), &after))
+	require(before.Atim == after.Atim && before.Mode == after.Mode && before.Mtim != after.Mtim &&
+		after.Ctim == after.Mtim, "identical rewrite lost file attributes")
+	probe(at, len(b))
+	data[at+len(b)-1] ^= 1
+	_, err = g.WriteAt(data[at:at+len(b)], at)
+	check(err)
+	probe(at, len(b))
+	probe(at-1, 3)
+	probe(at+len(b)-2, 4)
+
+	// Force reuse of whole frames. A cached address from before a
+	// page fault must never alias a new anonymous mapping.
+	mem, err := syscall.Mmap(-1, 0, 12<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	check(err)
+	check(syscall.Madvise(mem, 14)) // MADV_HUGEPAGE
+	for i := 0; i < len(mem); i += 4096 {
+		mem[i] = 219
+	}
+	probe(0, len(b))
+	probe(len(b), len(b))
+	for i := 0; i < len(mem); i += 4096 {
+		require(mem[i] == 219, "cached file overwrote anonymous memory")
+	}
+	check(syscall.Munmap(mem))
+	// Read cache hits must still check the entire user destination.
+	page, err := syscall.Mmap(-1, 0, 8192, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	check(err)
+	page[0] = 1
+	check(syscall.Mprotect(page[4096:], syscall.PROT_READ))
+	_, err = syscall.Pread(int(g.Fd()), page, 0)
+	require(err == syscall.EFAULT && page[0] == 1, "read crossed a protected page")
+	check(syscall.Munmap(page))
+
+	// A larger write may share one commit. If the second transfer
+	// faults the first can still complete. No bytes beyond it change.
+	const chunk = 64 << 10
+	span, err := syscall.Mmap(-1, 0, 2*chunk, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	check(err)
+	copy(span, data)
+	span[chunk-1] ^= 37
+	span[chunk] ^= 19
+	check(syscall.Mprotect(span[chunk:], syscall.PROT_NONE))
+	count, err := syscall.Pwrite(int(g.Fd()), span, 0)
+	check(err)
+	require(count == chunk, "failed to preserve partial overwrite")
+	copy(data[:chunk], span[:chunk])
+	probe(chunk-2, 4)
+	check(syscall.Mprotect(span[chunk:], syscall.PROT_READ))
+	count, err = syscall.Pwrite(int(g.Fd()), span, 0)
+	check(err)
+	require(count == len(span), "short aligned overwrite")
+	copy(data, span)
+	// Gather disjoint spans in reverse order with an empty middle
+	// element. Positioned writes leave the shared position alone.
+	vec := [...]syscall.Iovec{{Base: &span[chunk], Len: chunk}, {}, {Base: &span[0], Len: chunk}}
+	vector := func(op uintptr, want int) {
+		n, _, errno := syscall.Syscall6(op, g.Fd(), uintptr(unsafe.Pointer(&vec)), uintptr(len(vec)), 0, 0, 0)
+		require(errno == 0 && int(n) == want, "wrong vector write count")
+	}
+	vector(syscall.SYS_PWRITEV, 2*chunk)
+	pos, err := g.Seek(0, io.SeekCurrent)
+	check(err)
+	require(pos == 0, "positioned overwrite moved offset")
+	copy(data[:chunk], span[chunk:])
+	copy(data[chunk:], span[:chunk])
+	for off := 0; off < 2*chunk; off += len(b) {
+		probe(off, len(b))
+	}
+	// The second buffer becomes inaccessible. The regular path can
+	// still write the prefix and advance the position by just its size.
+	vec[0], vec[2] = vec[2], vec[0]
+	check(syscall.Mprotect(span[chunk:], syscall.PROT_NONE))
+	vector(syscall.SYS_WRITEV, chunk)
+	pos, err = g.Seek(0, io.SeekCurrent)
+	check(err)
+	require(pos == chunk, "partial vector offset")
+	copy(data[:chunk], span[:chunk])
+	probe(chunk-2, 4)
+	check(syscall.Mprotect(span[chunk:], syscall.PROT_READ))
+	_, err = g.Seek(0, io.SeekStart)
+	check(err)
+	vector(syscall.SYS_WRITEV, 2*chunk)
+	pos, err = g.Seek(0, io.SeekCurrent)
+	check(err)
+	require(pos == 2*chunk, "complete vector offset")
+	copy(data, span)
+	check(syscall.Munmap(span))
+	for off := 0; off < 2*chunk; off += len(b) {
+		probe(off, len(b))
+	}
+
+	for _, off := range []int{4093, 65532, 127 * 1024} {
+		value := []byte("new data")
+		_, err = g.WriteAt(value, int64(off))
+		check(err)
+		copy(data[off:], value)
+		probe(off-4, len(value)+8)
+	}
+	probe(0, len(b))
+	probe(len(b), len(b))
+	check(g.Truncate(24577))
+	check(g.Truncate(int64(len(data))))
+	clear(data[24577:])
+	probe(24570, len(b))
+	probe(len(data)-len(b), len(b))
+	n, err := f.ReadAt(b, int64(len(data)-3))
+	require(n == 3 && err == io.EOF, "read exposed bytes after EOF")
 }
 
 func files() {
@@ -139,6 +279,7 @@ func files() {
 	got, err := io.ReadAll(f)
 	check(err)
 	require(bytes.Equal(data, got), "file changed across a transfer boundary")
+	readRanges(f, data)
 	check(f.Chmod(0640))
 	check(f.Sync())
 	check(os.Rename(name, "../saved"))
@@ -180,6 +321,19 @@ func files() {
 	buf, err := os.ReadFile("/persistent")
 	if os.IsNotExist(err) {
 		check(os.WriteFile("/persistent", []byte("first"), 0600))
+		// The host checks these pages after the volume has been
+		// unmounted, reopened and exported.
+		pages := bytes.Repeat([]byte{37}, 3*4096)
+		g, err := os.OpenFile("/pages", os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
+		check(err)
+		_, err = g.Write(pages)
+		check(err)
+		pages[4096]++
+		for range 2 {
+			_, err = g.WriteAt(pages[4096:8192], 4096)
+			check(err)
+		}
+		check(g.Close())
 		fmt.Println("fresh disk")
 	} else {
 		check(err)
@@ -330,42 +484,36 @@ func mappings() {
 
 func remap() {
 	// Reserve an extra page after the range so growth has to move it.
-	// Use the raw calls together because syscall.Munmap remembers the
-	// original address and length of every syscall.Mmap slice.
+	// Use the pointer interfaces throughout. The slice interfaces
+	// remember the original mapping, which we resize in pieces.
 	const page, block = 4096, 2 << 20
 	const old, size = block + 2*page, block + 5*page
-	addr, _, e := syscall.Syscall6(syscall.SYS_MMAP, 0, old+page, syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_PRIVATE|syscall.MAP_ANON, ^uintptr(0), 0)
-	require(e == 0, "mmap for remap")
-	memory := func(at, size uintptr) []byte {
-		return unsafe.Slice((*byte)(unsafe.Pointer(at)), size)
-	}
-	b := memory(addr, old+page)
+	addr, err := unix.MmapPtr(-1, 0, nil, old+page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	check(err)
+	b := unsafe.Slice((*byte)(addr), old+page)
 	check(syscall.Madvise(b[:block], syscall.MADV_HUGEPAGE))
 	b[0], b[block-1], b[old-1], b[old] = 7, 8, 9, 10
-	resize := func(at, from, to, flags uintptr, errno syscall.Errno) uintptr {
-		result, _, got := syscall.Syscall6(syscall.SYS_MREMAP, at, from, to, flags, 0, 0)
+	resize := func(at unsafe.Pointer, from, to uintptr, flags int, errno error) unsafe.Pointer {
+		result, got := unix.MremapPtr(at, from, nil, to, flags)
 		require(got == errno, fmt.Sprintf("mremap %v, expected %v", got, errno))
 		return result
 	}
 	resize(addr, old, size, 0, syscall.ENOMEM)
-	resize(addr+1, old, size, 1, syscall.EINVAL)
+	resize(unsafe.Add(addr, 1), old, size, unix.MREMAP_MAYMOVE, syscall.EINVAL)
 	require(b[0] == 7 && b[old-1] == 9, "failed mremap lost data")
-	moved := resize(addr, old, size, 1, 0)
+	moved := resize(addr, old, size, unix.MREMAP_MAYMOVE, nil)
 	require(moved != addr && b[old] == 10, "mremap replaced next page")
 	var vec [size / page]byte
-	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, addr, page, uintptr(unsafe.Pointer(&vec[0])))
+	_, _, e := syscall.Syscall(syscall.SYS_MINCORE, uintptr(addr), page, uintptr(unsafe.Pointer(&vec[0])))
 	require(e == syscall.ENOMEM, "mremap retained old translation")
-	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, moved, size, uintptr(unsafe.Pointer(&vec[0])))
+	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, uintptr(moved), size, uintptr(unsafe.Pointer(&vec[0])))
 	require(e == 0 && vec[0] == 1 && vec[block/page] == 0 && vec[old/page-1] == 1 && vec[old/page] == 0, "mremap residency")
-	b = memory(moved, size)
+	b = unsafe.Slice((*byte)(moved), size)
 	require(b[0] == 7 && b[block-1] == 8 && b[old-1] == 9 && b[size-1] == 0, "mremap data")
-	require(resize(moved, size, page, 0, 0) == moved, "mremap shrink")
-	require(resize(moved, page, size, 0, 0) == moved && b[0] == 7 && b[old-1] == 0, "mremap in place")
-	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, moved, size, 0)
-	require(e == 0, "unmap moved")
-	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, addr+old, page, 0)
-	require(e == 0, "unmap neighbor")
+	require(resize(moved, size, page, 0, nil) == moved, "mremap shrink")
+	require(resize(moved, page, size, 0, nil) == moved && b[0] == 7 && b[old-1] == 0, "mremap in place")
+	check(unix.MunmapPtr(moved, size))
+	check(unix.MunmapPtr(unsafe.Add(addr, old), page))
 }
 
 func fileLocks() {
@@ -847,6 +995,18 @@ func deferredAccept() {
 	}
 	listener := open(syscall.SOCK_NONBLOCK)
 	defer syscall.Close(listener)
+	buffers := func(fd, send int) {
+		tx, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF)
+		check(err)
+		rx, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+		check(err)
+		require(tx == send && rx == 128<<10, "incorrect TCP capacities")
+	}
+	buffers(listener, 32<<10)
+	for _, opt := range []int{syscall.SO_SNDBUF, syscall.SO_RCVBUF} {
+		err := syscall.SetsockoptInt(listener, syscall.SOL_SOCKET, opt, 4096)
+		require(err == syscall.ENOPROTOOPT, "unsupported TCP buffer resize")
+	}
 	check(syscall.SetsockoptInt(listener, syscall.IPPROTO_TCP, syscall.TCP_DEFER_ACCEPT, 30))
 	value, err := syscall.GetsockoptInt(listener, syscall.IPPROTO_TCP, syscall.TCP_DEFER_ACCEPT)
 	check(err)
@@ -876,6 +1036,8 @@ func deferredAccept() {
 	}
 	info(listener, 10, 128)
 	info(peer, 1, 1)
+	buffers(second, 128<<10)
+	buffers(peer, 128<<10)
 	var b [1]byte
 	n, err := syscall.Read(peer, b[:])
 	check(err)
@@ -1017,13 +1179,24 @@ func fork() {
 	for {
 		n, _, code := syscall.Syscall6(syscall.SYS_FUTEX, word, 129, 1, 0, 0, 0)
 		require(code == 0 && n == 0, "private futex woke a child")
-		n, _, code = syscall.Syscall6(syscall.SYS_FUTEX, word, 1, 1, 0, 0, 0)
-		require(code == 0 && time.Now().Before(until), "shared futex wake")
+		n, _, code = syscall.Syscall6(syscall.SYS_FUTEX, word, 3, 0, 1, word+4, 0)
+		require(code == 0 && time.Now().Before(until), "shared futex requeue")
 		if n == 1 {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The child moves to a private word belonging to the parent, then
+	// back to the shared mapping. No old key may still wake the child.
+	private := uintptr(unsafe.Pointer(&parent))
+	for _, move := range [][2]uintptr{{word + 4, private}, {private, word}} {
+		n, _, code := syscall.Syscall6(syscall.SYS_FUTEX, move[0], 3, 0, 1, move[1], 0)
+		require(code == 0 && n == 1, "cross-process futex requeue")
+		n, _, code = syscall.Syscall6(syscall.SYS_FUTEX, move[0], 1, 1, 0, 0, 0)
+		require(code == 0 && n == 0, "woke requeued child at old address")
+	}
+	woken, _, code := syscall.Syscall6(syscall.SYS_FUTEX, word, 1, 1, 0, 0, 0)
+	require(code == 0 && woken == 1, "shared futex wake")
 	var status syscall.WaitStatus
 	n, err := syscall.Wait4(int(pid), &status, 0, nil)
 	check(err)
@@ -1453,7 +1626,190 @@ func terminal() {
 	fmt.Println("terminal ok")
 }
 
+// Writers share a mount buffer. Exercise independent offsets on both
+// sides of a cache boundary, then shrink a file with an outstanding write.
+func overwritePeers() {
+	const page, workers, pages = 4096, 4, 33
+	const start = 2<<20 - 64*page
+	const end = start + workers*pages*page
+	f, err := os.Create("peers")
+	check(err)
+	check(f.Truncate(end))
+	done := make(chan bool, workers)
+	for worker := range workers {
+		go func() {
+			// Use an unaligned source and reuse it immediately on return.
+			buf := make([]byte, page+1)[1:]
+			for i := worker * pages; i < (worker+1)*pages; i++ {
+				for j := range buf {
+					buf[j] = byte(i + 1)
+				}
+				n, err := f.WriteAt(buf, start+int64(i*page))
+				check(err)
+				require(n == page, "short peer overwrite")
+				clear(buf)
+			}
+			done <- true
+		}()
+	}
+	for range workers {
+		<-done
+	}
+	buf := make([]byte, page)
+	for i := range workers * pages {
+		_, err := f.ReadAt(buf, start+int64(i*page))
+		check(err)
+		require(bytes.Equal(buf, bytes.Repeat([]byte{byte(i + 1)}, page)), "mixed peer writes")
+	}
+	buf[0] ^= 1
+	_, err = f.WriteAt(buf, end-page)
+	check(err)
+	check(f.Truncate(end - page))
+	check(f.Truncate(end))
+	_, err = f.ReadAt(buf, end-page)
+	check(err)
+	require(bytes.Equal(buf, make([]byte, page)), "write survived truncation")
+	check(f.Close())
+	check(os.Remove("peers"))
+}
+
+// Each invocation has a fresh mount. Use the same file and length on
+// both sides of a volume replacement, including an unaligned tail.
+func readCache(mode string) {
+	const at, size = 512 << 10, 256 << 10
+	data := make([]byte, (2<<20)+37)
+	for i := range data {
+		data[i] = byte(i*37 + i/251)
+	}
+	patch := data[at : at+size]
+	switch mode {
+	case "seed":
+		check(os.WriteFile("payload", data, 0600))
+	case "change", "changed":
+		for i := range patch {
+			patch[i] ^= 0x55
+		}
+		if mode == "change" {
+			f, err := os.OpenFile("payload", os.O_RDWR, 0)
+			check(err)
+			n, err := f.WriteAt(patch, at)
+			check(err)
+			require(n == size, "short cached overwrite")
+			check(f.Sync())
+			check(f.Close())
+		}
+	case "original":
+	default:
+		panic("unknown cache test")
+	}
+	// A cache hit requires a resident, writable destination. Fault it
+	// in before the read so the fallback cannot mask a stale entry.
+	got := bytes.Repeat([]byte{0x64}, len(data))
+	f, err := os.Open("payload")
+	check(err)
+	n, err := f.ReadAt(got[at:at+size], at)
+	check(err)
+	require(n == size && bytes.Equal(got[at:at+size], patch), "stale cache after volume replacement")
+	_, err = io.ReadFull(f, got)
+	check(err)
+	check(f.Close())
+	require(bytes.Equal(got, data), "wrong data after reopening a private volume")
+	fmt.Println("cache ok")
+}
+
+// Write a durable prefix, then leave the last write to close, exit or
+// the timer. The power-loss case changes whole pages until QEMU stops.
+func writeback(mode string) {
+	const page = 4096
+	f, err := os.Create("record")
+	check(err)
+	buf := make([]byte, 768<<10)
+	_, err = f.Write(buf)
+	check(err)
+	check(f.Sync())
+	other, err := os.OpenFile("record", os.O_RDWR, 0)
+	check(err)
+	put := func(i int) {
+		part := buf[i*page : (i+1)*page]
+		for j := range part {
+			part[j] = byte(i + 1)
+		}
+		n, err := f.WriteAt(part, int64(i*page))
+		check(err)
+		require(n == page, "short overwrite")
+	}
+	if mode == "exit" {
+		overwritePeers()
+	}
+	put(0)
+	put(1)
+	check(syscall.Fdatasync(int(f.Fd())))
+	put(2)
+	check(f.Sync())
+	put(3)
+	tmp := make([]byte, 4*page)
+	_, err = other.ReadAt(tmp, 0)
+	check(err)
+	require(bytes.Equal(buf[:len(tmp)], tmp), "stale second descriptor")
+	put(4)
+	view, err := syscall.Mmap(int(other.Fd()), 4*page, page, syscall.PROT_READ, syscall.MAP_PRIVATE)
+	check(err)
+	require(bytes.Equal(buf[4*page:5*page], view), "stale file mapping")
+	check(syscall.Munmap(view))
+	put(5)
+	check(other.Close())
+	_, err = f.Seek(6*page, 0)
+	check(err)
+	for i := 6; i < 8; i++ {
+		n, err := f.Write(bytes.Repeat([]byte{byte(i + 1)}, page))
+		check(err)
+		require(n == page, "short sequential overwrite")
+	}
+	syscall.Sync()
+	put(8)
+	syncfs := uintptr(267)
+	if runtime.GOARCH == "amd64" {
+		syncfs = 306
+	}
+	_, _, errno := syscall.Syscall(syncfs, f.Fd(), 0, 0)
+	require(errno == 0, "syncfs")
+	put(9)
+	switch mode {
+	case "exit":
+		return // leave f open
+	case "idle":
+		time.Sleep(50 * time.Millisecond)
+		fmt.Println("timer elapsed")
+		time.Sleep(time.Minute)
+	case "busy":
+		const n = 16 << 10
+		for generation := 1; ; generation++ {
+			chunk := buf[:n]
+			for j := range chunk {
+				chunk[j] = byte(generation%251 + 1)
+			}
+			for at := 256 << 10; at < len(buf); at += n {
+				_, err = f.WriteAt(chunk, int64(at))
+				check(err)
+			}
+			if generation == 1 {
+				fmt.Println("writing pages")
+			}
+		}
+	default:
+		panic("unknown writeback test")
+	}
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "readcache" {
+		readCache(os.Args[2])
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "writeback" {
+		writeback(os.Args[2])
+		return
+	}
 	switch os.Args[0] {
 	case "/bin/terminal":
 		terminal()

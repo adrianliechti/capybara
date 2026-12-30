@@ -19,12 +19,13 @@ import (
 
 	"github.com/adrianliechti/capybara/internal/console"
 	"github.com/adrianliechti/capybara/internal/files"
+	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/sshd"
 	"golang.org/x/crypto/ssh"
 )
 
 func hostKey() (ssh.Signer, error) {
-	text, err := shell("cat ssh.key")
+	text, err := shell("cat " + fs.SSHKey)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +35,7 @@ func hostKey() (ssh.Signer, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err = quiet("write ssh.key " + base64.StdEncoding.EncodeToString(key.Seed())); err != nil {
+		if err = quiet("write " + fs.SSHKey + " " + base64.StdEncoding.EncodeToString(key.Seed())); err != nil {
 			return nil, err
 		}
 	} else {
@@ -49,9 +50,9 @@ func hostKey() (ssh.Signer, error) {
 		return nil, err
 	}
 	fingerprint := ssh.FingerprintSHA256(signer.PublicKey())
-	previous, err := shell("cat ssh.print")
+	previous, err := shell("cat " + fs.SSHPrint)
 	if err == nil && strings.TrimSpace(previous) != fingerprint {
-		err = quiet("write ssh.print " + fingerprint)
+		err = quiet("write " + fs.SSHPrint + " " + fingerprint)
 	}
 	return signer, err
 }
@@ -59,7 +60,7 @@ func hostKey() (ssh.Signer, error) {
 // An older installation without an explicit SSH setting may use its
 // existing password. Only adopt key files after the migration is complete.
 func loginKeys() []byte {
-	mode, err := shell("cat ssh.mode")
+	mode, err := shell("cat " + fs.SSHMode)
 	if err != nil || strings.TrimSpace(mode) != "on" {
 		return nil
 	}

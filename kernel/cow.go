@@ -29,29 +29,75 @@ func refIndex(pa uintptr) (uintptr, uintptr) {
 	return page / pageSize, page % pageSize
 }
 
-// share charges only the first reference to a frame to the family. Keep
-// each process's resident byte count, including the parts still shared.
-func (m *memory) shareFrame(entry uint64) bool {
-	i, j := refIndex(uintptr(entry & physMask))
+// Allocate counters only when the first private page in this range
+// gains a second owner. The family's physical charge stays unchanged
+// for the shared frame itself.
+func (m *memory) newRefs(i uintptr) bool {
+	counts := (*[pageSize]byte)(m.account.tablePage(m.limit))
+	m.account.copies.pages[i] = counts
+	return counts != nil
+}
+
+func (r *forkRefs) add(i, j uintptr) {
+	counts := r.pages[i]
+	if counts[j] == 0 {
+		r.used[i]++
+	}
+	counts[j]++
+}
+
+// Copy a whole table of 4 KiB mappings. Only private pages acquire a
+// reference. Record each in the child before the next allocation so a
+// failed fork can unwind exactly the part already shared.
+func (m *memory) copyLeaves(dst, src *table) bool {
 	r := &m.account.copies
-	if r.pages[i] == nil {
-		r.pages[i] = (*[pageSize]byte)(m.account.tablePage(m.limit))
-		if r.pages[i] == nil {
+	for slot, entry := range src {
+		if entry == 0 {
+			continue
+		}
+		if entry&borrowedPages != 0 {
+			dst[slot] = entry &^ aliased
+			continue
+		}
+		i, j := refIndex(uintptr(entry & physMask))
+		if r.pages[i] == nil && !m.newRefs(i) {
 			return false
 		}
+		r.add(i, j)
+		m.used += pageSize
+		value := forkPage(entry &^ aliased)
+		src[slot], dst[slot] = value, value
 	}
-	n := 1
-	if isBlock(entry) {
-		n = vm.BlockPages // an aligned block fits in one page of counters
-	}
-	counts := r.pages[i][j : j+uintptr(n)]
-	for k := range counts {
-		if counts[k] == 0 {
-			r.used[i]++
+	return true
+}
+
+// The matching walk during exit or failed fork. There are no block
+// descriptors at this level. Leave borrowed frames with their owners.
+func (m *memory) freeLeaves(entries *table) {
+	for _, entry := range entries {
+		if entry == 0 || entry&borrowedPages != 0 {
+			continue
 		}
-		counts[k]++
+		pa := uintptr(entry & physMask)
+		if entry&copyOnWrite != 0 {
+			m.dropCopy(pa)
+		} else {
+			m.freePage(pa)
+		}
 	}
-	m.used += uint64(n) * pageSize
+}
+
+// An aligned 2 MiB block always fits on one page of counters.
+func (m *memory) shareBlock(pa uintptr) bool {
+	i, j := refIndex(pa)
+	r := &m.account.copies
+	if r.pages[i] == nil && !m.newRefs(i) {
+		return false
+	}
+	for k := range uintptr(vm.BlockPages) {
+		r.add(i, j+k)
+	}
+	m.used += blockSize
 	return true
 }
 

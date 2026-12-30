@@ -19,12 +19,20 @@ func (p *process) hostShell() bool { return p.host != nil }
 // Called after the MMU is on, before any frame above elfBase can be used.
 // The allocator reserves the whole expanded region. Only the launcher's
 // exact prefix is visible to Mola and Timmy through /proc/self/exe.
-func unpackPrograms() {
+func unpackPrograms(end uint64) {
 	n := int(load32(bootGuestSize))
-	if n == 0 || n > elfLimit-elfBase {
+	if n == 0 {
 		return
 	}
-	arena := physicalMemory(kernelPhysical(elfBase), elfLimit-elfBase)
+	// Unpack also uses the far end of the staging area for scratch.
+	// On a small QEMU machine that area can end before elfLimit.
+	end = min(end, elfLimit)
+	if end <= elfBase || uint64(n) > end-elfBase {
+		damagedPrograms = true
+		store32(bootGuestSize, 0)
+		return
+	}
+	arena := physicalMemory(kernelPhysical(elfBase), end-elfBase)
 	if !hostboot.Packed(arena[:n]) {
 		return
 	}

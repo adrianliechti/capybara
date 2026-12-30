@@ -12,6 +12,16 @@ OTHER_ARCH := arm64
 else
 $(error ARCH must be arm64 or amd64)
 endif
+# Never reuse a diagnostic image for an ordinary boot, even on a
+# filesystem where two consecutive builds have the same timestamp.
+PC_MLX5 ?= off
+ifeq ($(PLATFORM)-$(PC_MLX5),pc-on)
+BUILD := $(BUILD)/mlx5
+else ifeq ($(PLATFORM)-$(PC_MLX5),pc-check)
+BUILD := $(BUILD)/mlx5-check
+else ifneq ($(PC_MLX5),off)
+$(error PC_MLX5 must be off, or on/check with PLATFORM=pc)
+endif
 DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
 DISK_SIZE ?= 65536
@@ -68,6 +78,14 @@ else ifeq ($(PI_USB_C),off)
 KERNEL := $(filter-out kernel/dwc2_arm64.go,$(KERNEL))
 else
 $(error PI_USB_C must be off, or on with ARCH=arm64)
+endif
+KERNEL := $(filter-out kernel/mlx5_%.go,$(KERNEL))
+ifeq ($(PC_MLX5),off)
+KERNEL += kernel/mlx5_disabled.go
+else ifeq ($(PC_MLX5),on)
+KERNEL += kernel/mlx5_pci.go kernel/mlx5_network.go
+else
+KERNEL += kernel/mlx5_pci.go kernel/mlx5_check.go
 endif
 ifeq ($(ARCH)-$(PI_WIFI),arm64-on)
 KERNEL := $(filter-out kernel/wifi_disabled.go,$(KERNEL))
@@ -186,6 +204,12 @@ QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK) \
 	$(if $(filter arm64,$(ARCH)),-device virtio-rng-pci)
 else
+# The loader writes the boot information at the end of the first
+# 32 MiB above 0x40000000. Only virt starts its RAM at that address.
+BOOT_RAM := $(if $(filter arm64,$(ARCH)),32,1056)
+ifeq ($(shell test "$(MEMORY)" -ge $(BOOT_RAM) 2>/dev/null && echo yes),)
+$(error The $(ARCH) QEMU loader needs MEMORY of at least $(BOOT_RAM) MiB)
+endif
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
 	-smp $(CPUS) -device loader,addr=0x41fff018,data=$(CPUS),data-len=4 \
@@ -321,6 +345,13 @@ run-pi5-shell:
 test-pi5-shell:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test
 
+ifneq ($(PC_MLX5),off)
+MLX5 := $(filter-out %_test.go,$(wildcard internal/mlx5/*.go))
+$(BUILD)/kernel.elf: $(LIB)/mlx5.a
+$(LIB)/mlx5.a: $(MLX5) $(LIB)/buffer.a $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/mlx5 -o $@ $(MLX5)
+endif
+
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/vm -o $@ $(VM)
 
@@ -432,13 +463,13 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go update.go)
+NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go mole.go cloud.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
-MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/nfs/*.go internal/web/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/web/*.go internal/mole/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/update.go $(BUILD)/nettool/
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/mole.go guest/cloud.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/mole.go guest/cloud.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
@@ -527,10 +558,6 @@ TEST_ENV := TEST_ARCH=$(ARCH) TEST_DISK=$(DISK_DEVICE) TEST_CPUS=$(CPUS) QEMU="$
 test: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -count=1 -tags=integration ./...
 
-.PHONY: test-nfs
-test-nfs: all $(BUILD)/disk
-	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" sh test/nfs/check-linux.sh
-
 $(BUILD)/guests.elf: guests
 $(BUILD)/programs.bin: guests $(BUILD)/piimage
 	$(BUILD)/piimage tools $(BUILD)/guests.elf "$(HOST_TOOLS)" $@
@@ -598,7 +625,7 @@ native-test-program: all
 
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestNative(Console|Grow)?$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestNative(Console|Grow|ReadCache|Writeback)?$$' -count=1 -v ./test
 
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
@@ -614,6 +641,35 @@ bench-scale: all $(BUILD)/disk
 	$(TEST_ENV) TEST_SCALEBENCH="$(BUILD_ABS)/scalebench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestScaleThroughput$$' -count=$(SCALE_RUNS) -v ./test
 
+.PHONY: bench-memory
+bench-memory: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/memorybench.elf test/bench/memory.go
+	$(TEST_ENV) TEST_MEMORYBENCH="$(BUILD_ABS)/memorybench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestMemoryThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-futex
+bench-futex: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/futexbench.elf test/bench/futex.go
+	$(TEST_ENV) TEST_FUTEXBENCH="$(BUILD_ABS)/futexbench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestFutexThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-rewrite
+bench-rewrite: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/rewritebench.elf test/bench/rewrite.go
+	$(TEST_ENV) TEST_REWRITEBENCH="$(BUILD_ABS)/rewritebench.elf" TEST_WRITEBACK="$(WRITEBACK)" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestRewriteThroughput$$' -count=$(SCALE_RUNS) -v ./test
+
+.PHONY: bench-stdlib
+bench-stdlib: all $(BUILD)/disk
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	mkdir -p $(BUILD)/go-bench
+	$(TARGET) $(NATIVE_GO) test -c -trimpath -ldflags="-s -w" -o $(BUILD)/go-bench/ runtime sync net
+	$(TEST_ENV) TEST_GO_BENCH="$(BUILD_ABS)/go-bench" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestStandardBenchmarks$$' -count=$(SCALE_RUNS) -timeout=35m -v ./test
+
 PIPE_RUNS ?= 1
 .PHONY: bench-pipe
 bench-pipe: all $(BUILD)/disk
@@ -626,6 +682,7 @@ bench-pipe: all $(BUILD)/disk
 NET_MIB ?= 64
 NET_RUNS ?= 1
 NET_STREAMS ?= 4
+NET_PINGS ?= 0
 NET_RATE ?= 0
 NET_DELAY_US ?= 350
 NET_QUEUE ?= 64
@@ -639,7 +696,7 @@ bench-net bench-net-pair bench-net-pi4 bench-net-pi5: all $(BUILD)/disk
 	@test "$(NETWORK)" = on || { echo "Network benchmarks require NETWORK=on"; exit 1; }
 	@test "$(NET_RUNS)" -gt 0 || { echo "NET_RUNS must be positive"; exit 1; }
 	$(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o $(BUILD)/netbench.elf ./test/netbench
-	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) \
+	$(NET_ENV) TEST_NETBENCH="$(BUILD_ABS)/netbench.elf" TEST_NET_MIB=$(NET_MIB) NET_STREAMS=$(NET_STREAMS) NET_PINGS=$(NET_PINGS) \
 		NET_DELAY_US=$(NET_DELAY_US) NET_QUEUE=$(NET_QUEUE) \
 		TEST_NET_PAIR=$(if $(filter bench-net-pair,$@),on,off) TEST_NET_RATE=$(NET_RATE) TEST_TIMEOUT=5m TEST_LONG=1 \
 		go test -tags=integration -run '^TestNetworkThroughput$$' -count=$(NET_RUNS) -timeout=30m -v ./test
@@ -1069,6 +1126,12 @@ test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 test-web: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -tags=integration -run '^TestWeb$$' -count=1 -v ./test
 
+# With HOST_TOOLS it tests the image that has Mola, Timmy and Zsh.
+.PHONY: test-mole
+test-mole: all $(BUILD)/disk $(if $(HOST_TOOLS),$(BOOT_GUESTS))
+	$(TEST_ENV) $(if $(HOST_TOOLS),TEST_HOST_SHELL=1) QEMUFLAGS="$(QEMUFLAGS)$(if $(HOST_TOOLS), $(call program_flags,$(BOOT_GUESTS),$(GUEST_BITS)))" \
+		go test -tags=integration -run '^TestMole$$' -count=1 -timeout 5m -v ./test
+
 .PHONY: test-ssh
 test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 	$(TEST_ENV) TEST_GUEST=timmy TEST_MMU=$(MMU) TEST_BUSYBOX="$(abspath $(NATIVE_BUSYBOX))" QEMUFLAGS="$(DEFAULT_FLAGS)" \
@@ -1107,12 +1170,29 @@ test-storage: guest-mola all $(BUILD)/disk
 
 test-management: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword)$$' -count=1 -v ./test
+		go test -tags=integration -run '^(TestManagement|TestVolumeTransfers|TestNewPassword|TestSettingsMove)$$' -count=1 -v ./test
 
 # Guests with addresses of their own in QEMU's network.
 test-addresses: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestGuestAddresses$$ -count=1 -v ./test
+
+# No physical card is needed. In particular, an incremental switch out
+# of check mode must leave the packet generator out of the normal image.
+.PHONY: test-mlx5 test-mlx5-mode
+test-mlx5:
+	go test -race ./internal/mlx5 ./internal/netstack
+	@set -e; for mode in off on check off check on; do \
+		$(MAKE) -s PLATFORM=pc ARCH=$(ARCH) PC_MLX5=$$mode test-mlx5-mode; \
+	done
+
+test-mlx5-mode: all
+	@go tool nm $(BUILD)/kernel.elf | awk -v mode=$(PC_MLX5) '\
+		/ runtime.end$$/ { kernel=1 } \
+		/ main.startConnectX$$/ { driver=1 } \
+		/internal\/mlx5.*\.Check$$/ { check=1 } \
+		END { if (!kernel || driver+0 != (mode!="off") || check+0 != (mode=="check")) \
+			{ print "unexpected ConnectX symbols for " mode; exit 1 } }'
 
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc

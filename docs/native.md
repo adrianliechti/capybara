@@ -322,6 +322,7 @@ start app
 - The default environment sets `HOME=/`, `PATH=/bin`, `GOMAXPROCS` to the assigned CPU count and `GODEBUG=containermaxprocs=0,updatemaxprocs=0`. Explicit settings override those defaults. The kernel supplies `CAPYBARA_VM` with the configuration text and `CAPYBARA_NETWORK` with the link setting. Keep secrets out of configuration files.
 - For access from the QEMU host, also start QEMU with `make run-base ARCH=arm64 DISK=apps.img FORWARD=8080`. Listen on `0.0.0.0:8080`. A native service on the shared address listens on the first port in `forward=HOST:GUEST`. Use the same number on both sides. Roomette handles any translation to an inner Linux guest.
 - Without `files=` each launch gets a private sparse 64 MiB RAM filesystem. `files=home` mounts a volume on the main disk exclusively for this process family. Its size can be 8 MiB to 256 GiB. It holds up to 4,096 files and directories, including the system directories. Capybara formats a completely unallocated volume on first use and refuses occupied volumes with an unrecognized format. Raw `disk=` attachments use a separate interface and cannot double as `files=`.
+- On the main VirtIO disk, a private volume may reuse [clean file pages](kernel.md) across successive launches. The kernel checks the mount and disk revision each time. A disk write or reset between launches prevents reuse. The system can take the memory back immediately. You can use this read cache with either writeback setting.
 
 For a larger disk, add `grow=on` alongside `files=home` to expand the private volume at each launch. Capybara counts the volume's unshared storage and free space on the main disk, leaves 512 MiB out of the calculation and caps the result at 256 GiB. It never shrinks the volume. The extra capacity is sparse, so other volumes can still use the free space. Omit `grow` to keep the current size.
 
@@ -337,6 +338,23 @@ go run ./cmd/disk --native check home.img
 go run ./cmd/disk --native ls home.img
 ```
 
+### Buffered overwrites
+
+A private `files=` volume normally commits each successful write before returning. For applications that can lose recent unsynced data after a sudden stop, add `writeback=on` to the native configuration. For example, with the `home` volume and `program` image above, use the following configuration.
+
+```text
+write app.vm guest=native image=program files=home cpus=2 writeback=on
+```
+
+The [buffer](../kernel/writeback.go) combines consecutive `write` or `pwrite` calls on the same file. They must overwrite whole 4 KiB pages within the existing length and one 2 MiB region. The first write starts a **5 ms** timer. Further writes cannot extend it. This is a scheduling target. Device waits and time spent in the kernel can delay completion.
+
+- The window holds 256 or 512 KiB in unused space in the mount’s existing buffer. It commits when full, on a conflicting file operation, on close and at unmount. A regular file read or a new mapping sees the new data.
+- The main disk must use the VirtIO block driver. Mounts without enough buffer space and low-space writes stay synchronous. The kernel also commits appends, extensions, partial pages, vectored writes and writes with `O_SYNC`, `O_DSYNC` or `O_DIRECT` synchronously. The flag leaves raw volumes, private RAM filesystems and the shell filesystem alone.
+- Use [`fsync` or `fdatasync`](https://man7.org/linux/man-pages/man2/fsync.2.html) before reporting durable success. [`syncfs`](https://man7.org/linux/man-pages/man2/sync.2.html) on a regular file or directory also waits for the private volume. `sync` waits and returns zero. Check the results of sync calls that return errors and of `close`. A deferred error stays visible on that mount until unmount.
+- A power cut can lose the pending range. WFS2 still writes changed pages to fresh blocks, flushes them, publishes metadata and flushes again. [Recovery tests](../internal/fs/replace_test.go) check the old and new versions at interrupted commits. Durability depends on the device honoring flushes.
+
+Omit the setting or specify `writeback=off` to keep the default.
+
 ## Linux ABI coverage
 
 The [Go](../test/native/main.go), [Rust](../test/native/main.rs), [BusyBox and Bun](../test/native_test.go), [Python](../test/python_test.go) and [DuckDB](../test/duckdb_test.go) checks use ordinary Linux executables under QEMU. The table summarizes the paths and limits relevant to those runtimes.
@@ -346,7 +364,7 @@ The [Go](../test/native/main.go), [Rust](../test/native/main.rs), [BusyBox and B
 | Startup and threads | 16-byte-aligned initial stack, arguments, environment, program headers, page size, hardware capabilities, random bytes, entry point, executable name and vDSO in the auxiliary vector. Linux clone with TLS, thread ID stores and clear-on-exit futex wake, `set_tid_address`, AMD64 `ARCH_SET_FS`, scheduling policy, priority and affinity queries, yield, `sysinfo`, resource usage and file descriptor limits. Up to 128 threads per process. |
 | Memory | Demand-paged anonymous mappings, `mprotect`, `munmap`, selected `madvise` operations, `brk` and `mincore`. Private anonymous mappings can shrink, grow in place or move with [`mremap(MREMAP_MAYMOVE)`](https://man7.org/linux/man-pages/man2/mremap.2.html). Private file mappings zero the unused tail of the last page. Access to a whole page beyond the snapshot raises `SIGBUS`. A process can have 256 ranges backed by files or shared anonymous memory. Children can replace inherited mappings independently. File snapshots count toward the family's memory allowance. Within one ELF load segment, `mprotect` can reduce permissions or restore the original ones. Shared file writeback is unavailable. The initial stack is 8 MiB. |
 | Shared memory | `MAP_SHARED \| MAP_ANONYMOUS` supports sparse pages and process-shared futexes across fork. Children inherit shared objects, including pages first touched after fork. Up to 64 objects per family. Shared mappings can shrink. |
-| Time and synchronization | Monotonic and real time, process and thread CPU clocks, sleep and absolute deadlines, futex wait/wake and bitsets, interval timers and thread-directed profiling signals. CPU accounting and timer delivery have scheduler granularity. |
+| Time and synchronization | Monotonic and real time, process and thread CPU clocks, sleep and absolute deadlines, futex wait/wake, bitsets, [requeue](https://man7.org/linux/man-pages/man2/FUTEX_REQUEUE.2const.html) and [compare-and-requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html), interval timers and thread-directed profiling signals. CPU accounting and timer delivery have scheduler granularity. |
 | Signals | Linux signal actions, thread masks, pending signals, timed waits, suspend, alternate stacks, `kill`, `tkill` and `tgkill` within the application. Return frames live on the user stack, so a handler can leave with `siglongjmp`. Includes asynchronous Go preemption, fault-to-panic handling, stop/continue, `SIGPIPE` and `SIGCHLD`. Repeated pending instances of a signal coalesce, including real-time signals. |
 | Subprocesses | Copy-on-write snapshots of private memory on fork, inherited open descriptions, `execve` of a compatible ELF, close-on-exec, `close_range` with flags 0 or `CLOSE_RANGE_CLOEXEC`, process groups, sessions, `waitid` and `wait4`. The Go vfork-style clone suspends the caller until exec or exit and uses a private snapshot. Parent-death notification tracks the parent process. No namespaces or pidfds. Fork requires a process slot and room for page tables and bookkeeping. A later write can need another page. Raw volumes and active shadow mappings preclude fork and exec. |
 | Files | Private WFS2 hierarchy, paths relative to directory descriptors, reads and writes at offsets, truncation, append, directory iteration, rename, unlink of open files and empty directories, symlinks, chmod, `utimensat`, `statfs`, `fstatfs` and [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html) with `STATX_BASIC_STATS`. Up to 127 bytes per component, 16 directory levels and 4096 metadata slots. Access, modification and change times are distinct. Reads leave the access time alone. One root identity. Ownership calls accept root or unchanged IDs. No multi-user permission model or hard links. |
@@ -379,6 +397,24 @@ Use `make CPUS=8 bench-scale SCALE_CALL=umask SCALE_RUNS=12` for a longer run of
 Run `make bench-pipe PIPE_RUNS=5` for five fresh ARM64 boots, or `make ARCH=amd64 CPUS=4 bench-pipe PIPE_RUNS=5` for AMD64. The [program](../test/bench/pipe.go) runs one, two, four and eight workers, up to the CPU count visible to the application. Each worker writes 1 KiB to its own pipe, reads it back and checks every byte, 40,000 times. Compare the median aggregate round trips per second on the same machine. Boot and pipe setup are outside the timed loop.
 
 This measures how independent system calls scale. With a private pipe no other thread needs waking. Full transfers of up to 4 KiB can run in parallel on separate pipes when the user buffers are resident and the transfer requires no fault or notification. The [pipe implementation](../kernel/pipe.go) still checks for blocked readers and writers in the process family and wakes the home CPU for possible poll and splice waiters. `make test-native` checks blocking reads and writes, select, ppoll, epoll and splice separately. It also checks pipes inherited across exec.
+
+## Memory, futex and storage benchmarks
+
+Run these targets separately for comparable timings. `SCALE_RUNS` counts fresh boots.
+
+```sh
+make CPUS=8 bench-memory SCALE_RUNS=6
+make CPUS=8 bench-futex SCALE_RUNS=6
+make CPUS=8 bench-stdlib SCALE_RUNS=4
+make CPUS=4 bench-rewrite SCALE_RUNS=6
+make CPUS=4 bench-rewrite WRITEBACK=on SCALE_RUNS=8
+```
+
+The [memory program](../test/bench/memory.go) checks dense, interleaved and sparse first writes. The [futex program](../test/bench/futex.go) separates token exchanges from wakes that must find a queued thread. With multiple pairs, time per operation divides elapsed time by all completed operations. The standard benchmarks use Go’s `runtime`, `sync` and `net` test binaries.
+
+The [rewrite program](../test/bench/rewrite.go) changes every byte and verifies the whole file before and after each pass. Each case times 64 MiB of positioned writes and syncs, using a 16 or 64 MiB file. It varies transfer size, application buffer alignment, vector length and sync interval. The [comparison](parallel-performance.md) uses the same executable on Linux.
+
+`make test-native` includes [abrupt emulator stops](../test/native_test.go) with a private volume mounted. The test checks both filesystems and reads the stored pages directly from the exported image. Use `make ARCH=amd64 test-native` for x86-64.
 
 ## Checking a Go release
 

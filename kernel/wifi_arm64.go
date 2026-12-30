@@ -116,7 +116,7 @@ func pollWifi(now uint64, deadline *uint64) {
 	}
 	if !w.loaded && volume.Mounted() {
 		w.loaded = true
-		if line, err := volume.Read([]byte(fs.WifiKey)); err == fs.OK {
+		if line, err := volume.Read(hostBytes(fs.WifiKey)); err == fs.OK {
 			w.saved, _ = wifi.ParseProfile(line)
 		}
 	}
@@ -409,7 +409,7 @@ func wifiCommand(args []byte) shell.Action {
 			commandError("error: the name or the password is not valid\n")
 			break
 		}
-		if err := volume.Write([]byte(fs.WifiKey), rest, false); err != fs.OK {
+		if err := volume.SaveSetting(hostBytes(fs.WifiKey), rest); err != fs.OK {
 			printError(err)
 			break
 		}
@@ -425,7 +425,7 @@ func wifiCommand(args []byte) shell.Action {
 			commandError("unavailable on this console\n")
 			break
 		}
-		if err := volume.Remove([]byte(fs.WifiKey)); err != fs.OK && err != fs.NotFound {
+		if err := volume.Remove(hostBytes(fs.WifiKey)); err != fs.OK && err != fs.NotFound {
 			printError(err)
 			break
 		}

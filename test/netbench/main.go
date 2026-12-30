@@ -75,12 +75,25 @@ func run(args []string) error {
 }
 
 func (e *endpoint) benchmark(mib, parallel int) error {
+	samples := 0
+	if v := os.Getenv("NET_PINGS"); v != "" {
+		var err error
+		samples, err = strconv.Atoi(v)
+		if err != nil || samples < 0 || samples > 1000 {
+			return fmt.Errorf("NET_PINGS must be 0 to 1000")
+		}
+	}
 	for _, test := range []struct {
 		direction string
 		streams   int
 	}{{"send", 1}, {"receive", 1}, {"send", parallel}, {"receive", parallel}, {"duplex", 2}} {
 		if err := e.measure(test.direction, test.streams, mib); err != nil {
 			return fmt.Errorf("%s with %d streams: %w", test.direction, test.streams, err)
+		}
+	}
+	if samples > 0 {
+		if err := e.latency(samples); err != nil {
+			return fmt.Errorf("latency: %w", err)
 		}
 	}
 	fmt.Println("all transfers verified")

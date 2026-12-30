@@ -14,7 +14,7 @@ func Format(d block.Device) Result { return new(Volume).Format(d) }
 // Format initializes a device, using the volume's own scratch space. Mount
 // the device before using it.
 func (v *Volume) Format(d block.Device) Result {
-	v.dev = nil
+	v.dev, v.BatchIO = nil, false
 	if d.Sectors() < Sectors {
 		return TooSmall
 	}
@@ -91,7 +91,7 @@ func Signed(b []byte) bool { return validSuper(b) || validSuper(b[BlockSize:]) }
 func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.ids = nil
 	v.clock, v.mountedAt = nil, 0
-	v.dev = nil
+	v.dev, v.BatchIO = nil, false
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
 	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
@@ -171,12 +171,13 @@ func (v *Volume) Unmount() {
 	v.ids = nil
 	v.clock, v.mountedAt = nil, 0
 	v.dev, v.store, v.blocks, v.table = nil, nil, nil, nil
+	v.BatchIO = false
 	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
 	v.changes++
 }
 
 // Unmount lets go of a device. The caller has closed all volumes.
-func (s *Store) Unmount() { s.dev = nil }
+func (s *Store) Unmount() { s.dev, s.BatchIO = nil, false }
 
 func (v *Volume) damage() { v.damaged, v.readOnly = true, true }
 

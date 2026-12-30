@@ -96,6 +96,9 @@ func nicName() string {
 	if onPi() {
 		return "Ethernet"
 	}
+	if onPC() && pcNICName != "" {
+		return pcNICName
+	}
 	return "VirtIO network"
 }
 

@@ -121,7 +121,7 @@ func (p *process) mincore(addr, length, vec uint64) uint64 {
 			return badAddress
 		}
 		out[0] = 0
-		if entry, _ := p.leaf(at, false); entry != nil && *entry&userAccess != 0 {
+		if entry, _ := p.leaf(at, false); entry != nil && loadLeaf(entry)&userAccess != 0 {
 			out[0] = 1
 		}
 	}
@@ -135,7 +135,7 @@ func (p *process) uname(addr uint64) uint64 {
 	}
 	clear(b)
 	copy(b, "Capybara")
-	copy(b[65:], "capybara")
+	copy(b[65:129], hostName())
 	copy(b[130:194], version)
 	copy(b[195:], "Capybara")
 	if elfMachine == vm.MachineARM64 {

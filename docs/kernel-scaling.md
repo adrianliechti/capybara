@@ -1,5 +1,7 @@
 # Kernel scaling
 
+For the latest ARM64 results, see [Capybara and Linux](parallel-performance.md). The runs below document earlier scheduler, memory and TCP experiments.
+
 [Independent pipes](../kernel/pipe.go) and selected system calls can now run on different CPUs at the same time. [Copy-on-write](../kernel/cow.go) lets a child start without copying its parent's entire working set. [TCP](../internal/netstack/window.go) can borrow larger buffers on a delayed path. In the original comparison Linux led on eight-worker pipes, changes to the process-wide file creation mask, launches from large parents and direct TCP from VM to VM. A [follow-up on `umask`](#sharing-one-file-creation-mask) measures the effect of exchanging that mask atomically.
 
 ## Comparison with Linux
