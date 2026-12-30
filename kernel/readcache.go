@@ -3,19 +3,26 @@
 package main
 
 import (
+	"github.com/adrianliechti/capybara/internal/block"
 	"github.com/adrianliechti/capybara/internal/buffer"
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
+
+type readCache struct {
+	cached   bool // may own clean pages in readRegions
+	prevID   int
+	nextRead uint64
+}
 
 // Each entry holds complete pages from a 2 MiB range in one file.
 // The process family has exclusive use of its filesystem. A regular,
 // aligned write updates these pages under the mount lock. Any other
 // disk change, including a possible reuse of a file number, drops them.
 type readRegion struct {
-	disk       *appDisk
+	owner      *readCache
 	id         int
-	base, last uint64
+	base, rank uint64
 	valid      [vm.BlockPages / 64]uint64
 }
 
@@ -24,16 +31,92 @@ var readClock uint64
 
 // A hint saves a full search on repeated hits. Check the complete
 // identity and the current loan even when a file number is reused.
-var readHints [vm.SpareBlocks]uint8
+var readHints [vm.SpareBlocks]uint16
 
-func (d *appDisk) forgetReads() {
+// The last private mount may leave its clean pages for the next opener.
+// An index identifies a volume only within one mount of an unchanged
+// disk. Even an unrelated write, a failed write or a reset ends reuse.
+// The only eligible device is the main VirtIO disk.
+var savedReads struct {
+	readCache
+	index                 int
+	size, mount, revision uint64
+}
+
+// Transfer ownership without keeping a pointer into a freed appDisk.
+// Replacing an old cache also retires any entries it still had.
+func (dst *readCache) take(src *readCache) {
+	*dst = readCache{}
+	for i := range readRegions {
+		r := &readRegions[i]
+		switch r.owner {
+		case dst:
+			r.owner = nil
+		case src:
+			r.owner = nil
+			if frames.Spare(i) != 0 {
+				r.owner = dst
+				dst.cached = true
+			}
+		}
+	}
+	*src = readCache{}
+}
+
+// Batch support alone does not identify a device. Only this disk
+// tracks changes to raw sectors as well as ordinary filesystem writes.
+func (d *appDisk) canSaveReads() bool {
+	return d.Volume.BatchIO && d.backing.store == store && store.disk == &drives &&
+		drives.Device == &virtioBlock && d.backing.index != 0 && !d.Volume.ReadOnly() && !store.ReadOnly()
+}
+
+// Device requests run under the disk lock, sometimes without the
+// kernel lock. Read the revision under the same lock as the driver.
+func diskRevision() uint64 {
+	drives.begin()
+	revision := virtioBlock.revision
+	drives.end()
+	return revision
+}
+
+// The last owner has settled every request and still holds the volume.
+func (d *appDisk) saveReads() {
+	if !d.cached {
+		return
+	}
+	if !d.canSaveReads() || store.busy || d.writeErr != 0 || d.Volume.Damaged() {
+		d.forgetReads()
+		return
+	}
+	revision := diskRevision()
+	savedReads.take(&d.readCache)
+	savedReads.index, savedReads.size = d.backing.index, d.backing.Size()
+	savedReads.mount, savedReads.revision = nextMountID, revision
+}
+
+// Called after a successful mount, still under the store lock.
+func (d *appDisk) restoreReads() {
+	if !savedReads.cached || !d.canSaveReads() {
+		return
+	}
+	revision := diskRevision()
+	if savedReads.mount != nextMountID || savedReads.revision != revision {
+		savedReads.forgetReads()
+		return
+	}
+	if savedReads.index == d.backing.index && savedReads.size == d.backing.Size() {
+		d.take(&savedReads.readCache)
+	}
+}
+
+func (d *readCache) forgetReads() {
 	d.prevID = 0
 	if !d.cached {
 		return
 	}
 	for i := range readRegions {
-		if readRegions[i].disk == d {
-			readRegions[i].disk = nil
+		if readRegions[i].owner == d {
+			readRegions[i].owner = nil
 		}
 	}
 	d.cached = false
@@ -41,14 +124,14 @@ func (d *appDisk) forgetReads() {
 
 func (d *appDisk) region(id int, base uint64, save bool) int {
 	hint := &readHints[(uint64(id)*31+base/blockSize)%vm.SpareBlocks]
-	if r := &readRegions[*hint]; r.disk == d && r.id == id && r.base == base && frames.Spare(int(*hint)) != 0 {
+	if r := &readRegions[*hint]; r.owner == &d.readCache && r.id == id && r.base == base && frames.Spare(int(*hint)) != 0 {
 		return int(*hint)
 	}
 
 	for i := range readRegions {
 		r := &readRegions[i]
-		if r.disk == d && r.id == id && r.base == base && frames.Spare(i) != 0 {
-			*hint = uint8(i)
+		if r.owner == &d.readCache && r.id == id && r.base == base && frames.Spare(i) != 0 {
+			*hint = uint16(i)
 			return i
 		}
 	}
@@ -57,33 +140,38 @@ func (d *appDisk) region(id int, base uint64, save bool) int {
 	}
 	i := readSlot()
 	if i >= 0 {
-		readRegions[i] = readRegion{disk: d, id: id, base: base}
-		*hint = uint8(i)
+		readRegions[i] = readRegion{owner: &d.readCache, id: id, base: base}
+		*hint = uint16(i)
 		d.cached = true
 	}
 	return i
 }
 
-// Prefer an unused loan to taking another block. When all free
-// blocks are lent, reuse the least recently used one even if the
-// index still has room.
+// Prefer an unused loan to taking another block. When all free blocks
+// are lent, replace the lowest-ranked region even if the index has room.
 func readSlot() int {
-	empty, oldest := -1, -1
+	empty, inactive, oldest := -1, -1, -1
 	for i := range readRegions {
 		if frames.Spare(i) == 0 {
 			empty = i
 			continue
 		}
 		r := &readRegions[i]
-		if r.disk == nil {
+		if r.owner == nil {
 			return i
 		}
-		if oldest < 0 || r.last < readRegions[oldest].last {
+		if r.owner == &savedReads.readCache {
+			inactive = i
+		}
+		if oldest < 0 || r.rank < readRegions[oldest].rank {
 			oldest = i
 		}
 	}
 	if empty >= 0 && frames.Lend(empty) != 0 {
 		return empty
+	}
+	if inactive >= 0 {
+		return inactive
 	}
 	return oldest
 }
@@ -107,8 +195,14 @@ func (d *appDisk) lookupRead(id int, offset, n uint64) []byte {
 			return nil
 		}
 	}
-	readClock++
-	r.last = readClock
+	readClock += (n + pageMask) / pageSize
+	// A miss for one page can evict 2 MiB. Favor proven hits over
+	// new fills, but let a different working set take over. Count
+	// pages touched, so many small misses cannot displace hot data
+	// as fast as a full scan. Age the bonus out after half of
+	// the current capacity has passed through the cache.
+	regions := min(vm.SpareBlocks, frames.Free()/blockSize)
+	r.rank = readClock + regions*vm.BlockPages/2
 	return physicalMemory(frames.Spare(i)+start, n)
 }
 
@@ -131,8 +225,8 @@ func (d *appDisk) rememberRead(id int, offset uint64, b []byte) {
 		return
 	}
 	r := &readRegions[i]
-	readClock++
-	r.last = readClock
+	readClock += n / pageSize
+	r.rank = max(r.rank, readClock)
 	buffer.Copy(physicalMemory(frames.Spare(i)+start, n), b[skip:skip+n])
 	for page, end := start/pageSize, (start+n)/pageSize; page < end; page++ {
 		r.valid[page/64] |= 1 << (page % 64)
@@ -148,17 +242,31 @@ func (p *process) readFileData(id int, addr, offset, count, size uint64) uint64 
 	if d.backing.store != nil && size >= pageSize {
 		sequential := d.prevID == id && d.nextRead == offset
 		d.prevID, d.nextRead = id, offset+count
-		if b := d.lookupRead(id, offset, count); b != nil && p.resident(addr, count, true) {
-			buffer.Copy(raw(addr, count), b)
-			return count
+		if d.cached {
+			// A destination page fault can reclaim the loan. Resolve
+			// every page first, then look up the cached bytes. A miss
+			// rechecks the destination below after the disk wait.
+			dst := p.user(addr, count, vm.Write)
+			if dst == nil {
+				return badAddress
+			}
+			if b := d.lookupRead(id, offset, count); b != nil {
+				buffer.Copy(dst, b)
+				return count
+			}
 		}
 		// Fetch one aligned transfer on a sequential miss. Only
 		// speculate when complete pages can serve subsequent reads.
-		if sequential && offset%fs.MaxSize+count <= fs.MaxSize && offset+count <= size&^pageMask {
-			start, want = offset&^uint64(fs.MaxSize-1), fs.MaxSize
+		window := uint64(fs.MaxSize)
+		if d.Volume.BatchIO && len(d.buffer) >= block.MaxBatch {
+			window = block.MaxBatch
+		}
+		if sequential && offset%window+count <= window && offset+count <= size&^pageMask {
+			start = offset &^ (window - 1)
+			want = min(window, (size&^pageMask)-start)
 		}
 	}
-	n, why := d.ReadBytes(id, start, d.buffer[:want])
+	n, why := d.ReadBuffer(id, start, d.buffer[:want])
 	if why != fs.OK && want > count {
 		// Unrequested data must never turn a valid read into an error.
 		start = offset

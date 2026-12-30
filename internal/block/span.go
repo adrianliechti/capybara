@@ -53,6 +53,11 @@ func (s *Span) Whole(sector uint64, data []byte, write bool) bool {
 	return !(write && s.readOnly) && Valid(s.total, sector, len(data)) && s.move(sector, data, write)
 }
 
+// ReadBatch uses the same partition and segment limit as a batch write.
+func (s *Span) ReadBatch(sector uint64, dst []byte) bool {
+	return ValidBatch(s.Sectors(), sector, len(dst)) && s.move(s.first+sector, dst, false)
+}
+
 // WriteBatch retains the disk's bounds, partition offset and protection.
 func (s *Span) WriteBatch(sector uint64, src []byte) bool {
 	return !s.readOnly && ValidBatch(s.Sectors(), sector, len(src)) && s.move(s.first+sector, src, true)

@@ -9,7 +9,7 @@ const (
 )
 
 // A Device transfers whole contiguous sectors up to MaxTransfer.
-// A mounted filesystem can opt in to writes up to MaxBatch when
+// A mounted filesystem can opt in to transfers up to MaxBatch when
 // supported by the device. Flush orders and commits all preceding
 // writes. No caller buffer is retained after a call.
 type Device interface {

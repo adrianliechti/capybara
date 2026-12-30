@@ -218,7 +218,7 @@ func (c *Config) set(key, value []byte) string {
 			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 		}
 	default:
-		return "unknown key, expected image, guest, run, files, grow, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
+		return "unknown key, expected image, guest, run, files, grow, writeback, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
 	}
 	return ""
 }

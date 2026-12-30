@@ -158,12 +158,13 @@ func (d pciDevice) keepAwake() {
 	}
 }
 
-// The 82576 and RTL8139 can exhaust 32 receive descriptors in a single
-// burst, before the kernel drains the ring. Keep room for several TCP
-// windows in the same DMA block. Sending already waits for a free slot.
+// Leave room for several receive windows in the same DMA block.
+// The RTL8139 in C+ mode allows at most 64 descriptors per ring.
+// Publish at least twice per ring even in a long burst.
 const (
 	nicMaxRx    = 512
-	nicTxFrames = 32
+	nicTxFrames = 64
+	nicBurst    = nicTxFrames / 2
 	nicBuffer   = 2048
 	nicTx       = nicMaxRx * 16 // the receive ring starts at zero
 	nicIn       = 0x10000
@@ -181,6 +182,7 @@ type nicRings struct {
 	in       *[nicMaxRx][nicBuffer]byte
 	out      *[nicTxFrames][nicBuffer]byte
 	rxi, txi uint32
+	pending  uint32 // descriptors awaiting a transmit notification
 }
 
 func (d *nicRings) place(base uintptr, memory uint64, receive int) {

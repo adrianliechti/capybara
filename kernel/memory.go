@@ -35,7 +35,14 @@ func zeroPages(addr, size uintptr)
 func zeroPage(addr uintptr) { zeroPages(addr, pageSize) }
 func publishPage()
 
-func ramSize() uint64 { return max(1<<30, uint64(load32(bootRAMSize))<<20) }
+// The direct QEMU loader reports the actual RAM in MiB. A missing
+// size used to imply 1 GiB. Never round a smaller machine up to it.
+func ramSize() uint64 {
+	if mib := load32(bootRAMSize); mib != 0 {
+		return uint64(mib) << 20
+	}
+	return 1 << 30
+}
 
 // frameTable has the state of all physical memory, behind the kernel's stack.
 const (

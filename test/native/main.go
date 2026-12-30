@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func check(err error) {
@@ -482,42 +484,36 @@ func mappings() {
 
 func remap() {
 	// Reserve an extra page after the range so growth has to move it.
-	// Use the raw calls together because syscall.Munmap remembers the
-	// original address and length of every syscall.Mmap slice.
+	// Use the pointer interfaces throughout. The slice interfaces
+	// remember the original mapping, which we resize in pieces.
 	const page, block = 4096, 2 << 20
 	const old, size = block + 2*page, block + 5*page
-	addr, _, e := syscall.Syscall6(syscall.SYS_MMAP, 0, old+page, syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_PRIVATE|syscall.MAP_ANON, ^uintptr(0), 0)
-	require(e == 0, "mmap for remap")
-	memory := func(at, size uintptr) []byte {
-		return unsafe.Slice((*byte)(unsafe.Pointer(at)), size)
-	}
-	b := memory(addr, old+page)
+	addr, err := unix.MmapPtr(-1, 0, nil, old+page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	check(err)
+	b := unsafe.Slice((*byte)(addr), old+page)
 	check(syscall.Madvise(b[:block], syscall.MADV_HUGEPAGE))
 	b[0], b[block-1], b[old-1], b[old] = 7, 8, 9, 10
-	resize := func(at, from, to, flags uintptr, errno syscall.Errno) uintptr {
-		result, _, got := syscall.Syscall6(syscall.SYS_MREMAP, at, from, to, flags, 0, 0)
+	resize := func(at unsafe.Pointer, from, to uintptr, flags int, errno error) unsafe.Pointer {
+		result, got := unix.MremapPtr(at, from, nil, to, flags)
 		require(got == errno, fmt.Sprintf("mremap %v, expected %v", got, errno))
 		return result
 	}
 	resize(addr, old, size, 0, syscall.ENOMEM)
-	resize(addr+1, old, size, 1, syscall.EINVAL)
+	resize(unsafe.Add(addr, 1), old, size, unix.MREMAP_MAYMOVE, syscall.EINVAL)
 	require(b[0] == 7 && b[old-1] == 9, "failed mremap lost data")
-	moved := resize(addr, old, size, 1, 0)
+	moved := resize(addr, old, size, unix.MREMAP_MAYMOVE, nil)
 	require(moved != addr && b[old] == 10, "mremap replaced next page")
 	var vec [size / page]byte
-	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, addr, page, uintptr(unsafe.Pointer(&vec[0])))
+	_, _, e := syscall.Syscall(syscall.SYS_MINCORE, uintptr(addr), page, uintptr(unsafe.Pointer(&vec[0])))
 	require(e == syscall.ENOMEM, "mremap retained old translation")
-	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, moved, size, uintptr(unsafe.Pointer(&vec[0])))
+	_, _, e = syscall.Syscall(syscall.SYS_MINCORE, uintptr(moved), size, uintptr(unsafe.Pointer(&vec[0])))
 	require(e == 0 && vec[0] == 1 && vec[block/page] == 0 && vec[old/page-1] == 1 && vec[old/page] == 0, "mremap residency")
-	b = memory(moved, size)
+	b = unsafe.Slice((*byte)(moved), size)
 	require(b[0] == 7 && b[block-1] == 8 && b[old-1] == 9 && b[size-1] == 0, "mremap data")
-	require(resize(moved, size, page, 0, 0) == moved, "mremap shrink")
-	require(resize(moved, page, size, 0, 0) == moved && b[0] == 7 && b[old-1] == 0, "mremap in place")
-	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, moved, size, 0)
-	require(e == 0, "unmap moved")
-	_, _, e = syscall.Syscall(syscall.SYS_MUNMAP, addr+old, page, 0)
-	require(e == 0, "unmap neighbor")
+	require(resize(moved, size, page, 0, nil) == moved, "mremap shrink")
+	require(resize(moved, page, size, 0, nil) == moved && b[0] == 7 && b[old-1] == 0, "mremap in place")
+	check(unix.MunmapPtr(moved, size))
+	check(unix.MunmapPtr(unsafe.Add(addr, old), page))
 }
 
 func fileLocks() {
@@ -1677,6 +1673,50 @@ func overwritePeers() {
 	check(os.Remove("peers"))
 }
 
+// Each invocation has a fresh mount. Use the same file and length on
+// both sides of a volume replacement, including an unaligned tail.
+func readCache(mode string) {
+	const at, size = 512 << 10, 256 << 10
+	data := make([]byte, (2<<20)+37)
+	for i := range data {
+		data[i] = byte(i*37 + i/251)
+	}
+	patch := data[at : at+size]
+	switch mode {
+	case "seed":
+		check(os.WriteFile("payload", data, 0600))
+	case "change", "changed":
+		for i := range patch {
+			patch[i] ^= 0x55
+		}
+		if mode == "change" {
+			f, err := os.OpenFile("payload", os.O_RDWR, 0)
+			check(err)
+			n, err := f.WriteAt(patch, at)
+			check(err)
+			require(n == size, "short cached overwrite")
+			check(f.Sync())
+			check(f.Close())
+		}
+	case "original":
+	default:
+		panic("unknown cache test")
+	}
+	// A cache hit requires a resident, writable destination. Fault it
+	// in before the read so the fallback cannot mask a stale entry.
+	got := bytes.Repeat([]byte{0x64}, len(data))
+	f, err := os.Open("payload")
+	check(err)
+	n, err := f.ReadAt(got[at:at+size], at)
+	check(err)
+	require(n == size && bytes.Equal(got[at:at+size], patch), "stale cache after volume replacement")
+	_, err = io.ReadFull(f, got)
+	check(err)
+	check(f.Close())
+	require(bytes.Equal(got, data), "wrong data after reopening a private volume")
+	fmt.Println("cache ok")
+}
+
 // Write a durable prefix, then leave the last write to close, exit or
 // the timer. The power-loss case changes whole pages until QEMU stops.
 func writeback(mode string) {
@@ -1762,6 +1802,10 @@ func writeback(mode string) {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "readcache" {
+		readCache(os.Args[2])
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "writeback" {
 		writeback(os.Args[2])
 		return

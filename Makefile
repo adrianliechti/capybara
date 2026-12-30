@@ -186,6 +186,12 @@ QEMUFLAGS := $(MACHINE) -m $(MEMORY) -smp $(CPUS) -display none \
 	-drive if=pflash,unit=0,format=raw,readonly=on,file=$(EFI_CODE) $(EFI_STICK) \
 	$(if $(filter arm64,$(ARCH)),-device virtio-rng-pci)
 else
+# The loader writes the boot information at the end of the first
+# 32 MiB above 0x40000000. Only virt starts its RAM at that address.
+BOOT_RAM := $(if $(filter arm64,$(ARCH)),32,1056)
+ifeq ($(shell test "$(MEMORY)" -ge $(BOOT_RAM) 2>/dev/null && echo yes),)
+$(error The $(ARCH) QEMU loader needs MEMORY of at least $(BOOT_RAM) MiB)
+endif
 QEMUFLAGS := $(MACHINE) $(BOOTFLAGS) -display none \
 	-device loader,addr=0x41fff014,data=$(MEMORY),data-len=4 \
 	-smp $(CPUS) -device loader,addr=0x41fff018,data=$(CPUS),data-len=4 \
@@ -598,7 +604,7 @@ native-test-program: all
 
 test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestNative(Console|Grow|Writeback)?$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestNative(Console|Grow|ReadCache|Writeback)?$$' -count=1 -v ./test
 
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale

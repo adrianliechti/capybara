@@ -14,7 +14,7 @@ type Block struct {
 	next, prev int32                   // one plus the neighbor's index in a list
 	count      uint16                  // used pages
 	present    bool
-	spare      uint8
+	spare      uint16
 }
 
 // Frames hands out the physical memory of the whole machine. It never
@@ -283,8 +283,8 @@ func (f *Frames) ReleaseBlock(addr uint64) bool {
 // address as soon as an allocation takes any part of that block.
 // Bound the index, leaving the data on the free list. Each entry
 // describes at most 2 MiB and Block.spare stores one plus the index.
-const SpareBlocks = 128
-const _ uint8 = SpareBlocks
+const SpareBlocks = 1024
+const _ uint16 = SpareBlocks
 
 func (f *Frames) Spare(slot int) uint64 { return f.spares[slot] }
 
@@ -301,7 +301,7 @@ func (f *Frames) Lend(slot int) uint64 {
 		b := &f.blocks[i]
 		if b.spare == 0 {
 			f.spares[slot] = f.address(i)
-			b.spare = uint8(slot + 1)
+			b.spare = uint16(slot + 1)
 			return f.spares[slot]
 		}
 		link = b.prev

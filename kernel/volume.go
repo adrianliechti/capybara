@@ -141,7 +141,7 @@ func (store *volumeStore) mount(line *eventLine) {
 		return
 	}
 	// Only VirtIO has a batch-sized DMA buffer.
-	store.BatchWrites = disk == &drives && drives.Device == &virtioBlock
+	store.BatchIO = disk == &drives && drives.Device == &virtioBlock
 	store.memory[1], store.blocks[1] = memory, n
 	if err := store.files.Extend(&store.Store, store.used, store.chunks); err != fs.OK {
 		line.text(", no space for large files: ")

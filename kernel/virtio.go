@@ -86,8 +86,9 @@ type virtioDisk struct {
 		op, reserved uint32
 		sector       uint64
 	}
-	status uint32 // device writes just the low byte
-	dma    uint64 // physical address in the reserved disk block
+	status   uint32 // device writes just the low byte
+	dma      uint64 // physical address in the reserved disk block
+	revision uint64 // changes on reset and every attempted write, including raw sectors
 }
 
 func (d *queue) read(reg uintptr) uint32 {
@@ -112,6 +113,7 @@ func (d *queue) address(reg uintptr, p unsafe.Pointer) {
 }
 
 func (d *virtioDisk) init() string {
+	d.revision++
 	if msg := d.queue.init(2, blkReadOnly|blkFlush|blkSizeMax); msg != "" {
 		return msg
 	}
@@ -229,12 +231,17 @@ func (d *queue) ready() {
 
 // The dedicated DMA buffer can hold a batch. Span splits it for a
 // device with a smaller segment limit and checks partition bounds.
+func (d *virtioDisk) Read(sector uint64, dst []byte) bool {
+	return d.Span.ReadBatch(sector, dst)
+}
+
 func (d *virtioDisk) Write(sector uint64, src []byte) bool {
 	return d.Span.WriteBatch(sector, src)
 }
 
 func (d *virtioDisk) Move(sector uint64, data []byte, write bool) bool {
 	if write {
+		d.revision++
 		return d.request(reqWrite, sector, data)
 	}
 	return d.request(reqRead, sector, data)

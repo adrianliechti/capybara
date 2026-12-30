@@ -46,10 +46,8 @@ type appDisk struct {
 
 	writeback bool   // opt in to sequential overwrites on a private volume
 	writeErr  uint64 // first deferred error, reported until unmount
-	cached    bool   // may own clean pages in readRegions
 	writing   bool   // regular write holds the mount lock and updates clean pages on return
-	prevID    int
-	nextRead  uint64
+	readCache
 
 	pages   [temporarySize / pageSize]uintptr
 	backing volumeFile
@@ -102,7 +100,7 @@ func (p *process) mountFiles() bool {
 	d, target := openAppDisk(name, p.config.Grow, p.config.Writeback)
 	ok := d != nil && d.mount(name, target, p.appDirs())
 	if ok {
-		d.writeback = p.config.Writeback && d.Volume.BatchWrites && len(d.buffer) >= block.MaxBatch
+		d.writeback = p.config.Writeback && d.Volume.BatchIO && len(d.buffer) >= block.MaxBatch
 		p.app.disk = d
 	}
 	if name != nil {
@@ -133,7 +131,7 @@ func openAppDisk(name []byte, grow, writeback bool) (*appDisk, uint64) {
 		// A write to a chunk shared with a clone also needs a free chunk.
 		target = min(used-store.Common(id)+store.Free()-growReserve, fs.MaxNativeSize)
 	}
-	d := newAppDisk(max(size, target), writeback && store.BatchWrites)
+	d := newAppDisk(max(size, target), writeback && store.BatchIO)
 	if d == nil {
 		return nil, 0
 	}
@@ -209,9 +207,10 @@ func (d *appDisk) mount(name []byte, target uint64, dirs []string) bool {
 			return false
 		}
 	}
-	if d.backing.store != nil && d.backing.store.BatchWrites {
-		d.Volume.BatchWrites = true
-		d.large.BatchWrites = true
+	if d.backing.store != nil && d.backing.store.BatchIO {
+		d.Volume.BatchIO = true
+		d.large.BatchIO = true
+		d.restoreReads()
 	}
 	return true
 }
@@ -228,8 +227,8 @@ func (d *appDisk) release() {
 	if d.backing.store != nil {
 		d.syncWrites()
 		d.backing.settle()
+		d.saveReads()
 		d.backing.index = 0
-		d.forgetReads()
 	}
 	for _, at := range d.pages {
 		if at != 0 && !frames.ReleasePage(uint64(at)) {
@@ -270,7 +269,8 @@ func (d *appDisk) ReadOnly() bool {
 // exec on a worker can read an entire executable from an SD card, long
 // enough to keep CPU 0 from feeding the watchdog otherwise.
 func (d *appDisk) Read(sector uint64, b []byte) bool {
-	if d.writeErr != 0 || !block.Valid(d.Sectors(), sector, len(b)) {
+	if d.writeErr != 0 || !block.ValidBatch(d.Sectors(), sector, len(b)) ||
+		len(b) > block.MaxTransfer && !d.Volume.BatchIO {
 		return false
 	}
 	if d.backing.store != nil {
@@ -286,7 +286,7 @@ func (d *appDisk) Read(sector uint64, b []byte) bool {
 func (d *appDisk) Write(sector uint64, b []byte) bool {
 	// Only a locked regular write can supply more than one device
 	// buffer. The entire transfer must fit before we touch the store.
-	if len(b) > block.MaxTransfer && (!d.writing || !d.Volume.BatchWrites) {
+	if len(b) > block.MaxTransfer && (!d.writing || !d.Volume.BatchIO) {
 		return false
 	}
 	if d.writeErr != 0 || !block.ValidBatch(d.Sectors(), sector, len(b)) {

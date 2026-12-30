@@ -5,13 +5,14 @@ import (
 	"testing"
 )
 
-// Each direction serializes Ethernet frames at 100 Mbit/s before
-// adding 20 ms of propagation delay. Propagating frames no longer
-// occupy the queue. All times here are in nanoseconds.
+// Serialize Ethernet frames before adding propagation delay. Propagating
+// frames no longer occupy the queue. All times here are in nanoseconds.
 type pacedLink struct {
-	now, free uint64
-	drops     int
-	wait      []pacedFrame
+	nsPerByte, delay uint64
+	batch            bool
+	now, free        uint64
+	drops            int
+	wait             []pacedFrame
 }
 
 type pacedFrame struct {
@@ -20,7 +21,7 @@ type pacedFrame struct {
 }
 
 func (l *pacedLink) Send(data []byte) bool {
-	const nsPerByte = 80
+	nsPerByte := l.nsPerByte
 	wire := max(60, len(data)) + 24 // minimum length, CRC, preamble and gap
 	end := max(l.now, l.free) + uint64(wire)*nsPerByte
 	if end-l.now > 64*(MTU+14+24)*nsPerByte {
@@ -28,11 +29,15 @@ func (l *pacedLink) Send(data []byte) bool {
 		return true // discarded after the NIC accepted it
 	}
 	l.free = end
-	l.wait = append(l.wait, pacedFrame{end + 20_000_000, bytes.Clone(data)})
+	l.wait = append(l.wait, pacedFrame{end + l.delay, bytes.Clone(data)})
 	return true
 }
 
 func (l *pacedLink) deliver(s *Stack) {
+	if l.batch {
+		s.lan.BeginInput()
+		defer s.lan.EndInput()
+	}
 	for len(l.wait) > 0 && l.wait[0].due <= l.now {
 		s.Input(l.wait[0].data)
 		l.wait = l.wait[1:]
@@ -43,10 +48,24 @@ func (l *pacedLink) deliver(s *Stack) {
 // of ACKs can look like the link suddenly has spare capacity. It must
 // not cause another burst large enough to overflow a 64-frame queue.
 func TestTCPWindowPacing(t *testing.T) {
-	const streams = 8
+	t.Run("100Mbit/duplex", func(t *testing.T) {
+		checkPacing(t, pacedLink{nsPerByte: 80, delay: 20_000_000}, 8, true)
+	})
+	// Drivers group ACKs for all available frames. Cover both an
+	// individual ring wrap and several concurrent windows.
+	gigabit := pacedLink{nsPerByte: 8, delay: 5_000_000, batch: true}
+	t.Run("1Gbit/four", func(t *testing.T) { checkPacing(t, gigabit, 4, false) })
+	t.Run("1Gbit/sixteen", func(t *testing.T) { checkPacing(t, gigabit, 16, false) })
+	t.Run("1Gbit/duplex", func(t *testing.T) { checkPacing(t, gigabit, 4, true) })
+}
+
+func checkPacing(t *testing.T, forward pacedLink, streams int, duplex bool) {
 	a, _ := host(10)
 	b, _ := host(11)
-	var forward, reverse pacedLink
+	if 2*streams > MaxSockets {
+		b.Attach(make([]Socket, 2*streams))
+	}
+	reverse := forward
 	var bulk BulkBuffer
 	a.AttachBulk(&bulk)
 	a.link, b.link = &forward, &reverse
@@ -63,7 +82,7 @@ func TestTCPWindowPacing(t *testing.T) {
 	if b.Listen(listener, streams) != 0 {
 		t.Fatal("listen")
 	}
-	var pairs [streams]streamPair
+	pairs := make([]streamPair, streams)
 	for i := range pairs {
 		fd := open(t, a, TCP)
 		if a.Connect(fd, b.Local(listener)) != InProgress {
@@ -71,7 +90,7 @@ func TestTCPWindowPacing(t *testing.T) {
 		}
 		pairs[i].send = fd
 	}
-	var written, read [streams]int
+	written, read := make([]int, streams), make([]int, streams)
 	data := make([]byte, 512<<10)
 	for i := range data {
 		data[i] = byte(i*7 + i/253)
@@ -100,7 +119,7 @@ func TestTCPWindowPacing(t *testing.T) {
 		}
 		for i, p := range pairs {
 			src, sink, writeFD, readFD := a, b, p.send, p.recv
-			if i%2 != 0 {
+			if duplex && i%2 != 0 {
 				src, sink, writeFD, readFD = b, a, p.recv, p.send
 			}
 			data[0] = byte(i)

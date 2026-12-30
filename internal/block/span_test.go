@@ -108,3 +108,24 @@ func TestTransferLimit(t *testing.T) {
 		t.Fatal("read-only batch")
 	}
 }
+
+func TestReadBatchLimit(t *testing.T) {
+	var d limitedDisk
+	d.Init(&d, 800, true)
+	d.Narrow(80)
+	b := make([]byte, MaxBatch)
+	if d.Read(0, b) || d.ReadBatch(209, b) || d.ReadBatch(0, b[1:]) ||
+		d.ReadBatch(^uint64(0), b) || d.ReadBatch(0, make([]byte, len(b)+SectorSize)) || len(d.calls) != 0 {
+		t.Fatal("accepted invalid read", d.calls)
+	}
+	if !d.SetLimit(MaxBatch) || !d.ReadBatch(208, b) || len(d.calls) != 1 ||
+		d.calls[0] != (partRequest{288, len(b), false}) {
+		t.Fatal("read-only batch at partition end", d.calls)
+	}
+	d.calls = nil
+	d.fail = 2
+	if !d.SetLimit(MaxTransfer+1) || d.ReadBatch(0, b) || len(d.calls) != 2 ||
+		d.calls[1] != (partRequest{80 + MaxTransfer/SectorSize, MaxTransfer, false}) {
+		t.Fatal("continued after failed read", d.calls)
+	}
+}

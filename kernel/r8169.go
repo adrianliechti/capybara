@@ -168,9 +168,12 @@ func (d *r8169) Send(frame []byte) bool {
 		return false
 	}
 	at := uintptr(unsafe.Pointer(&d.tx[slot]))
-	for start := counter(); load32(at)&realtekOwn != 0; {
-		if counter()-start > frequency()/100 {
-			return false // e.g. without a cable
+	if load32(at)&realtekOwn != 0 {
+		d.flush()
+		for start := counter(); load32(at)&realtekOwn != 0; {
+			if counter()-start > frequency()/100 {
+				return false // e.g. without a cable
+			}
 		}
 	}
 	// Observe completion before overwriting a buffer the device owned.
@@ -188,13 +191,24 @@ func (d *r8169) Send(frame []byte) bool {
 	barrier()
 	store32(at, flags)
 	d.txi++
+	d.pending++
+	if !batchSends || d.pending >= nicBurst {
+		d.flush()
+	}
+	return true
+}
+
+func (d *r8169) flush() {
+	if d.pending == 0 {
+		return
+	}
+	d.pending = 0
 	barrier()
 	if d.old {
 		store8(d.base+realtekOldSend, 1<<6)
 	} else {
 		store8(d.base+realtekSend, 1<<6)
 	}
-	return true
 }
 
 func (d *r8169) acknowledge() {
@@ -209,6 +223,9 @@ func (d *r8169) receive() bool {
 		if status&realtekOwn != 0 {
 			break
 		}
+		if !received {
+			lan.BeginInput()
+		}
 		barrier()
 		size := status & 0x3fff // with the checksum
 		if status&realtekWhole == realtekWhole && status&realtekBad == 0 && size > 4 && size <= nicBuffer {
@@ -217,6 +234,9 @@ func (d *r8169) receive() bool {
 		d.give(int(slot))
 		d.rxi++
 		received = true
+	}
+	if received {
+		lan.EndInput()
 	}
 	return received
 }

@@ -616,7 +616,7 @@ func cachedRewriteRecovery(t *testing.T, batch bool, parts int) {
 				d := &interruptedDisk{memoryDisk: base, cut: cut, prefix: prefix}
 				if batch {
 					want(t, mount(v, &batchDisk{Device: d}), OK)
-					v.BatchWrites = true
+					v.BatchIO = true
 				} else {
 					want(t, mount(v, d), OK)
 				}

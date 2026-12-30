@@ -60,7 +60,7 @@ func (d *e1000) mac() netstack.MAC {
 
 func (d *e1000) start(kind byte, base uintptr, memory uint64) string {
 	d.kind, d.queues = kind, kind >= intelQueues
-	receive := 32
+	receive := 128
 	if d.queues {
 		receive = nicMaxRx
 	}
@@ -216,14 +216,23 @@ func ringStatus(entry *[2]uint64) uint32 {
 	return load32(uintptr(unsafe.Pointer(entry)) + 12)
 }
 
+// Leave a slot free. A wrapped tail equal to the head means empty.
+func (d *e1000) canSend(slot uint32) bool {
+	next := (slot + 1) % nicTxFrames
+	return ringStatus(&d.tx[next])&e1000Done != 0 && ringStatus(&d.tx[slot])&e1000Done != 0
+}
+
 func (d *e1000) Send(frame []byte) bool {
 	slot := d.txi % nicTxFrames
 	if len(frame) > nicBuffer {
 		return false
 	}
-	for start := counter(); ringStatus(&d.tx[slot])&e1000Done == 0; {
-		if counter()-start > frequency()/100 {
-			return false // e.g. without a cable
+	if !d.canSend(slot) {
+		d.flush()
+		for start := counter(); !d.canSend(slot); {
+			if counter()-start > frequency()/100 {
+				return false // e.g. without a cable
+			}
 		}
 	}
 	// Observe completion before overwriting a buffer the device owned.
@@ -235,9 +244,19 @@ func (d *e1000) Send(frame []byte) bool {
 	}
 	d.tx[slot] = [2]uint64{d.memory + nicOut + uint64(slot)*nicBuffer, command}
 	d.txi++
-	barrier()
-	store32(d.base+d.txAt+0x18, d.txi%nicTxFrames)
+	d.pending++
+	if !batchSends || d.pending >= nicBurst {
+		d.flush()
+	}
 	return true
+}
+
+func (d *e1000) flush() {
+	if d.pending != 0 {
+		barrier()
+		store32(d.base+d.txAt+0x18, d.txi%nicTxFrames)
+		d.pending = 0
+	}
 }
 
 // acknowledge reads the reasons. Not every controller forgets them with that.
@@ -249,16 +268,21 @@ func (d *e1000) acknowledge() {
 }
 
 func (d *e1000) receive() bool {
-	received := false
+	start := d.rxi
 	for range d.rx {
 		slot := d.rxi % uint32(len(d.rx))
 		entry := &d.rx[slot]
-		status := ringStatus(entry)
+		var status uint32
 		if d.queues { // the two halves have changed places
 			status = load32(uintptr(unsafe.Pointer(entry)) + 8)
+		} else {
+			status = ringStatus(entry)
 		}
 		if status&e1000Done == 0 {
 			break
+		}
+		if d.rxi == start {
+			lan.BeginInput()
 		}
 		barrier()
 		size, bad := uint32(entry[1])&0xffff, status>>8&0xff
@@ -270,10 +294,21 @@ func (d *e1000) receive() bool {
 			lan.Input(d.in[slot][:size])
 		}
 		d.give(int(slot))
-		barrier()
-		store32(d.base+d.rxAt+0x18, slot)
 		d.rxi++
-		received = true
+		// The controller may refill a descriptor only once it is
+		// behind the tail. Publish small groups even on a busy ring.
+		if (d.rxi-start)%nicBurst == 0 {
+			barrier()
+			store32(d.base+d.rxAt+0x18, slot)
+		}
 	}
-	return received
+	if (d.rxi-start)%nicBurst != 0 {
+		barrier()
+		store32(d.base+d.rxAt+0x18, (d.rxi-1)%uint32(len(d.rx)))
+	}
+	if start == d.rxi {
+		return false
+	}
+	lan.EndInput()
+	return true
 }

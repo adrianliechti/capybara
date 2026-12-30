@@ -222,6 +222,18 @@ func (v *Volume) SetMetadata(number int, mode, accessed, modified, changed uint6
 // ReadBytes allows a short or unaligned transfer. Only the caller's bytes,
 // never sector padding or data from the next file, leave the volume.
 func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) {
+	return v.readBytes(number, offset, dst, nil)
+}
+
+// ReadBuffer is like ReadBytes for a mount's stable transfer buffer.
+// Complete sectors within the file can go directly to the device.
+// On I/O failure discard the buffer, including any partial transfer.
+func (v *Volume) ReadBuffer(number int, offset uint64, dst []byte) (int, Result) {
+	return v.readBytes(number, offset, dst, dst)
+}
+
+// As in rewrite, keep ordinary callers' stack buffers out of device interfaces.
+func (v *Volume) readBytes(number int, offset uint64, dst, stable []byte) (int, Result) {
 	e, ok := v.Entry(number)
 	if !ok {
 		return 0, NotFound
@@ -233,6 +245,14 @@ func (v *Volume) ReadBytes(number int, offset uint64, dst []byte) (int, Result) 
 	var at cursor
 	if len(dst) > 0 && offset < e.Size && offset >= BlockSize*uint64(n.inlineCount()) && n.next() >= 0 {
 		at = v.seekBlock(n, number-1, int(offset/BlockSize))
+	}
+	if v.BatchIO && len(stable) > 0 && len(stable) <= block.MaxBatch &&
+		(offset|uint64(len(stable)))%block.SectorSize == 0 &&
+		offset < e.Size && uint64(len(stable)) <= e.Size-offset {
+		if err := v.load(n, &at, offset, stable); err != OK {
+			return 0, err
+		}
+		return len(stable), OK
 	}
 	done := 0
 	for len(dst) != 0 && offset < e.Size {
@@ -333,7 +353,7 @@ func (v *Volume) rewrite(number int, offset uint64, src []byte, size, modified u
 		if cached {
 			edit.diff = v.crc.Difference(0, previous, src)
 		}
-		if full && v.BatchWrites && len(src) > MaxSize && len(src) <= MaxOverwrite {
+		if full && v.BatchIO && len(src) > MaxSize && len(src) <= MaxOverwrite {
 			edit.batch = stable
 		}
 		if err := v.startRewrite(slot, false, modified); err != OK {

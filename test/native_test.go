@@ -253,6 +253,60 @@ func TestNativeWriteback(t *testing.T) {
 	}
 }
 
+// Retain clean pages across successive opens. Replace the volume with
+// a clone in the same slot, then rewrite again. A stale page can give
+// the right new data but the wrong CRC, so verify both disks offline.
+func TestNativeReadCache(t *testing.T) {
+	elf := os.Getenv("TEST_NATIVE")
+	if elf == "" {
+		t.Skip("run make test-native")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "outer.img")
+	image(t, "create", path, "160")
+	image(t, "import-image", path, "program", elf)
+	m := withDisk(t, path)
+	m.expect("volume create home 64", "")
+	for _, mode := range []string{"seed", "original", "change", "changed"} {
+		m.expect("write "+mode+".vm guest=native image=program files=home writeback=on arg=readcache arg="+mode, "")
+	}
+	run := func(mode string) {
+		t.Helper()
+		free := m.free()
+		m.send("start " + mode)
+		if got := m.until(prompt); !strings.Contains(got, "Started process") {
+			t.Fatal(got)
+		}
+		exit := m.until(prompt)
+		m.send("log " + mode)
+		log := m.until(prompt)
+		if !strings.Contains(exit, mode+" exited with status 0") || !strings.Contains(log, "cache ok") {
+			t.Fatal(mode, exit, log)
+		}
+		if m.free() != free {
+			t.Fatal("retained allocated pages", mode)
+		}
+	}
+	run("seed")
+	run("original")
+	m.expect("volume clone home backup", "")
+	run("original")
+	run("change")
+	run("changed")
+	m.expect("volume rm home", "")
+	m.expect("volume clone backup home", "")
+	run("original")
+	run("change")
+	run("changed")
+	m.stop()
+	image(t, "check", path)
+	for _, name := range []string{"backup", "home"} {
+		vol := filepath.Join(dir, name+".img")
+		image(t, "export", path, name, vol)
+		diskTool(t, "--native", "check", vol)
+	}
+}
+
 func TestNative(t *testing.T) {
 	elf := os.Getenv("TEST_NATIVE")
 	if elf == "" {

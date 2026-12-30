@@ -53,13 +53,15 @@ func initMemory() {
 	for i := 3; i < 512; i++ { // entry 2 is the stack guard
 		bootTable(kernelRAM)[i] = uint64(ram+i<<21) | largePage | allSpaces | present | writePage | noExec
 	}
+	programEnd := uint64(elfLimit)
 	if onPC() {
 		mapPC()
 	} else {
 		mapMicroVM()
+		programEnd = ramSize()
 	}
 	switchRoot(rootTable)
-	unpackPrograms()
+	unpackPrograms(programEnd)
 	addMemory()
 }
 

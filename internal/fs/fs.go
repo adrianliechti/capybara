@@ -100,9 +100,9 @@ type Volume struct {
 	UUID   UUID
 	label  [MaxLabel]byte
 
-	// Set after Mount if the device accepts synchronous writes up to
+	// Set after Mount if the device accepts synchronous transfers up to
 	// block.MaxBatch from the mount's transfer buffer.
-	BatchWrites bool
+	BatchIO bool
 
 	dev      block.Device
 	readOnly bool
@@ -418,11 +418,15 @@ func (v *Volume) ReadAt(f *File, offset uint64, b []byte) (int, Result) {
 func round(n int) int { return (n + block.SectorSize - 1) &^ (block.SectorSize - 1) }
 
 func (v *Volume) load(n node, c *cursor, offset uint64, b []byte) Result {
+	limit := MaxSize
+	if v.BatchIO {
+		limit = block.MaxBatch
+	}
 	for len(b) > 0 {
 		start, count := v.find(n, c, int(offset/BlockSize))
 		inside := offset % BlockSize
-		part := min(len(b), MaxSize)
-		if count <= MaxSize/BlockSize {
+		part := min(len(b), limit)
+		if count <= limit/BlockSize {
 			part = min(part, count*BlockSize-int(inside))
 		}
 		if err := v.transfer(start, inside, b[:part], false); err != OK {

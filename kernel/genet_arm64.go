@@ -179,6 +179,8 @@ func (d *genet) setSpeed(mbps uint32, full bool) {
 	genetWrite(genetCommand, command)
 }
 
+func (*genet) flush() {} // every send starts transmission
+
 func (d *genet) Send(frame []byte) bool {
 	if !cable.up || len(frame) > etherLargest {
 		return false
