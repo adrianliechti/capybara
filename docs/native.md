@@ -344,14 +344,17 @@ A private `files=` volume normally commits each successful write before returnin
 
 ```text
 write app.vm guest=native image=program files=home cpus=2 writeback=on
+start app
 ```
+
+For an existing application, keep its other settings and add `writeback=on` to its `.vm` file before restarting it. This is most useful for a series of small adjacent overwrites followed by one sync. Leave it off for applications that need each successful write to be durable. An application that already calls `fsync` after every write leaves little to combine.
 
 The [buffer](../kernel/writeback.go) combines consecutive `write` or `pwrite` calls on the same file. They must overwrite whole 4 KiB pages within the existing length and one 2 MiB region. The first write starts a **5 ms** timer. Further writes cannot extend it. This is a scheduling target. Device waits and time spent in the kernel can delay completion.
 
-- The window holds 256 or 512 KiB in unused space in the mount’s existing buffer. It commits when full, on a conflicting file operation, on close and at unmount. A regular file read or a new mapping sees the new data.
+- The window starts in the mount’s existing 256 or 512 KiB buffer. When it fills, a continuous run can grow to **2 MiB** if memory and disk space allow. The kernel keeps at most one such window across all mounts. It commits at capacity, at the end of a 2 MiB region or file, on a conflicting file operation, on close and at unmount. A regular file read or a new mapping sees the new data.
 - The main disk must use the VirtIO block driver. Mounts without enough buffer space and low-space writes stay synchronous. The kernel also commits appends, extensions, partial pages, vectored writes and writes with `O_SYNC`, `O_DSYNC` or `O_DIRECT` synchronously. The flag leaves raw volumes, private RAM filesystems and the shell filesystem alone.
 - Use [`fsync` or `fdatasync`](https://man7.org/linux/man-pages/man2/fsync.2.html) before reporting durable success. [`syncfs`](https://man7.org/linux/man-pages/man2/sync.2.html) on a regular file or directory also waits for the private volume. `sync` waits and returns zero. Check the results of sync calls that return errors and of `close`. A deferred error stays visible on that mount until unmount.
-- A power cut can lose the pending range. WFS2 still writes changed pages to fresh blocks, flushes them, publishes metadata and flushes again. [Recovery tests](../internal/fs/replace_test.go) check the old and new versions at interrupted commits. Durability depends on the device honoring flushes.
+- A power cut can lose the pending range of up to 2 MiB. WFS2 still writes changed pages to fresh blocks, flushes them, publishes metadata and flushes again. [Recovery tests](../internal/fs/replace_test.go) check the old and new versions at interrupted commits. Durability depends on the device honoring flushes.
 
 Omit the setting or specify `writeback=off` to keep the default.
 

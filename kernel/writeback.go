@@ -8,11 +8,13 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
-// The store serializes users of the private mount and its transfer
-// buffer. Keep at most one contiguous overwrite there until the next
+// The store serializes all private mounts. Keep at most one
+// contiguous overwrite across all of them until the next
 // conflicting operation, sync, close, timer, or full buffer. No dirty
 // data goes in reclaimable frames or reaches disk outside a WFS2 draft.
 type writeWindow struct {
+	area               []byte // mount buffer or one pinned frame
+	frame              uint64 // zero when using the mount buffer
 	disk               *appDisk
 	id                 int
 	offset, size, n    uint64
@@ -25,8 +27,11 @@ type writeWindow struct {
 func (s *volumeStore) commitWrites() {
 	w := &s.pending
 	if d := w.disk; d != nil {
-		if why := d.writeFileData(w.id, w.offset, d.buffer[:w.n], w.size, w.modified); why != fs.OK {
+		if why := d.writeFileData(w.id, w.offset, w.area[:w.n], w.size, w.modified); why != fs.OK {
 			d.writeErr = fileError(why)
+		}
+		if w.frame != 0 && !frames.ReleaseBlock(w.frame) {
+			panicText("write block not in use")
 		}
 		*w = writeWindow{}
 	}
@@ -47,10 +52,9 @@ func (p *process) bufferedWrite(f *description, addr, n, at uint64, advance bool
 	if advance {
 		at = f.pos
 	}
-	limit := uint64(len(d.buffer))
-	aligned := n <= transferMax && n < limit && (at|n)&pageMask == 0 && (at&blockMask)+n <= blockSize
+	aligned := n <= transferMax && (at|n)&pageMask == 0 && (at&blockMask)+n <= blockSize
 	if w.disk != nil && (!aligned || w.disk != d || w.id != f.id || at != w.offset+w.n ||
-		w.n+n > limit || (w.offset&blockMask)+w.n+n > blockSize || at+n > w.size || counter() >= w.deadline) {
+		w.n+n > uint64(len(w.area)) || (w.offset&blockMask)+w.n+n > blockSize || at+n > w.size || counter() >= w.deadline) {
 		store.commitWrites()
 	}
 	if d.writeErr != 0 {
@@ -63,7 +67,7 @@ func (p *process) bufferedWrite(f *description, addr, n, at uint64, advance bool
 		store.commitWrites()
 		return p.regularTransfer(f, addr, n, at, true, advance, f.flags&appendFile != 0)
 	}
-	if w.n == limit {
+	if end := w.offset + w.n; w.n == uint64(len(w.area)) || end == w.size || end&blockMask == 0 {
 		store.commitWrites()
 		if d.writeErr != 0 {
 			return d.writeErr
@@ -97,14 +101,37 @@ func (p *process) stageWrite(id int, addr, n, at uint64) bool {
 	}
 	if w.disk == nil {
 		w.disk, w.id, w.offset, w.size = d, id, at, size
+		w.area = d.buffer
 		// Five milliseconds from the first write, even on a busy stream.
 		w.deadline = counter() + frequency()/200
 		c := thisCPU()
 		c.nextTimer = min(c.nextTimer, w.deadline)
 		armTimer(c.nextTimer)
 	}
-	buffer.Copy(d.buffer[w.n:], src)
+	// The normal buffer is at least as large as a single eligible
+	// write. Only borrow more space once a stream actually fills it.
+	if w.frame == 0 && w.n+n == uint64(len(w.area)) {
+		w.expand()
+	}
+	buffer.Copy(w.area[w.n:], src)
 	w.n += n
 	w.modified = fileTime()
 	return true
+}
+
+// Borrow at most one frame across all private mounts. Leave the
+// existing buffer in place near EOF, at a cache boundary or under
+// pressure. Large drafts can require extra chunks in both maps,
+// including copies of outer chunks still shared with a clone.
+func (w *writeWindow) expand() {
+	room := min(w.size-w.offset, blockSize-(w.offset&blockMask))
+	if room <= uint64(len(w.area)) || frames.Free() < 96<<20 ||
+		w.disk.large.Free() < 4*fs.ChunkSize || store.Free() < 8*fs.ChunkSize {
+		return
+	}
+	if frame := frames.Block(); frame != 0 {
+		area := physicalMemory(frame, blockSize)
+		buffer.Copy(area, w.area[:w.n])
+		w.frame, w.area = frame, area
+	}
 }

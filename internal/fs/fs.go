@@ -104,6 +104,10 @@ type Volume struct {
 	// block.MaxBatch from the mount's transfer buffer.
 	BatchIO bool
 
+	// A private mount can reuse a few empty store chunks between
+	// rewrites. Leave off when sharing space with other volumes.
+	ReuseChunks bool
+
 	dev      block.Device
 	readOnly bool
 	damaged  bool
@@ -116,6 +120,8 @@ type Volume struct {
 	handle    Handle
 	blocks    []uint64 // used ones in the store
 	nextChunk int
+	// An unaligned 2 MiB replacement can free parts of three chunks.
+	spare [3]int // first block of each empty mapping, or zero
 
 	nextSlot int // preferred first slot for fresh continuation records
 	seek     extentIndex

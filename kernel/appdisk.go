@@ -65,8 +65,8 @@ func newAppDisk(size uint64, writeback bool) *appDisk {
 	// final frame for larger system calls without allocating more RAM.
 	blocks := (bytes + block.MaxTransfer + blockMask) / blockSize
 	room := min(transferMax, blocks*blockSize-bytes) / block.MaxTransfer * block.MaxTransfer
-	if writeback && blocks*blockSize-bytes >= fs.MaxOverwrite {
-		room = fs.MaxOverwrite
+	if writeback && blocks*blockSize-bytes >= 2*block.MaxBatch {
+		room = 2 * block.MaxBatch
 	}
 	at := frames.Run(blocks)
 	if at == 0 {
@@ -209,6 +209,8 @@ func (d *appDisk) mount(name []byte, target uint64, dirs []string) bool {
 	}
 	if d.backing.store != nil && d.backing.store.BatchIO {
 		d.Volume.BatchIO = true
+		// Only this filesystem uses the inner store.
+		d.Volume.ReuseChunks = true
 		d.large.BatchIO = true
 		d.restoreReads()
 	}

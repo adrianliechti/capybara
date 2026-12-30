@@ -323,7 +323,7 @@ func (v *Volume) publish() Result {
 	if old := node(w.old[:]); !w.appendTo && old[0] == fileNode {
 		if w.replaceEnd != 0 {
 			// Any continuation after w.blocks belongs to both versions.
-			v.dropRange(old, w.kept, w.replaceEnd, min(w.blocks, old.blocks()), 0)
+			v.dropRange(old, w.kept, w.replaceEnd, min(w.blocks, old.blocks()), 0, v.ReuseChunks)
 		} else {
 			v.drop(old, 0, old.blocks(), 0)
 		}
@@ -345,7 +345,7 @@ func (v *Volume) discard() {
 	w := &v.draft
 	n := node(w.node[:])
 	if w.replaceEnd != 0 {
-		v.dropRange(n, w.kept, w.replaceEnd, w.blocks, 0)
+		v.dropRange(n, w.kept, w.replaceEnd, w.blocks, 0, false)
 		return
 	}
 	v.drop(n, w.kept, w.blocks, w.keptIndex)

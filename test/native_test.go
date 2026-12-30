@@ -230,7 +230,7 @@ func TestNativeWriteback(t *testing.T) {
 			image(t, "export", path, "home", home)
 			diskTool(t, "--native", "check", home)
 			raw := []byte(diskTool(t, "--native", "cat", home, "record"))
-			if len(raw) != 768<<10 {
+			if len(raw) != 2<<20+256<<10 {
 				t.Fatal("wrong file length", len(raw))
 			}
 			const page = 4096

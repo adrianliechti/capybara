@@ -51,7 +51,14 @@ func TestRewriteBatch(t *testing.T) {
 			source = "hit/"
 		}
 		t.Run(source+"one", func(t *testing.T) { rewriteBatch(t, hit, block.MaxBatch, []int{block.MaxBatch}) })
-		t.Run(source+"two", func(t *testing.T) { rewriteBatch(t, hit, MaxOverwrite, []int{block.MaxBatch, block.MaxBatch}) })
+		t.Run(source+"two", func(t *testing.T) { rewriteBatch(t, hit, 2*block.MaxBatch, []int{block.MaxBatch, block.MaxBatch}) })
+		t.Run(source+"window", func(t *testing.T) {
+			var parts []int
+			for range MaxOverwrite / block.MaxBatch {
+				parts = append(parts, block.MaxBatch)
+			}
+			rewriteBatch(t, hit, MaxOverwrite, parts)
+		})
 		t.Run(source+"tail", func(t *testing.T) { rewriteBatch(t, hit, block.MaxBatch+BlockSize, []int{block.MaxBatch}) })
 	}
 }
@@ -63,7 +70,7 @@ func rewriteBatch(t *testing.T, hit bool, n int, batches []int) {
 	batch := &batchDisk{Device: d}
 	want(t, mount(v, batch), OK)
 	v.BatchIO = true
-	data := noise(1<<20, 13)
+	data := noise(max(1<<20, n+2*MaxSize), 13)
 	patch := noise(n, 22)
 	name := []byte("aligned")
 	want(t, v.Write(name, data, false), OK)
@@ -192,7 +199,7 @@ func TestBatchRecoveryWithClone(t *testing.T) {
 	v := new(Volume)
 	want(t, mount(v, disk("home")), OK)
 	name := []byte("saved")
-	before := noise(1<<20, 17)
+	before := noise(MaxOverwrite+2*MaxSize, 17)
 	want(t, v.Write(name, before, false), OK)
 	free := v.FreeBytes()
 	e, why := v.Stat(name)
@@ -206,7 +213,7 @@ func TestBatchRecoveryWithClone(t *testing.T) {
 	copy(after[at:], patch)
 	old := before[at : at+len(patch)]
 	rng := rand.New(rand.NewPCG(120, 6))
-	for cut := 1; cut < 128; cut++ {
+	for cut := 1; cut < 512; cut++ {
 		d.durable = maps.Clone(initial)
 		s = mountStore(t, batch)
 		want(t, mount(v, disk("home")), OK)

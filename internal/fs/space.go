@@ -77,10 +77,17 @@ func (v *Volume) run(start, limit int) int {
 // replacement, but only reserve the blocks in the current request.
 func (v *Volume) allocate(after, want, prefer int, large bool) (start, count int) {
 	outside := len(v.blocks) != 0
+	spare := v.reusable()
 	if after != 0 && (after >= homeBlocks || !large || !outside) {
-		if n := v.run(after, want); n != 0 {
+		// Continue an extent if that space is already mapped. Starting
+		// a new store mapping would otherwise require a full chunk of
+		// initialization and an additional durable map update.
+		if n := v.run(after, want); n != 0 && (spare == 0 || after < homeBlocks || v.mapped((after-homeBlocks)/chunkBlocks)) {
 			return after, n
 		}
+	}
+	if spare != 0 {
+		return spare, min(want, chunkBlocks)
 	}
 	if large && outside {
 		if start = v.freshChunk(); start != 0 {
@@ -154,8 +161,53 @@ func (v *Volume) freshChunk() int {
 	return 0
 }
 
+// Entries are hints. Extending an adjacent extent can take some
+// of the blocks, so check the live map before using the whole chunk.
+func (v *Volume) available(first int) bool {
+	if first == 0 {
+		return false
+	}
+	c := (first - homeBlocks) / chunkBlocks
+	return v.mapped(c) && v.emptyChunk(c)
+}
+
+func (v *Volume) reusable() int {
+	if v.ReuseChunks && len(v.blocks) != 0 {
+		for _, first := range v.spare {
+			if v.available(first) {
+				return first
+			}
+		}
+	}
+	return 0
+}
+
+// After a successful replacement, retain a mapping within the same
+// private files volume. FreeBytes counts it as free space. Extend
+// already discards unreachable mappings on remount.
+func (v *Volume) retain(c int) bool {
+	if !v.mapped(c) {
+		return false
+	}
+	first := homeBlocks + c*chunkBlocks
+	slot := -1
+	for i, b := range v.spare {
+		if b == first {
+			return true
+		}
+		if !v.available(b) {
+			slot = i
+		}
+	}
+	if slot < 0 {
+		return false
+	}
+	v.spare[slot] = first
+	return true
+}
+
 // free gives back blocks, and chunks of the store that have no others.
-func (v *Volume) free(start, count int) {
+func (v *Volume) free(start, count int, reuse bool) {
 	if !v.exists(start, count) {
 		return // in the store, which is not there
 	}
@@ -167,6 +219,9 @@ func (v *Volume) free(start, count int) {
 	}
 	first, last := (start-homeBlocks)/chunkBlocks, (start+count-1-homeBlocks)/chunkBlocks
 	for c := first; c <= last; c++ {
+		if reuse && v.emptyChunk(c) && v.retain(c) {
+			continue
+		}
 		n := 0
 		for c+n <= last && v.emptyChunk(c+n) {
 			n++
@@ -182,13 +237,13 @@ func (v *Volume) free(start, count int) {
 // drop frees the blocks of a file from one on, and the slots of the extents
 // from the one with the number kept on.
 func (v *Volume) drop(n node, from, to, kept int) {
-	v.dropRange(n, from, to, to, kept)
+	v.dropRange(n, from, to, to, kept, false)
 }
 
 // Release only the data in [from, to), even if a retained prefix or
 // suffix shares an extent with changed blocks. Walk the entire list to
 // release its private continuation slots too.
-func (v *Volume) dropRange(n node, from, to, blocks, kept int) {
+func (v *Volume) dropRange(n node, from, to, blocks, kept int, reuse bool) {
 	entries := n[nodeSize-n.inlineCount()*8:]
 	next, index := n.next(), n.inlineCount()
 	for first := 0; first < blocks; {
@@ -202,7 +257,7 @@ func (v *Volume) dropRange(n node, from, to, blocks, kept int) {
 		count := min(int(u32(entries[4:])), blocks-first)
 		if first < to && first+count > from {
 			skip, end := max(from-first, 0), min(to-first, count)
-			v.free(int(u32(entries))+skip, end-skip)
+			v.free(int(u32(entries))+skip, end-skip, reuse)
 		}
 		first += count
 		entries = entries[8:]

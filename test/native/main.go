@@ -1723,7 +1723,8 @@ func writeback(mode string) {
 	const page = 4096
 	f, err := os.Create("record")
 	check(err)
-	buf := make([]byte, 768<<10)
+	// Cross a full writeback window and leave a short tail.
+	buf := make([]byte, 2<<20+256<<10)
 	_, err = f.Write(buf)
 	check(err)
 	check(f.Sync())

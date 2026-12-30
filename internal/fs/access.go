@@ -277,7 +277,7 @@ func (v *Volume) Rewrite(number int, offset uint64, src []byte, size, modified u
 
 // MaxOverwrite bounds a buffered draft. Each transfer still observes
 // the extent boundaries and the device's batch limit.
-const MaxOverwrite = 2 * block.MaxBatch
+const MaxOverwrite = 2 << 20
 
 // RewriteCached accepts an optional exact copy of the committed bytes
 // covered by src. The caller owns the mount lock and keeps src stable

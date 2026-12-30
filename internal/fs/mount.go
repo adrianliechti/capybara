@@ -14,7 +14,7 @@ func Format(d block.Device) Result { return new(Volume).Format(d) }
 // Format initializes a device, using the volume's own scratch space. Mount
 // the device before using it.
 func (v *Volume) Format(d block.Device) Result {
-	v.dev, v.BatchIO = nil, false
+	v.dev, v.BatchIO, v.ReuseChunks = nil, false, false
 	if d.Sectors() < Sectors {
 		return TooSmall
 	}
@@ -91,7 +91,7 @@ func Signed(b []byte) bool { return validSuper(b) || validSuper(b[BlockSize:]) }
 func (v *Volume) Mount(d block.Device, memory []byte) Result {
 	v.ids = nil
 	v.clock, v.mountedAt = nil, 0
-	v.dev, v.BatchIO = nil, false
+	v.dev, v.BatchIO, v.ReuseChunks = nil, false, false
 	v.readOnly, v.damaged = d.ReadOnly(), false
 	v.store, v.blocks, v.nextChunk = nil, nil, 0
 	v.draft.active, v.pinned, v.nextSlot = false, nil, 0
@@ -271,6 +271,7 @@ func (v *Volume) Extend(s *Store, used []uint64, chunks []uint32) Result {
 	}
 	v.store, v.blocks = s, used[:n]
 	clear(v.blocks)
+	clear(v.spare[:])
 	var reached [MaxFiles / 64]uint64
 	v.claimAll(&reached, true)
 	if v.readOnly {
