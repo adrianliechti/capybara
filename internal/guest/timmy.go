@@ -22,7 +22,7 @@ func nameOK(name []byte, max int) bool {
 // InstanceName is shared by one-off containers and saved guest files.
 // Numeric names are ambiguous with a process ID on the console.
 func InstanceName(name []byte) bool {
-	if !nameOK(name, 45) || string(name) == "sshd" {
+	if !nameOK(name, 45) || string(name) == "sshd" || string(name) == "moled" {
 		return false
 	}
 	for _, c := range name {

@@ -21,6 +21,13 @@ const (
 	WebCert  = "etc/web/cert"
 	WebPrint = "etc/web/fingerprint"
 	WebMode  = "etc/web/mode"
+
+	MoleConf  = "etc/mole/conf" // completes an enrollment
+	MoleCA    = "etc/mole/ca"
+	MoleKey   = "etc/mole/key"
+	MoleCert  = "etc/mole/cert"
+	MolePorts = "etc/mole/ports" // that tunnels may use
+	MoleJoin  = "etc/mole/join"  // the token, until it is used
 )
 
 // Before 2027 the settings were in the root of the disk.
@@ -50,7 +57,7 @@ func Setting(path []byte) bool {
 // Secret is for the settings that not even the local console shows.
 func Secret(path []byte) bool {
 	switch string(path) {
-	case SSHKey, WebKey, WifiKey:
+	case SSHKey, WebKey, WifiKey, MoleKey, MoleJoin:
 		return true
 	}
 	return false

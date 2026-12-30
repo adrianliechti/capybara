@@ -65,7 +65,7 @@ Compare the fingerprint with the one that `system ssh` shows in the server's con
 
 - This happens once for each server, before SSH starts. Keys that you change at Hetzner later have no effect. Edit `/.ssh/authorized_keys` instead.
 - A machine that has a password or keys already keeps them, and gets no others. That includes one that is updated from a version without this.
-- A server from the snapshot of another one gets a new host key, and the keys of the new server are added. **The old password and keys still work there.** Remove them if that is not what you want.
+- A server from the snapshot of another one gets a new host key, and the keys of the new server are added. It is not in [Mole](machines.md#use-mole-for-temporary-access) any more. **The old password and keys still work there.** Remove them if that is not what you want.
 - `system logs` shows what happened. If the service does not answer within a minute, SSH starts with what is there, and the next start tries again.
 - User data is not used.
 

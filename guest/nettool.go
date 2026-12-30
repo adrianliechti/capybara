@@ -204,6 +204,10 @@ func main() {
 		err = joinCloud()
 	} else if os.Args[1] == "web" {
 		err = serveWeb()
+	} else if os.Args[1] == "mole" {
+		if err = serveMole(); errors.Is(err, errMole) {
+			os.Exit(moleGone)
+		}
 	} else if os.Args[1] == "inspect" {
 		var out string
 		out, _, err = inspect(os.Args[2])

@@ -558,14 +558,14 @@ func hasFile(name string) bool {
 
 func sshProcess() *process {
 	for _, p := range processes {
-		if p != nil && p.admin && !p.asks && !p.web && !p.cloud {
+		if p != nil && p.admin && !p.asks && !p.web && !p.mole && !p.cloud {
 			return p
 		}
 	}
 	return nil
 }
 
-// superviseServices starts SSH and the web console, again if they ended, and
+// superviseServices starts SSH, the web console and Mole, again if they ended, and
 // carries out a delayed reboot.
 func superviseServices() {
 	now := counter()
@@ -590,6 +590,7 @@ func superviseServices() {
 		capture.active = false
 	}
 	superviseWeb()
+	superviseMole()
 }
 
 // On older disks these paths were ordinary files. Keep password access

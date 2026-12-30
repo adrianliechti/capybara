@@ -75,6 +75,7 @@ func joinCloud() error {
 		// The disk is a copy. The services make new keys when they start.
 		for _, name := range []string{
 			fs.SSHKey, fs.SSHPrint, fs.WebKey, fs.WebCert, fs.WebPrint,
+			fs.MoleConf, fs.MoleCA, fs.MoleKey, fs.MoleCert, fs.MoleJoin, fs.MolePorts,
 		} {
 			if out, err := shell("rm " + name); err != nil || out != "" && out != "error: file not found\n" {
 				return fmt.Errorf("cannot replace %s: %s", name, strings.TrimSpace(out))

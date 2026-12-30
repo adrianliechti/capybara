@@ -253,8 +253,8 @@ func hostHelp() {
 	if available("timmy") {
 		fmt.Println("  timmy           run containers, e.g. timmy run -it alpine sh")
 	}
-	fmt.Println("  system help     disk, volume, net, ssh, web, update, machine, guests,")
-	fmt.Println("                  logs, ps, mem, temp, date and keyboard")
+	fmt.Println("  system help     disk, volume, net, ssh, web, mole, update, machine,")
+	fmt.Println("                  guests, logs, ps, mem, temp, date and keyboard")
 	fmt.Println("\nConsole")
 	fmt.Println("  Pi overview     exit or Ctrl-D, then type to start again")
 	fmt.Println("  Pi recovery     F2 at the overview or Ctrl-] in Zsh, then zsh to return")
@@ -313,6 +313,13 @@ func runLauncher(name string, args []string) error {
 	return err
 }
 
+// systemHints has the commands as they are called in Zsh. The original console
+// suggests them for its own prompt.
+var systemHints = strings.NewReplacer("with ssh on.", "with system ssh on.", "use mole join.", "use system mole join.", "use mole leave first", "use system mole leave first", "Use mole leave, and then mole join with", "Use system mole leave, and then system mole join with", "with web on.", "with system web on.", "Type ssh for", "Type system ssh for", "Type web for", "Type system web for",
+	"or log webd for errors.", "or return to the console for logs.", "or log sshd for errors.", "or return to the console for logs.",
+	"with the command password.", "with password on the management console.",
+	"(update check to verify, reboot to install)", "(system update check to verify)")
+
 // The native shell invokes this entry point in the already bundled
 // management tool. All output and errors use the caller's descriptors.
 func runSystem(args []string) error {
@@ -321,6 +328,7 @@ func runSystem(args []string) error {
 		"  net                  show DHCP settings and traffic counters\n" +
 		"  ssh [on|off]         show or change the SSH and SFTP service\n" +
 		"  web [on|off]         show or change the web console\n" +
+		"  mole [join|ports|leave]  temporary access through Mole, see system mole help\n" +
 		"  update [check]       show versions or verify a staged package\n" +
 		"  logs [-n COUNT]      show events from this boot or the last COUNT entries\n" +
 		"  machine, guests      host and guest inventory\n" +
@@ -353,6 +361,9 @@ func runSystem(args []string) error {
 		_, err = os.Stdout.Write(buf[:n])
 		return err
 	}
+	if args[0] == "mole" {
+		return systemMole(args[1:])
+	}
 	if len(args) > 2 {
 		return errors.New(strings.TrimSpace(help))
 	}
@@ -381,15 +392,18 @@ func runSystem(args []string) error {
 		_, err = fmt.Print(out)
 		return err
 	}
-	if !cmdshell.SystemCommand([]byte(line)) {
+	if !validSystem(line) {
 		return errors.New(strings.TrimSpace(help))
 	}
+	return systemLine(line)
+}
+
+// validSystem tells whether the kernel takes a line from /bin/system.
+func validSystem(line string) bool { return cmdshell.SystemCommand([]byte(line)) }
+
+func systemLine(line string) error {
 	out, _, err := shellAt(line, "/")
-	// The original console suggests commands at its own prompt.
-	out = strings.NewReplacer("with ssh on.", "with system ssh on.", "with web on.", "with system web on.", "Type ssh for", "Type system ssh for", "Type web for", "Type system web for",
-		"or log webd for errors.", "or return to the console for logs.", "or log sshd for errors.", "or return to the console for logs.",
-		"with the command password.", "with password on the management console.",
-		"(update check to verify, reboot to install)", "(system update check to verify)").Replace(out)
+	out = systemHints.Replace(out)
 	if err != nil {
 		if out != "" {
 			return errors.New(strings.TrimSpace(out))

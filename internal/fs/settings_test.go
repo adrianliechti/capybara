@@ -34,6 +34,8 @@ func TestSettings(t *testing.T) {
 	}
 	want(t, v.SaveSetting([]byte(PasswordFile), []byte("2")), OK)
 	has(PasswordFile, "2")
+	want(t, v.SaveSetting([]byte(MolePorts), []byte("22")), OK)
+	has(MolePorts, "22")
 
 	// An old file that is there again is newer.
 	put("password", "3")

@@ -27,8 +27,8 @@ func bundledGuest(name []byte) bool {
 // loadGuest starts the guest that NAME.vm describes. Without such a file, a
 // bundled one can run by its name. It returns nil after a message.
 func loadGuest(name []byte) *process {
-	if string(name) == "sshd" {
-		commandError("The name sshd is reserved for the SSH service.\n")
+	if string(name) == "sshd" || string(name) == "moled" {
+		commandError("The names sshd and moled are reserved for services.\n")
 		return nil
 	}
 	var file [fs.MaxName]byte
@@ -231,6 +231,8 @@ func machineCommand(cmd, args []byte) shell.Action {
 		sshCommand(args)
 	case "web":
 		webCommand(args)
+	case "mole":
+		moleCommand(args)
 	case "password":
 		if len(arg) != 0 {
 			printText("usage: password, which asks for it\n")

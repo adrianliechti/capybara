@@ -41,7 +41,7 @@ func (w window) size() uintptr {
 func managementCommand(line string) bool {
 	word, _, _ := strings.Cut(strings.TrimSpace(line), " ")
 	switch word {
-	case "disk", "volume", "update", "machine", "guests", "ssh", "web", "keyboard", "wifi", "password",
+	case "disk", "volume", "update", "machine", "guests", "ssh", "web", "mole", "keyboard", "wifi", "password",
 		"start", "attach", "kill", "log", "logs", "ps", "mem", "temp", "usb",
 		"net", "ping", "nslookup", "wget", "reboot", "poweroff", "clear", "write", "append":
 		return true

@@ -180,6 +180,8 @@ The Go [management program](../guest/manager.go) runs as `/bin/system`. Use `sys
 | `system net` | DHCP address, routes, DNS and network counters | Yes |
 | `system ssh`, `system ssh on`, `system ssh off` | Show or change SSH and SFTP. Stopping SSH disconnects all remote sessions | No |
 | `system web`, `system web on`, `system web off` | Show or change the [web console](machines.md#use-the-web-console) | No |
+| `system mole`, `system mole join [--ca FILE] URL`, `system mole leave` | Show, start or end the [connection to Mole](machines.md#use-mole-for-temporary-access) for temporary access. Joining asks for the token | No |
+| `system mole ports [PORT[=NAME]...]`, `system mole ports off` | Show, replace or clear the ports for [tunnels](machines.md#open-a-tunnel-with-mole) | No |
 | `system update`, `system update check` | Show boot slots or verify a staged update | Status only |
 | `system logs`, `system logs -n COUNT` | Show the current boot's system events in order, optionally limited to the last COUNT entries | No |
 | `system machine` | Host inventory | Yes |
@@ -205,6 +207,7 @@ Press F2 on the yellow overview, press Ctrl-] in local Zsh, or use `ssh -t root@
 | `date`, `date sync`, `keyboard`, `keyboard us`, `keyboard uk`, `keyboard de`, `keyboard ch` | Go clock and keyboard setup |
 | `wifi`, `wifi scan`, `wifi join [NAME]`, `wifi forget` | Optional Pi Wi-Fi. Join and forget are local only. Remote scans use cached results |
 | `password`, `ssh`, `ssh on`, `ssh off`, `web`, `web on`, `web off` | Go password setup, SSH and web console supervisor. Choose the password locally |
+| `mole`, `mole join URL TOKEN [/CA-FILE]`, `mole ports LIST`, `mole ports off`, `mole leave` | [Temporary access through Mole](machines.md#use-mole-for-temporary-access) |
 | `disk`, `disk label`, `disk mount`, `disk unmount`, `disk test`, `disk test ram`, `disk format` | Go disk manager and storage tests |
 | `volume`, `volume create`, `volume clone`, `volume rm`, `volume format` | Go WFS2 volume manager |
 | `volume export`, `volume import`, `image import` | Go SSH stream handlers. Run as a direct SSH command without a PTY |

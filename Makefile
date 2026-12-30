@@ -438,13 +438,13 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go cloud.go update.go)
+NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go mole.go cloud.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
-MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/web/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/web/*.go internal/mole/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(BUILD)/nettool/
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/mole.go guest/cloud.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/mole.go guest/cloud.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.
@@ -1100,6 +1100,12 @@ test-timmy: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)
 .PHONY: test-web
 test-web: all $(BUILD)/disk
 	$(TEST_ENV) QEMUFLAGS="$(QEMUFLAGS)" go test -tags=integration -run '^TestWeb$$' -count=1 -v ./test
+
+# With HOST_TOOLS it tests the image that has Mola, Timmy and Zsh.
+.PHONY: test-mole
+test-mole: all $(BUILD)/disk $(if $(HOST_TOOLS),$(BOOT_GUESTS))
+	$(TEST_ENV) $(if $(HOST_TOOLS),TEST_HOST_SHELL=1) QEMUFLAGS="$(QEMUFLAGS)$(if $(HOST_TOOLS), $(call program_flags,$(BOOT_GUESTS),$(GUEST_BITS)))" \
+		go test -tags=integration -run '^TestMole$$' -count=1 -timeout 5m -v ./test
 
 .PHONY: test-ssh
 test-ssh: guests all $(BUILD)/disk $(NATIVE_BUSYBOX)

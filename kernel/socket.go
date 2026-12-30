@@ -335,7 +335,7 @@ func (p *process) mayListen(port uint16) bool {
 		if p.web {
 			return port == webPort && webEnabled()
 		}
-		return !p.asks && !p.cloud && port == sshPort && sshEnabled()
+		return !p.asks && !p.mole && !p.cloud && port == sshPort && sshEnabled()
 	}
 	if p.network != &network {
 		return true
