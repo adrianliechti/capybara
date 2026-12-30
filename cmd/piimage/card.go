@@ -11,12 +11,12 @@ import (
 	"strings"
 
 	"github.com/adrianliechti/capybara/internal/bootimage"
+	"github.com/adrianliechti/capybara/internal/bootlayout"
 	"github.com/adrianliechti/capybara/internal/update"
 )
 
 const (
-	ramStart  = 0x40020000 // where the kernel's file begins in memory
-	imageEnd  = 0x40280000
+	ramStart  = bootlayout.EntryMin // where the kernel's file begins in memory
 	toolLimit = 0x41fff000 - 0x41000000
 	elfLimit  = 0x54000000 - 0x42000000
 
@@ -102,11 +102,13 @@ func bundle(kernel, tool, guests, launcher string) ([]byte, error) {
 	}
 	var end uint64
 	for _, p := range f.Progs {
-		if p.Type == elf.PT_LOAD && p.Filesz != 0 {
-			if p.Vaddr < ramStart || p.Vaddr+p.Filesz > imageEnd {
-				return nil, fmt.Errorf("the kernel is not between %#x and %#x", ramStart, imageEnd)
+		if p.Type == elf.PT_LOAD && (p.Memsz != 0 || p.Filesz != 0) {
+			if p.Vaddr < ramStart || !bootlayout.Fits(p.Vaddr, p.Filesz, p.Memsz) {
+				return nil, fmt.Errorf("the kernel is not between %#x and %#x", ramStart, bootlayout.KernelLimit)
 			}
-			end = max(end, p.Vaddr+p.Filesz)
+			if p.Filesz != 0 {
+				end = max(end, p.Vaddr+p.Filesz)
+			}
 		}
 	}
 	if start < ramStart+4096 || start >= end {

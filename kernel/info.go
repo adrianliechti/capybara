@@ -13,10 +13,21 @@ type processInfo struct {
 	softFiles, hardFiles uint64
 	auxv                 auxiliaryVector
 	cwd                  int // directory number in the private WFS2 mount
-	umask                uint64
+	umask                uint32
 	program              []byte
 	programPath          [fs.MaxPath]byte
 	programLen           int
+}
+
+// Threads share one mask. Both syscall paths exchange the whole word and
+// file creation takes a single snapshot. Fork stops the other threads
+// before copying processInfo, so the child gets an independent mask.
+func (p *process) setUmask(mask uint64) uint64 {
+	return uint64(swap32(uintptr(unsafe.Pointer(&p.umask)), uint32(mask)&0777))
+}
+
+func (p *process) maskMode(mode uint64) uint64 {
+	return mode &^ uint64(load32(uintptr(unsafe.Pointer(&p.umask))))
 }
 
 // The trusted network utility is staged read-only for the life of the

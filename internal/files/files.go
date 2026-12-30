@@ -36,6 +36,8 @@ func Path(name string) (string, error) {
 type Entry struct {
 	Instance    uint32      `json:"-"`
 	GroupWrites bool        `json:"-"`
+	Change      uint32      `json:"-"`
+	ReadOnly    bool        `json:"-"`
 	Base        string      `json:"name"`
 	Bytes       int64       `json:"size"`
 	Directory   bool        `json:"directory"`
@@ -74,6 +76,8 @@ func (f FS) entries(op uintptr, name string, offset uint64, limit int) ([]Entry,
 		entries[i] = Entry{
 			Instance:    o.Instance,
 			GroupWrites: o.GroupWrites,
+			Change:      o.Change,
+			ReadOnly:    o.Mode&disk.HostReadOnly != 0,
 			Base:        string(bytes.TrimRight(o.Name[:], "\x00")), Bytes: int64(o.Size),
 			Directory: o.Mode&disk.HostDir != 0, Permissions: fs.FileMode(o.Mode & 0777),
 			Modified: int64(o.Modified),

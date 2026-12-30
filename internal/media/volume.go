@@ -38,6 +38,7 @@ type Volume struct {
 	zeros                                   [pageSize]byte
 	marker                                  [pageSize]byte
 	entry                                   fs.HostEntry
+	changes                                 uint32
 }
 
 type node struct {
@@ -56,6 +57,7 @@ func (v *Volume) Damaged() bool    { return v.damaged }
 func (v *Volume) Part() block.Part { return v.part }
 func (v *Volume) Label() []byte    { return trim(v.label[:]) }
 func (v *Volume) ID() []byte       { return trim(v.id[:]) }
+func (v *Volume) Changes() uint32  { return v.changes }
 
 func trim(s []byte) []byte {
 	for len(s) > 0 && s[len(s)-1] == 0 {

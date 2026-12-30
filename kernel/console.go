@@ -4,6 +4,7 @@ package main
 
 func load32(addr uintptr) uint32
 func store32(addr uintptr, value uint32)
+func swap32(addr uintptr, value uint32) uint32
 func barrier()
 func waitIRQ()
 func counter() uint64

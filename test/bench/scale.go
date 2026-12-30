@@ -60,11 +60,9 @@ func launch(mib int) {
 // Use the raw kernel ABI, including for the clock. F_SETFD changes
 // a per-descriptor flag. Give each worker its own descriptor so
 // two concurrent updates cannot undo one another.
-func calls(name string, workers int) {
-	const rounds = 300000
+func calls(name string, workers, rounds int) {
 	if name == "umask" {
-		// Process-wide state gives us a control that still needs the
-		// exclusive lock. Restore the initial mask after all workers finish.
+		// All workers exchange the same mask. Restore it after they finish.
 		previous := syscall.Umask(0022)
 		defer syscall.Umask(previous)
 	}
@@ -146,6 +144,8 @@ func calls(name string, workers int) {
 						panic("lost descriptor flags")
 					}
 				}
+			default:
+				panic("unknown system call benchmark: " + name)
 			}
 			done.Done()
 		}()
@@ -159,16 +159,25 @@ func calls(name string, workers int) {
 		name, workers, rounds*workers, elapsed, float64(rounds*workers)/elapsed)
 }
 
+// Set by make bench-scale SCALE_CALL=... for a longer run of one call.
+var singleCall string
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "child" {
 		return
 	}
-	for _, mib := range []int{0, 16, 64, 128} {
-		launch(mib)
+	if singleCall == "" {
+		for _, mib := range []int{0, 16, 64, 128} {
+			launch(mib)
+		}
 	}
 	for workers := 1; workers <= min(runtime.NumCPU(), 8); workers *= 2 {
+		if singleCall != "" {
+			calls(singleCall, workers, 3_000_000)
+			continue
+		}
 		for _, name := range []string{"getpid", "getppid", "clock_gettime", "F_GETFD", "F_SETFD", "F_SETFL", "umask"} {
-			calls(name, workers)
+			calls(name, workers, 300_000)
 		}
 	}
 	fmt.Println("all launches and calls verified")

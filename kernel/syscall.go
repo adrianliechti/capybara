@@ -320,9 +320,7 @@ func (p *process) call(t *thread, n uint64) uint64 {
 	case 71, 76, 285:
 		return p.transferFile(t, n)
 	case 166: // umask
-		old := p.umask
-		p.umask = a & 0777
-		return old
+		return p.setUmask(a)
 	case 93:
 		if t.clearTID != 0 && p.putInt(t.clearTID, 0) {
 			p.wakeFutex(t.clearTID, 1, 0xffffffff)

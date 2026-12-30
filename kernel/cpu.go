@@ -141,6 +141,8 @@ func resume(r *registers, t *thread) {
 		}
 		n := r.syscallNumber()
 		switch n {
+		case 166: // umask
+			r.result(p.setUmask(r.x[0]))
 		case 172: // getpid
 			r.result(p.pid)
 		case 173: // getppid

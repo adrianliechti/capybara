@@ -439,6 +439,9 @@ func (v *Volume) mark(dirty bool) {
 }
 
 func (v *Volume) finish(r fs.Result) fs.Result {
+	if v.changed || v.ap.edit.active {
+		v.changes++ // invalidate remote attributes, including directory listings
+	}
 	if v.ap.edit.active && r == fs.OK && v.err == fs.OK {
 		r = v.apPublish()
 	}

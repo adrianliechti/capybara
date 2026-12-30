@@ -66,7 +66,7 @@ The table shows the linked layout. On [ARM64 servers](#startup-through-uefi) the
 | Linked address | Purpose |
 | --- | --- |
 | `0x40000000` | Start of kernel RAM, text at `0x40020000` on AMD64 or `0x40021000` on ARM64 |
-| `0x40280000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
+| `0x402c0000` | Kernel translation tables, followed by a 128 KiB transmit queue for the serial console |
 | `0x40300000` | Record of the last run, which a reset leaves alone. On a Raspberry Pi at `0x0b000000` |
 | `0x40400000` | Unmapped stack guard |
 | `0x40600000` | State of CPU 0, and its kernel stack growing down from `0x40800000` |
@@ -75,6 +75,8 @@ The table shows the linked layout. On [ARM64 servers](#startup-through-uefi) the
 | `0x41fff000` | Boot parameters, see [`memory.go`](../kernel/memory.go) and [`uefi.go`](../kernel/uefi.go) |
 | `0x42000000` | Optional launcher of the guests, Mola and Timmy, up to 288 MiB |
 | All other RAM | Processes, their pages and translation tables, stacks of other CPUs |
+
+The [start of the page tables](../internal/bootlayout/layout.go) sets the upper bound for the kernel's loaded segments, including zero-filled data. The build checks `runtime.end` against that address. Keep the ELF symbol table for diagnostics and for the [Pi image builder](../cmd/piimage/card.go), which looks up `piStart`. The Pi and EFI packers copy only loadable kernel segments. Stripping ELF symbols saves no space in this region.
 
 | Device | ARM64 | AMD64 |
 | --- | --- | --- |
@@ -95,6 +97,8 @@ User executable segments occupy virtual addresses between 64 KiB and 128 MiB, or
 The [scheduler](../kernel/process.go) scans through the highest occupied slot, up to 63 processes. Each process gets a native address space identifier. The [shadow MMU](../kernel/shadow.go) reserves groups of 16 more identifiers on demand for up to 12 launchers. Identifier 0 belongs to the kernel. These limits fit an eight-bit identifier space and keep the four hardware VM identifiers per process on ARM64.
 
 A [ticket lock](../kernel/cpu.go) protects scheduling, mappings, allocation and descriptor changes. Calls that only need the running thread's identity can return directly. Selected descriptor and clock queries, updates to descriptor and open file status flags and short [pipe transfers](../kernel/pipe.go) can share read access to kernel tables. A waiting writer takes priority. Before using the tables, a reader announces itself on its CPU and rechecks the ticket queue. The writer waits for announced readers to finish. A CPU serving a sequence of short calls returns to the scheduler on an interrupt, a fault or after at most 255 direct completions. Roomette's Linux traps always return to the guest kernel.
+
+Threads share a [file creation mask](../kernel/info.go). Both paths through `umask` exchange the low nine permission bits in one atomic operation and return the previous mask. The direct path can do this without acquiring the ticket lock. AMD64 uses `XCHG`. Each ARM64 CPU checks for LSE at startup and uses `SWPAL` when available. Older CPUs use an exclusive load and store loop. File, directory and Unix socket creation each read the mask once. [Fork](../kernel/fork.go) stops the other threads before copying it into the child.
 
 A transfer holds the individual pipe's lock while changing its contents. The ordinary dispatcher handles faults, short transfers, waits, closed ends, epoll notifications and pipes being used by a disk transfer. This keeps the shared section bounded to one transfer of at most 4 KiB. [The scaling tests](native.md#process-and-system-call-benchmarks) cover these paths and report timings separately.
 

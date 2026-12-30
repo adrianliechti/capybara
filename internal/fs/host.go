@@ -44,11 +44,70 @@ const HostPageLimit = 32
 const HostDir = 040000
 const HostBlock = 1 << 16
 const HostImage = 1 << 17
+const HostReadOnly = 1 << 18 // the share has no write grant
 
 // A handle opened on removable media sends the mount instance in the
 // upper half of its operation word. A path by itself could name a new
 // disk after a hot swap, even when the replacement is an exact clone.
 const HostInstanceShift = 32
+
+// The private share service uses the instance field for a file handle
+// relative to the export. Zero never identifies a live file.
+const (
+	ShareRoot  = 1
+	ShareShift = 24 // high byte distinguishes successive named exports
+	ShareMask  = 1<<ShareShift - 1
+)
+
+// ShareHandles belongs to a single mount and export. Start with the
+// existing slot numbers. Every subsequent reuse gets a fresh number from
+// a mount-wide sequence, even if the same slot is reused thousands of
+// times. No persistent fields or per-export file tables are needed.
+type ShareHandles struct {
+	mount, start uint64
+}
+
+func (v *Volume) ShareHandles() ShareHandles {
+	if v.ids == nil || !v.Mounted() {
+		return ShareHandles{}
+	}
+	return ShareHandles{v.ids.mount, v.ids.serial}
+}
+
+func (h ShareHandles) Handle(v *Volume, number int) uint32 {
+	mount, g := v.Identity(number)
+	if mount == 0 || mount != h.mount {
+		return 0
+	}
+	if g <= h.start {
+		return uint32(number) + 1
+	}
+	if g-h.start > ShareMask-MaxFiles-1 {
+		return 0
+	}
+	return uint32(g-h.start) + MaxFiles + 1
+}
+
+// Number returns zero for a stale handle. The caller checks the mount
+// and verifies that the live node is still below the exported directory.
+func (h ShareHandles) Number(v *Volume, id uint32) int {
+	if id <= ShareRoot || id > ShareMask || h.mount == 0 || v.ids == nil || v.ids.mount != h.mount || !v.Mounted() {
+		return 0
+	}
+	if id <= MaxFiles+1 {
+		if n := int(id) - 1; h.Handle(v, n) == id {
+			return n
+		}
+		return 0
+	}
+	want := h.start + uint64(id-MaxFiles-1)
+	for i, g := range v.ids.generation[:] {
+		if g == want {
+			return i + 1
+		}
+	}
+	return 0
+}
 
 const VolumeDir = ".volumes"
 
@@ -57,7 +116,8 @@ type HostEntry struct {
 	Size, Modified, Mode uint64
 	Instance             uint32
 	Name                 [HostName]byte
-	GroupWrites          bool // concurrent positioned writes can share a commit
+	GroupWrites          bool   // concurrent positioned writes can share a commit
+	Change               uint32 // share change counter, in the existing tail padding
 }
 
 func (e *HostEntry) Directory(name []byte) {

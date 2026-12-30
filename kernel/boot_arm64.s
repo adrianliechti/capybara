@@ -61,7 +61,7 @@ TEXT secondary(SB),NOSPLIT|NOFRAME,$0
 	MOVD R0, R19
 	CALL kernelWindow<>(SB)
 	CALL initCPU<>(SB)
-	ADD $0x40280000, R20, R0 // physical rootTable
+	ADD $KERNEL_LIMIT, R20, R0 // physical rootTable
 	ADD $0x5000, R0, R1 // directRoot
 	CALL startMMU<>(SB)
 	MOVD $0xffff000000000000, R0
@@ -262,6 +262,21 @@ TEXT ·storeFileFlags(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD addr+0(FP), R0
 	MOVD value+8(FP), R1
 	MOVD R1, (R0)
+	RET
+
+TEXT ·swap32(SB),NOSPLIT|NOFRAME,$0-20
+	MOVD addr+0(FP), R0
+	MOVWU value+8(FP), R1
+	MOVBU 56(g), R4 // archCPU.hasLSE
+	CBZ R4, retry
+	SWPALW R1, (R0), R2
+	B done
+retry:
+	LDAXRW (R0), R2
+	STLXRW R1, (R0), R3
+	CBNZW R3, retry
+done:
+	MOVW R2, ret+16(FP)
 	RET
 
 TEXT ·load32(SB),NOSPLIT|NOFRAME,$0-12

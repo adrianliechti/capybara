@@ -236,7 +236,14 @@ func TestRestart(t *testing.T) {
 		m.attach(1, guest)
 	}
 	m.send(well)
-	m.until("Roomette exited with status 0\n" + prompt)
+	m.until("Roomette exited with status 0\n")
+	// An active shadow MMU prints its counters between the exit and the prompt.
+	if tail := m.until(prompt); tail != prompt {
+		report, rest, ok := strings.Cut(tail, "\n")
+		if !ok || rest != prompt || !strings.HasPrefix(report, os.Getenv("TEST_ARCH")+" shadow MMU: runs=") {
+			t.Fatal(tail)
+		}
+	}
 	off()
 
 	start("p")

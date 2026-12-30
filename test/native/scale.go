@@ -689,6 +689,84 @@ func sharedStatus() {
 	fmt.Println("shared status flags ok")
 }
 
+// The process starts with mask zero and each worker holds a different
+// mask. A correct exchange only permutes these values. A lost update
+// leaves a duplicate even if every return value is in range.
+func sharedUmask() {
+	const workers = 8
+	previous := syscall.Umask(0)
+	defer syscall.Umask(previous)
+
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	var held [workers]uintptr
+	ready.Add(workers)
+	done.Add(workers)
+	for i := range workers {
+		go func() {
+			defer done.Done()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			mask := uintptr(i + 1)
+			ready.Done()
+			<-start
+			for range 4096 {
+				old, _, err := syscall.RawSyscall(syscall.SYS_UMASK, 07000|mask, 0, 0)
+				require(err == 0 && old <= workers, "invalid umask")
+				mask = old
+			}
+			held[i] = mask
+		}()
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+	last := syscall.Umask(07777)
+	require(last >= 0 && last <= workers, "final umask")
+	seen := 1 << last
+	for _, mask := range held {
+		seen |= 1 << mask
+	}
+	require(seen == 1<<(workers+1)-1, "lost umask exchange")
+	require(syscall.Umask(0027) == 0777, "umask permission bits")
+
+	pid, _, e := syscall.RawSyscall6(syscall.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if pid == 0 {
+		old, _, err := syscall.RawSyscall(syscall.SYS_UMASK, 0077, 0, 0)
+		var result uintptr
+		if err != 0 || old != 0027 {
+			result = 73
+		}
+		syscall.RawSyscall(syscall.SYS_EXIT, result, 0, 0)
+		for {
+		}
+	}
+	if e != 0 {
+		panic(e)
+	}
+	wait(int(pid))
+	const name = "/tmp/umask-test"
+	fd, err := syscall.Open(name, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0666)
+	check(err)
+	var st syscall.Stat_t
+	check(syscall.Fstat(fd, &st))
+	check(syscall.Close(fd))
+	check(syscall.Unlink(name))
+	require(st.Mode&0777 == 0640, "child changed parent's umask")
+	check(syscall.Mkdir(name, 0777))
+	check(syscall.Stat(name, &st))
+	check(syscall.Rmdir(name))
+	require(st.Mode&0777 == 0750, "directory umask")
+	fd, err = syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	check(err)
+	check(syscall.Bind(fd, &syscall.SockaddrUnix{Name: name}))
+	check(syscall.Stat(name, &st))
+	check(syscall.Close(fd))
+	check(syscall.Unlink(name))
+	require(st.Mode&0777 == 0750, "socket umask")
+	fmt.Println("shared umask exchange and inheritance ok")
+}
+
 func main() {
 	runtime.LockOSThread()
 	fmt.Println("active CPUs", runtime.NumCPU())
@@ -704,5 +782,6 @@ func main() {
 	forkDuringIO()
 	leafRanges()
 	pressure()
+	sharedUmask()
 	fmt.Println("scaling checks passed")
 }

@@ -1,0 +1,142 @@
+#!/bin/sh
+set -eu
+mkdir -p /sys /proc /dev /mnt /direct
+mount -t devtmpfs none /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+trap 'echo NFS-FAILED; poweroff -f' EXIT
+modprobe virtio_pci
+modprobe virtio_net
+ip link set lo up
+ip addr add 10.0.2.15/24 dev eth0
+ip link set eth0 up
+modprobe nfsv4
+
+port=$1
+scenario=$2
+shift 2
+attach() {
+    mount.nfs -o "vers=4.2,sec=sys,port=$port,proto=tcp,soft,timeo=10,retrans=2,retry=0" "10.0.2.2:$1" "$2"
+    grep -q " $2 nfs4 .*vers=4.2," /proc/mounts
+}
+deny() {
+    if "$@" >/tmp/log 2>&1; then
+        echo "unexpected success: $*"
+        exit 1
+    fi
+}
+# The test runner makes the specified local change on Capybara while the
+# Linux file descriptor is still open. Drop data before reading it again.
+stale() {
+    exec 7< "$1"
+    sync
+    echo NFS-REPLACE
+    read -r done
+    test "$done" = ready
+    echo 3 > /proc/sys/vm/drop_caches
+    deny cat <&7
+    grep -qi 'stale file handle' /tmp/log
+    exec 7<&-
+}
+
+set -x
+attach / /mnt
+case "$scenario" in
+    named)
+        test "$(ls -A /mnt)" = docs
+        deny stat /mnt/secret
+        deny touch /mnt/not-a-share
+        test "$(cat /mnt/docs/hello)" = from-capybara
+        attach /docs /direct
+        cd /direct
+        mkdir inbox
+        dd if=/dev/urandom of=/tmp/blob bs=65536 count=16 status=none
+        cp /tmp/blob inbox/data
+        sync
+        echo 3 > /proc/sys/vm/drop_caches
+        cmp /tmp/blob inbox/data
+        grep -Eq 'READ_PLUS: +[1-9]' /proc/self/mountstats
+        exec 8< inbox/data
+        mv inbox/data moved
+        cmp /tmp/blob - <&8
+        exec 8<&-
+        truncate -s 911 moved
+        chmod 600 moved
+        test "$(stat -c '%s %a' moved)" = "911 600"
+        exec 8<> moved 9<> moved
+        flock -x 8
+        deny flock -nx 9
+        flock -u 8
+        flock -nx 9
+        flock -u 9
+        exec 8>&- 9>&-
+        rm moved
+        rmdir inbox
+        mkdir many
+        for i in $(seq 1 150); do touch "many/file$i"; done
+        test "$(ls -A many | wc -l)" -eq 150
+        printf from-linux > result
+        cd /
+        stale /direct/hello
+        ;;
+    root)
+        test "$(cat /mnt/docs/hello)" = from-capybara
+        test "$(cat /mnt/alias/hello)" = from-capybara
+        test -d /mnt/mnt/by-uuid
+        for f in password api.key .ssh ssh.key web.key web.cert web.print web.mode wifi.key .volumes .files update bin dev etc proc; do
+            deny stat "/mnt/$f"
+            deny touch "/mnt/$f"
+        done
+        deny mkdir /mnt/mnt/made-up
+        deny rmdir /mnt/alias
+        printf at-root > /mnt/upload
+        deny mv /mnt/upload /mnt/password
+        mv /mnt/upload /mnt/result
+        test "$(cat /mnt/result)" = at-root
+        ;;
+    large)
+        cd /mnt/files
+        test "$(ls -A | wc -l)" -eq "$1"
+        test "$(stat -c %i item-000000)" = "$(stat -c %i ITEM-000000)"
+        test "$(stat -c %i item-002048)" != "$(stat -c %i item-000000)"
+        printf persisted > item-000001
+        exec 8< item-000001
+        mv item-000001 renamed
+        sync
+        echo 3 > /proc/sys/vm/drop_caches
+        test "$(cat <&8)" = persisted
+        exec 8<&-
+        printf replaced > item-000001
+        test "$(cat renamed)" = persisted
+        test "$(cat item-000001)" = replaced
+        ;;
+    readonly)
+        test "$(cat /mnt/files/renamed)" = persisted
+        deny touch /mnt/files/test
+        grep -qi 'read-only file system' /tmp/log
+        deny rm /mnt/files/renamed
+        deny mkdir /mnt/files/newdir
+        deny truncate -s 1 /mnt/files/renamed
+        ;;
+    media)
+        test -d /mnt/mnt/SHARE
+        test ! -e /mnt/mnt/STICK
+        test "$(cat /mnt/mac/docs/hello.txt)" = 'from the Mac'
+        for disk in "$@"; do
+            dir=/mnt/mnt/by-uuid/$disk
+            mkdir "$dir/inbox"
+            printf from-linux > "$dir/inbox/file one"
+            mv "$dir/inbox/file one" "$dir/result"
+            rmdir "$dir/inbox"
+            test "$(cat "$dir/result")" = from-linux
+        done
+        test "$(cat /mnt/mnt/SHARE/result)" = from-linux
+        test "$(cat /mnt/mac/result)" = from-linux
+        stale /mnt/mac/docs/hello.txt
+        ;;
+    *) exit 1 ;;
+esac
+sync
+trap - EXIT
+echo NFS-PASSED
+poweroff -f

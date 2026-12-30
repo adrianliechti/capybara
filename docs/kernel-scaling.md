@@ -1,6 +1,6 @@
 # Kernel scaling
 
-[Independent pipes](../kernel/pipe.go) and selected system calls can now run on different CPUs at the same time. [Copy-on-write](../kernel/cow.go) lets a child start without copying its parent's entire working set. [TCP](../internal/netstack/window.go) can borrow larger buffers on a delayed path. Linux still led on eight-worker pipes, changes to the process-wide file creation mask, launches from large parents and direct TCP from VM to VM.
+[Independent pipes](../kernel/pipe.go) and selected system calls can now run on different CPUs at the same time. [Copy-on-write](../kernel/cow.go) lets a child start without copying its parent's entire working set. [TCP](../internal/netstack/window.go) can borrow larger buffers on a delayed path. In the original comparison Linux led on eight-worker pipes, changes to the process-wide file creation mask, launches from large parents and direct TCP from VM to VM. A [follow-up on `umask`](#sharing-one-file-creation-mask) measures the effect of exchanging that mask atomically.
 
 ## Comparison with Linux
 
@@ -33,9 +33,26 @@ At four workers, the median pipe rate rose 11.19×. The middle half of runs rang
 
 A separate comparison applied the performance changes to `debdea8` in isolation. It omitted intervening storage changes. With four workers, nine boots per system gave 14.06 million pipe round trips/s on Capybara and 11.71 million on Linux. With eight workers, six boots per system gave 13.04 million and 16.56 million. Treat small differences between batches with care. The host can schedule the VM threads differently on each boot.
 
-`getpid` can return from the calling thread's state. `clock_gettime` enters the kernel here, bypassing the vDSO. `F_SETFD` changes one descriptor's close-on-exec bit. `F_SETFL` replaces the two mutable bits of the open description in one aligned store. Duplicates and children that share it see the same status. Each benchmark worker used its own pipe. The [regression program](../test/native/scale.go) also checks updates through duplicates during I/O and inheritance across a fork. During development the four-worker `F_SETFL` test reached 9.34 million calls/s while it still took the global lock. The `umask` test changes a process-wide mask. It still takes the lock. Its throughput fell as the worker count increased from four to eight.
+`getpid` can return from the calling thread's state. `clock_gettime` enters the kernel here, bypassing the vDSO. `F_SETFD` changes one descriptor's close-on-exec bit. `F_SETFL` replaces the two mutable bits of the open description in one aligned store. Duplicates and children that share it see the same status. Each benchmark worker used its own pipe. The [regression program](../test/native/scale.go) also checks updates through duplicates during I/O and inheritance across a fork. During development the four-worker `F_SETFL` test reached 9.34 million calls/s while it still took the global lock. Both Capybara versions in this table took the global lock for `umask`. Throughput fell as the worker count increased from four to eight.
 
 For a separate diagnostic, temporary counters ran for five boots with four CPUs on each isolated Capybara build. Across 1,000 pipe round trips the VM took the global lock about 2,005 times before and 9 times after the change. The count includes runtime activity. The fast path requires resident buffers and complete transfers of at most 4 KiB, with no waiting thread or notification to service. The [ordinary path](../kernel/fileio.go) still handles faults, blocking, partial transfers and wakeups.
+
+### Sharing one file creation mask
+
+On the [merged kernel](https://github.com/adrianliechti/capybara/commit/2007ae73f7261acd8198031698d6cf7a51eec414), an eight-CPU guest repeated the gap in the original table. One worker made 12.54 million `umask` calls/s on Capybara and 11.84 million on Linux. Eight workers made 6.45 million in total on Capybara and 22.11 million on Linux.
+
+The [new syscall path](../kernel/cpu.go) uses an atomic exchange of the process’s mask, as [Linux does](https://github.com/torvalds/linux/blob/v7.0/kernel/sys.c#L1853-L1857). In a separate diagnostic over six boots per Capybara build, all 2.4 million calls previously went through the global lock. With the exchange, the median was 9,222 calls (0.38%). The scheduler still takes control after at most 255 direct calls.
+
+For the longer check, each worker alternated `0022` and `0077` three million times on the same process. All rows used eight virtual CPUs. Rates are median millions of verified calls per second across twelve boots per system, rotating the order twice through all six permutations. The systems ran the same executable under the conditions above.
+
+| Workers | Merged `2007ae7` | With exchange | Linux |
+| ---: | ---: | ---: | ---: |
+| 1 | 11.42 | 13.71 | 10.45 |
+| 2 | 11.03 | 21.05 | 15.36 |
+| 4 | 8.73 | 24.95 | 23.39 |
+| 8 | 5.85 | 19.75 | 17.66 |
+
+At eight workers the exchange improved throughput 3.37×. Runs ranged from 19.05 to 20.48 million calls/s with the exchange and 16.88 to 18.06 million on Linux. The ordinary 300,000-call benchmark gave 5.87, 19.93 and 17.21 million calls/s in the same column order over six boots. Linux reached 22.74 million calls/s in the fastest boot of a separate twelve-round batch. Both systems still contend on one shared word. These rates measure repeated changes to the mask. They do not predict how much faster an application will create files.
 
 ### Computation and memory
 
@@ -159,6 +176,7 @@ Run the Capybara tests in a clean checkout with the [normal build tools](../READ
 
 ```sh
 make ARCH=arm64 CPUS=4 MEMORY=2048 bench-scale SCALE_RUNS=9
+make ARCH=arm64 CPUS=8 MEMORY=2048 bench-scale SCALE_CALL=umask SCALE_RUNS=12
 make ARCH=arm64 CPUS=4 MEMORY=2048 bench-pipe PIPE_RUNS=9
 make ARCH=arm64 CPUS=4 MMU=shadow test-scale SCALE_RUNS=3
 go test -count=1 -run '^TestTCP(SACK|Window|BurstRecovery)' ./internal/netstack

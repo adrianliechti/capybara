@@ -64,6 +64,7 @@ Pipes receive the guest console output. The launcher sends its download progress
 - `ssh -t root@HOST console` opens the Go shell directly. Use it for `disk label`, volume changes, guest consoles and power operations. Choose or change the password at the physical recovery prompt. Run `help` for the available commands.
 - Direct management commands such as `ssh root@HOST 'disk --json'` keep the management protocol. See the [dispatch list](host-commands.md#direct-ssh-commands). The SFTP subsystem and binary volume streams bypass Zsh.
 - `system net` reports the configuration obtained by DHCP and packet counters. It has no static-address setter. `system ssh off` immediately disconnects remote clients. Use `system ssh on` locally or `ssh on` at the recovery prompt to restore access.
+- `system nfs on` starts the [NFSv4.2 server](nfs.md). Each export needs an explicit client rule. Only share files on a trusted network with TCP 2049 restricted by a firewall.
 - Stage an update with SFTP following the [update instructions](machines.md#update-capybara). `system update check` verifies the package. An explicit `reboot` from the Go console or a direct SSH command installs it. The previous slot remains available through the management console's `update switch` after the trial.
 
 ## System log

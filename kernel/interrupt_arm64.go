@@ -27,8 +27,6 @@ func initInterrupts() {
 	if hasEL2 != 0 {
 		printText("Capybara EL2\n")
 	}
-	caps, _ := hwcap()
-	checksum.Configure(true, caps&(1<<4) != 0) // PMULL
 	gicv3 = load32(bootGICVersion) == 3 || onPC() && acpi.redistributors
 	if gicv3 {
 		wakeRedistributor(0)
@@ -54,6 +52,11 @@ func wakeRedistributor(cpu int) {
 }
 
 func initCPUInterrupts(cpu int) {
+	caps, _ := hwcap()
+	thisCPU().hasLSE = caps&(1<<8) != 0
+	if cpu == 0 {
+		checksum.Configure(true, caps&(1<<4) != 0) // PMULL
+	}
 	base := gic
 	if gicv3 {
 		base = redistributor(cpu) + 0x10000
@@ -71,7 +74,9 @@ func initCPUInterrupts(cpu int) {
 	}
 }
 
-type archCPU struct{}
+type archCPU struct {
+	hasLSE bool // first field, see swap32 in boot_arm64.s
+}
 
 func callFirmware(function, a, b, c uintptr) int64
 func secondaryStart() uintptr

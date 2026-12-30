@@ -2,7 +2,11 @@
 
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/adrianliechti/capybara/internal/bootlayout"
+)
 
 // The kernel ELF is followed by the translation tables, an unmapped
 // guard region and the kernel stack.
@@ -45,7 +49,7 @@ func bootTable(addr uintptr) *table {
 
 // Tables of the kernel itself, from rootTable on.
 const (
-	rootTable   = ram + 2560<<10
+	rootTable   = bootlayout.KernelLimit
 	kernelTail  = rootTable + 9*pageSize
 	kernelEnd   = kernelTail + pageSize
 	kernelL1    = rootTable + 1*pageSize
