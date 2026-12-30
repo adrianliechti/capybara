@@ -202,7 +202,7 @@ const WifiKey = "wifi.key"
 func ManagementFile(path []byte) bool {
 	switch string(path) {
 	case "password", "api.key", "api.cert", "api.print", "api.on", "ssh.key", "ssh.print", "ssh.on", "ssh.mode", "web.key", "web.cert", "web.print", "web.mode",
-		"keyboard", WifiKey, "crash.log", "crash.stop", ".files":
+		"keyboard", WifiKey, "crash.log", "crash.stop", ".files", "cloud.id", "hostname":
 		return true
 	}
 	return false

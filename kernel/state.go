@@ -92,6 +92,11 @@ func describeMachine(w *facts.Writer) {
 	w.Number("dropped", network.Dropped)
 	w.Close('}')
 
+	w.Open("firmware", '{')
+	w.Bytes("vendor", nameOf64(&firmware.vendor))
+	w.Bytes("serial", nameOf64(&firmware.serial))
+	w.Close('}')
+
 	w.Open("recovery", '{')
 	w.Number("row", uint64(crashRow))
 	w.Flag("held", crashRow >= recovery.MaxRow)

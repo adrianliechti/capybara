@@ -119,10 +119,11 @@ func (p *process) endpoint(addr, size uint64) (netstack.Endpoint, uint64) {
 	if b[0] != afInet || b[1] != 0 {
 		return netstack.Endpoint{}, noFamily
 	}
-	return netstack.Endpoint{
-		IP:   netstack.IP(b[4])<<24 | netstack.IP(b[5])<<16 | netstack.IP(b[6])<<8 | netstack.IP(b[7]),
-		Port: uint16(b[2])<<8 | uint16(b[3]),
-	}, 0
+	ip := netstack.IP(b[4])<<24 | netstack.IP(b[5])<<16 | netstack.IP(b[6])<<8 | netstack.IP(b[7])
+	if ip == metadataIP && !p.mayAskCloud() {
+		return netstack.Endpoint{}, ^uint64(100) // ENETUNREACH
+	}
+	return netstack.Endpoint{IP: ip, Port: uint16(b[2])<<8 | uint16(b[3])}, 0
 }
 
 // sockaddr and getsockopt both take an in/out socklen_t pointer.
@@ -339,7 +340,7 @@ func (p *process) mayListen(port uint16) bool {
 		if p.web {
 			return port == webPort && webEnabled()
 		}
-		return !p.asks && port == sshPort && sshEnabled()
+		return !p.asks && !p.cloud && port == sshPort && sshEnabled()
 	}
 	if p.network != &network {
 		return true

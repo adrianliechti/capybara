@@ -566,7 +566,7 @@ func hasFile(name string) bool {
 
 func sshProcess() *process {
 	for _, p := range processes {
-		if p != nil && p.admin && !p.asks && !p.web {
+		if p != nil && p.admin && !p.asks && !p.web && !p.cloud {
 			return p
 		}
 	}
@@ -584,6 +584,9 @@ func superviseServices() {
 		return
 	}
 	sshCheck = now + 2*frequency()
+	if superviseCloud() {
+		return // it may replace the host key
+	}
 	if volume.Mounted() && network.Up() && load32(bootToolSize) != 0 && sshProcess() == nil && sshEnabled() {
 		capture.active, capture.size = true, 0 // no messages on the console
 		// Keep the inbox on the main filesystem, even if the boot device
@@ -617,7 +620,7 @@ func migrateAccess() {
 // An upgraded disk with no explicit SSH setting inherits its old remote
 // management switch. Leave the old settings intact for the fallback slot.
 func sshEnabled() bool {
-	if !hasFile(passwordFile) {
+	if !hasFile(passwordFile) && !hasKeys() {
 		return false
 	}
 	mode, err := volume.Read([]byte(sshMode))
@@ -648,7 +651,7 @@ func sshCommand(args []byte) {
 		return
 	}
 	if len(op) != 0 {
-		if string(op) == "on" && !hasFile(passwordFile) {
+		if string(op) == "on" && !hasFile(passwordFile) && !hasKeys() {
 			commandError("The machine has no password yet. Choose one with the command password.\n")
 			return
 		}

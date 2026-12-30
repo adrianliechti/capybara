@@ -300,6 +300,12 @@ func (s *Stack) inputARP(frame []byte) bool {
 	if op == 1 && src == 0 && mac == MAC(frame[6:12]) && mac[0]&1 == 0 {
 		return s.arp(0, mac, 2)
 	}
+	// A cloud gives a host a /32, and its metadata service on the same link asks
+	// with an address of its own. Answer, but only the router is a neighbor.
+	if op == 1 && ^s.Mask == 0 && unicast(src) && src != s.Address && src != s.Gateway &&
+		mac == MAC(frame[6:12]) && mac[0]&1 == 0 && mac != (MAC{}) {
+		return s.arp(src, mac, 2)
+	}
 	if (op != 1 && op != 2) || mac != MAC(frame[6:12]) || mac[0]&1 != 0 || mac == (MAC{}) ||
 		src == s.Address || src&s.Mask != s.Address&s.Mask && (src != s.Gateway || src == 0) || (op == 2 && MAC(b[18:24]) != s.MAC) {
 		return false

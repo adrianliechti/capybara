@@ -135,7 +135,7 @@ func (p *process) uname(addr uint64) uint64 {
 	}
 	clear(b)
 	copy(b, "Capybara")
-	copy(b[65:], "capybara")
+	copy(b[65:129], hostName())
 	copy(b[130:194], version)
 	copy(b[195:], "Capybara")
 	if elfMachine == vm.MachineARM64 {

@@ -44,6 +44,48 @@ func open(t *testing.T, s *Stack, proto byte) int {
 	return i
 }
 
+// The metadata service of a cloud asks from outside of a /32.
+func TestARPOutsideSubnet(t *testing.T) {
+	a, wire := host(15)
+	service := IP(169<<24 | 254<<16 | 169<<8 | 254)
+	from := MAC{2, 9, 9, 9, 9, 9}
+	ask := func() []byte {
+		f := make([]byte, 42)
+		dst := broadcast()
+		copy(f, dst[:])
+		copy(f[6:], from[:])
+		put16(f[12:], etherARP)
+		put16(f[14:], 1)
+		put16(f[16:], etherIP)
+		f[18], f[19] = 6, 4
+		put16(f[20:], 1)
+		copy(f[22:], from[:])
+		put32(f[28:], uint32(service))
+		put32(f[38:], uint32(a.Address))
+		return f
+	}
+	a.Input(ask())
+	if len(wire.frames) != 0 {
+		t.Fatal("answered a stranger in a normal subnet")
+	}
+	a.Mask, a.Gateway = 0xffffffff, IP(172<<24|31<<16|1<<8|1)
+	known := a.neighbors
+	a.Input(ask())
+	reply := wire.take(t, etherARP)
+	if MAC(reply[:6]) != from || u16(reply[20:]) != 2 || MAC(reply[22:28]) != a.MAC || IP(u32(reply[28:])) != a.Address || IP(u32(reply[38:])) != service {
+		t.Fatalf("%x", reply)
+	}
+	if a.neighbors != known {
+		t.Fatal("learned a neighbor outside of the subnet")
+	}
+	bad := ask()
+	bad[6] ^= 2
+	a.Input(bad)
+	if len(wire.frames) != 0 {
+		t.Fatal("answered a forged request")
+	}
+}
+
 func TestARPAndUDP(t *testing.T) {
 	a, wa := host(15)
 	b, wb := host(2)

@@ -78,7 +78,7 @@ func attach(d controller, address netstack.MAC) string {
 	network.AttachBulk(&own.bulk)
 	lan.Attach(own.queue[:])
 	lan.Buffers = &uplink
-	copy(network.Name[:], "capybara")
+	nameNetwork()
 	network.MAC = address
 	lan.Connect(&uplink)
 	lan.Join(&network)

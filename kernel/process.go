@@ -99,6 +99,7 @@ type process struct {
 	inspect      bool // the local utility formatting a read-only status report
 	admin        bool // the management service, or asks
 	web          bool // the web console, which is admin too
+	cloud        bool // the setup of a server in a cloud, also admin
 	asks         bool // for a password on the console
 	silent       bool // ends without a message
 	output       int
@@ -207,7 +208,8 @@ func launch(name, config, cmd, arg []byte) *process {
 	p.inspect = string(cmd) == "inspect"
 	p.asks = string(cmd) == "password" || string(cmd) == "wifi"
 	p.web = string(cmd) == "web"
-	p.slot, p.admin = slot, string(cmd) == "serve" || p.web || p.asks
+	p.cloud = string(cmd) == "cloud"
+	p.slot, p.admin = slot, string(cmd) == "serve" || p.web || p.asks || p.cloud
 	p.tool = len(cmd) != 0 && !p.admin
 	p.cpus = 1 // of the shell, for its own programs
 	copy(p.name[:], name)
@@ -770,6 +772,10 @@ func (p *process) finish() {
 	}
 	if p.asks {
 		p.asked()
+		return
+	}
+	if p.cloud {
+		p.joinedCloud()
 		return
 	}
 	if p.hostShell() && attached == p {

@@ -432,13 +432,13 @@ $(BUILD)/nettool/roots.pem: force | $(BUILD)
 	@grep -q '^-----END CERTIFICATE-----' $@.tmp || { echo "No certificates in CA_BUNDLE"; exit 1; }
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go update.go)
+NETTOOL_SOURCES := $(addprefix $(BUILD)/nettool/,nettool.go manager.go ssh.go web.go cloud.go update.go)
 PASSWORD := $(filter-out %_test.go,$(wildcard internal/password/*.go)) $(WIFI)
 
-MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/nfs/*.go internal/web/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
+MANAGEMENT := internal/hostboot/bundle.go $(RECOVERY) $(filter-out %_test.go,$(wildcard internal/status/*.go internal/files/*.go internal/console/*.go internal/sshd/*.go internal/nfs/*.go internal/web/*.go internal/cloud/*.go internal/shell/*.go)) $(wildcard internal/web/ui/*)
 
-$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
-	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/update.go $(BUILD)/nettool/
+$(BUILD)/nettool.elf: guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(MANAGEMENT) $(PASSWORD) $(GUEST) $(BUILD)/nettool/roots.pem $(FS) $(CHECKSUM) go.mod go.sum Makefile $(TOOLCHAIN)
+	cp guest/nettool.go guest/manager.go guest/ssh.go guest/web.go guest/cloud.go guest/update.go $(BUILD)/nettool/
 	$(TARGET) go build -trimpath -ldflags="-s -w" -o $@.tmp $(NETTOOL_SOURCES)
 	# Keep one PEM bundle for nettool and native apps. The ELF loader
 	# ignores bytes after the executable. See rootCertificates in kernel/info.go.

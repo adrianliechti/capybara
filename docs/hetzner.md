@@ -6,9 +6,9 @@ It was tried on an x86-64 `cpx22` with 80 GB and a `cpx42` with 320 GB.
 
 | | |
 | --- | --- |
-| Works | The public IPv4 address through DHCP, the whole disk, SSH and SFTP, the yellow console over SSH, Zsh, `timmy run`, `mola`, updates |
+| Works | The public IPv4 address through DHCP, the whole disk, SSH and SFTP with the keys and the name from Hetzner, the yellow console over SSH, Zsh, `timmy run`, `mola`, updates |
 | Not tried yet | A larger disk after the first start |
-| Not available | IPv6, private networks, SSH keys and user data from Hetzner (cloud-init), an image for ARM64 |
+| Not available | IPv6, private networks, user data, an image for ARM64 |
 
 ## What you need
 
@@ -35,13 +35,13 @@ Hetzner has no upload for images. The [script](../tools/hetzner/image.sh) create
 | `SERVER_TYPE` | Its type, `cx23` by default. A larger disk makes a snapshot that needs a disk of that size |
 | `PRIMARY_IPV4`, `PRIMARY_IPV6` | IDs of Primary IPs without a server, if the project is at its limit. They must be in the same location, and stay in the project |
 
-Do not make a snapshot of a server on which Capybara has started. All servers from it would have the same SSH host key and password.
+Better not make it from a server on which Capybara has started. Servers from it would have the same password, and its files.
 
 ## Create a server
 
 ```sh
 hcloud image list --type snapshot
-hcloud server create --name capybara --type cpx22 --location hel1 --image SNAPSHOT_ID
+hcloud server create --name capybara --type cpx22 --location hel1 --image SNAPSHOT_ID --ssh-key NAME
 ```
 
 To replace the system of an existing x86-64 server, which keeps its IP address, use `rebuild`. **This erases its disk.**
@@ -52,21 +52,24 @@ hcloud server rebuild --image SNAPSHOT_ID SERVER
 
 The first start turns the rest of the disk into space for volumes.
 
-## Choose the password
+## Log in
 
-Open the server's console in the Hetzner Cloud Console. The first start asks for a [password](machines.md#choose-the-password). Choose a strong one, because it opens SSH to the internet. There is no default password. The console uses a US keyboard layout at first.
-
-Then add your SSH key from your computer. Compare the fingerprint with the one that `system ssh` shows in the console. A second file for host keys avoids a warning if another system had the address before. This replaces the keys that are on the server.
+A new server takes its **SSH keys and its name** from Hetzner, as cloud-init does elsewhere. Name the key with `--ssh-key` when you create it. Some seconds after the start, this works without a password:
 
 ```sh
 SERVER=203.0.113.10
-sftp -o UserKnownHostsFile=~/.ssh/known_hosts_capybara root@$SERVER <<EOF
--mkdir /.ssh
-put $HOME/.ssh/id_ed25519.pub /.ssh/authorized_keys
-EOF
+ssh -o UserKnownHostsFile=~/.ssh/known_hosts_capybara root@$SERVER
 ```
 
-The password still works. A Hetzner firewall can restrict who reaches port 22.
+Compare the fingerprint with the one that `system ssh` shows in the server's console. The second file for host keys avoids a warning if another system had the address before. Until you choose a password, only the keys open SSH, and the console asks for one at the first start. Choose one with `password` if you also want the [web console](machines.md#use-the-web-console).
+
+- This happens once for each server, before SSH starts. Keys that you change at Hetzner later have no effect. Edit `/.ssh/authorized_keys` instead.
+- A machine that has a password or keys already keeps them, and gets no others. That includes one that is updated from a version without this.
+- A server from the snapshot of another one gets a new host key, and the keys of the new server are added. **The old password and keys still work there.** Remove them if that is not what you want.
+- `system logs` shows what happened. If the service does not answer within a minute, SSH starts with what is there, and the next start tries again.
+- User data is not used.
+
+**Without a key at Hetzner**, open the server's console in the Hetzner Cloud Console and choose a [password](machines.md#choose-the-password) there. Choose a strong one, because it opens SSH to the internet. The console uses a US keyboard layout at first. A Hetzner firewall can restrict who reaches port 22.
 
 ## Try it
 
@@ -90,5 +93,5 @@ To install a new version, upload `build/amd64/capybara-pc-default.update` as des
 | `Primary IP limit exceeded` | Ask Hetzner for a higher limit, or set `PRIMARY_IPV4` and `PRIMARY_IPV6` |
 | The server does not start Capybara | Does its type start through UEFI? |
 | `zsh` needs an image with host tools | The image was built without `HOST_TOOLS` |
-| No SSH | Has a password been chosen in the console? Does a Hetzner firewall allow port 22? |
+| No SSH | Did the server get a key when it was created? See `system logs` in the console, or choose a password there. Does a Hetzner firewall allow port 22? |
 | SSH warns about the host key | Another system had the address before. Compare the fingerprint in the console |

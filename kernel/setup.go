@@ -23,9 +23,10 @@ const (
 var toBegin bool
 
 // wantsPassword tells whether this is the first start, or nobody has chosen a
-// password so far. Without a disk of its own, the machine could not keep one.
+// password so far, and no SSH key opens the machine either. Without a disk of its
+// own, the machine could not keep one.
 func wantsPassword() bool {
-	return volume.Mounted() && !volume.ReadOnly() && load32(bootToolSize) != 0 && !hasFile(passwordFile)
+	return volume.Mounted() && !volume.ReadOnly() && load32(bootToolSize) != 0 && !hasFile(passwordFile) && !sshEnabled()
 }
 
 // askPassword gives the console to the program.
