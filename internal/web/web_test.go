@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/capybara/internal/files"
 	"github.com/adrianliechti/capybara/internal/status"
 )
 
@@ -25,13 +26,18 @@ type fake struct {
 	lines []string
 	reply string
 	live  status.Live
+	fail  string // the start of a command that does not work
+	files files.FS
 }
 
 func (f *fake) run(line string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lines = append(f.lines, line)
-	if strings.HasPrefix(line, "start ") && f.reply == "" {
+	if f.fail != "" && strings.HasPrefix(line, f.fail) {
+		return "error: port 80 is in use\n", nil
+	}
+	if (strings.HasPrefix(line, "start ") || strings.HasPrefix(line, "timmy run ")) && f.reply == "" {
 		return "Started process 3.\n", nil
 	}
 	return f.reply, nil
@@ -90,6 +96,10 @@ func setup(t *testing.T) (*client, *fake) {
 		Password: func(text string) bool { return text == "right" },
 		Live:     func() (*status.Live, error) { return &f.live, nil },
 		Run:      f.run,
+		Storage:  func() (*status.Storage, error) { return &status.Storage{Drives: []status.Drive{{Name: "usb"}}}, nil },
+		Files: func(op uintptr, name string, offset uint64, b []byte) (int, error) {
+			return f.files(op, name, offset, b)
+		},
 		Attach: func(ctx context.Context, _ string, in io.Reader, out io.Writer) error {
 			return echo(ctx, in, out)
 		},
@@ -113,7 +123,7 @@ func TestAccess(t *testing.T) {
 	if code != 200 || !strings.Contains(body, "app.js") || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatal(code, h, body)
 	}
-	for _, p := range []string{"/app.js", "/style.css", "/screen.js", "/terminal.js", "/cascadia.woff2", "/icon.svg"} {
+	for _, p := range []string{"/app.js", "/style.css", "/screen.js", "/terminal.js", "/run.js", "/storage.js", "/cascadia.woff2", "/icon.svg"} {
 		if code, body, h := c.do("GET", p, ""); code != 200 || body == "" || h.Get("Content-Type") == "" {
 			t.Fatal(p, code)
 		}

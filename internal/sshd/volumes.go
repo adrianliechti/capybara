@@ -28,6 +28,15 @@ type Volumes struct {
 const copyUsage = "use SSH without a terminal for volume export NAME [--clone] [--gzip], volume import NAME BYTES [--gzip] or image import NAME BYTES [--gzip]. Omit BYTES for a Capybara gzip backup"
 const sizeComment = "Capybara volume of %d bytes"
 
+// Transfer runs one of the commands of stream for the web console.
+func (v *Volumes) Transfer(ctx context.Context, line string, in io.Reader, out io.Writer) error {
+	ok, err := v.stream(ctx, line, false, in, out)
+	if !ok && err == nil {
+		return errors.New(copyUsage)
+	}
+	return err
+}
+
 // stream only handles binary, non-PTY exec requests. No banner, prompt,
 // progress message or diagnostic may become part of the output.
 func (v *Volumes) stream(ctx context.Context, line string, tty bool, in io.Reader, out io.Writer) (bool, error) {

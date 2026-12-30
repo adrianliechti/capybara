@@ -405,7 +405,7 @@ Connect your database client to `127.0.0.1:15432`. SSH forwards only to TCP port
 
 ### Use the web console
 
-The web console shows what runs, how busy it is and what it prints. It can start, stop and restart a workload, and open a shell in a container or on the machine. **It is off by default.** Choose a password first, then turn it on at the machine or over SSH.
+The web console shows what runs, how busy it is and what it prints. It can start, stop and restart a workload, and open a shell in a container or on the machine. **Run** starts a container, a Compose project, a Debian virtual machine or an uploaded Linux program. **Storage** manages volumes, USB drives and files. **It is off by default.** Choose a password first, then turn it on at the machine or over SSH.
 
 ```text
 web on
@@ -418,6 +418,11 @@ web
 - A session ends after an hour without use, after 12 hours or when the password changes. The page keeps it for its browser tab only.
 - Use the address of the machine or a local name such as `capybara.local`. The console refuses names from the Internet.
 - Stop and restart end a workload at once, like a loss of power.
+- **Run** shows the `NAME.vm` file that it saves, with the keys of [this table](#describe-a-guest). It makes a new volume if the name is not there yet. If the workload cannot start, neither the file nor the volume remains.
+- A Compose project saves its file but has no `NAME.vm`. Start it again after a restart of the machine.
+- **Download** of a volume takes a [snapshot](#back-up-and-restore-volumes) and gives a `.gz` file, like `volume export NAME --clone --gzip`. **From a file** makes a new volume of such a backup or of a raw disk.
+- **Remove** deletes the settings of a workload that is off. Its volumes stay until you delete them in **Storage**.
+- Formatting a drive needs the shell or SSH.
 - While the console is on, it needs TCP port 8443. If a workload publishes that port, `log webd` says so.
 
 With QEMU, `FORWARD=8443 make run` leads `https://127.0.0.1:8443` to the console.

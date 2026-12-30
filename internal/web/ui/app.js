@@ -1,5 +1,7 @@
 // The web console. It asks the machine for its state every second and changes
 // what is different in the page.
+import { editPage, runPage } from "./run.js";
+import { storagePage } from "./storage.js";
 import { Terminal } from "./terminal.js";
 
 const root = document.createElement("div");
@@ -39,6 +41,24 @@ async function call(method, path, body, options = {}) {
   if (r.status === 401) { keep(""); show(); }
   throw new Refusal(r.status, text);
 }
+
+/** send is a call with a file. It says how far it is. */
+function send(method, path, file, progress) {
+  return new Promise((done, fail) => {
+    const r = new XMLHttpRequest();
+    r.open(method, `/api/${path}`);
+    r.setRequestHeader("Authorization", `Session ${session}`);
+    r.upload.onprogress = (e) => progress(e.total ? e.loaded / e.total : 0);
+    r.onerror = () => fail(new Error("the connection is lost"));
+    r.onload = () => {
+      if (r.status === 200) return done();
+      if (r.status === 401) { keep(""); show(); }
+      fail(new Refusal(r.status, r.responseText.trim()));
+    };
+    r.send(file);
+  });
+}
+const say = (e) => (e instanceof Refusal ? e.message : "The machine does not answer.");
 
 let live = null; // the last answer
 let away = false; // the machine does not answer
@@ -91,7 +111,7 @@ async function change(name, action) {
     await call("POST", `workload/${encodeURIComponent(name)}/${action}`);
     problem("");
   } catch (e) {
-    problem(e instanceof Refusal ? e.message : "The machine does not answer.");
+    problem(say(e));
   }
   look();
 }
@@ -107,6 +127,8 @@ function bytes(n) {
   for (const [unit, size] of [["TB", 1e12], ["GB", 1e9]]) if (n >= size) return `${(n / size).toFixed(n < 100 * size ? 1 : 0)} ${unit}`;
   return `${Math.round(n / 1e6)} MB`;
 }
+/** size is for files, which can be small. */
+const size = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e5 ? 1 : 0)} KB` : bytes(n));
 function span(s) {
   for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60]]) {
     const n = Math.floor(s / size);
@@ -167,11 +189,26 @@ function ask(title, text, action) {
   });
 }
 
+/** fill asks for some values, and resolves to nothing if somebody cancels. */
+function fill(title, text, fields, action) {
+  return new Promise((done) => {
+    const inputs = fields.map(([name, , props]) => h("input", { name, id: `fill-${name}`, autocomplete: "off", autocapitalize: "off", spellcheck: "false", ...props }));
+    const box = h("dialog", { class: "amber", "aria-labelledby": "fill" }, h("h2", { id: "fill" }, title), h("p", {}, text),
+      h("form", { method: "dialog" }, fields.map(([name, label], i) => h("div", { class: "field" }, h("label", { for: `fill-${name}` }, label), inputs[i])),
+        h("div", { class: "actions" }, h("button", { class: "button main", value: "yes" }, action), h("button", { class: "button", value: "", formnovalidate: true }, "Cancel"))));
+    box.addEventListener("close", () => { box.remove(); done(box.returnValue === "yes" ? Object.fromEntries(inputs.map((i) => [i.name, i.value])) : undefined); });
+    document.body.append(box);
+    box.showModal();
+  });
+}
+
 function band(amber) {
   const host = h("span", { class: "extra" });
   const node = h("header", { class: `top ${amber ? "amber" : ""}` }, h("a", { href: "#" }, h("b", {}, "Capybara OS")),
-    h("nav", { "aria-label": "Main" }, h("a", { href: "#", "aria-current": location.hash.startsWith("#/shell") ? undefined : "page" }, "Workloads"),
-      h("a", { href: "#/shell", "aria-current": location.hash.startsWith("#/shell") ? "page" : undefined }, "Shell")),
+    h("nav", { "aria-label": "Main" }, [["#", "Workloads"], ["#/storage", "Storage"], ["#/shell", "Shell"]].map(([href, text]) => {
+      const here = location.hash.startsWith("#/s") ? href !== "#" && location.hash.startsWith(href) : href === "#";
+      return h("a", { href, "aria-current": here ? "page" : undefined }, text);
+    })),
     h("div", { class: "end" }, host, h("button", { class: "link", onclick: signOut }, "Sign out")));
   node.update = () => set(host, away ? "The machine does not answer" : live ? `${live.machine.name}  /  ${live.machine.network.address}` : "");
   return node;
@@ -216,7 +253,7 @@ function overview() {
   const heading = h("h1", {}, "");
   const trouble = h("p", { class: "bad" });
   const list = h("div");
-  const empty = h("p", { class: "empty", hidden: true }, "Nothing runs yet. Try ", h("code", {}, "timmy run -d --name web -p 8080:80 nginx"), " at the prompt below.");
+  const empty = h("p", { class: "empty", hidden: true }, "Nothing runs yet. Start with a container, a Compose project, a virtual machine or a program.");
   const about = h("div"), address = h("div", { class: "address" });
   const vital = () => {
     const number = h("b"), bar = h("i"), text = h("div");
@@ -272,7 +309,7 @@ function overview() {
     return node;
   };
 
-  const node = h("main", { id: "page" }, h("div", { class: "title" }, heading, trouble), list, empty,
+  const node = h("main", { id: "page" }, h("div", { class: "title" }, heading, trouble, h("a", { class: "button main", href: "#/run" }, "Run")), list, empty,
     h("section", { class: "host amber", "aria-label": "Machine" }, h("div", { class: "facts" }, h("div", { class: "where" }, about, address), cpu, memory, heat, disk), prompt));
   node.update = () => {
     if (!live) return;
@@ -361,6 +398,7 @@ function workload(name) {
   const chart = wave(kept, 12), busy = h("span"), size = h("span"), restarts = h("span");
   const facts = h("dl");
   const power = h("button", { class: "button main" }), restart = h("button", { class: "button" }, "Restart");
+  const edit = h("a", { class: "button", href: `#/edit/${encodeURIComponent(name)}` }, "Settings"), remove = h("button", { class: "button" }, "Remove");
   const tabs = h("div", { class: "tabs" }), area = h("div", { class: "work" });
   let tab = "Console", shown = "", view = null, w = null, busyNow = false;
 
@@ -375,6 +413,14 @@ function workload(name) {
   };
   power.addEventListener("click", () => act(w?.state === "off" ? "start" : "stop"));
   restart.addEventListener("click", () => act("restart"));
+  remove.addEventListener("click", async () => {
+    const volumes = [w.settings.files, ...w.settings.disks].filter(Boolean);
+    if (!await ask(`Remove ${name}?`, `Its settings are gone for good.${volumes.length ? ` Its data stays on ${volumes.join(", ")}.` : ""}`, "Remove it")) return;
+    try {
+      await call("DELETE", `workload/${encodeURIComponent(name)}`);
+      location.hash = "#";
+    } catch (e) { problem(say(e)); }
+  });
 
   const open = () => {
     view?.close?.();
@@ -398,7 +444,7 @@ function workload(name) {
     else term.write(new TextEncoder().encode("No output yet."));
   };
 
-  const node = h("main", { id: "page" }, h("div", { class: "name" }, h("div", {}, heading, state), h("div", { class: "actions" }, restart, power)),
+  const node = h("main", { id: "page" }, h("div", { class: "name" }, h("div", {}, heading, state), h("div", { class: "actions" }, remove, edit, restart, power)),
     h("div", { class: "use" }, chart, h("div", {}, h("span", {}, "CPU, last two minutes"), busy, size, restarts)),
     h("div", { class: "split" }, h("section", { class: "work", "aria-label": "Terminal" }, tabs, area),
       h("aside", { class: "about amber", "aria-label": "Details" }, h("h2", {}, "Details"), facts)));
@@ -409,13 +455,15 @@ function workload(name) {
     w = live.workloads.find((x) => x.name === name) || null;
     if (!w) {
       set(state, "It is gone. It had no saved settings.");
-      power.hidden = restart.hidden = true;
+      power.hidden = restart.hidden = edit.hidden = remove.hidden = true;
       return;
     }
     const runs = w.state === "running", u = use.get(name), saved = !!w.settings || !!w.bundled;
     set(state, `${what(w)}, ${runs ? `up ${span(w.uptime_s)}` : w.state === "waiting" ? `starts again in ${w.starts_in_s} s` : "off"}`);
     power.hidden = !runs && !saved && w.state === "off";
     restart.hidden = !runs || !saved;
+    edit.hidden = !w.settings;
+    remove.hidden = !w.settings || w.state !== "off";
     power.disabled = restart.disabled = busyNow;
     set(power, w.state === "off" ? "Start" : "Stop");
     chart.draw(u.list);
@@ -477,6 +525,8 @@ function machineShell() {
 
 // The page is in the address, so that a reload and Back keep the place.
 
+const kit = { h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
+
 let page = null;
 function show() {
   page?.close?.();
@@ -491,11 +541,12 @@ function show() {
     root.replaceChildren(page);
     document.title = "Capybara OS";
   } else {
-    const inside = kind === "workload" && name ? workload(name) : kind === "shell" ? machineShell() : overview();
+    const inside = kind === "workload" && name ? workload(name) : kind === "edit" && name ? editPage(kit, name) : kind === "run" ? runPage(kit)
+      : kind === "storage" ? storagePage(kit) : kind === "shell" ? machineShell() : overview();
     const top = band(!!kind);
     page = { update: () => { top.update(); inside.update?.(); }, close: () => inside.close?.(), ready: () => inside.ready?.() };
     root.replaceChildren(top, note, inside);
-    document.title = `${kind === "workload" ? name : kind === "shell" ? "Shell" : "Workloads"} · Capybara OS`;
+    document.title = `${name || { shell: "Shell", run: "Run", storage: "Storage" }[kind] || "Workloads"} · Capybara OS`;
     page.update();
     look();
   }

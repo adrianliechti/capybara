@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/capybara/internal/files"
 	"github.com/adrianliechti/capybara/internal/sshd"
 	"github.com/adrianliechti/capybara/internal/status"
 )
@@ -33,6 +34,10 @@ type System struct {
 	Attach func(ctx context.Context, name string, in io.Reader, out io.Writer) error
 	Enter  func(ctx context.Context, name string, in io.Reader, out io.Writer) error
 	Shell  func(ctx context.Context, columns, rows uint32, in io.Reader, out io.Writer) error
+
+	Storage func() (*status.Storage, error)
+	Files   files.FS
+	Volumes sshd.Volumes
 }
 
 const (
@@ -51,10 +56,11 @@ type Server struct {
 	live      []byte
 	liveAt    time.Time
 	terminals map[string]*terminal
+	tickets   map[string]ticket
 }
 
 func New(sys System) *Server {
-	return &Server{sys: sys, pages: pages(), terminals: map[string]*terminal{}}
+	return &Server{sys: sys, pages: pages(), terminals: map[string]*terminal{}, tickets: map[string]ticket{}}
 }
 
 // Serve owns the listener.
@@ -160,6 +166,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 	if route == "POST session" {
 		return s.logIn(w, r)
 	}
+	if name, ok := strings.CutPrefix(route, "GET download/"); ok {
+		return s.download(w, r, name)
+	}
 	id := sessionOf(r)
 	if !s.sessions.valid(id, time.Now()) {
 		return refuse(http.StatusUnauthorized, "There is no session, or it is over. Sign in again.")
@@ -173,6 +182,36 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 		return s.showLive(w)
 	case "GET terminal":
 		return s.openTerminal(w, r, id)
+	case "POST run":
+		return s.runNew(w, r)
+	case "POST compose":
+		return s.runProject(w, r)
+	case "GET storage":
+		return s.showStorage(w)
+	case "POST volume", "POST volume/clone", "DELETE volume":
+		return s.changeVolume(w, r, route)
+	case "POST volume/import":
+		return s.importVolume(r)
+	case "POST drive":
+		return s.changeDrive(w, r)
+	case "GET files":
+		return s.listFiles(w, r)
+	case "GET text":
+		return s.showText(w, r)
+	case "PUT file":
+		return s.upload(r)
+	case "DELETE file":
+		return s.removeFile(r)
+	case "POST folder":
+		return s.makeFolder(r)
+	case "POST download":
+		return s.offer(w, r, id)
+	}
+	if name, ok := strings.CutPrefix(route, "PUT settings/"); ok {
+		return s.changeSettings(w, r, name)
+	}
+	if name, ok := strings.CutPrefix(route, "DELETE workload/"); ok {
+		return s.forget(name)
 	}
 	if name, ok := strings.CutPrefix(route, "POST terminal/"); ok {
 		return s.typeInto(w, r, id, name)

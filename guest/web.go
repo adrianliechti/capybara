@@ -149,6 +149,9 @@ func serveWeb() error {
 			}
 			return err
 		},
+		Storage: source.Storage,
+		Files:   files.Control,
+		Volumes: sshd.Volumes{Stage: stageVolume, Publish: publishVolume, Open: openVolume},
 	})
 	ln, err := net.Listen("tcp4", ":8443")
 	if err != nil {
