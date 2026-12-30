@@ -203,9 +203,9 @@ function fill(title, text, fields, action) {
   });
 }
 
-function band(amber) {
+function band() {
   const host = h("span", { class: "extra" });
-  const node = h("header", { class: `top ${amber ? "amber" : ""}` }, h("a", { href: "#" }, h("b", {}, "Capybara OS")),
+  const node = h("header", { class: "top amber" }, h("a", { href: "#" }, h("b", {}, "Capybara OS")),
     h("nav", { "aria-label": "Main" }, [["#", "Workloads"], ["#/storage", "Storage"], ["#/machine", "Machine"], ["#/shell", "Shell"]].map(([href, text]) => {
       const here = /^#\/(storage|machine|shell)/.test(location.hash) ? href !== "#" && location.hash.startsWith(href) : href === "#";
       return h("a", { href, "aria-current": here ? "page" : undefined }, text);
@@ -269,13 +269,13 @@ function overview() {
   const cpu = vital(), memory = vital(), heat = vital(), disk = vital();
   const line = h("input", { "aria-label": "Command or search", placeholder: "type a command or a name", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const hits = h("div", { class: "hits" });
-  const run = (text) => { typed = text; location.hash = "#/shell"; };
+  const run = (text) => { typed = native(text); location.hash = "#/shell"; };
   const search = () => {
     const q = line.value.trim().toLowerCase();
     const all = [
       ...(live?.workloads || []).map((w) => ["open", w.name, what(w), () => { location.hash = link(w.name); }]),
       ...[["ps", "processes"], ["disk", "drives and mounts"], ["volume", "volumes"], ["net", "network"], ["logs", "system events"], ["update", "versions"], ["help", "all commands"]]
-        .map(([cmd, does]) => ["run", cmd, does, () => run(cmd)]),
+        .map(([cmd, does]) => ["run", native(cmd), does, () => run(cmd)]),
     ];
     const found = all.filter(([, name, does]) => `${name} ${does}`.toLowerCase().includes(q)).slice(q ? 0 : -7, q ? 4 : -3);
     hits.replaceChildren(...found.map(([, name, does, go]) => h("button", { type: "button", class: "link", onclick: go }, h("b", {}, name), does)));
@@ -509,6 +509,11 @@ function workload(name) {
   return node;
 }
 
+// With the host tools the shell is Zsh, where the reports are parts of system.
+// Only such a machine has a build in its state.
+const reports = /^(disk|volume|net|ssh|web|update|update check|mem|ps|temp|keyboard|wifi|wifi scan|machine|guests|logs)$/;
+const native = (text) => live?.build && reports.test(text) ? `system ${text}` : text;
+
 // What somebody typed at the prompt, for the shell to run. It never comes from
 // the address, or a link from elsewhere could run commands.
 let typed = "";
@@ -526,8 +531,7 @@ function machineShell() {
 
 // The page is in the address, so that a reload and Back keep the place.
 
-const command = (text) => { typed = text; location.hash = "#/shell"; };
-const kit = { command, span, percent, signOut, leave: () => { keep(""); show(); }, busy: () => [...use.values()].reduce((sum, u) => sum + u.now, 0), h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
+const kit = { span, percent, signOut, leave: () => { keep(""); show(); }, busy: () => [...use.values()].reduce((sum, u) => sum + u.now, 0), h, set, call, send, say, ask, fill, bytes, size, link, problem: (text) => problem(text), live: () => live };
 
 let page = null;
 function show() {
@@ -545,7 +549,7 @@ function show() {
   } else {
     const inside = kind === "workload" && name ? workload(name) : kind === "edit" && name ? editPage(kit, name) : kind === "run" ? runPage(kit)
       : kind === "storage" ? storagePage(kit) : kind === "machine" ? machinePage(kit) : kind === "shell" ? machineShell() : overview();
-    const top = band(!!kind);
+    const top = band();
     page = { update: () => { top.update(); inside.update?.(); }, close: () => inside.close?.(), ready: () => inside.ready?.() };
     root.replaceChildren(top, note, inside);
     document.title = `${name || { shell: "Shell", run: "Run", storage: "Storage", machine: "Machine" }[kind] || "Workloads"} · Capybara OS`;

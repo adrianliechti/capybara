@@ -117,6 +117,10 @@ func TestUpdateAndPower(t *testing.T) {
 	if call("POST", "power", `{"action":"format"}`) != 404 {
 		t.Error("unknown action")
 	}
+	f.reply = "panic\n"
+	if _, out, _ := c.do("GET", "/api/crash", ""); out != "panic\n" || f.lines[len(f.lines)-1] != "cat /crash.log" {
+		t.Error(out, f.lines)
+	}
 	if call("POST", "access", `{"service":"ssh","on":true}`) != 200 || f.lines[0] != "ssh on" {
 		t.Error(f.lines)
 	}

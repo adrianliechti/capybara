@@ -89,6 +89,10 @@ export function machinePage(kit) {
       part("Signed in here", v.sessions === 1 ? "Only this browser." : `This browser and ${v.sessions - 1} more.`, h("div", { class: "actions" }, v.sessions > 1 ? button("Sign out the others", () => act(() => call("DELETE", "others"))) : "", button("Sign out", kit.signOut))),
     );
   };
+  const report = h("pre", { hidden: true, tabindex: "0", "aria-label": "Last crash" });
+  const crash = async () => {
+    try { set(report, await (await call("GET", "crash")).text()); report.hidden = false; } catch (e) { kit.problem(kit.say(e)); }
+  };
   const load = async () => {
     at = Date.now();
     try {
@@ -106,7 +110,7 @@ export function machinePage(kit) {
     return h("div", { class: "vital" }, h("b", {}, n), h("div", { class: "bar" }, bar), h("div", {}, text));
   };
   let shown = "";
-  const node = h("main", { id: "page", class: "machine" }, h("section", {}, h("div", { class: "head" }, heading, about, h("div", { class: "actions" }, restart, off)), slots, vitals, warnings),
+  const node = h("main", { id: "page", class: "machine" }, h("section", {}, h("div", { class: "head" }, heading, about, h("div", { class: "actions" }, restart, off)), slots, vitals, warnings, report),
     h("div", { class: "split" }, h("section", {}, h("h2", {}, "Network"), network, h("div", { class: "wide" }, h("table", {}, h("thead", {}, h("tr", {}, ["Port", "Leads to", "Open to"].map((t) => h("th", { scope: "col" }, t)))), ports))),
       h("section", { class: "events" }, h("h2", {}, "System events"), events)), access);
   node.update = () => {
@@ -130,7 +134,7 @@ export function machinePage(kit) {
     shown = next;
     set(network, n.address ? `${n.address}/${n.bits}, gateway ${n.gateway || "none"}, DNS ${n.dns || "none"}, ${clock}` : "No network");
     ports.replaceChildren(...open.map(([port, to, who]) => h("tr", {}, h("th", { scope: "row" }, port), h("td", {}, to), h("td", {}, who))));
-    warnings.replaceChildren(...bad.map((t) => h("p", { class: "bad" }, t)), m.crash_log_bytes ? h("p", {}, h("button", { type: "button", class: "button", onclick: () => kit.command("cat /crash.log") }, "Show the last crash")) : "");
+    warnings.replaceChildren(...bad.map((t) => h("p", { class: "bad" }, t)), m.crash_log_bytes ? h("p", {}, h("button", { type: "button", class: "button", onclick: crash }, "Show the last crash")) : "");
   };
   node.ready = load;
   return node;

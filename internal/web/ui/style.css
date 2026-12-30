@@ -18,12 +18,16 @@ button { cursor: pointer; }
 h1, h2, p { margin: 0; }
 :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
 .amber :focus-visible { outline-color: var(--paper); }
+/* In a field, the cursor shows where one types. */
+input, textarea { caret-color: var(--amber); }
+:is(input:not([type=checkbox], [type=radio], [type=range]), textarea, select):focus-visible { outline: 0; border-color: var(--amber); }
 [hidden] { display: none !important; }
 .bad { color: var(--bad); }
 .soft { color: var(--soft); }
 
 /* The display has a yellow band at the top once somebody works on it. */
-.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0 40px; padding: 0 var(--side); line-height: 56px; }
+html { scroll-padding-top: 72px; }
+.top { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 40px; padding: 0 var(--side); line-height: 56px; }
 .top nav { display: flex; gap: 32px; }
 .top nav a:hover { text-decoration: underline; text-underline-offset: 6px; }
 .top nav [aria-current] { font-weight: 700; box-shadow: inset 0 -4px 0 currentColor; }
@@ -76,7 +80,6 @@ h1, h2, p { margin: 0; }
 .prompt span { color: var(--amber); white-space: nowrap; }
 .prompt input { flex: 1; height: 60px; border: 0; outline: 0; background: none; }
 .prompt input::placeholder { color: #a4a9b0; opacity: 1; }
-.prompt:focus-within { outline: 3px solid var(--paper); outline-offset: 3px; }
 .hits { display: flex; flex-wrap: wrap; gap: 0 28px; min-height: 44px; margin-top: 12px; font-size: 15px; }
 .hits > * { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0; border: 0; background: none; }
 
@@ -124,8 +127,8 @@ legend { padding: 0; font-size: 14px; color: var(--soft); }
 .run aside { flex: 1 1 420px; padding: 36px 40px 44px; display: flex; flex-direction: column; gap: 20px; }
 .run h1, .storage h1 { font-size: 44px; line-height: 1.1; font-weight: 600; letter-spacing: -.04em; overflow-wrap: anywhere; }
 .run h2 { font-size: 26px; line-height: 1.2; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border: 1px solid var(--edge); }
-.kinds button { display: flex; flex-direction: column; justify-content: flex-start; min-height: 84px; padding: 12px 16px; border: 0; background: none; text-align: left; }
+.kinds { display: flex; flex-wrap: wrap; border: 1px solid var(--edge); }
+.kinds button { flex: 1 1 150px; display: flex; flex-direction: column; justify-content: flex-start; min-height: 84px; padding: 12px 16px; border: 0; background: none; text-align: left; }
 .kinds button:hover { background: rgb(127 127 127 / .22); }
 .kinds [aria-pressed=true], .kinds [aria-pressed=true]:hover { background: var(--amber); color: var(--paper); }
 .kinds b { display: block; font-size: 18px; } .kinds span { display: block; font-size: 13px; }
@@ -180,6 +183,7 @@ th.right, td.right { text-align: right; white-space: nowrap; }
 .vitals { display: flex; flex-wrap: wrap; gap: 24px 40px; margin-top: 28px; }
 .vitals .vital { flex: 1 1 160px; color: var(--soft); } .vitals .vital b { color: var(--ink); }
 .vitals .bar { background: var(--line); } .vitals .bar i { background: var(--amber); }
+.machine pre { max-height: 480px; overflow: auto; margin: 16px 0 0; padding: 20px; background: var(--deep); font: inherit; font-size: 14px; }
 .machine .split { border-top: 1px solid var(--line); } .machine .split > section { flex: 1 1 440px; }
 .machine .split .events { background: var(--deep); }
 .machine .events ol { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; font-size: 14px; }
@@ -222,6 +226,10 @@ dialog p { margin: 14px 0 26px; }
 dialog .field { margin-bottom: 20px; } dialog .field input { background: var(--paper); border-color: var(--paper); }
 dialog .button { border-color: var(--paper); }
 
+/* Beside the form, the summary and its button stay in view. */
+@media (min-width: 1000px) {
+  .run aside { position: sticky; top: 56px; align-self: flex-start; height: calc(100vh - 56px); height: calc(100dvh - 56px); overflow-y: auto; }
+}
 @media (max-width: 760px) {
   .top { gap: 0 16px; font-size: 14px; } .top nav { gap: 18px; } .top > a, .top:has(nav a[href="#/machine"]) .end { display: none; }
   .machine .head .actions { margin-left: 0; }

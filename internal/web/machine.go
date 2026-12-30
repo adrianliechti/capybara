@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
@@ -55,6 +56,17 @@ func (s *Server) showSystem(w http.ResponseWriter) error {
 		"update": versions, "ssh": !strings.Contains(remote, " are off."), "keys": list,
 		"events": strings.Split(strings.TrimSpace(events), "\n"), "sessions": s.sessions.count(time.Now()),
 	})
+}
+
+// showCrash is not left to the shell: Zsh does not see this file.
+func (s *Server) showCrash(w http.ResponseWriter) error {
+	out, err := s.sys.Run("cat /crash.log")
+	if err != nil {
+		return refuse(http.StatusConflict, "%s", plain(out, err))
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, err = io.WriteString(w, out)
+	return err
 }
 
 type parsedKey struct {

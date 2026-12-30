@@ -192,6 +192,8 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) error {
 		return s.runProject(w, r)
 	case "GET system":
 		return s.showSystem(w)
+	case "GET crash":
+		return s.showCrash(w)
 	case "POST key":
 		return s.addKey(w, r)
 	case "DELETE key":
