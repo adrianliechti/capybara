@@ -6,10 +6,11 @@ import "unsafe"
 
 // pcNIC is a controller of a PC that one of the drivers knows.
 type pcNIC struct {
-	name    string
-	kind    byte
-	realtek bool
-	virtio  bool
+	name     string
+	kind     byte
+	realtek  bool
+	virtio   bool
+	connectx bool
 }
 
 // recognize takes the two numbers of a PCI device. Those of Intel are in groups
@@ -19,6 +20,10 @@ func recognizeNIC(vendor, device uint32) (n pcNIC) {
 	case virtioVendor:
 		if device == 0x1000 || device == 0x1041 {
 			n = pcNIC{name: "VirtIO network", virtio: true}
+		}
+	case 0x15b3:
+		if supportsConnectX(device) {
+			n = pcNIC{name: "ConnectX-6 Lx", connectx: true}
 		}
 	case 0x8086:
 		switch device {
@@ -88,6 +93,12 @@ func startPCINIC() string {
 			chosen, model = d, n
 			break
 		}
+		if n.connectx {
+			if chosen == 0 {
+				chosen, model = d, n
+			}
+			continue
+		}
 		at := d.firstMemory(128 << 10)
 		if at == 0 {
 			continue
@@ -106,6 +117,9 @@ func startPCINIC() string {
 	pcNICName = model.name
 	if model.virtio {
 		return startVirtIONIC(chosen)
+	}
+	if model.connectx {
+		return startConnectX(chosen)
 	}
 	memory := frames.Block()
 	if memory == 0 {

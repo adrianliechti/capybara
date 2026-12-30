@@ -8,7 +8,7 @@ Each transfer carries `NET_MIB` MiB **in total**, divided evenly among its strea
 
 ## Repeating the tests
 
-Choose a path according to what you want to measure.
+Choose a path according to what you want to measure. For a physical ConnectX-6 Lx, see [the optional driver and offline tests](connectx.md).
 
 | Command | Path |
 | --- | --- |

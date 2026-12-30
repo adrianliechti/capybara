@@ -51,6 +51,7 @@ const diskScratch = diskDMA + block.MaxBatch
 
 type ioScratch struct {
 	packets netPackets
+	regions readCacheIndex
 	files   fs.Volume
 	store   volumeStore
 	vectors [maxCPUs][2 * 1024]uint64 // snapshot of the caller's iovecs
@@ -74,6 +75,7 @@ func initDiskBuffers() {
 	b := bytesOf(diskBuffers+diskScratch, unsafe.Sizeof(ioScratch{}))
 	clear(b)
 	io := (*ioScratch)(unsafe.Pointer(&b[0]))
+	readRegions = &io.regions
 	volume, store, nic.packets = &io.files, &io.store, &io.packets
 }
 

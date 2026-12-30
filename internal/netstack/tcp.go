@@ -182,6 +182,9 @@ func (s *Stack) segment(c *Socket, flags byte, seq uint32, offset, size int) {
 	} else if flags == ack && h > 20 {
 		c.writeSACK(p[20:h])
 	}
+	if s.lan != nil && s.lan.TCPOutput != nil && s.wireTCP(c, h, offset, size) {
+		return
+	}
 	if size > 0 {
 		start := (c.txHead + offset) % len(c.tx)
 		n := buffer.Copy(p[h:], c.tx[start:])
@@ -511,8 +514,10 @@ func (c *Socket) takeOptions(options []byte) {
 	}
 }
 
-func (s *Stack) inputTCP(src IP, b []byte) bool {
-	if len(b) < 20 || checksum(b, pseudo(src, s.Address, TCP, len(b))) != 0 {
+func (s *Stack) inputTCP(src IP, b []byte) bool { return s.receiveTCP(src, b, false) }
+
+func (s *Stack) receiveTCP(src IP, b []byte, checked bool) bool {
+	if len(b) < 20 || !checked && checksum(b, pseudo(src, s.Address, TCP, len(b))) != 0 {
 		return false
 	}
 	h := int(b[12]>>4) * 4
@@ -717,4 +722,40 @@ func (s *Stack) inputTCP(src IP, b []byte) bool {
 	}
 	s.flushTCP(c)
 	return true
+}
+
+// Only bypass the switch on a resolved unicast route with one host.
+// Queued ARP packets and traffic between guests need software checksums.
+func (s *Stack) wireTCP(c *Socket, header, offset, size int) bool {
+	w := s.lan
+	dst := c.peer.IP
+	if w.count != 1 || w.hosts[0] != s || !unicast(dst) || s.isBroadcast(dst) {
+		return false
+	}
+	hop := dst
+	if hop&s.Mask != s.Address&s.Mask {
+		hop = s.Gateway
+	}
+	if hop == 0 {
+		return false
+	}
+	for i := range s.neighbors {
+		e := &s.neighbors[i]
+		if e.ip == hop && e.expires > s.now && e.mac[0]&1 == 0 {
+			s.ethernet(e.mac, etherIP)
+			s.buildIP(dst, TCP, header+size)
+			var a, b []byte
+			if size > 0 {
+				start := (c.txHead + offset) % len(c.tx)
+				n := min(size, len(c.tx)-start)
+				a, b = c.tx[start:start+n], c.tx[:size-n]
+			}
+			if !w.TCPOutput.SendTCP(s.frame[:34+header], a, b) {
+				return false
+			}
+			s.Sent++
+			return true
+		}
+	}
+	return false
 }

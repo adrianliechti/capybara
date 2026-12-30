@@ -12,6 +12,16 @@ OTHER_ARCH := arm64
 else
 $(error ARCH must be arm64 or amd64)
 endif
+# Never reuse a diagnostic image for an ordinary boot, even on a
+# filesystem where two consecutive builds have the same timestamp.
+PC_MLX5 ?= off
+ifeq ($(PLATFORM)-$(PC_MLX5),pc-on)
+BUILD := $(BUILD)/mlx5
+else ifeq ($(PLATFORM)-$(PC_MLX5),pc-check)
+BUILD := $(BUILD)/mlx5-check
+else ifneq ($(PC_MLX5),off)
+$(error PC_MLX5 must be off, or on/check with PLATFORM=pc)
+endif
 DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
 DISK_SIZE ?= 65536
@@ -68,6 +78,14 @@ else ifeq ($(PI_USB_C),off)
 KERNEL := $(filter-out kernel/dwc2_arm64.go,$(KERNEL))
 else
 $(error PI_USB_C must be off, or on with ARCH=arm64)
+endif
+KERNEL := $(filter-out kernel/mlx5_%.go,$(KERNEL))
+ifeq ($(PC_MLX5),off)
+KERNEL += kernel/mlx5_disabled.go
+else ifeq ($(PC_MLX5),on)
+KERNEL += kernel/mlx5_pci.go kernel/mlx5_network.go
+else
+KERNEL += kernel/mlx5_pci.go kernel/mlx5_check.go
 endif
 ifeq ($(ARCH)-$(PI_WIFI),arm64-on)
 KERNEL := $(filter-out kernel/wifi_disabled.go,$(KERNEL))
@@ -326,6 +344,13 @@ run-pi5-shell:
 
 test-pi5-shell:
 	$(MAKE) -f kernel/pi/Makefile BOARD=pi5 test
+
+ifneq ($(PC_MLX5),off)
+MLX5 := $(filter-out %_test.go,$(wildcard internal/mlx5/*.go))
+$(BUILD)/kernel.elf: $(LIB)/mlx5.a
+$(LIB)/mlx5.a: $(MLX5) $(LIB)/buffer.a $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/mlx5 -o $@ $(MLX5)
+endif
 
 $(LIB)/vm.a: $(VM) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/vm -o $@ $(VM)
@@ -1151,6 +1176,23 @@ test-management: guest-mola all $(BUILD)/disk
 test-addresses: guest-mola all $(BUILD)/disk
 	$(TEST_ENV) TEST_IMAGE="$(BUILD_ABS)/mola.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run ^TestGuestAddresses$$ -count=1 -v ./test
+
+# No physical card is needed. In particular, an incremental switch out
+# of check mode must leave the packet generator out of the normal image.
+.PHONY: test-mlx5 test-mlx5-mode
+test-mlx5:
+	go test -race ./internal/mlx5 ./internal/netstack
+	@set -e; for mode in off on check off check on; do \
+		$(MAKE) -s PLATFORM=pc ARCH=$(ARCH) PC_MLX5=$$mode test-mlx5-mode; \
+	done
+
+test-mlx5-mode: all
+	@go tool nm $(BUILD)/kernel.elf | awk -v mode=$(PC_MLX5) '\
+		/ runtime.end$$/ { kernel=1 } \
+		/ main.startConnectX$$/ { driver=1 } \
+		/internal\/mlx5.*\.Check$$/ { check=1 } \
+		END { if (!kernel || driver+0 != (mode!="off") || check+0 != (mode=="check")) \
+			{ print "unexpected ConnectX symbols for " mode; exit 1 } }'
 
 # The PC's own drivers and boot path, and what depends on them.
 .PHONY: test-pc

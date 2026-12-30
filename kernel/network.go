@@ -302,6 +302,9 @@ func printIP(addr netstack.IP) {
 func printNetwork() {
 	if !network.Up() {
 		printText("network offline\n")
+		if link != nil && !wifiCarries() {
+			link.printLink()
+		}
 		return
 	}
 	if wifiCarries() {

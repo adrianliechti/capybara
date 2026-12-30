@@ -26,7 +26,9 @@ type readRegion struct {
 	valid      [vm.BlockPages / 64]uint64
 }
 
-var readRegions [vm.SpareBlocks]readRegion
+type readCacheIndex [vm.SpareBlocks]readRegion
+
+var readRegions *readCacheIndex
 var readClock uint64
 
 // A hint saves a full search on repeated hits. Check the complete

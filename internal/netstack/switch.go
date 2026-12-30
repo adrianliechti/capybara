@@ -18,6 +18,10 @@ type Frame struct {
 // to another never gets to the wire. It waits in a queue meanwhile, because a
 // Stack cannot take a frame while it sends one.
 type Switch struct {
+	// TCPOutput can take a header without checksums plus a payload
+	// split by the TCP ring boundary. A false result requests the
+	// ordinary software path. Only a single host may use this shortcut.
+	TCPOutput TCPOutput
 	// LocalTCPBudget is the number of bytes that connections to peers
 	// on the wire may send in one burst. Zero omits the controller cap.
 	LocalTCPBudget int
@@ -41,7 +45,7 @@ type Switch struct {
 }
 
 // Connect supplies the network controller.
-func (w *Switch) Connect(link Link) { w.link = link }
+func (w *Switch) Connect(link Link) { w.link = link; w.TCPOutput = nil }
 
 // Attach supplies the memory for the queue. Without it, hosts do not reach
 // each other.
@@ -138,9 +142,13 @@ func (w *Switch) EndInput() {
 }
 
 // Input takes a frame from the wire.
-func (w *Switch) Input(b []byte) {
+func (w *Switch) Input(b []byte) { w.InputChecked(b, false) }
+
+// InputChecked accepts a TCP checksum indication from the physical
+// controller. Never trust a guest-to-guest packet or a tunnel here.
+func (w *Switch) InputChecked(b []byte, tcpChecked bool) {
 	if w.count == 1 && w.hosts[0] != nil {
-		w.hosts[0].Input(b)
+		w.hosts[0].input(b, tcpChecked)
 		return
 	}
 	w.deliver(b)
@@ -200,4 +208,9 @@ func DeriveMAC(machine MAC, name []byte) MAC {
 	}
 	hash ^= hash >> 32 // the lower half of a short name's hash varies most
 	return MAC{byte(hash>>40)&^3 | 2, byte(hash >> 32), byte(hash >> 24), byte(hash >> 16), byte(hash >> 8), byte(hash)}
+}
+
+// TCPOutput consumes all three buffers before returning success.
+type TCPOutput interface {
+	SendTCP(header, first, second []byte) bool
 }

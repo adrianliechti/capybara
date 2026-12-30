@@ -150,7 +150,9 @@ func (s *Stack) ethernet(dst MAC, typ uint16) {
 
 // Input consumes one Ethernet frame without its FCS. Ignore unrelated
 // traffic, malformed IP lengths, bad checksums and all fragments.
-func (s *Stack) Input(b []byte) {
+func (s *Stack) Input(b []byte) { s.input(b, false) }
+
+func (s *Stack) input(b []byte, tcpChecked bool) {
 	s.Received++
 	if len(b) >= 14 && (MAC(b[:6]) == s.MAC || MAC(b[:6]) == broadcast()) {
 		s.from = MAC(b[6:12])
@@ -160,7 +162,7 @@ func (s *Stack) Input(b []byte) {
 				return
 			}
 		case etherIP:
-			if s.inputIP(b[14:]) {
+			if s.inputIP(b[14:], tcpChecked) {
 				return
 			}
 		}
@@ -168,7 +170,7 @@ func (s *Stack) Input(b []byte) {
 	s.Dropped++
 }
 
-func (s *Stack) inputIP(b []byte) bool {
+func (s *Stack) inputIP(b []byte, tcpChecked bool) bool {
 	if len(b) < 20 || b[0]>>4 != 4 || b[8] == 0 || u16(b[6:])&0xbfff != 0 {
 		return false
 	}
@@ -194,7 +196,7 @@ func (s *Stack) inputIP(b []byte) bool {
 	case UDP:
 		return s.inputUDP(src, dst, data)
 	case TCP:
-		return s.inputTCP(src, data)
+		return s.receiveTCP(src, data, tcpChecked && n == 20)
 	}
 	return false
 }
@@ -211,7 +213,7 @@ func (s *Stack) isBroadcast(ip IP) bool {
 // The caller builds its segment directly after the IPv4 header.
 func (s *Stack) payload(n int) []byte { return s.frame[34 : 34+n] }
 
-func (s *Stack) output(dst IP, proto byte, n int) bool {
+func (s *Stack) buildIP(dst IP, proto byte, n int) []byte {
 	h := s.frame[14:34]
 	s.nextID++
 	h[0], h[1] = 0x45, 0
@@ -222,6 +224,11 @@ func (s *Stack) output(dst IP, proto byte, n int) bool {
 	put16(h[10:], 0)
 	put32(h[12:], uint32(s.Address))
 	put32(h[16:], uint32(dst))
+	return h
+}
+
+func (s *Stack) output(dst IP, proto byte, n int) bool {
+	h := s.buildIP(dst, proto, n)
 	put16(h[10:], checksum(h, 0))
 	if s.isBroadcast(dst) {
 		s.ethernet(broadcast(), etherIP)

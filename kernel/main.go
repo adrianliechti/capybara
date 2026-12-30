@@ -142,6 +142,7 @@ func powerAction(action shell.Action) {
 		store.Lock()
 		store.Unlock()
 	}
+	stopConnectX()
 	keep(recovery.Ended)
 	if action == shell.PowerOff {
 		printText("Powering off.\n")

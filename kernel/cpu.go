@@ -341,6 +341,7 @@ func startCPUs() {
 		}
 		cpuCount++
 	}
+	checkNetworkCPU(0)
 }
 
 // secondaryMain is where the other CPUs arrive, on their own stacks.
@@ -349,6 +350,7 @@ func secondaryMain() {
 	initSecondary(int(c.index))
 	barrier()
 	store32(uintptr(unsafe.Pointer(&started)), c.index)
+	checkNetworkCPU(c.index)
 	lock()
 	for {
 		step()
