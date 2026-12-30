@@ -433,6 +433,20 @@ The [rewrite program](../test/bench/rewrite.go) changes every byte and verifies 
 
 `make test-native` includes [abrupt emulator stops](../test/native_test.go) with a private volume mounted. The test checks both filesystems and reads the stored pages directly from the exported image. Use `make ARCH=amd64 test-native` for x86-64.
 
+### SQLite recovery and throughput
+
+`make test-sqlite` and `make bench-sqlite` run the same [single-writer test](../test/sqlite_test.go). Each run starts a fresh disk for each journal mode. The [SQLite client](../test/bench/sqlite/main.c) uses `synchronous=FULL` with DELETE, PERSIST and WAL. It commits 128 transactions of 32 rows and another 16 of 256 rows. The reported rates include the updates and commits. WAL uses exclusive locking and measures commits before checkpointing.
+
+The client spills an uncommitted update to all 4,096 rows. The test kills QEMU, checks both WFS2 filesystems and boots the same disk. SQLite must pass `integrity_check`, retain both committed updates to every row and roll back the last transaction. A stopped VM leaves the host and drive powered.
+
+```sh
+make CPUS=4 bench-sqlite SCALE_RUNS=3
+make CPUS=4 bench-sqlite WRITEBACK=off SCALE_RUNS=3
+make ARCH=amd64 CPUS=4 test-sqlite
+```
+
+The [Dockerfile](../test/bench/sqlite/Dockerfile) uses Debian’s static SQLite library for the target CPU. Set `SQLITE_ELF=/absolute/path/to/sqlite` to supply a prebuilt copy of the test client. The client counts successful `pwrite64` and `fdatasync` calls through linker wrappers. It needs SQLite built with those interfaces.
+
 ## Checking a Go release
 
 The runtime audit covers Go 1.26.0 and 1.27.5. Both releases declare the same 33 Linux syscall numbers in the ARM64 runtime assembly and 34 in the AMD64 assembly. All have dispatcher entries. The extra AMD64 call uses `arch_prctl(ARCH_SET_FS)` for thread-local storage. The standard library and application dependencies make additional calls. Check these files under `$(go env GOROOT)/src`.

@@ -655,6 +655,17 @@ bench-futex: all $(BUILD)/disk
 	$(TEST_ENV) TEST_FUTEXBENCH="$(BUILD_ABS)/futexbench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestFutexThroughput$$' -count=$(SCALE_RUNS) -v ./test
 
+# A real SQLite client. Each measurement also checks crash recovery.
+SQLITE_ELF ?= $(BUILD)/sqlite
+$(BUILD)/sqlite: test/bench/sqlite/main.c test/bench/sqlite/Dockerfile
+	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/bench/sqlite
+
+.PHONY: test-sqlite bench-sqlite
+test-sqlite bench-sqlite: all $(BUILD)/disk $(SQLITE_ELF)
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TEST_ENV) TEST_SQLITE="$(abspath $(SQLITE_ELF))" TEST_WRITEBACK="$(WRITEBACK)" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestSQLite$$' -count=$(SCALE_RUNS) -timeout=30m -v ./test
+
 .PHONY: bench-rewrite
 bench-rewrite: all $(BUILD)/disk
 	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
