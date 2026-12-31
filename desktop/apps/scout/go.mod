@@ -6,7 +6,7 @@ go 1.27.5
 
 require (
 	github.com/adrianliechti/capybara/desktop v0.0.0
-	github.com/adrianliechti/scout v0.3.6
+	github.com/adrianliechti/scout v0.3.7-0.20261231203546-32c2d1d9955e
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261222204925-9fdfd382df7f
 )
 

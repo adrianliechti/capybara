@@ -33,7 +33,7 @@ func (shown) ShowInspectMode(bool)               {}
 func TestSelect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		io.WriteString(w, `<!doctype html><body style="margin:0;background:#fff;font:20px/40px Arial">select <b>this</b> text`)
+		io.WriteString(w, `<!doctype html><body style="margin:0;background:#fff;font:20px/40px Arial">select this text`)
 	}))
 	defer server.Close()
 	b := browser.New(browser.Options{})
