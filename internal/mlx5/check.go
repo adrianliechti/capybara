@@ -37,8 +37,8 @@ func (d *Device) Check(burst int) string {
 	if !d.active || !d.loopback || burst <= 0 || burst > slots || CheckFrames%burst != 0 {
 		return "invalid loopback test"
 	}
-	if up, msg := d.Link(); msg != "" || up {
-		return "loopback needs an isolated port"
+	if why := d.RequireIsolation(); why != "" {
+		return why
 	}
 	scratch := d.mem[packets+packetBytes:][:1514]
 	for base := 0; base < CheckFrames; base += burst {
@@ -115,8 +115,8 @@ func (d *Device) Stream() string {
 	if !d.active || !d.loopback || d.sent != d.retired || d.held {
 		return "invalid stream state"
 	}
-	if up, msg := d.Link(); msg != "" || up {
-		return "stream needs an isolated port"
+	if why := d.RequireIsolation(); why != "" {
+		return why
 	}
 	template := d.testFrame(d.mem[packets+packetBytes:], 0)
 	start, last := d.retired, d.bus.Millis()
@@ -176,8 +176,8 @@ func (d *Device) CheckChecksum() string {
 	if !d.Checksums || !d.Drained() {
 		return "checksum test unavailable"
 	}
-	if up, msg := d.Link(); msg != "" || up {
-		return "checksum test needs an isolated port"
+	if why := d.RequireIsolation(); why != "" {
+		return why
 	}
 	f := d.mem[packets+packetBytes:][:119]
 	clear(f)

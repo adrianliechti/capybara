@@ -211,7 +211,7 @@ func (p *process) closeDescription(f *description) uint64 {
 	if f.kind == regularFile && f.flags&pathOnly == 0 {
 		p.app.locks.Release(f.id, int(p.pid))
 		if d := p.app.disk; d != nil {
-			err = d.syncWrites()
+			err = d.syncFile(f.id)
 		}
 	}
 	p.dropFile(f)
@@ -401,11 +401,13 @@ func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 	case 3: // F_GETFL
 		return loadFileFlags(&f.flags)
 	case 4: // F_SETFL
-		// Every caller replaces both mutable bits. All other bits stay
-		// fixed under shared access. A single store publishes the new
-		// pair to every duplicate, including descriptors inherited by
-		// a child. FIONBIO and close still take exclusive access.
-		const mutable = nonblock | appendFile
+		// Publish the mutable bits together to every duplicate.
+		// O_SYNC and O_DSYNC are fixed at open. FIONBIO and close
+		// still take exclusive access.
+		mutable := uint64(nonblock | appendFile)
+		if f.kind == regularFile {
+			mutable |= directFile
+		}
 		value := loadFileFlags(&f.flags)&^mutable | arg&mutable
 		storeFileFlags(&f.flags, value)
 	case 5, 6, 7, 36, 37, 38:
@@ -574,8 +576,17 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 	f.refs++
 	var result uint64
 	if f.kind == regularFile {
-		p.app.disk.lock()
-		result = p.app.disk.writeErr
+		d := p.app.disk
+		switch {
+		case !write:
+			d.lockRead(f.id)
+			result = d.writeErr
+		case flags&(rwfDSync|rwfSync) != 0:
+			d.lock()
+			result = d.writeErr
+		default:
+			result = p.lockWrite(f, addr, n, offset, true, !positioned, atEnd)
+		}
 	}
 	if result == 0 {
 		result = p.vectorTransfer(t, f, fd, addr, n, offset, write, positioned, atEnd)

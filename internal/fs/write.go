@@ -123,6 +123,32 @@ func (v *Volume) Append(src []byte) Result {
 	return OK
 }
 
+// appendBuffer adds a stable range larger than one staging buffer at
+// EOF. Let Append merge any partial first and last sectors. The middle
+// can go straight to the device in bounded, extent-aware transfers.
+func (v *Volume) appendBuffer(src []byte) Result {
+	w := &v.draft
+	if w.n != 0 {
+		first := MaxSize - int(w.base%MaxSize) - w.n
+		if err := v.Append(src[:first]); err != OK {
+			return err
+		}
+		src = src[first:]
+	}
+	n := len(src) / block.SectorSize * block.SectorSize
+	if n != 0 {
+		w.sum = v.crc.Update(w.sum, src[:n])
+		v.begin()
+		err := v.writeData(src[:n])
+		v.end()
+		if err != OK {
+			return err
+		}
+		w.base += uint64(n)
+	}
+	return v.Append(src[n:])
+}
+
 // writeStaging writes the staging buffer.
 func (v *Volume) writeStaging() Result {
 	w := &v.draft
@@ -176,7 +202,15 @@ func (v *Volume) grow(want int) Result {
 		prev.revision == v.changes && prev.slot == w.slot && prev.end == w.kept {
 		prefer = max(prefer, chunkBlocks)
 	}
-	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > MaxSize/BlockSize)
+	// A private file created or replaced in one draft can fit
+	// in a gap, saving the initialization and map commit of a
+	// fresh 1 MiB chunk. Keep the usual placement for streams
+	// that are already extending a previous draft.
+	threshold := MaxSize / BlockSize
+	if v.ReuseChunks && w.kept == 0 {
+		threshold = chunkBlocks
+	}
+	start, count := v.allocate(after, want, prefer, w.replaceEnd == 0 && w.blocks+want > threshold)
 	if count == 0 {
 		return NoSpace
 	}
@@ -323,7 +357,7 @@ func (v *Volume) publish() Result {
 	if old := node(w.old[:]); !w.appendTo && old[0] == fileNode {
 		if w.replaceEnd != 0 {
 			// Any continuation after w.blocks belongs to both versions.
-			v.dropRange(old, w.kept, w.replaceEnd, min(w.blocks, old.blocks()), 0)
+			v.dropRange(old, w.kept, w.replaceEnd, min(w.blocks, old.blocks()), 0, v.ReuseChunks)
 		} else {
 			v.drop(old, 0, old.blocks(), 0)
 		}
@@ -345,7 +379,7 @@ func (v *Volume) discard() {
 	w := &v.draft
 	n := node(w.node[:])
 	if w.replaceEnd != 0 {
-		v.dropRange(n, w.kept, w.replaceEnd, w.blocks, 0)
+		v.dropRange(n, w.kept, w.replaceEnd, w.blocks, 0, false)
 		return
 	}
 	v.drop(n, w.kept, w.blocks, w.keptIndex)

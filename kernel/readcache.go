@@ -16,8 +16,8 @@ type readCache struct {
 }
 
 // Each entry holds complete pages from a 2 MiB range in one file.
-// The process family has exclusive use of its filesystem. A regular,
-// aligned write updates these pages under the mount lock. Any other
+// The process family has exclusive use of its filesystem. A regular
+// write updates or invalidates pages under the mount lock. Any other
 // disk change, including a possible reuse of a file number, drops them.
 type readRegion struct {
 	owner      *readCache
@@ -238,11 +238,14 @@ func (d *appDisk) rememberRead(id int, offset uint64, b []byte) {
 // The disk lock serializes the filesystem and its transfer buffer.
 // Spare frames have a shorter lifetime. Only copy from them with the
 // kernel lock held and with the entire destination already writable.
-func (p *process) readFileData(id int, addr, offset, count, size uint64) uint64 {
+func (p *process) readFileData(id int, addr, offset, count, size uint64, direct bool) uint64 {
 	d := p.app.disk
 	start, want := offset, count
-	if d.backing.store != nil && size >= pageSize {
-		sequential := d.prevID == id && d.nextRead == offset
+	if !direct && d.backing.store != nil && size >= pageSize {
+		// A scan of page-sized records can skip a short header
+		// between records. Keep random and backward reads exact.
+		sequential := d.prevID == id && (d.nextRead == offset ||
+			count >= pageSize && offset > d.nextRead && offset-d.nextRead < block.SectorSize)
 		d.prevID, d.nextRead = id, offset+count
 		if d.cached {
 			// A destination page fault can reclaim the loan. Resolve
@@ -287,28 +290,50 @@ func (p *process) readFileData(id int, addr, offset, count, size uint64) uint64 
 		return badAddress
 	}
 	buffer.Copy(dst, d.buffer[skip:skip+count])
-	d.rememberRead(id, start, d.buffer[:n])
+	if !direct {
+		d.rememberRead(id, start, d.buffer[:n])
+	}
 	return count
 }
 
-// Keep clean pages across an aligned write within one region. The
-// mount lock excludes file operations while the device is working.
-// Frames can be reclaimed meanwhile. Look them up again after commit.
-func (d *appDisk) writeFileData(id int, offset uint64, src []byte, size, now uint64) fs.Result {
+// A regular write affects one file. Preserve other cached pages,
+// including those of a database while its journal is being written.
+// The mount lock excludes readers. Frames can be reclaimed during
+// the device wait, so look them up again after the commit.
+func (d *appDisk) writeFileData(id int, offset uint64, src []byte, size, now uint64, direct bool) fs.Result {
 	n := uint64(len(src))
 	end := max(size, offset+n)
-	if d.backing.store == nil || offset > size || (offset|n)&pageMask != 0 || (offset&blockMask)+n > blockSize {
+	start := offset & blockMask
+	if d.backing.store == nil || offset > size || start+n > blockSize {
 		return d.Rewrite(id, offset, src, end, now)
 	}
-	old := d.lookupRead(id, offset, n)
+	full := (offset|n)&pageMask == 0
+	var old []byte
+	if !direct && full {
+		old = d.lookupRead(id, offset, n)
+	}
 	d.writing = true
-	d.prevID = 0
+	if d.prevID == id {
+		d.prevID = 0
+	}
 	result := d.RewriteCached(id, offset, src, end, now, old)
 	d.writing = false
-	if result == fs.OK {
-		d.rememberRead(id, offset, src)
-	} else {
+	if result != fs.OK {
 		d.forgetReads()
+		return result
 	}
-	return result
+	// A partial page cannot be repopulated from src. O_DIRECT
+	// bypasses both the read cache and deferred writes.
+	if d.cached && (direct || !full) {
+		if i := d.region(id, offset-start, false); i >= 0 {
+			r := &readRegions[i]
+			for page, last := start/pageSize, (start+n+pageMask)/pageSize; page < last; page++ {
+				r.valid[page/64] &^= 1 << (page % 64)
+			}
+		}
+	}
+	if !direct {
+		d.rememberRead(id, offset, src)
+	}
+	return fs.OK
 }

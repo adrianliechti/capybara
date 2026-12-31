@@ -160,10 +160,12 @@ func TestPublishedPorts(t *testing.T) {
 
 func TestWriteback(t *testing.T) {
 	var c Config
-	if err := c.Parse([]byte("guest=native files=work writeback=on")); err != "" || !c.Writeback {
-		t.Fatal("writeback rejected", err)
+	for _, config := range []string{"guest=native files=work", "guest=native files=work writeback=on", "writeback=on guest=native files=work"} {
+		if err := c.Parse([]byte(config)); err != "" || !c.Writeback {
+			t.Fatal("writeback rejected", config, err)
+		}
 	}
-	for _, config := range []string{"guest=native files=work", "guest=native files=work writeback=off", "guest=native"} {
+	for _, config := range []string{"guest=native files=work writeback=off", "writeback=off guest=native files=work", "guest=native"} {
 		if err := c.Parse([]byte(config)); err != "" || c.Writeback {
 			t.Fatal("unexpected writeback", config, err)
 		}

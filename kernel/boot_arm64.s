@@ -124,6 +124,51 @@ TEXT ·advanceTicket(SB),NOSPLIT|NOFRAME,$0-8
 	STLRW R1, (R0)
 	RET
 
+// Wait on the grant for this ticket only. See grant in cpu.go.
+TEXT ·enterQueue(SB),NOSPLIT|NOFRAME,$0-20
+	MOVD next+0(FP), R0
+	MOVD base+8(FP), R4
+again:
+	LDAXRW (R0), R1
+	ADDW $1, R1, R2
+	STXRW R2, (R0), R3
+	CBNZW R3, again
+	AND $7, R1, R2
+	ADD R2<<7, R4, R4
+turn:
+	LDARW (R4), R2
+	CMPW R1, R2
+	BEQ got
+	YIELD
+	B turn
+got:
+	MOVW R1, ret+16(FP)
+	RET
+
+TEXT ·queueBusy(SB),NOSPLIT|NOFRAME,$0-17
+	MOVD next+0(FP), R0
+	MOVD base+8(FP), R4
+	MOVWU (R0), R1
+	AND $7, R1, R2
+	ADD R2<<7, R4, R4
+	MOVWU (R4), R2
+	CMPW R1, R2
+	BNE out
+	MOVWU (R0), R3
+	CMPW R3, R1
+out:
+	CSET NE, R1
+	MOVB R1, ret+16(FP)
+	RET
+
+TEXT ·passQueue(SB),NOSPLIT|NOFRAME,$0-12
+	MOVD base+0(FP), R4
+	MOVWU next+8(FP), R1
+	AND $7, R1, R2
+	ADD R2<<7, R4, R4
+	STLRW R1, (R4)
+	RET
+
 TEXT ·releaseFlag(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD addr+0(FP), R0
 	STLRW ZR, (R0)

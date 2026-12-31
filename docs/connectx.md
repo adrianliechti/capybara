@@ -11,13 +11,21 @@ make ARCH=amd64 test-mlx5
 make ARCH=arm64 test-mlx5
 ```
 
+To inspect the physical link without sending or receiving frames, use the info image.
+
+```sh
+make ARCH=amd64 PLATFORM=pc PC_MLX5=info all
+```
+
+Boot `build/amd64/mlx5-info/efi/EFI/BOOT/BOOTX64.EFI` on AMD64 or `build/mlx5-info/efi/EFI/BOOT/BOOTAA64.EFI` on ARM64. Assign a dedicated physical function. This image still takes ownership of the device and uses DMA to initialize firmware, read its registers and shut it down. It skips other network controllers, opens no Ethernet queues and leaves the IP stack detached. Look for `ConnectX inspection complete, no packet queues`. A reported `25000 Mbit/s` is the negotiated rate. Application throughput requires a separate test with a peer.
+
 For ordinary Ethernet, build the UEFI application with `PC_MLX5=on`.
 
 ```sh
 make ARCH=amd64 PLATFORM=pc PC_MLX5=on all
 ```
 
-The AMD64 output is `build/amd64/mlx5/efi/EFI/BOOT/BOOTX64.EFI`. ARM64 uses `build/mlx5/efi/EFI/BOOT/BOOTAA64.EFI`. The driver attaches the host stack, requests an address and accepts the host and configured guest addresses. Use `net` to see firmware, link state and frame counters. Capybara still selects a single Ethernet controller. A VirtIO controller can take precedence.
+The AMD64 output is `build/amd64/mlx5/efi/EFI/BOOT/BOOTX64.EFI`. ARM64 uses `build/mlx5/efi/EFI/BOOT/BOOTAA64.EFI`. The driver attaches the host stack, requests an address and accepts the host and configured guest addresses. Use `net` to see firmware, link state, operational speed when available and frame counters. Capybara still selects a single Ethernet controller. A VirtIO controller can take precedence.
 
 **Use a physically disconnected, dedicated function for the diagnostic image.** Keep the cable out for the whole run. The check sends traffic, changes the receive filters of the assigned function and needs exclusive access. Never give it the port carrying the management connection. With PCI passthrough, use an isolated IOMMU group, a function with its own reset and a disposable guest. Assign only the test function. Keep host disks out of the guest.
 
@@ -25,7 +33,7 @@ The AMD64 output is `build/amd64/mlx5/efi/EFI/BOOT/BOOTX64.EFI`. ARM64 uses `bui
 make ARCH=amd64 PLATFORM=pc PC_MLX5=check CPUS=4 MEMORY=4096 all
 ```
 
-Boot the application from `build/amd64/mlx5-check/efi`. Provide four virtual CPUs for all tests. A check build tests for link down, separates the transmit and receive transport domains for local delivery, and runs [the diagnostic](../kernel/mlx5_check.go) instead of connecting the adapter to the shell. Look for `ConnectX loopback passed` after shutdown of the device. Reaching a prompt alone does not establish success. Power down and return the device to its owner. Keep diagnostic images separate from ordinary boot media.
+Boot the application from `build/amd64/mlx5-check/efi`. Provide four virtual CPUs for all tests. The driver refuses loopback if either the physical uplink or virtual port is up, if either state is unknown or if firmware blocks loopback. It repeats the checks before sending each test group. The diagnostic separates the transmit and receive transport domains for local delivery, and runs [the diagnostic](../kernel/mlx5_check.go) instead of connecting the adapter to the shell. Look for `ConnectX loopback passed` after shutdown of the device. Reaching a prompt alone does not establish success. Power down and return the device to its owner. Keep diagnostic images separate from ordinary boot media.
 
 ## What the implementation does
 
@@ -35,7 +43,7 @@ Each [queue](../internal/mlx5/packet.go) has 256 receive and transmit slots. Sen
 
 An eligible TCP send gathers a header and up to two parts of a circular transmit buffer. It can ask the adapter for both IPv4 and TCP checksums on resolved unicast traffic with a single host. Unresolved neighbors, other hosts on the switch and failed submissions take the ordinary software path. The receive path still validates the IPv4 header. It can trust a TCP checksum only for a plain, matching frame with a valid hardware indication. Frames exchanged between guests retain software checking.
 
-Ordinary operation uses one queue pair and polling. Four independent pairs are available in the disconnected test. The driver has no RDMA, virtual functions, jumbo frames, segmentation offload or interrupt-driven receive path. Link-up negotiation, external switching, sustained operation on a connected cable and physical ARM64 hardware remain unverified.
+Ordinary operation uses one queue pair and polling. Four independent pairs are available in the disconnected test. The driver has no RDMA, virtual functions, jumbo frames, segmentation offload or interrupt-driven receive path. Inspection on a connected AMD64 system reported a 25 Gbit/s uplink. External switching, sustained traffic on a connected cable and physical ARM64 hardware remain unverified.
 
 ## How to read the diagnostic
 
@@ -48,3 +56,5 @@ Throughput counts verified application bytes in decimal Gbit/s. Duplex totals in
 ## Hardware references
 
 The packet path and firmware lifecycle were written for Capybara's memory allocator, polling model and network stack. The Linux source tree at `ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7` supplied hardware field names, offsets, bit assignments and ordering conventions. These are the [firmware layouts](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/include/linux/mlx5/mlx5_ifc.h), [completion format](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/include/linux/mlx5/device.h) and [transmit fields](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/include/linux/mlx5/qp.h). See also the [NVIDIA firmware documentation](https://docs.nvidia.com/nvidia-connectx-6-lx-adapter-cards-firmware-release-notes-v26-35-3502-lts.pdf#page=17).
+
+The [PTYS register](https://network.nvidia.com/sites/default/files/doc-2020/ethernet-adapters-programming-manual.pdf#page=163) identifies Ethernet port capabilities and operational state. The [link query](../internal/mlx5/port.go) uses the [operational data rate in 100 Mbit/s units](https://lkml.iu.edu/2506.1/03073.html). A zero field leaves the speed unknown, even when the adapter advertises faster protocols.

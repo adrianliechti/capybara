@@ -410,7 +410,7 @@ func (s *Stack) Receive(i int, dst []byte, peek, full bool) (int, Endpoint, int)
 			c.head, c.used = head, used
 			return n, c.peer, 0
 		}
-		if c.delay != 0 && n != 0 {
+		if n != 0 && (c.delay != 0 || s.lan.segmented(c)) {
 			s.tuneReceive(c, n)
 		}
 		// Reopen a small or zero window immediately. Otherwise batch

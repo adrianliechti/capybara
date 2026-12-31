@@ -19,8 +19,10 @@ ifeq ($(PLATFORM)-$(PC_MLX5),pc-on)
 BUILD := $(BUILD)/mlx5
 else ifeq ($(PLATFORM)-$(PC_MLX5),pc-check)
 BUILD := $(BUILD)/mlx5-check
+else ifeq ($(PLATFORM)-$(PC_MLX5),pc-info)
+BUILD := $(BUILD)/mlx5-info
 else ifneq ($(PC_MLX5),off)
-$(error PC_MLX5 must be off, or on/check with PLATFORM=pc)
+$(error PC_MLX5 must be off, or on/check/info with PLATFORM=pc)
 endif
 DISK ?= data.img
 # Size of a new disk in MiB. Its file only takes the space that is used.
@@ -84,6 +86,8 @@ ifeq ($(PC_MLX5),off)
 KERNEL += kernel/mlx5_disabled.go
 else ifeq ($(PC_MLX5),on)
 KERNEL += kernel/mlx5_pci.go kernel/mlx5_network.go
+else ifeq ($(PC_MLX5),info)
+KERNEL += kernel/mlx5_pci.go kernel/mlx5_info.go
 else
 KERNEL += kernel/mlx5_pci.go kernel/mlx5_check.go
 endif
@@ -655,6 +659,17 @@ bench-futex: all $(BUILD)/disk
 	$(TEST_ENV) TEST_FUTEXBENCH="$(BUILD_ABS)/futexbench.elf" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
 		go test -tags=integration -run '^TestFutexThroughput$$' -count=$(SCALE_RUNS) -v ./test
 
+# A real SQLite client. Each measurement also checks crash recovery.
+SQLITE_ELF ?= $(BUILD)/sqlite
+$(BUILD)/sqlite: test/bench/sqlite/main.c test/bench/sqlite/Dockerfile
+	docker buildx build --platform linux/$(ARCH) --output type=local,dest=$(BUILD) test/bench/sqlite
+
+.PHONY: test-sqlite bench-sqlite
+test-sqlite bench-sqlite: all $(BUILD)/disk $(SQLITE_ELF)
+	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
+	$(TEST_ENV) TEST_SQLITE="$(abspath $(SQLITE_ELF))" TEST_WRITEBACK="$(WRITEBACK)" QEMUFLAGS="$(QEMUFLAGS)" TEST_TIMEOUT=3m \
+		go test -tags=integration -run '^TestSQLite$$' -count=$(SCALE_RUNS) -timeout=30m -v ./test
+
 .PHONY: bench-rewrite
 bench-rewrite: all $(BUILD)/disk
 	@test "$(SCALE_RUNS)" -gt 0 || { echo "SCALE_RUNS must be positive"; exit 1; }
@@ -1182,7 +1197,7 @@ test-addresses: guest-mola all $(BUILD)/disk
 .PHONY: test-mlx5 test-mlx5-mode
 test-mlx5:
 	go test -race ./internal/mlx5 ./internal/netstack
-	@set -e; for mode in off on check off check on; do \
+	@set -e; for mode in off on info check info off check on; do \
 		$(MAKE) -s PLATFORM=pc ARCH=$(ARCH) PC_MLX5=$$mode test-mlx5-mode; \
 	done
 
@@ -1191,7 +1206,10 @@ test-mlx5-mode: all
 		/ runtime.end$$/ { kernel=1 } \
 		/ main.startConnectX$$/ { driver=1 } \
 		/internal\/mlx5.*\.Check$$/ { check=1 } \
-		END { if (!kernel || driver+0 != (mode!="off") || check+0 != (mode=="check")) \
+		/internal\/mlx5.*\.OpenQueues$$/ { queues=1 } \
+		/internal\/mlx5.*\.LinkMbps$$/ { speed=1 } \
+		END { if (!kernel || driver+0 != (mode!="off") || check+0 != (mode=="check") || \
+			queues+0 != (mode=="on" || mode=="check") || speed+0 != (mode!="off")) \
 			{ print "unexpected ConnectX symbols for " mode; exit 1 } }'
 
 # The PC's own drivers and boot path, and what depends on them.

@@ -83,6 +83,49 @@ TEXT ·advanceTicket(SB),NOSPLIT|NOFRAME,$0-8
 	INCL (BX)
 	RET
 
+// Wait on the grant for this ticket only. See grant in cpu.go.
+TEXT ·enterQueue(SB),NOSPLIT|NOFRAME,$0-20
+	MOVQ next+0(FP), BX
+	MOVQ base+8(FP), DX
+	MOVL $1, AX
+	LOCK
+	XADDL AX, (BX)
+	MOVL AX, CX
+	ANDL $7, CX
+	SHLQ $7, CX
+	ADDQ CX, DX
+turn:
+	CMPL AX, (DX)
+	JEQ got
+	PAUSE
+	JMP turn
+got:
+	MOVL AX, ret+16(FP)
+	RET
+
+TEXT ·queueBusy(SB),NOSPLIT|NOFRAME,$0-17
+	MOVQ next+0(FP), BX
+	MOVQ base+8(FP), DX
+	MOVL (BX), AX
+	MOVL AX, CX
+	ANDL $7, CX
+	SHLQ $7, CX
+	CMPL AX, (DX)(CX*1)
+	JNE out
+	CMPL AX, (BX)
+out:
+	SETNE ret+16(FP)
+	RET
+
+TEXT ·passQueue(SB),NOSPLIT|NOFRAME,$0-12
+	MOVQ base+0(FP), DX
+	MOVL next+8(FP), AX
+	MOVL AX, CX
+	ANDL $7, CX
+	SHLQ $7, CX
+	MOVL AX, (DX)(CX*1)
+	RET
+
 TEXT ·releaseFlag(SB),NOSPLIT|NOFRAME,$0-8
 	MOVQ addr+0(FP), AX
 	MOVL $0, (AX)

@@ -2,6 +2,8 @@
 
 package main
 
+const connectXInfo = false
+
 func supportsConnectX(uint32) bool   { return false }
 func startConnectX(pciDevice) string { return "ConnectX disabled" }
 

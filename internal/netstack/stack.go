@@ -48,6 +48,7 @@ type Stack struct {
 	sockets      []Socket
 	windowBytes  int
 	bulk         *BulkBuffer
+	pendingCount int     // full segments covered by pendingACK
 	pendingACK   *Socket // at most one per host during a receive batch
 	top          int     // no socket from here on is in use
 	dhcp         lease
@@ -150,9 +151,9 @@ func (s *Stack) ethernet(dst MAC, typ uint16) {
 
 // Input consumes one Ethernet frame without its FCS. Ignore unrelated
 // traffic, malformed IP lengths, bad checksums and all fragments.
-func (s *Stack) Input(b []byte) { s.input(b, false) }
+func (s *Stack) Input(b []byte) { s.input(b, false, false) }
 
-func (s *Stack) input(b []byte, tcpChecked bool) {
+func (s *Stack) input(b []byte, tcpChecked, combined bool) {
 	s.Received++
 	if len(b) >= 14 && (MAC(b[:6]) == s.MAC || MAC(b[:6]) == broadcast()) {
 		s.from = MAC(b[6:12])
@@ -162,7 +163,7 @@ func (s *Stack) input(b []byte, tcpChecked bool) {
 				return
 			}
 		case etherIP:
-			if s.inputIP(b[14:], tcpChecked) {
+			if s.inputIP(b[14:], tcpChecked, combined) {
 				return
 			}
 		}
@@ -170,13 +171,13 @@ func (s *Stack) input(b []byte, tcpChecked bool) {
 	s.Dropped++
 }
 
-func (s *Stack) inputIP(b []byte, tcpChecked bool) bool {
+func (s *Stack) inputIP(b []byte, tcpChecked, combined bool) bool {
 	if len(b) < 20 || b[0]>>4 != 4 || b[8] == 0 || u16(b[6:])&0xbfff != 0 {
 		return false
 	}
 	n := int(b[0]&15) * 4
 	total := int(u16(b[2:]))
-	if n < 20 || total < n || total > MTU || total > len(b) || checksum(b[:n], 0) != 0 {
+	if n < 20 || total < n || total > MTU && !combined || total > len(b) || checksum(b[:n], 0) != 0 {
 		return false
 	}
 	src, dst := IP(u32(b[12:])), IP(u32(b[16:]))

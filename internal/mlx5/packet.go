@@ -223,16 +223,5 @@ func (q *Queue) Pending() uint32 { return q.sent - q.notified }
 
 func (q *Queue) Counts() (uint32, uint32) { return q.retired, q.received }
 
-func (d *Device) Link() (bool, string) {
-	if !d.initialized {
-		return false, "ConnectX offline"
-	}
-	out, msg := d.execute(d.request(queryPortState, 0, 16), 20)
-	if msg != "" {
-		return false, msg
-	}
-	return out[15]&15 == 1, ""
-}
-
 // CheckedTCP is valid only for the outstanding receive buffer.
 func (q *Queue) CheckedTCP() bool { return q.active && q.held && q.good }

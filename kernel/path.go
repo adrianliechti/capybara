@@ -380,6 +380,14 @@ func (p *process) fileOp(n, a, b, c, d, e uint64) uint64 {
 		}
 	}
 	if v := p.app.disk; v != nil {
+		if (n == 82 || n == 83) && v.writeback {
+			if f := p.file(a); f != nil && f.kind == regularFile && f.flags&pathOnly == 0 {
+				f.refs++
+				result := v.syncFile(f.id)
+				p.dropFile(f)
+				return result
+			}
+		}
 		v.lock()
 		result := v.writeErr
 		if result == 0 {

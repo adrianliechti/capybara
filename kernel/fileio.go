@@ -30,12 +30,14 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 		v := p.app.disk
 		f.refs++
 		var n uint64
-		if write && v.writeback {
-			store.acquire()
-			n = p.bufferedWrite(f, addr, count, offset, advance)
+		atEnd := f.flags&appendFile != 0
+		if write {
+			n = p.lockWrite(f, addr, count, offset, false, advance, atEnd)
 		} else {
-			v.lock()
-			n = p.regularTransfer(f, addr, count, offset, write, advance, f.flags&appendFile != 0)
+			v.lockRead(f.id)
+		}
+		if n == 0 {
+			n = p.regularTransfer(f, addr, count, offset, write, advance, atEnd)
 		}
 		v.unlock()
 		p.dropFile(f)
@@ -128,9 +130,33 @@ func (p *process) regularTransfer(f *description, addr, count, offset uint64, wr
 	return n
 }
 
-// Gather one vector before any I/O, so an aligned overwrite uses a
-// single copy-on-write draft. Keep the ordinary partial-transfer path
-// for page faults, appends, oversized vectors and allocation failures.
+// Gather without waiting for the disk or changing the file. Only the
+// returned prefix is valid. A fault, oversized vector or empty transfer
+// leaves the ordinary path to implement partial progress.
+func (p *process) gatherVector(dst []byte, addr, n uint64) uint64 {
+	if !p.resident(addr, 16*n, false) {
+		return 0
+	}
+	v := p.words(addr, 2*n, vm.Read)
+	if v == nil {
+		return 0
+	}
+	var copied uint64
+	for i := range n {
+		data, size := v[2*i], v[2*i+1]
+		if size == 0 {
+			continue
+		}
+		if size > uint64(len(dst))-copied || !p.resident(data, size, false) {
+			return 0
+		}
+		buffer.Copy(dst[copied:], raw(data, size))
+		copied += size
+	}
+	return copied
+}
+
+// Even synchronous writes can commit an aligned vector in one draft.
 func (p *process) overwriteVector(f *description, addr, n, offset uint64, advance bool) (uint64, bool) {
 	d := p.app.disk
 	if advance {
@@ -140,30 +166,15 @@ func (p *process) overwriteVector(f *description, addr, n, offset uint64, advanc
 		return 0, false
 	}
 	e, ok := d.Entry(f.id)
-	if !ok || offset >= e.Size || !p.resident(addr, 16*n, false) {
-		return 0, false
-	}
-	v := p.words(addr, 2*n, vm.Read)
-	if v == nil {
+	if !ok || offset >= e.Size {
 		return 0, false
 	}
 	limit := min(uint64(len(d.buffer)), transferMax, e.Size-offset)
-	var copied uint64
-	for i := range n {
-		data, size := v[2*i], v[2*i+1]
-		if size == 0 {
-			continue
-		}
-		if size > limit-copied || !p.resident(data, size, false) {
-			return 0, false
-		}
-		buffer.Copy(d.buffer[copied:], raw(data, size))
-		copied += size
-	}
+	copied := p.gatherVector(d.buffer[:limit], addr, n)
 	if copied == 0 || copied&pageMask != 0 {
 		return 0, false
 	}
-	if why := d.writeFileData(f.id, offset, d.buffer[:copied], e.Size, fileTime()); why != fs.OK {
+	if why := d.writeFileData(f.id, offset, d.buffer[:copied], e.Size, fileTime(), f.flags&directFile != 0); why != fs.OK {
 		err := fileError(why)
 		return err, err != noSpace
 	}
@@ -191,14 +202,14 @@ func (p *process) regularIO(f *description, addr, count, offset uint64, write, a
 			return badAddress
 		}
 		buffer.Copy(v.buffer, in)
-		if why := v.writeFileData(f.id, offset, v.buffer[:count], e.Size, fileTime()); why != fs.OK {
+		if why := v.writeFileData(f.id, offset, v.buffer[:count], e.Size, fileTime(), f.flags&directFile != 0); why != fs.OK {
 			return fileError(why)
 		}
 	} else {
 		if offset >= e.Size {
 			return 0
 		}
-		count = p.readFileData(f.id, addr, offset, min(count, e.Size-offset), e.Size)
+		count = p.readFileData(f.id, addr, offset, min(count, e.Size-offset), e.Size, f.flags&directFile != 0)
 		if int64(count) < 0 {
 			return count
 		}
@@ -289,7 +300,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		return f.pos
 	case 80:
 		return p.putStat(n, p.statData(f), a)
-	case 82, 83: // the mount lock drained any buffered overwrite
+	case 82, 83: // fsync, fdatasync after taking the mount lock
 		if f.kind == directoryFile || f.kind == regularFile {
 			return 0
 		}

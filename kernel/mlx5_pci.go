@@ -98,7 +98,7 @@ func startConnectX(d pciDevice) string {
 	d.master()
 	why := n.Start(b)
 
-	if why == "" {
+	if why == "" && !connectXInfo {
 		why = n.OpenQueues(connectXCheck)
 	}
 	if why != "" {
@@ -106,6 +106,12 @@ func startConnectX(d pciDevice) string {
 	} else {
 		why = n.run()
 		if why == "" {
+			if connectXInfo {
+				if !n.stop() {
+					return "ConnectX inspection cleanup failed"
+				}
+				return "ConnectX inspection complete, no packet queues"
+			}
 			if connectXCheck {
 				return "ConnectX offline queues ready"
 			}
@@ -149,6 +155,20 @@ func (n *connectXNIC) stop() bool {
 	return clean
 }
 
+func (n *connectXNIC) printSpeed() string {
+	rate, why := n.LinkMbps()
+	if why != "" {
+		printText(", speed query failed")
+	} else if rate != 0 {
+		printText(", ")
+		printNumber(uint64(rate))
+		printText(" Mbit/s")
+	} else {
+		printText(", speed unknown")
+	}
+	return why
+}
+
 func (n *connectXNIC) printLink() {
 	printText("ConnectX-6 Lx firmware ")
 	printNumber(uint64(uint16(n.Revision)))
@@ -161,6 +181,9 @@ func (n *connectXNIC) printLink() {
 		printText(msg)
 	} else if up {
 		printText("up")
+		if !connectXInfo {
+			n.printSpeed()
+		}
 	} else {
 		printText("down")
 	}
