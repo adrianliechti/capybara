@@ -8,9 +8,12 @@ import (
 	"github.com/adrianliechti/capybara/internal/terminal"
 )
 
-// The console on a screen, in a mode that the firmware chose. Reading its
-// memory back is slow, so text lives in a grid of characters, and only those
-// that changed are drawn, a few times each second.
+// The screen. A driver gives it memory to draw in with start: the firmware's
+// picture on a PC or a Raspberry Pi, or the memory that a graphics card copies.
+// Either the console draws there or a program does, see card.go.
+//
+// Reading that memory back is slow, so the console's text lives in a grid of
+// characters, and only those that changed are drawn, a few times each second.
 var (
 	screen terminal.Screen
 	pixels displayPixels
@@ -19,8 +22,16 @@ var (
 // A change to the glyph set needs a matching run of tools/font/build.sh.
 var _ [2 * terminal.AtlasSize]byte = [len(fontOffsets)]byte{}
 
+// A displayCard does not read the memory by itself. It has to be told which
+// lines have changed, and does not wait until they are on the display.
+type displayCard interface {
+	show(p *displayPixels, first, last int)
+}
+
 type displayPixels struct {
-	base          uintptr // zero without a screen
+	card          displayCard // or nil
+	busy          bool        // somebody draws, without the kernel's lock
+	base          uintptr     // zero without a screen
 	ink, paper    uint32
 	width, height int
 	pitch         int // bytes
@@ -29,7 +40,7 @@ type displayPixels struct {
 	half, swapped bool
 	panel         bool                                                 // show the host shell header
 	medium        bool                                                 // the large font at 9 by 15 dots, for a small panel
-	first, last   int                                                  // lines that a card must copy, see gpu.go
+	first, last   int                                                  // lines that the card must show
 	next          uint64                                               // time of the next update
 	cells         [terminal.MaxRows][terminal.MaxColumns]terminal.Cell // on the display
 }
@@ -67,7 +78,38 @@ func (p *displayPixels) layout(full bool) {
 	if p.panel {
 		p.top += 2 * h
 	}
+	if !programScreen() {
+		p.clear()
+	}
+}
+
+// repaint gives the console its screen back.
+func (p *displayPixels) repaint() {
+	hdmi.painted, hdmi.drawn = false, hostPanel{}
 	p.clear()
+	screen.Changed = true
+}
+
+// hold waits until nobody else draws. The caller resets busy.
+func (p *displayPixels) hold() {
+	for p.busy {
+		breathe()
+	}
+	p.busy = true
+}
+
+// present has the card show the lines that were drawn.
+func (p *displayPixels) present() {
+	first, last := p.first, p.last
+	p.first, p.last = p.height, 0
+	if p.card != nil && first < last {
+		p.card.show(p, first, last)
+	}
+}
+
+// changed notes which lines present has to show.
+func (p *displayPixels) changed(first, last int) {
+	p.first, p.last = min(p.first, first), max(p.last, last)
 }
 
 // cell is the size of a character in dots.
@@ -115,6 +157,9 @@ func showText(ch byte) {
 
 // updateScreen draws what changed, on CPU 0 with the kernel's lock.
 func updateScreen(now uint64, deadline *uint64) {
+	if programScreen() || pixels.busy {
+		return
+	}
 	if pixels.panel && pixels.base != 0 {
 		refreshPanel(now)
 	}
@@ -124,10 +169,11 @@ func updateScreen(now uint64, deadline *uint64) {
 	if now >= pixels.next {
 		// The other CPUs go on meanwhile. What they print after this
 		// counts as a new change.
-		screen.Changed = false
+		screen.Changed, pixels.busy = false, true
 		unlock()
 		more := drawScreen()
 		lock()
+		pixels.busy = false
 		if more {
 			screen.Changed = true
 		} else {
@@ -168,7 +214,7 @@ func (p *displayPixels) color(c uint32) uint32 {
 // drawScreen brings the display up to date, a part of it at a time. It says
 // whether there is more to do.
 func drawScreen() bool {
-	if pixels.base == 0 {
+	if pixels.base == 0 || programScreen() {
 		return false
 	}
 	more := pixels.drawCells()

@@ -120,14 +120,14 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 		return tooManyFiles
 	case 21: // epoll_ctl
 		ep, f := p.file(fd), p.file(arg)
-		if ep == nil || f == nil {
+		if ep == nil || f == nil || f.flags&pathOnly != 0 {
 			return badFD
 		}
 		if ep.kind != epollFile || fd == arg || op < 1 || op > 3 {
 			return invalid
 		}
 		switch f.kind {
-		case eventFile, socketFile, pipeFile, ptyMaster, ptySlave:
+		case eventFile, socketFile, pipeFile, ptyMaster, ptySlave, cardFile, eventsFile:
 		case consoleFile:
 			if !p.hostShell() {
 				return notPermitted
@@ -216,6 +216,9 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 }
 
 func (p *process) events(f *description) uint32 {
+	if f.flags&pathOnly != 0 {
+		return netstack.Error
+	}
 	switch f.kind {
 	case epollFile:
 		s := &p.app.epolls[f.id]
@@ -239,6 +242,14 @@ func (p *process) events(f *description) uint32 {
 		return f.pipe.events(f)
 	case ptyMaster, ptySlave:
 		return p.ptyEvents(f)
+	case cardFile:
+		if c := &cards.files[f.id]; c.head != c.tail {
+			return netstack.Readable
+		}
+	case eventsFile:
+		if inputs[f.id].Ready(f.pos) {
+			return netstack.Readable
+		}
 	case consoleFile:
 		var flags uint32
 		if p.terminal().input.Readable() || p.hostShell() && p.host.eof {

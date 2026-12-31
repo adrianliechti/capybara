@@ -55,7 +55,8 @@ type xhci struct {
 }
 
 type xslot struct {
-	ctrl, in, out xring
+	ctrl, in, out xring  // out can also be for a second input, see usb.Device
+	second        uint32 // number of that endpoint
 	packet        uint16
 	asking        bool // see take
 }
@@ -203,10 +204,10 @@ func (s *xslot) endpoint(id uint32) *xring {
 	if id == 1 {
 		return &s.ctrl
 	}
-	if id&1 != 0 {
-		return &s.in
+	if id == s.second {
+		return &s.out
 	}
-	return &s.out
+	return &s.in
 }
 
 // Consume all ready events, including asynchronous bulk and keyboard input

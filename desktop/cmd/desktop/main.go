@@ -1,6 +1,6 @@
 // Desktop is a Wayland compositor with a bar and a launcher.
 //
-//	desktop [-output vnc,headless] [-size 1280x800] [-keymap us] [program ...]
+//	desktop [-output drm,vnc] [-size 1280x800] [-keymap us] [program ...]
 package main
 
 import (
@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	outputs := flag.String("output", "headless", "where to show it: headless, vnc, or both; the first decides the size")
+	outputs := flag.String("output", "headless", "where to show it, a list of drm (the screen of the machine), vnc and headless; the first decides the size")
 	size := flag.String("size", "1280x800", "pixels of a screen that has no size of its own")
 	scale := flag.Int("scale", 0, "pixels per unit, 0 to choose by the size")
 	layout := flag.String("keymap", "us", "us, gb, de, ch or fr")
@@ -54,9 +54,23 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 		s.Handle(e)
 	}
 	opt := compositor.Options{Keymap: keys, Scale: scale, Socket: socket, Entries: compositor.Applications()}
-	for i, name := range strings.Split(outputs, ",") {
+	for _, name := range strings.Split(outputs, ",") {
 		var screen output.Screen
 		switch name {
+		case "drm":
+			d, err := output.NewDRM()
+			if err != nil {
+				if outputs == name {
+					return err
+				}
+				log.Print(err) // the others have to do
+				continue
+			}
+			in := output.NewInput(handle)
+			defer in.Close()
+			sw, sh := d.Size()
+			log.Printf("display with %d by %d pixels, %d input devices", sw, sh, in.Count())
+			screen = d
 		case "headless":
 			screen = &output.Headless{W: w, H: h}
 		case "vnc":
@@ -75,7 +89,7 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 			if err != nil {
 				return err
 			}
-			if i > 0 {
+			if len(opt.Screens) > 0 {
 				v.Follow()
 			}
 			log.Printf("VNC at %v", v.Addr())
@@ -85,6 +99,9 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 		}
 		defer screen.Close()
 		opt.Screens = append(opt.Screens, screen)
+	}
+	if len(opt.Screens) == 0 {
+		return fmt.Errorf("no screen")
 	}
 	if stats {
 		opt.Stats = func(f compositor.Stats) {

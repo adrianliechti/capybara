@@ -4,6 +4,7 @@ package main
 
 import (
 	"github.com/adrianliechti/capybara/internal/guest"
+	"github.com/adrianliechti/capybara/internal/input"
 	"github.com/adrianliechti/capybara/internal/usb"
 )
 
@@ -200,6 +201,12 @@ func readKeys(brief bool) {
 		lock()
 		functionKey(key)
 		unlock()
+	}
+	devices.Pointers(uint32(milliseconds()), pointedOnUSB, brief)
+	if devices.Released {
+		devices.Released = false
+		pointedOnUSB(usb.Pointed{})
+		pointedOnUSB(usb.Pointed{Absolute: true, X: inputs[input.Tablet].Place(input.X), Y: inputs[input.Tablet].Place(input.Y)})
 	}
 }
 

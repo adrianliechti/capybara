@@ -17,8 +17,8 @@ var serialQueue struct {
 // only once for each 16 whether it is empty, which every one has room for.
 var serialRoom int
 
-// serialWrite also shows the byte on a screen. QEMU's own machines have none,
-// and a line that takes everything at once.
+// serialWrite also shows the byte on a screen. QEMU's own machines have a line
+// that takes everything at once.
 func serialWrite(ch byte) {
 	if queuesSerial() {
 		showText(ch)
@@ -32,6 +32,7 @@ func serialWrite(ch byte) {
 	}
 	serialRoom--
 	serialSend(ch)
+	showText(ch)
 }
 
 func queueSerial(ch byte) {
@@ -76,7 +77,7 @@ func sendSerial() {
 
 // showConsole has the output so far arrive, before something takes long.
 func showConsole() {
-	if queuesSerial() {
+	if queuesSerial() || pixels.base != 0 {
 		flushConsole()
 	}
 }

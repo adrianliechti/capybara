@@ -135,6 +135,11 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 	case ptySlave:
 		n := copy(buf, ptyPath)
 		return f, buf[:n+decimal(buf[n:], uint64(f.id))]
+	case cardFile:
+		return f, buf[:copy(buf, cardPath)]
+	case eventsFile:
+		n := copy(buf, eventsPath)
+		return f, buf[:n+decimal(buf[n:], uint64(f.id))]
 	}
 	return nil, nil
 }
@@ -161,7 +166,7 @@ func (p *process) virtual(path []byte, f *description) bool {
 			return p.virtualFile(path, f)
 		}
 	}
-	return p.findPTY(path, f)
+	return p.findPTY(path, f) || p.findDisplay(path, f)
 }
 
 func (p *process) virtualFile(path []byte, f *description) bool {
@@ -329,6 +334,11 @@ func (p *process) statData(f *description) fileStat {
 	case ptySlave:
 		st.mode, st.character = 0020620, 136<<8|uint64(f.id)
 		st.ino = uint64(fs.MaxFiles + 3072 + f.id)
+	case cardFile:
+		st.mode, st.character = 0020660, 226<<8
+	case eventsFile:
+		st.mode, st.character = 0020660, 13<<8|64+uint64(f.id)
+		st.ino = uint64(fs.MaxFiles + 3200 + f.id)
 	}
 	if p.hostShell() && f.id == len(virtualFiles) && (f.kind == executableFile || f.kind == bundleFile) {
 		st.device, st.ino = 1, hostHash(p.host.path(f))

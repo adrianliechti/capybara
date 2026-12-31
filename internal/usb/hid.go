@@ -3,6 +3,9 @@ package usb
 // Keyboard tracks usages across reports. A boot keyboard has six slots,
 // while the Bolt keyboard bitmap can represent 112 simultaneous usages.
 type Keyboard struct {
+	// Changed learns of every key, by its usage. It returns true if the key is
+	// not for the console.
+	Changed      func(key byte, down bool) bool
 	held         [112]byte
 	count        int
 	mods, repeat byte
@@ -59,7 +62,37 @@ func (k *Keyboard) boltReport(data []byte, now uint32, feed func(byte)) int {
 	return k.update(data[0], keys[:n], now, feed)
 }
 
+// tell passes on what has changed, first of all what other keys depend on.
+func (k *Keyboard) tell(mods byte, keys []byte) (taken bool) {
+	if k.Changed == nil {
+		return false
+	}
+	for i := range byte(8) {
+		if bit := byte(1) << i; (k.mods^mods)&bit != 0 && k.Changed(0xe0+i, mods&bit != 0) {
+			taken = true
+		}
+	}
+	for _, key := range k.held[:k.count] {
+		if key != 0 && !contains(keys, key) && k.Changed(key, false) {
+			taken = true
+		}
+	}
+	for _, key := range keys {
+		if key != 0 && !contains(k.held[:k.count], key) && k.Changed(key, true) {
+			taken = true
+		}
+	}
+	return taken
+}
+
+// reset forgets a keyboard that is gone.
+func (k *Keyboard) reset() {
+	k.tell(0, nil)
+	*k = Keyboard{Changed: k.Changed, layout: k.layout}
+}
+
 func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) int {
+	taken := k.tell(mods, keys)
 	k.mods = mods
 	if !contains(keys, k.repeat) {
 		k.repeat = 0
@@ -70,6 +103,9 @@ func (k *Keyboard) update(mods byte, keys []byte, now uint32, feed func(byte)) i
 			continue
 		}
 		pressed++
+		if taken {
+			continue
+		}
 		if key == 57 {
 			k.caps = !k.caps
 			continue
@@ -117,6 +153,16 @@ var layouts = [...]layout{
 		plain: "1234567890'^\xfc\xa8$$\xf6\xe4\xa7,.-<",
 		shift: "+\"*\xe7%&/()=?`\xe8!\xa3\xa3\xe9\xe0\xb0;:_>",
 		right: "|@#\x00\x00\xac|\xa2\x00\x00\xb4~[]}}\x00{\x00\x00\x00\x00\\"},
+}
+
+// Watch has other parts of the system learn of every key, see Keyboard.
+func (b *Bus) Watch(usb, ps2 func(key byte, down bool) bool) {
+	b.keys.Changed, b.PS2.keys.Changed = usb, ps2
+}
+
+// Quiet ends the repetition of a key, when somebody else gets the keyboard.
+func (b *Bus) Quiet() {
+	b.keys.repeat, b.PS2.keys.repeat = 0, 0
 }
 
 // SetLayout chooses what the keys mean, by the name of a layout.

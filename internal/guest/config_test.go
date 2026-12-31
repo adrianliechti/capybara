@@ -34,6 +34,9 @@ func TestParse(t *testing.T) {
 	if err := c.Parse([]byte("guest=native hypervisor=on")); err != "" || !c.Hypervisor {
 		t.Fatal("hypervisor", err)
 	}
+	if err := c.Parse([]byte("guest=native display=on")); err != "" || !c.Display {
+		t.Fatal("display", err)
+	}
 	if err := c.Parse([]byte("guest=native console=on")); err != "" || !c.Console || c.Restart || c.Grow {
 		t.Fatal("console alone", err)
 	}
@@ -41,7 +44,7 @@ func TestParse(t *testing.T) {
 		t.Fatal("console with storage and restarts", err)
 	}
 	for _, text := range []string{"", "console=off grow=off restart=off", "restart=always restart=off"} {
-		if err := c.Parse([]byte(text)); err != "" || c.Console || c.Grow || c.Files != nil || c.Own || c.Restart || c.RestartAlways || c.Hypervisor || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
+		if err := c.Parse([]byte(text)); err != "" || c.Console || c.Grow || c.Files != nil || c.Own || c.Restart || c.RestartAlways || c.Hypervisor || c.Display || c.Memory != 256 || c.CPUs != 1 || c.DiskCount != 0 {
 			t.Fatal("defaults", text, err)
 		}
 	}
@@ -62,6 +65,7 @@ func TestParse(t *testing.T) {
 		"files=home":                         "guest=native",
 		"guest=mola arg=one":                 "guest=native",
 		"guest=mola hypervisor=on":           "guest=native",
+		"guest=mola display=on":              "guest=native",
 		"guest=native console=yes":           "on or off",
 		"guest=native grow=on":               "needs files",
 		"guest=native grow=1 files=home":     "on or off",

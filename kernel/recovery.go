@@ -167,6 +167,7 @@ func startCrash() {
 	dying = c.index + 1
 	coolFull()
 	redirect, capture.active = nil, false
+	reclaimScreen()
 	put('\n')
 	message = tail.Count
 }

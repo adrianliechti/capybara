@@ -366,7 +366,7 @@ $(LIB)/guest.a: $(GUEST) $(LIB)/netstack.a
 $(LIB)/hostboot.a: internal/hostboot/bundle.go $(LIB)/checksum.a
 	$(COMPILE) -p $(MODULE)/internal/hostboot -o $@ $<
 
-$(BUILD)/kernel.elf: $(LIB)/hostboot.a $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a
+$(BUILD)/kernel.elf: $(LIB)/hostboot.a $(LIB)/vm.a $(LIB)/netstack.a $(LIB)/guest.a $(LIB)/usb.a $(LIB)/sata.a $(LIB)/recovery.a $(LIB)/facts.a $(LIB)/terminal.a $(LIB)/input.a
 ifeq ($(ARCH)-$(PI_WIFI),arm64-on)
 $(BUILD)/kernel.elf: $(LIB)/wifi.a $(LIB)/wifi/rtl8188.a
 endif
@@ -390,6 +390,9 @@ $(LIB)/sata.a: internal/sata/sata.go $(LIB)/block.a
 TERMINAL := $(filter-out %_test.go,$(wildcard internal/terminal/*.go))
 $(LIB)/terminal.a: $(TERMINAL) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
 	$(COMPILE) -p $(MODULE)/internal/terminal -o $@ $(TERMINAL)
+INPUT := $(filter-out %_test.go,$(wildcard internal/input/*.go))
+$(LIB)/input.a: $(INPUT) $(MAKEFILE_LIST) $(TOOLCHAIN) | $(LIB)
+	$(COMPILE) -p $(MODULE)/internal/input -o $@ $(INPUT)
 
 $(BUILD)/kernel.elf: $(LIB)/update.a $(BUILD)/.version
 $(LIB)/update.a: $(UPDATE) $(LIB)/fs.a $(LIB)/recovery.a
@@ -636,7 +639,7 @@ test-native: native-test-program $(BUILD)/disk
 test-desktop-abi: all $(BUILD)/disk
 	$(TARGET) $(NATIVE_GO) build -trimpath -o $(BUILD)/desktop-abi.elf ./test/desktop
 	$(TEST_ENV) TEST_DESKTOP="$(BUILD_ABS)/desktop-abi.elf" QEMUFLAGS="$(QEMUFLAGS)" \
-		go test -tags=integration -run '^TestDesktopABI$$' -count=1 -v ./test
+		go test -tags=integration -run '^TestDesktop(ABI|Display)$$' -count=1 -v ./test
 
 # A desktop with a terminal and the Scout browser. All of them are ordinary
 # Linux programs, in modules of their own, see desktop/. The same volume

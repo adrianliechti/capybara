@@ -108,6 +108,9 @@ func (x *xhci) Restart(d *usb.Device, ep *usb.Endpoint) bool {
 func (x *xhci) configure(d *usb.Device, again *usb.Endpoint) bool {
 	input := x.input(1)
 	add, highest := uint32(1), uint32(1)
+	if d.Out.Packet != 0 {
+		x.slots[d.Address].second = endpointID(&d.Out)
+	}
 	for i := 0; i < 2; i++ {
 		ep := &d.In
 		if i != 0 {
@@ -241,7 +244,7 @@ func (x *xhci) Transfer(d *usb.Device, ep *usb.Endpoint, data []byte, wait bool)
 	r := s.endpoint(id)
 	in := id&1 != 0
 	buf := s.ctrl.base + 0x3000
-	if !in {
+	if r == &s.out {
 		buf += 0x800
 	}
 	if len(data) > xSmall {

@@ -13,6 +13,7 @@ func initStorage() (block.Device, string) {
 
 func initLink() string {
 	if !onPC() {
+		startVirtIO()
 		return nic.init()
 	}
 	startUSB()

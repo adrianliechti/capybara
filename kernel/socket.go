@@ -549,7 +549,7 @@ func (p *process) waitIO(t *thread, n, result uint64) {
 // Reads of a pseudo-terminal's other end wait in readConsole instead.
 func (f *description) parks() bool {
 	switch f.kind {
-	case socketFile, eventFile, ptyMaster, ptySlave:
+	case socketFile, eventFile, ptyMaster, ptySlave, cardFile, eventsFile:
 		return true
 	}
 	return false
@@ -910,7 +910,7 @@ func (p *process) socketOption(f *description, set bool, level, key, addr, lengt
 func (p *process) ioctl(fd, request, arg uint64) uint64 {
 	request = uint64(uint32(request)) // musl passes a sign-extended int
 	f := p.file(fd)
-	if f == nil {
+	if f == nil || f.flags&pathOnly != 0 {
 		return badFD
 	}
 	if request == 0x5421 { // FIONBIO
@@ -932,6 +932,10 @@ func (p *process) ioctl(fd, request, arg uint64) uint64 {
 			}
 		case ptyMaster, ptySlave:
 			return p.ptyIOCTL(f, request, arg)
+		case cardFile:
+			return p.cardIOCTL(f, request, arg)
+		case eventsFile:
+			return p.eventsIOCTL(f, request, arg)
 		}
 		return notTTY
 	}

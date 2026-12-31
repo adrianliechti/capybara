@@ -302,6 +302,9 @@ func (p *process) mapFile(addr, length, prot, flags, fd, offset uint64) uint64 {
 	if f.kind == kvmCPUFile {
 		return p.mapKVM(f, addr, size, prot, flags, offset)
 	}
+	if f.kind == cardFile {
+		return p.mapCard(f, addr, size, prot, flags, offset)
+	}
 	if flags&3 != 2 {
 		if f.kind == memoryFile && flags&3 != 0 {
 			return p.mapMemory(f, addr, size, prot, flags, offset)

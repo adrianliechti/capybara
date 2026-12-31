@@ -32,6 +32,8 @@ const (
 	memoryFile // memfd_create
 	ptyMaster
 	ptySlave
+	cardFile   // the screen, see card.go
+	eventsFile // a keyboard, mouse or tablet, see input.go
 
 	nonblock     = 0x800
 	closeOnExec  = 0x80000
@@ -274,7 +276,13 @@ func (p *process) dropFile(f *description) {
 	case memoryFile:
 		p.app.shared[f.id].release()
 	case ptyMaster, ptySlave:
-		p.closePTY(f)
+		if f.flags&pathOnly == 0 {
+			p.closePTY(f)
+		}
+	case cardFile:
+		if f.flags&pathOnly == 0 {
+			cards.files[f.id].close()
+		}
 	}
 }
 
@@ -539,6 +547,16 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 			return p.writePTY(f, addr, count)
 		}
 		return p.readConsole(t, f, addr, count, false)
+	case cardFile:
+		if write {
+			return invalid
+		}
+		return p.readCard(f, addr, count)
+	case eventsFile:
+		if write {
+			return count // to a keyboard's lights
+		}
+		return p.readEvents(f, addr, count)
 	case pipeFile:
 		thisCPU().parallel = true
 		return p.pipeIO(t, fd, addr, count, write)
@@ -583,7 +601,8 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 		if int64(offset) < 0 {
 			return invalid
 		}
-		if f.kind == socketFile || f.kind == pipeFile || f.kind == consoleFile || f.kind == ptyMaster || f.kind == ptySlave {
+		switch f.kind {
+		case socketFile, pipeFile, consoleFile, ptyMaster, ptySlave, cardFile, eventsFile:
 			return notSeekable
 		}
 	} else if (f.kind == consoleFile || f.kind == ptySlave) && !write {

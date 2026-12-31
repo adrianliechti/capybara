@@ -158,20 +158,10 @@ func (d *queue) fail() {
 
 func (d *queue) negotiate(id, wanted uint32) string {
 	for i := uintptr(0); i < virtioSlots; i++ {
-		d.base = virtioBase + i*0x200
-		if d.read(0) == 0x74726976 && d.read(8) == id {
-			if d.read(4) != 2 {
-				d.base = 0
-				return "legacy VirtIO transport"
-			}
-			if !d.setup(wanted) {
-				d.fail()
-				return "VirtIO negotiation failed"
-			}
-			return ""
+		if d.at(i, id) {
+			return d.open(wanted)
 		}
 	}
-	d.base = 0
 	if id == 1 {
 		return "no VirtIO network device"
 	}
@@ -179,6 +169,28 @@ func (d *queue) negotiate(id, wanted uint32) string {
 		return "no VirtIO block device"
 	}
 	return "no VirtIO RNG"
+}
+
+// at looks for a kind of device in one of the places.
+func (d *queue) at(slot uintptr, id uint32) bool {
+	d.base = virtioBase + slot*0x200
+	if d.read(0) == 0x74726976 && d.read(8) == id {
+		return true
+	}
+	d.base = 0
+	return false
+}
+
+func (d *queue) open(wanted uint32) string {
+	if d.read(4) != 2 {
+		d.base = 0
+		return "legacy VirtIO transport"
+	}
+	if !d.setup(wanted) {
+		d.fail()
+		return "VirtIO negotiation failed"
+	}
+	return ""
 }
 
 func (d *queue) setup(wanted uint32) bool {

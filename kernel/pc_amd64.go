@@ -135,6 +135,9 @@ func pollDevices(now uint64, deadline *uint64) {
 	if onPC() {
 		pollConsole(now, deadline)
 		pollPCI(now, deadline)
+	} else {
+		pollVirtIO(now, deadline)
+		updateScreen(now, deadline)
 	}
 }
 

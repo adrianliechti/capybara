@@ -346,12 +346,18 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 	if (value.kind == ptyMaster || value.kind == ptySlave) && flags&pathOnly == 0 {
 		return p.openPTY(value.id, flags)
 	}
+	if value.kind == cardFile && flags&pathOnly == 0 {
+		return p.openCard(flags)
+	}
 	fd := p.newFile(value.kind, flags&^(createFile|exclusiveFile|truncateFile), value.id)
 	if f := p.file(fd); f != nil {
 		f.data, f.size = value.data, value.size
 		f.program, f.image = value.program, value.image
 		if f.image != nil {
 			f.image.users++
+		}
+		if f.kind == eventsFile {
+			f.pos = inputs[f.id].Now()
 		}
 	}
 	return fd

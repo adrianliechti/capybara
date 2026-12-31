@@ -5,8 +5,9 @@ package main
 import "unsafe"
 
 // The screen of a virtual machine whose graphics card is VirtIO's, as Hetzner's
-// ARM64 servers have it. The firmware leaves no picture there. The kernel draws
-// in its own memory, and the card copies the lines that have changed.
+// ARM64 servers have it on PCI, and QEMU's own machines among their other
+// devices. The firmware leaves no picture there. The kernel draws in its own
+// memory, and the card copies the lines that have changed.
 const (
 	gpuDisplayInfo = 0x100 // commands
 	gpuCreate      = 0x101
@@ -22,7 +23,9 @@ const (
 	gpuHeader  = 6 // words before what a command has of its own
 )
 
-var gpu struct {
+var gpu virtioGPU
+
+type virtioGPU struct {
 	queue
 	far       virtioPCI
 	commands  [2][20]uint32
@@ -30,28 +33,39 @@ var gpu struct {
 }
 
 func startGPU() {
+	if !onPC() {
+		if gpu.negotiate(16, 0) == "" {
+			tellGPU(gpu.start())
+		}
+		return
+	}
 	for _, d := range pciDevices() {
 		if !d.isVirtIO(0, 0x1050) {
 			continue
 		}
-		if msg := openGPU(d); msg != "" {
-			gpu.fail()
-			printText("graphics: ")
-			printText(msg)
-			put('\n')
+		msg := gpu.openVirtIO(&gpu.far, d, 0)
+		if msg == "" {
+			msg = gpu.start()
 		}
+		tellGPU(msg)
 		return
 	}
 }
 
-func openGPU(d pciDevice) string {
-	if msg := gpu.openVirtIO(&gpu.far, d, 0); msg != "" {
-		return msg
+func tellGPU(msg string) {
+	if msg != "" {
+		gpu.fail()
+		printText("graphics: ")
+		printText(msg)
+		put('\n')
 	}
-	if !gpu.configure(0, 8, false) {
+}
+
+func (g *virtioGPU) start() string {
+	if !g.configure(0, 8, false) {
 		return "VirtIO queue setup failed"
 	}
-	gpu.ready()
+	g.ready()
 	if !gpuRun(gpuDisplayInfo) || gpu.responses[0][0] != gpuInfo {
 		return "it does not tell its size"
 	}
@@ -69,6 +83,7 @@ func openGPU(d pciDevice) string {
 		!gpuRun(gpuScanout, 0, 0, width, height, 0, gpuPicture) {
 		return "it refuses the picture"
 	}
+	pixels.card = g
 	pixels.start(direct(uintptr(memory)), int(width), int(height), int(width*4))
 	return ""
 }
@@ -95,21 +110,13 @@ func gpuRun(command uint32, values ...uint32) bool {
 	return gpu.responses[0][0] == gpuDone || gpu.responses[0][0] == gpuInfo
 }
 
-// present has the card show the lines that were drawn. It does not wait for
-// that, only for the last time.
-func (p *displayPixels) present() {
-	first, last := p.first, p.last
-	p.first, p.last = p.height, 0
-	if gpu.base == 0 || first >= last || !gpu.await(gpu.avail.index) {
+// show waits only for the last time.
+func (g *virtioGPU) show(p *displayPixels, first, last int) {
+	if g.base == 0 || !g.await(g.avail.index) {
 		return
 	}
 	width, lines := uint32(p.width), uint32(last-first)
 	gpuPut(0, gpuTransfer, []uint32{0, uint32(first), width, lines, uint32(first * p.pitch), 0, gpuPicture, 0})
 	gpuPut(1, gpuFlush, []uint32{0, uint32(first), width, lines, gpuPicture, 0})
-	gpu.notify()
-}
-
-// changed notes which lines present has to show.
-func (p *displayPixels) changed(first, last int) {
-	p.first, p.last = min(p.first, first), max(p.last, last)
+	g.notify()
 }

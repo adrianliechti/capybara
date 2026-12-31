@@ -71,6 +71,7 @@ func initLink() string {
 		resetPHY(base)
 		return pi5NIC.init(base+0x100000, bus)
 	}
+	startVirtIO()
 	return nic.init()
 }
 

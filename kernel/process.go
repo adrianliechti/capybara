@@ -503,6 +503,7 @@ func step() {
 	}
 	if c.index == 0 {
 		pollDevices(now, &deadline)
+		pollCard(now, &deadline)
 	}
 	// Only the owning CPU completes waits. A wakeup can retry a disk
 	// operation or release the last reference to an unlinked file. Both

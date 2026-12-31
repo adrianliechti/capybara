@@ -79,8 +79,12 @@ type Device struct {
 	wireless                                     bool
 	bitmap                                       bool
 	keys                                         keyReport // without the boot protocol
-	Gone                                         bool      // not connected any more
-	held                                         bool      // by a Disk or Radio, which has to let go first
+	points                                       pointReport
+	nextPoll                                     uint32
+	pressed                                      byte // buttons of a mouse
+	stuck                                        bool // its endpoint has stopped
+	Gone                                         bool // not connected any more
+	held                                         bool // by a Disk or Radio, which has to let go first
 }
 
 // Device returns one of those that are connected, or nil after the last.
@@ -103,6 +107,11 @@ func (d *Device) Kind() string {
 		return "hub"
 	case keyboard:
 		return "keyboard"
+	case pointer:
+		if d.points.absolute {
+			return "tablet"
+		}
+		return "mouse"
 	case ecm:
 		return "network"
 	case storage:
@@ -175,6 +184,8 @@ type Bus struct {
 	keys               Keyboard
 	PS2                PS2
 	report             [64]byte
+	points             [64]byte
+	Released           bool // a mouse is gone, maybe with a button pressed
 	next, nextProbe    uint32
 	jammed             bool // the keyboard's endpoint has stopped
 	lastIRQ            uint32
@@ -188,6 +199,7 @@ const (
 	storage
 	radio   // for Wi-Fi
 	reports // of input, perhaps from a keyboard
+	pointer
 )
 
 func word(b []byte) uint16 { return uint16(b[0]) | uint16(b[1])<<8 }
@@ -289,12 +301,14 @@ func (b *Bus) enumerate(d *Device) bool {
 		if !d.get(2, byte(i), buf[:n]) {
 			return false
 		}
-		if d.selectConfig(buf[:n], &hid) {
+		chosen := d.selectConfig(buf[:n], &hid)
+		hid.findPointers(buf[:n])
+		if chosen || hid.pointing != 0 {
 			break
 		}
 		hid.count = 0
 	}
-	if hid.count == 0 && (d.kind == 0 || d.kind == storage && d.Out.Packet == 0) {
+	if hid.count == 0 && hid.pointing == 0 && (d.kind == 0 || d.kind == storage && d.Out.Packet == 0) {
 		return true
 	}
 	if d.controlTransfer(0, 9, uint16(d.config), 0, nil) != 0 {
@@ -304,9 +318,15 @@ func (b *Bus) enumerate(d *Device) bool {
 	if d.kind == 0 || d.kind == storage {
 		// Only a report descriptor can distinguish a keyboard from a
 		// mouse or another HID. Keep the disk if none have keys.
-		if !hid.keyboard(d, buf) && d.Out.Packet == 0 {
+		if !hid.keyboard(d, buf) && d.Out.Packet == 0 && d.kind == storage {
 			return true
 		}
+	}
+	if d.kind == 0 || d.kind == keyboard {
+		hid.pointer(d, buf)
+	}
+	if d.kind == 0 {
+		return true
 	}
 	if d.alt != 0 && d.controlTransfer(1, 11, uint16(d.alt), uint16(d.iface), nil) != 0 {
 		return false
@@ -569,8 +589,12 @@ func (b *Bus) drop(d *Device) bool {
 	}
 	if d == b.Keyboard {
 		b.Keyboard = nil
-		b.keys, b.jammed = Keyboard{layout: b.keys.layout}, false
+		b.keys.reset()
+		b.jammed = false
 		b.HID = KeyboardStats{}
+	}
+	if d.pressed != 0 {
+		d.pressed, b.Released = 0, true
 	}
 	if free {
 		b.release(d)

@@ -1,6 +1,7 @@
 // Command desktop checks what a desktop needs from a kernel: memory that
 // processes pass each other as files, and pseudo-terminals. It runs on
-// Linux and as a native guest.
+// Linux and as a native guest. With display it checks the screen and the
+// input devices, which only the test in QEMU can use.
 package main
 
 import (
@@ -323,6 +324,41 @@ func terminals() {
 	fmt.Println("terminals OK")
 }
 
+// unopened has names of devices as descriptors, which nobody may use as such.
+func unopened() {
+	const path = 0x200000 // O_PATH
+	for _, name := range []string{"/dev/ptmx", "/dev/dri/card0", "/dev/input/event0"} {
+		fd, err := syscall.Open(name, path|syscall.O_CLOEXEC, 0)
+		if errors.Is(err, os.ErrNotExist) && name != "/dev/ptmx" {
+			continue
+		}
+		check(err)
+		f := os.NewFile(uintptr(fd), name)
+		var word [32]uint32
+		require(ioctl(f, 0x80045430, pointer(&word)) == syscall.EBADF, "ioctl of a name")
+		_, err = syscall.Read(fd, make([]byte, 32))
+		require(err == syscall.EBADF, "read of a name:", err)
+		check(f.Close())
+	}
+}
+
+// stay waits with a window open, to be killed.
+func stay() {
+	t, _ := startShell(true)
+	t.until("ready 30 100\r\n")
+	go func() {
+		t.SetReadDeadline(time.Time{})
+		t.Read(make([]byte, 1)) // waits in epoll
+	}()
+	f := memfd("window")
+	check(f.Truncate(1 << 20))
+	b, err := syscall.Mmap(int(f.Fd()), 0, 1<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	check(err)
+	b[5000] = 1
+	fmt.Println("window open")
+	time.Sleep(time.Hour)
+}
+
 func main() {
 	switch os.Getenv("DESKTOP_CHILD") {
 	case "painter":
@@ -332,6 +368,16 @@ func main() {
 		shell()
 		return
 	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "display":
+			display()
+		case "stay":
+			stay()
+		}
+		return
+	}
+	unopened()
 	memory()
 	passing()
 	terminals()

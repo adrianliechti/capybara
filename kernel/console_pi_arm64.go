@@ -24,9 +24,10 @@ func pollDevices(now uint64, deadline *uint64) {
 	if onPC() {
 		sendSerial()
 		pollPCI(now, deadline)
-		updateScreen(now, deadline)
 	}
 	if !onPi() {
+		pollVirtIO(now, deadline)
+		updateScreen(now, deadline)
 		return
 	}
 	second := frequency()

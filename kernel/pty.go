@@ -49,7 +49,13 @@ func (q *pty) put(ch byte) {
 }
 
 // Programs find these directories even where the volume lacks them.
-func deviceDir(path []byte) bool { return string(path) == "/dev/pts" }
+func deviceDir(path []byte) bool {
+	switch string(path) {
+	case "/dev/pts", "/dev/dri", "/dev/input":
+		return true
+	}
+	return false
+}
 
 func (p *process) findPTY(path []byte, f *description) bool {
 	if len(path) <= len(ptyPath) || string(path[:len(ptyPath)]) != ptyPath {
@@ -202,13 +208,21 @@ func (p *process) ptyChanged(id int) {
 }
 
 func (p *process) wakeFamily() {
-	for _, q := range processes {
-		if q != nil && q.app == p.app && !q.exited && q.waitsForInput() {
-			q.kick()
-		}
+	p.app.wake()
+	if p.exited {
+		return // its memory may be gone, and nobody waits there
 	}
 	for i := range p.threads[:p.threadEnd] {
 		p.wakePoll(&p.threads[i])
+	}
+}
+
+// wake has the CPUs look at what the processes wait for.
+func (a *application) wake() {
+	for _, q := range processes {
+		if q != nil && q.app == a && !q.exited && q.waitsForInput() {
+			q.kick()
+		}
 	}
 }
 

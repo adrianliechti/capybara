@@ -34,6 +34,7 @@ func main() {
 	initRecovery()
 	initHealth()
 	initRemote()
+	devices.Watch(keyOnUSB, keyChanged)
 	bootDetail(func() { printText("\nCapybara OS  /  " + archName + "\n") })
 	var boot eventLine
 	boot.text("Capybara OS  /  " + archName + "  /  ")

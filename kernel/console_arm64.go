@@ -62,7 +62,7 @@ func initConsole() {
 	initInterrupts()
 	if onPi() {
 		initDisplay()
-	} else if onPC() {
+	} else {
 		startGPU()
 	}
 }

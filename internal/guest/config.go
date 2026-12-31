@@ -39,6 +39,7 @@ type Config struct {
 	RestartAlways bool // also after a clean exit
 	Console       bool // takes the local console at boot
 	Hypervisor    bool // allow a trusted native VMM to run guest kernels
+	Display       bool // allow a native program to have the screen, the keyboard and the mouse
 	Disks         [MaxDisks][]byte
 	Mounts        [MaxDisks]Mount // same index as Disks, empty for a whole guest disk
 	DiskCount     int
@@ -206,6 +207,8 @@ func (c *Config) set(key, value []byte) string {
 		return option(&c.Console, value, "console must be on or off")
 	case "hypervisor":
 		return option(&c.Hypervisor, value, "hypervisor must be on or off")
+	case "display":
+		return option(&c.Display, value, "display must be on or off")
 	case "disk":
 		if WholeDisk(value) == 0 && USBRoute(value) == nil && !VolumeName(value) {
 			return "disk must name a volume or whole device"
@@ -225,7 +228,7 @@ func (c *Config) set(key, value []byte) string {
 			return "address must be IP/BITS or IP/BITS,GATEWAY, as in 192.168.1.50/24,192.168.1.1"
 		}
 	default:
-		return "unknown key, expected image, guest, run, files, grow, writeback, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console or hypervisor"
+		return "unknown key, expected image, guest, run, files, grow, writeback, arg, env, memory, cpus, disk, mount, forward, network, address, autostart, restart, console, display or hypervisor"
 	}
 	return ""
 }
@@ -248,6 +251,9 @@ func (c *Config) validate() string {
 	}
 	if c.Hypervisor && string(c.Kind) != "native" {
 		return "hypervisor requires guest=native"
+	}
+	if c.Display && string(c.Kind) != "native" {
+		return "display requires guest=native"
 	}
 	if (c.ArgCount != 0 || c.EnvCount != 0) && c.Run == nil && string(c.Kind) != "native" {
 		return "arg and env require run or guest=native"

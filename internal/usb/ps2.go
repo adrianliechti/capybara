@@ -1,6 +1,7 @@
 package usb
 
-// PS2 is a keyboard at a PC's own connector, or the one of a virtual machine.
+// PS2 is a keyboard at a PC's own connector, or the one of a virtual machine,
+// also if that is VirtIO's, see Key.
 // Its keys mean the same as those of a USB keyboard. It sends the codes of the
 // first PC (set 1), to which the controller translates others.
 type PS2 struct {
@@ -47,20 +48,20 @@ func (p *PS2) decode(code byte, now uint32, feed func(byte)) {
 	extra, up := p.extra, code&0x80 != 0
 	p.extra = false
 	code &= 0x7f
-	mod, key := byte(0), byte(0)
+	key := byte(0)
 	switch {
 	case code == 0x1d && extra:
-		mod = 0x10
+		key = 0xe4
 	case code == 0x1d:
-		mod = 1
+		key = 0xe0
 	case code == 0x38 && extra:
-		mod = 0x40
+		key = 0xe6
 	case code == 0x38:
-		mod = 4
+		key = 0xe2
 	case extra && code == 0x5b:
-		mod = 8
+		key = 0xe3
 	case extra && code == 0x5c:
-		mod = 0x80
+		key = 0xe7
 	case extra: // also has shifts that nobody presses, which count for nothing
 		for i := 0; i < len(ps2Extra); i += 2 {
 			if ps2Extra[i] == code {
@@ -68,19 +69,31 @@ func (p *PS2) decode(code byte, now uint32, feed func(byte)) {
 			}
 		}
 	case code == 0x2a:
-		mod = 2
+		key = 0xe1
 	case code == 0x36:
-		mod = 0x20
+		key = 0xe5
 	case int(code) < len(ps2Keys):
 		key = ps2Keys[code]
 	}
+	p.change(key, up, now, feed)
+}
+
+// Key takes a key by its usage. Like Keys, it returns a newly pressed function
+// key.
+func (p *PS2) Key(usage byte, down bool, now uint32, feed func(byte)) byte {
+	p.keys.function = 0
+	p.change(usage, !down, now, feed)
+	return p.keys.function
+}
+
+func (p *PS2) change(key byte, up bool, now uint32, feed func(byte)) {
 	switch {
-	case mod != 0 && up:
-		p.mods &^= mod
-	case mod != 0:
-		p.mods |= mod
 	case key == 0:
 		return
+	case key >= 0xe0 && up:
+		p.mods &^= 1 << (key & 7)
+	case key >= 0xe0:
+		p.mods |= 1 << (key & 7)
 	default:
 		free := -1
 		for i, k := range p.down {

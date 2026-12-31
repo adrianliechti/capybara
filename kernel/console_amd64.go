@@ -37,6 +37,9 @@ func initConsole() {
 	outb(serial+2, 0xc7)
 	outb(serial+4, 0xb) // OUT2 connects the interrupt
 	initInterrupts()    // enables the one for received data
+	if !onPC() {
+		startGPU()
+	}
 }
 
 func keepsScreen() bool { return pixels.base != 0 }

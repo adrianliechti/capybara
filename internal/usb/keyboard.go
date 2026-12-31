@@ -27,8 +27,10 @@ const maxReport = 1024
 
 // Each candidate needs at least one interface, HID and endpoint descriptor.
 type reportOptions struct {
-	items [maxConfig / (9 + 9 + 7)]reportInterface
-	count int
+	items    [maxConfig / (9 + 9 + 7)]reportInterface
+	count    int
+	pointers [8]reportInterface // that can be mice
+	pointing int
 }
 
 type reportInterface struct {
