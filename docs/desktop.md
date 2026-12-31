@@ -123,4 +123,6 @@ Neither exists yet.
 | --- | --- |
 | Tested in QEMU | ARM64 and x86-64 with VirtIO devices. A PC with the picture of its UEFI firmware, and a USB or PS/2 keyboard, USB mouse and tablet |
 | Tried on an [emulated Pi 5](raspberry-pi.md#run-and-test-without-a-board) | The card starts the desktop by itself. Terminal and Scout work with a USB keyboard, mouse and tablet behind a hub. This is no automatic test. Keys typed 15 ms apart got lost while programs started, but none at 50 ms. Whether a board does the same is open |
+| Tried by hand in QEMU | Forms, links and going back in Scout, and copying both ways between a page and the terminal |
+| Known problem | Scout 0.3.6 copies a selection that lies in a single piece of text, but does not highlight it |
 | Not tried yet | **A physical Pi 5**, other real hardware |

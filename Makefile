@@ -686,6 +686,7 @@ desktop-disk: $(DESKTOP)/files.img
 .PHONY: test-desktop
 test-desktop: all $(DESKTOP)/files.img
 	cd desktop && go vet ./... && go test ./...
+	cd desktop/apps/scout && go vet . && go test .
 	$(TEST_ENV) TEST_DESKTOP_FILES="$(BUILD_ABS)/desktop" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestDesktop$$' -count=1 -v ./test
 
