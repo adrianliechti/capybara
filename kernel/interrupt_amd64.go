@@ -103,6 +103,20 @@ func initCPUTables() {
 	store32(lapic+0x350, 1<<16)
 }
 
+// plainAPIC takes a CPU's APIC out of x2APIC mode, in which some firmware leaves
+// it and where it has no registers in memory. INIT does not end that mode, so
+// every CPU does it. The way back leads through an APIC that is off.
+func plainAPIC() bool {
+	const base, on, extended = 0x1b, 1 << 11, 1 << 10
+	value := readMSR(base)
+	if value&extended != 0 {
+		writeMSR(base, value&^(on|extended))
+		writeMSR(base, value&^extended|on)
+		value = readMSR(base)
+	}
+	return value&extended == 0
+}
+
 func initCPUTimer() {
 	store32(lapicDivide, 11)
 	if tscDeadline {
@@ -114,6 +128,7 @@ func initCPUTimer() {
 
 func initSecondary(int) {
 	if onPC() {
+		plainAPIC()
 		setMemoryTypes()
 	}
 	initCPUTables()

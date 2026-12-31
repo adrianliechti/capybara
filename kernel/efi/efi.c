@@ -61,24 +61,70 @@ static u64 fail(struct system_table *st, const u16 *text)
 }
 
 // The firmware's graphics, whose memory the kernel goes on to use.
+struct picture { u32 version, width, height, format, masks[4], stride; };
 struct graphics {
-	void *query, *set, *blt;
+	u64 (EFI *query)(struct graphics *, u32 number, u64 *size, struct picture **);
+	u64 (EFI *set)(struct graphics *, u32 number);
+	void *blt;
 	struct {
 		u32 count, number;
-		struct { u32 version, width, height, format, masks[4], stride; } *mode;
+		struct picture *mode;
 		u64 size, address;
 	} *now;
 };
+struct edid { u32 size; u8 *data; };
+
+// More dots than these take the CPU too long to draw.
+enum { MOST_DOTS = 2560 * 1600 };
+
+// sharpen changes to the monitor's own size, for some firmware leaves 800x600 on
+// the screen. If the CPU could not draw that, it takes the largest one below,
+// best with the same shape. What the firmware has chosen is the limit if the
+// monitor says nothing.
+static void sharpen(struct graphics *g, struct edid *monitor)
+{
+	struct picture *m = g->now->mode;
+	u32 most = 0, best = g->now->number, width = m->width, height = m->height;
+	u8 *e = monitor && monitor->size >= 128 ? monitor->data : 0;
+
+	// The first timing is the one that the monitor likes best. It is missing
+	// if its numbers are too large for this place, as with 4K at 144 Hz.
+	if (e && !e[54] && !e[55]) {
+		width = 3840;
+		height = 2160;
+	} else if (e) {
+		width = e[56] | (e[58] & 0xf0) << 4;
+		height = e[59] | (e[61] & 0xf0) << 4;
+	}
+	for (u32 i = 0; i < g->now->count; i++) {
+		u64 size;
+		if (g->query(g, i, &size, &m) || m->format > 1 || m->width > width || m->height > height)
+			continue;
+		u32 dots = m->width * m->height;
+		if (dots > MOST_DOTS)
+			continue;
+		if (m->width * height == m->height * width)
+			dots += MOST_DOTS;
+		if (dots > most) {
+			most = dots;
+			best = i;
+		}
+	}
+	if (best != g->now->number)
+		g->set(g, best);
+}
 
 static void find_screen(struct boot_services *bs, struct info *info)
 {
 	static const u64 graphics[2] = { 0x4a3823dc9042a9de, 0x6a5180d0de7afb96 };
 	static const u64 console[2] = { 0x11d4d551d3b36f2c, 0x4dc13f279000469a };
+	static const u64 active[2] = { 0x44ec9f36bd8c1056, 0x8679817f33a6a892 }; // EDID
 	u64 (EFI *locate)(u32 how, const u64 *guid, void *key, u64 *count, void ***handles) = *(void **)((u8 *)bs + 312);
 	u64 (EFI *handle)(void *handle, const u64 *guid, void **interface) = *(void **)((u8 *)bs + 152);
 	u64 count, chosen = 0;
 	void **handles, *any;
-	struct graphics *g;
+	struct graphics *g, *best = 0;
+	struct edid *monitor = 0;
 
 	if (locate(2, graphics, 0, &count, &handles))
 		return;
@@ -89,14 +135,20 @@ static void find_screen(struct boot_services *bs, struct info *info)
 		    !g->now->address || g->now->mode->format > 1)
 			continue;
 		chosen = !handle(handles[i], console, &any);
-		if (info->screen.address && !chosen)
+		if (best && !chosen)
 			continue;
-		info->screen.address = g->now->address;
-		info->screen.width = g->now->mode->width;
-		info->screen.height = g->now->mode->height;
-		info->screen.pitch = g->now->mode->stride * 4;
-		info->screen.swapped = !g->now->mode->format;
+		best = g;
+		if (handle(handles[i], active, (void **)&monitor))
+			monitor = 0;
 	}
+	if (!best)
+		return;
+	sharpen(best, monitor);
+	info->screen.address = best->now->address;
+	info->screen.width = best->now->mode->width;
+	info->screen.height = best->now->mode->height;
+	info->screen.pitch = best->now->mode->stride * 4;
+	info->screen.swapped = !best->now->mode->format;
 }
 
 __attribute__((section(".text.start"))) u64 EFI start(void *image, struct system_table *st)

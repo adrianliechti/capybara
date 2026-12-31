@@ -25,6 +25,27 @@ echo 'put desktop/files/desktop.vm /desktop.vm' | sftp -b - root@HOST
 ssh root@HOST start desktop
 ```
 
+## On a PC
+
+`make desktop-pc` builds `build/amd64/capybara-pc-desktop.img`, a disk for a [PC with UEFI](machines.md#run-on-a-pc) with the desktop on it. It works from a USB stick and from the PC's own drive, NVMe or SATA, of 2 GB or more. The first start takes the rest of it for volumes.
+
+```sh
+make desktop-pc
+sudo dd if=build/amd64/capybara-pc-desktop.img of=/dev/DEVICE bs=4M conv=fsync   # erases DEVICE
+```
+
+balenaEtcher and Rufus, in its DD mode, write the same file. Then:
+
+1. Turn Secure Boot off in the firmware's setup, for Capybara has no signature that the PC knows. On a ThinkCentre, F1 opens the setup and F12 the choice of a drive. If BitLocker protects a Windows on the PC, have its recovery key at hand, because it can ask for that after this change.
+2. Connect the monitor before the power, and a USB keyboard and mouse. The dongle of a wireless one is fine, such as Logi Bolt. There is no Bluetooth.
+3. Choose the stick as the drive to start from.
+
+**From a stick, Capybara leaves the drives in the PC alone**, unless one of them belongs to Capybara already. That one then becomes the [main disk](machines.md#disks-of-a-pc), without the desktop from the stick. For the PC's own drive, write the image to it from another system, such as a Linux on a stick. This erases the drive.
+
+The picture is the one of the firmware, and the CPU draws it. The loader asks for the size that the monitor likes best, up to 2560x1600 dots. On a 4K monitor this is 2560x1440.
+
+If the PC does not start the desktop, a photo of the screen helps most. After `Capybara OS` in the picture, Ctrl-Alt-F1 shows the console with its messages.
+
 ## Use
 
 | Key | Action |
@@ -134,4 +155,5 @@ log.Fatal(app.Run())
 | Tried on an [emulated Pi 5](raspberry-pi.md#run-and-test-without-a-board) | The card starts the desktop by itself. Terminal and Scout work with a USB keyboard, mouse and tablet behind a hub. This is no automatic test. Keys typed 15 ms apart got lost while programs started, but none at 50 ms. Whether a board does the same is open |
 | Tried by hand in QEMU | The desktop on the GPU: launcher, Terminal, Scout, moving windows, the console and back. Forms, links and going back in Scout, and copying both ways between a page and the terminal |
 | Known problem | Scout 0.3.6 copies a selection that lies in a single piece of text, but does not highlight it |
-| Not tried yet | **A physical Pi 5**, other real hardware |
+| Tried by hand on an emulated PC | The image of `make desktop-pc` from a USB stick beside a foreign NVMe drive, which stayed as it was, and from NVMe. Monitors of 1366x768 to 3840x2160 |
+| Not tried yet | **A physical Pi 5 or PC** |

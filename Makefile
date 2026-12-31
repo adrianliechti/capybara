@@ -720,6 +720,19 @@ desktop-card: pi-base $(DESKTOP)/files.img
 	$(call desktop_volumes,$(PI)/capybara-desktop.img)
 	@echo "SD card image: $(PI)/capybara-desktop.img"
 
+# The same for a PC, on a USB stick or its own drive.
+.PHONY: desktop-pc
+ifeq ($(PLATFORM)-$(ARCH),pc-amd64)
+desktop-pc: pc-base $(DESKTOP)/files.img
+	cp $(BUILD)/capybara-pc-base.img $(BUILD)/capybara-pc-desktop.img
+	$(BUILD)/disk grow $(BUILD)/capybara-pc-desktop.img $(DESKTOP_DISK_MIB)
+	$(call desktop_volumes,$(BUILD)/capybara-pc-desktop.img)
+	@echo "Image of a drive or USB stick: $(BUILD)/capybara-pc-desktop.img"
+else
+desktop-pc:
+	$(MAKE) PLATFORM=pc ARCH=amd64 $@
+endif
+
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
 test-scale: all $(BUILD)/disk

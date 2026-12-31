@@ -19,14 +19,14 @@ func initConsole() {
 	if onPC() {
 		initDisplay() // for the messages below
 		initSerial()
+		if !plainAPIC() {
+			panicText("the firmware left the APIC in x2APIC mode")
+		}
 		// This CPU is the first, whatever the order of the firmware.
 		acpi.cpus, acpi.apicIDs[0] = 1, load32(lapic+0x20)>>24
 		initACPI()
 		if pixels.base == 0 {
 			startGPU()
-		}
-		if readMSR(0x1b)&(1<<10) != 0 {
-			panicText("the firmware left the APIC in x2APIC mode")
 		}
 	}
 	outb(serial+1, 0)

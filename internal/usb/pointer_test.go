@@ -125,6 +125,61 @@ func TestPointers(t *testing.T) {
 	}
 }
 
+// boltPointHost is a Logi Bolt receiver with a keyboard and a mouse.
+type boltPointHost struct {
+	boltHost
+	reports string
+	queue   [][]byte
+}
+
+func (h *boltPointHost) Control(d *Device, r Request, b []byte) int {
+	switch r {
+	case Request{0x80, 6, 0x200, 0}:
+		config := slices.Clone(boltConfig)
+		config[9+25+9+7] = byte(len(h.reports)) // of the second interface
+		return copy(b, config)
+	case Request{0x81, 6, 0x2200, 1}:
+		return copy(b, h.reports)
+	case Request{0x21, 11, 1, 1}, Request{0x21, 10, 0, 1}:
+		return 0
+	}
+	return h.boltHost.Control(d, r, b)
+}
+
+func (h *boltPointHost) Transfer(d *Device, ep *Endpoint, b []byte, in bool) int {
+	if ep.Address != 0x82 {
+		return h.boltHost.Transfer(d, ep, b, in)
+	}
+	if len(h.queue) == 0 {
+		return Again
+	}
+	n := copy(b, h.queue[0])
+	h.queue = h.queue[1:]
+	return n
+}
+
+// The receiver's keyboard keeps its own format with a mouse beside it.
+func TestBoltMouse(t *testing.T) {
+	h := &boltPointHost{boltHost: boltHost{descriptor: boltDescriptor}, reports: receiverReports}
+	h.present = true
+	var b Bus
+	b.Scan(h, 1)
+	d := b.Keyboard
+	if b.Errors != 0 || d == nil || d.ReportSize() != 16 || d.In.Address != 0x81 || d.Out.Address != 0x82 {
+		t.Fatalf("errors %d, %+v", b.Errors, d)
+	}
+	var moved []Pointed
+	var typed []byte
+	h.queue = [][]byte{{2, 1, 0, 0xff, 0x2f, 0, 1, 0}, {2, 0, 0, 0, 0, 0, 0, 0}}
+	h.rx = make([]byte, 16)
+	h.rx[2] = 1 << 1 // j
+	b.Pointers(10, func(p Pointed) { moved = append(moved, p) }, false)
+	b.PollKeys(10, func(c byte) { typed = append(typed, c) })
+	if string(typed) != "j" || !slices.Equal(moved, []Pointed{{Buttons: 1, X: -1, Y: 2, Wheel: 1}, {}}) {
+		t.Errorf("typed %q, moved %+v", typed, moved)
+	}
+}
+
 func TestWatch(t *testing.T) {
 	var b Bus
 	type change struct {

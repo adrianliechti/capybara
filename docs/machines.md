@@ -627,6 +627,8 @@ sudo build/disk update /dev/DEVICE build/pi/capybara-default.update
 
 A PC that starts by itself, and takes [updates](#update-capybara), needs `build/amd64/capybara-pc-default.img` from `make PLATFORM=pc pc`, or `capybara-pc-base.img` without guests, on its first NVMe drive, or on a SATA or SCSI disk if there is none. On a cloud server, use [the snapshot script](hetzner.md). Write it there from another system, for example with `dd`. **This erases the drive.** The first start turns the rest of it into space for volumes.
 
+The same images start from a USB stick. `make desktop-pc` builds one with the [desktop](desktop.md#on-a-pc).
+
 - The PC needs UEFI without Secure Boot and at least 2 GiB of RAM. The memory from 1 GiB to 1 GiB + 32 MiB must be free. The CPU needs pages of 1 GiB, which some small Atom and Celeron models from before 2016 do not have.
 - The shell is on the screen, in the picture that the firmware has left there, and on the first serial port (COM1). It takes a USB or PS/2 keyboard, whose layout `keyboard` changes.
 - The power button does the same as `poweroff` in QEMU. On a physical PC, the firmware may keep it for itself and switch off at once.
@@ -636,7 +638,7 @@ A PC that starts by itself, and takes [updates](#update-capybara), needs `build/
 
 | Part of the PC | Works in QEMU or on the server | Never run at all |
 | --- | --- | --- |
-| Screen | UEFI's picture with 32 bits for each dot, VirtIO graphics | Other formats. The screen then stays dark |
+| Screen | UEFI's picture with 32 bits for each dot, VirtIO graphics | Other formats. The screen then stays dark. The monitor's own size from its EDID, which QEMU's firmware does not pass on. Only an EDID in the loader for a test has shown that this works |
 | Disks | NVMe, SATA through AHCI, VirtIO SCSI with disks that are there at the start | Disks that turn, SATA behind a controller in RAID mode |
 | USB keyboards and disks | xHCI, the controller for USB 3 | Taking it over from the firmware, ports that an older chipset shares with USB 2 |
 | PS/2 keyboard | The controller of QEMU and of the server | One in a physical PC |
