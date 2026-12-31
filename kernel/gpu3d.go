@@ -18,8 +18,11 @@ type programGPU interface {
 	// scan has the display show a buffer without a copy. If it returns false,
 	// the kernel copies.
 	scan(object, x, y uint32) bool
+	// settle is before such a copy. It waits until a part of the buffer has
+	// what the GPU was told to draw.
+	settle(m *sharedMemory, from, to uint64)
 	// forget is before the memory of a buffer is free.
-	forget(object uint32)
+	forget(m *sharedMemory)
 	// leave is after the last buffer of a program is gone.
 	leave(c *cardClient)
 }
@@ -57,17 +60,19 @@ func (g *virtioGPU) leave(c *cardClient) {
 	}
 }
 
-func (g *virtioGPU) forget(object uint32) {
-	if g.from == object {
+func (g *virtioGPU) forget(m *sharedMemory) {
+	if g.from == m.object {
 		g.scan(gpuPicture, 0, 0)
 	}
-	g.run(0, gpuDiscard, object, 0)
+	g.run(0, gpuDiscard, m.object, 0)
 }
+
+func (g *virtioGPU) settle(*sharedMemory, uint64, uint64) {}
 
 func (g *virtioGPU) scan(object, x, y uint32) bool {
 	width, height := uint32(pixels.width), uint32(pixels.height)
 	acquire(&g.turn)
-	if g.settle() {
+	if g.displayed() {
 		if g.from != object {
 			g.from = object
 			g.put(0, gpuScanout, []uint32{x, y, width, height, 0, object}, 0, false)

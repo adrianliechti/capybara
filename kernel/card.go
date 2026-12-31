@@ -224,6 +224,10 @@ func drawPicture(first, last int) {
 		v.offset += cards.y*v.pitch + 4*cards.x
 		v.memory.users++
 		x, y := cards.x, cards.y
+		if v.memory.object != 0 {
+			pitch := uint64(v.pitch)
+			cards.gpu.settle(v.memory, uint64(v.offset)+uint64(first)*pitch, uint64(v.offset)+uint64(last)*pitch)
+		}
 		unlock()
 		if v.memory.object == 0 || !cards.gpu.scan(v.memory.object, x, y) {
 			p.changed(first, last)

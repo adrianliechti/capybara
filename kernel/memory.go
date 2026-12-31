@@ -385,6 +385,9 @@ func (m *memory) fault(va, access uint64) bool {
 	if f != nil && f.shared != nil {
 		pa = f.shared.page(va-f.base, m.limit)
 		flags |= sharedPage
+		if f.shared.uncached {
+			flags = withoutCache(flags)
+		}
 	} else {
 		img := m.image
 		if f != nil {

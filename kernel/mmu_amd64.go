@@ -108,6 +108,10 @@ func toBlock(page uint64) uint64   { return page | largePage }
 func toPage(block uint64) uint64   { return block &^ largePage }
 func forkPage(entry uint64) uint64 { return entry&^writePage | copyOnWrite }
 func writable(entry uint64) bool   { return entry&writePage != 0 }
+
+// withoutCache is for pages that a device shares, which sees the caches of a PC.
+func withoutCache(page uint64) uint64 { return page }
+
 func permits(entry, access uint64) bool {
 	return (access != vm.Write || writable(entry)) && (access != vm.Exec || entry&noExec == 0)
 }

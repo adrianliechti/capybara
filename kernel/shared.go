@@ -14,14 +14,15 @@ import (
 // The family pays for the tree and pages once. Entries are plain physical
 // addresses, never translation descriptors.
 type sharedMemory struct {
-	account *application
-	users   int
-	root    uint64
-	key     uint64 // range of futex keys above all user addresses
-	file    bool   // memfd_create, with a size and seals
-	size    uint64
-	seals   uint32
-	object  uint32 // of the GPU, which knows the pages
+	account  *application
+	users    int
+	root     uint64
+	key      uint64 // range of futex keys above all user addresses
+	file     bool   // memfd_create, with a size and seals
+	size     uint64
+	seals    uint32
+	object   uint32 // of the GPU, which knows the pages
+	uncached bool   // the GPU does not see the caches
 }
 
 func (p *process) mapShared(addr, length, prot, flags uint64) uint64 {
@@ -91,7 +92,7 @@ func (s *sharedMemory) page(offset, limit uint64) uintptr {
 
 func (s *sharedMemory) release() {
 	if s.users--; s.users == 0 && s.object != 0 {
-		cards.gpu.forget(s.object)
+		cards.gpu.forget(s)
 		s.object = 0
 	}
 	if s.users == 0 && s.root != 0 {

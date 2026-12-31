@@ -191,7 +191,7 @@ func (g *virtioGPU) command(context, command uint32, values []uint32) *gpuSlot {
 func (g *virtioGPU) show(p *displayPixels, first, last int) {
 	acquire(&g.turn)
 	width, lines := uint32(p.width), uint32(last-first)
-	if g.settle() {
+	if g.displayed() {
 		if g.from != gpuPicture {
 			g.from = gpuPicture
 			g.put(0, gpuScanout, []uint32{0, 0, width, uint32(p.height), 0, gpuPicture}, 0, false)
@@ -204,7 +204,7 @@ func (g *virtioGPU) show(p *displayPixels, first, last int) {
 	releaseLock(&g.turn)
 }
 
-// settle waits until the display has the picture before.
-func (g *virtioGPU) settle() bool {
+// displayed waits until the display has the picture before.
+func (g *virtioGPU) displayed() bool {
 	return g.base != 0 && (g.done(g.shown) || g.await(g.avail.index-uint16(g.sent-g.shown)))
 }
