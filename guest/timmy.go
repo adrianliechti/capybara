@@ -89,7 +89,7 @@ volumes() {
         IFS= read -r target
         if [ "$dir" != /data ]; then
             mkdir -p "$dir"
-            mount -t ext4 -o noatime,commit=1 "$device" "$dir"
+            mount -t ext4 -o noatime,commit=1,buffered_iomap "$device" "$dir"
             kwbox growfs "$device" "$dir"
         fi
         [ ! -L "$dir/files" ] || exit 1
