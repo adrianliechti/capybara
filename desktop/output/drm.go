@@ -20,7 +20,8 @@ type DRM struct {
 	mode      drmMode
 	connector uint32
 	crtc      uint32
-	before    drmCRTC // what the screen had
+	shows     bool    // the screen is ours
+	before    drmCRTC // what it had
 	buffers   []*drmBuffer
 	next      int
 	stale     [2][]image.Rectangle // what each buffer lacks
@@ -121,7 +122,7 @@ func address[T any](s []T) uint64 {
 	return uint64(uintptr(unsafe.Pointer(&s[0])))
 }
 
-// NewDRM opens the first card with a display, and takes it over.
+// NewDRM opens the first card with a display. The first picture takes it over.
 func NewDRM() (*DRM, error) {
 	var last error = errors.New("no display")
 	for i := range 8 {
@@ -159,7 +160,7 @@ func (d *DRM) start() error {
 	runtime.KeepAlive(crtcs)
 	for _, id := range connectors {
 		if d.choose(id, crtcs) {
-			return d.show()
+			return d.add()
 		}
 	}
 	return errors.New("no display is connected")
@@ -203,26 +204,27 @@ func (d *DRM) choose(id uint32, crtcs []uint32) bool {
 	return false
 }
 
-func (d *DRM) show() error {
-	d.before.id = d.crtc
-	control(d.f, drmGetCRTC, unsafe.Pointer(&d.before))
-	if err := d.add(); err != nil {
-		return err
-	}
+// begin replaces what the display has shown so far with the first picture.
+func (d *DRM) begin(m *canvas.Image) error {
+	all := []image.Rectangle{image.Rect(0, 0, int(d.mode.width), int(d.mode.height))}
+	d.buffers[0].copy(m, all)
+	before := drmCRTC{id: d.crtc}
+	control(d.f, drmGetCRTC, unsafe.Pointer(&before))
 	connector := []uint32{d.connector}
 	set := drmCRTC{connectors: address(connector), count: 1, id: d.crtc, fb: d.buffers[0].id, valid: 1, mode: d.mode}
 	if err := control(d.f, drmSetCRTC, unsafe.Pointer(&set)); err != nil {
 		return err
 	}
 	runtime.KeepAlive(connector)
+	d.before, d.shows = before, true
 	// Drivers that copy the picture anyway want to know what has changed.
 	// Others show the memory itself, and two of them take turns.
-	d.copies = d.dirty([]image.Rectangle{image.Rect(0, 0, int(d.mode.width), int(d.mode.height))}) == nil
+	d.copies = d.dirty(all) == nil
 	if !d.copies {
 		if err := d.add(); err != nil {
 			return err
 		}
-		d.next = 1
+		d.next, d.stale[1] = 1, all
 	}
 	return nil
 }
@@ -271,6 +273,9 @@ func (d *DRM) Size() (int, int) { return int(d.mode.width), int(d.mode.height) }
 func (d *DRM) Show(m *canvas.Image, changed []image.Rectangle) (bool, error) {
 	if len(changed) == 0 {
 		return false, nil
+	}
+	if !d.shows {
+		return false, d.begin(m)
 	}
 	if d.copies {
 		d.buffers[0].copy(m, changed)

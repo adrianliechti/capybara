@@ -119,6 +119,7 @@ The default image has Mola and Timmy, so no guest needs an `image`. With the bas
 | `files` | Private filesystem for a native application. Use an empty volume of 8 MiB to 256 GiB on the main disk to keep changes. It holds up to 4096 files and directories. Without this key the filesystem is temporary |
 | `grow` | `on` allows the native `files=` volume to grow at launch, up to 256 GiB. The calculation leaves 512 MiB free. The volume stays sparse and never shrinks. Defaults to `off` |
 | `hypervisor` | `on` grants a trusted `guest=native` application access to [`/dev/kvm`](linux.md#the-kernel-interface) on ARM64 with EL2 and GICv3 or x86-64 with AMD SVM/NPT or Intel VMX/EPT. Defaults to `off` |
+| `display` | `on` gives a `guest=native` application the screen, the keyboard and the mouse of the machine, see [Desktop](desktop.md#interfaces-of-the-kernel). Defaults to `off` |
 | `arg` | One argument after the program name, up to 32 in order, for `guest=native`. For a container they take the place of the image's command |
 | `env` | One `NAME=value` environment variable, up to 32, for `guest=native` and containers. Settings are stored in plain text |
 | `memory` | MiB for Linux, 256 by default. The process may use 512 MiB more for itself |

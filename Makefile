@@ -669,6 +669,46 @@ $(DESKTOP)/files.img: $(DESKTOP_PROGRAMS) $(NATIVE_BUSYBOX) $(BUILD)/disk $(wild
 	cp desktop/files/*.desktop $(DESKTOP)/root/usr/share/applications/
 	$(BUILD)/disk --native create "$@" $(DESKTOP_MIB) $(DESKTOP)/root
 
+# A disk or card starts the desktop by itself, once somebody has answered the
+# questions of the first start. Making it again discards what was in it.
+DESKTOP_DISK_MIB ?= 2048
+define desktop_volumes
+	$(BUILD)/disk import-image "$(1)" desktop $(DESKTOP)/compositor
+	$(BUILD)/disk import "$(1)" desktop-files $(DESKTOP)/files.img
+	$(BUILD)/disk put "$(1)" desktop/files/desktop.vm desktop.vm
+endef
+desktop-disk: $(DESKTOP)/files.img
+	rm -f $(DESKTOP)/disk.img
+	$(BUILD)/disk create $(DESKTOP)/disk.img $(DESKTOP_DISK_MIB)
+	$(call desktop_volumes,$(DESKTOP)/disk.img)
+
+# Somebody uses the whole desktop, see also test-desktop-abi.
+.PHONY: test-desktop
+test-desktop: all $(DESKTOP)/files.img
+	cd desktop && go vet ./... && go test ./...
+	$(TEST_ENV) TEST_DESKTOP_FILES="$(BUILD_ABS)/desktop" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDesktop$$' -count=1 -v ./test
+
+# DESKTOP_WINDOW takes what QEMU calls a display, such as gtk, cocoa or vnc=:1.
+# Otherwise QEMU chooses.
+DESKTOP_WINDOW ?=
+DESKTOP_SCREEN ?= 1440x900
+DESKTOP_FLAGS = $(subst -display none,$(DESKTOP_WINDOW:%=-display %),$(QEMUFLAGS)) $(if $(filter pc,$(PLATFORM)),\
+	-device VGA$(comma)xres=$(DESKTOP_SIZE_X)$(comma)yres=$(DESKTOP_SIZE_Y) -device qemu-xhci -device usb-kbd -device usb-tablet,\
+	-device virtio-gpu-device$(comma)xres=$(DESKTOP_SIZE_X)$(comma)yres=$(DESKTOP_SIZE_Y) -device virtio-keyboard-device -device virtio-tablet-device)
+DESKTOP_SIZE_X = $(firstword $(subst x, ,$(DESKTOP_SCREEN)))
+DESKTOP_SIZE_Y = $(lastword $(subst x, ,$(DESKTOP_SCREEN)))
+run-desktop: all
+	@test -f $(DESKTOP)/disk.img || $(MAKE) desktop-disk
+	$(QEMU) $(DESKTOP_FLAGS) $(subst "$(DISK)","$(DESKTOP)/disk.img",$(DRIVE))
+
+.PHONY: desktop-card
+desktop-card: pi-base $(DESKTOP)/files.img
+	cp $(PI)/capybara-base.img $(PI)/capybara-desktop.img
+	$(BUILD)/disk grow $(PI)/capybara-desktop.img $(DESKTOP_DISK_MIB)
+	$(call desktop_volumes,$(PI)/capybara-desktop.img)
+	@echo "SD card image: $(PI)/capybara-desktop.img"
+
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
 test-scale: all $(BUILD)/disk

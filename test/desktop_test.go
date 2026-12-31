@@ -5,7 +5,10 @@ package test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +115,22 @@ type monitor struct {
 	*json.Decoder
 }
 
+func dialMonitor(t *testing.T, socket string) *monitor {
+	t.Helper()
+	c, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	q := &monitor{t, json.NewEncoder(c), json.NewDecoder(c)}
+	var hello any
+	if err := q.Decode(&hello); err != nil {
+		t.Fatal(err)
+	}
+	q.do("qmp_capabilities", map[string]any{})
+	return q
+}
+
 func (q *monitor) do(command string, arguments any) {
 	q.t.Helper()
 	if err := q.Encode(map[string]any{"execute": command, "arguments": arguments}); err != nil {
@@ -136,6 +155,7 @@ func (q *monitor) event(kind string, data map[string]any) {
 func (q *monitor) key(code string, down bool) {
 	q.t.Helper()
 	q.event("key", map[string]any{"down": down, "key": map[string]any{"type": "qcode", "data": code}})
+	time.Sleep(5 * time.Millisecond) // QEMU drops keys when 32 of them wait
 }
 
 // picture returns the screen, as rows of three bytes for each dot.
@@ -157,7 +177,7 @@ func (q *monitor) picture() (width int, dots []byte) {
 // shows waits for colors at places of the screen.
 func (q *monitor) shows(want map[[2]int]string) {
 	q.t.Helper()
-	for try := 0; ; try++ {
+	for begin := time.Now(); ; {
 		width, dots := q.picture()
 		wrong := ""
 		for at, color := range want {
@@ -169,7 +189,7 @@ func (q *monitor) shows(want map[[2]int]string) {
 		if wrong == "" {
 			return
 		}
-		if try == 40 {
+		if time.Since(begin) > 30*time.Second {
 			if keep := os.Getenv("TEST_SCREEN"); keep != "" {
 				q.do("screendump", map[string]any{"filename": keep})
 			}
@@ -193,17 +213,7 @@ func TestDesktopDisplay(t *testing.T) {
 	m := boot(t, append(diskArgs(path), "-device", "virtio-gpu-device,xres=800,yres=600", "-device", "virtio-keyboard-device",
 		"-device", "virtio-tablet-device", "-qmp", "unix:"+socket+",server=on,wait=off")...)
 	checkKernel(t, m.until(prompt))
-	c, err := net.Dial("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	q := &monitor{t, json.NewEncoder(c), json.NewDecoder(c)}
-	var hello any
-	if err := q.Decode(&hello); err != nil {
-		t.Fatal(err)
-	}
-	q.do("qmp_capabilities", map[string]any{})
+	q := dialMonitor(t, socket)
 	free := m.free()
 	const paper = "101923"
 	q.shows(map[[2]int]string{{0, 0}: paper, {799, 599}: paper})
@@ -263,4 +273,109 @@ func TestDesktopDisplay(t *testing.T) {
 			t.Fatalf("a display leaked, %d -> %d KiB", free, now)
 		}
 	}
+}
+
+// write types a text on a US keyboard.
+func (q *monitor) write(text string) {
+	q.t.Helper()
+	names := map[rune]string{' ': "spc", '.': "dot", '/': "slash", '\n': "ret", ':': "semicolon", '>': "dot"}
+	for _, c := range text {
+		name, shift := names[c], c == ':' || c == '>'
+		if name == "" {
+			name = string(c)
+		}
+		if shift {
+			q.key("shift", true)
+		}
+		q.key(name, true)
+		q.key(name, false)
+		if shift {
+			q.key("shift", false)
+		}
+	}
+}
+
+func (q *monitor) chord(keys ...string) {
+	q.t.Helper()
+	for _, k := range keys {
+		q.key(k, true)
+	}
+	for i := range keys {
+		q.key(keys[len(keys)-1-i], false)
+	}
+}
+
+// Somebody opens a terminal and a browser from the launcher and uses them.
+func TestDesktop(t *testing.T) {
+	files := os.Getenv("TEST_DESKTOP_FILES")
+	if files == "" {
+		t.Skip("run make test-desktop")
+	}
+	dir := t.TempDir()
+	path, socket := filepath.Join(dir, "desktop.img"), filepath.Join(dir, "qmp")
+	image(t, "create", path, "1024")
+	image(t, "import-image", path, "desktop", filepath.Join(files, "compositor"))
+	image(t, "import", path, "desktop-files", filepath.Join(files, "files.img"))
+	image(t, "put", path, "../desktop/files/desktop.vm", "desktop.vm")
+	visits := make(chan string, 10)
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/favicon.ico" {
+			visits <- r.URL.Path
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<!doctype html><title>Page</title><body style="background:#123456;color:white">Hello</body>`)
+	}))
+	defer web.Close()
+
+	last := time.Now()
+	step := func(name string) {
+		t.Logf("%-9s %5d ms", name, time.Since(last).Milliseconds())
+		last = time.Now()
+	}
+	m := boot(t, append(diskArgs(path), "-device", "virtio-gpu-device,xres=800,yres=600", "-device", "virtio-keyboard-device",
+		"-device", "virtio-tablet-device", "-qmp", "unix:"+socket+",server=on,wait=off")...)
+	checkKernel(t, m.until(prompt)) // the desktop starts after the first questions
+	q := dialMonitor(t, socket)
+	step("boot")
+	m.logs("desktop", "WAYLAND_DISPLAY")
+	const paper, terminal = "17191d", "23262b"
+	corner, center := [2]int{4, 595}, [2]int{400, 400}
+	q.shows(map[[2]int]string{corner: paper, center: paper})
+	step("desktop")
+
+	q.chord("meta_l")
+	q.write("term\n")
+	q.shows(map[[2]int]string{corner: paper, center: terminal})
+	step("terminal")
+	q.chord("meta_l", "up")
+	q.shows(map[[2]int]string{corner: terminal, center: terminal})
+	q.write("echo terminal works > /dev/console\n")
+	m.logs("desktop", "terminal works")
+	step("command")
+	q.chord("meta_l", "q")
+	q.shows(map[[2]int]string{corner: paper, center: paper})
+
+	q.chord("meta_l")
+	q.write("scout\n")
+	q.shows(map[[2]int]string{{400, 540}: "1a1c20"})
+	step("browser")
+	q.chord("meta_l", "up")
+	q.write("10.0.2.2:" + web.URL[strings.LastIndexByte(web.URL, ':')+1:] + "/hello\n")
+	select {
+	case got := <-visits:
+		if got != "/hello" {
+			t.Fatal("visited", got)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("the browser did not visit the page")
+	}
+	step("request")
+	q.shows(map[[2]int]string{corner: "123456", center: "123456"})
+	step("page")
+
+	// Its processes go with it, and the console is back.
+	m.expect("kill desktop", "")
+	m.gone("desktop")
+	q.shows(map[[2]int]string{{0, 0}: "101923", {799, 599}: "101923"})
+	step("end")
 }
