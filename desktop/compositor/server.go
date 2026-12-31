@@ -53,6 +53,7 @@ type Server struct {
 	dirty  bool
 	resize bool
 	closed bool
+	asked  []chan *canvas.Image // for a picture
 
 	w, h  int // the screen in units
 	scale int
@@ -179,23 +180,21 @@ func (s *Server) Run() error {
 		w, h := s.w*s.scale, s.h*s.scale
 		changed := s.damage.Next(s.quads, image.Rect(0, 0, w, h))
 		var err error
-		var pixels *canvas.Image
 		if len(changed) > 0 {
 			err = s.renderer.Draw(s.quads, changed)
-			pixels = s.renderer.Pixels(changed)
 		}
-		callbacks := s.waiting
-		s.waiting = nil
+		callbacks, asked := s.waiting, s.asked
+		s.waiting, s.asked = nil, nil
 		s.mu.Unlock()
 		if err != nil {
 			return err
 		}
 		drawn := time.Now()
 		paced := false
-		if pixels != nil {
+		if len(changed) > 0 {
 			// The others first: they only take a copy.
 			for i := len(s.opt.Screens) - 1; i >= 0; i-- {
-				if paced, err = s.opt.Screens[i].Show(pixels, changed); err != nil {
+				if paced, err = s.show(s.opt.Screens[i], changed); err != nil {
 					return err
 				}
 			}
@@ -207,6 +206,12 @@ func (s *Server) Run() error {
 				s.opt.Stats(Stats{drawn.Sub(begin), time.Since(drawn), n})
 			}
 		}
+		for _, c := range asked {
+			m := s.renderer.Pixels()
+			all := canvas.New(m.W, m.H)
+			all.Copy(image.Point{}, m, m.Bounds())
+			c <- all
+		}
 		if !paced {
 			time.Sleep(interval - time.Since(begin))
 		}
@@ -217,6 +222,29 @@ func (s *Server) Run() error {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// show gives a screen the picture where it is, or else in memory.
+func (s *Server) show(screen output.Screen, changed []image.Rectangle) (bool, error) {
+	if d, ok := screen.(output.Direct); ok {
+		if b := s.renderer.Buffer(); b != nil {
+			paced, err := d.ShowBuffer(b)
+			if !errors.Is(err, errors.ErrUnsupported) {
+				return paced, err
+			}
+		}
+	}
+	return screen.Show(s.renderer.Pixels(), changed)
+}
+
+// Picture returns what is on the screen, while the desktop runs.
+func (s *Server) Picture() *canvas.Image {
+	c := make(chan *canvas.Image, 1)
+	s.mu.Lock()
+	s.asked = append(s.asked, c)
+	s.change()
+	s.mu.Unlock()
+	return <-c
 }
 
 // Close ends the desktop and its programs.

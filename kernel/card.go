@@ -16,11 +16,15 @@ import (
 // drivers behind displayPixels know nothing about programs.
 //
 // Ctrl-Alt-F1 shows the console, and Ctrl-Alt-F2 the program again.
+//
+// /dev/dri/renderD128 is the GPU alone, if there is one, see gpu3d.go. The card
+// has its calls too.
 const (
-	cardPath = "/dev/dri/card0"
+	cardPath   = "/dev/dri/card0"
+	renderPath = "/dev/dri/renderD128"
 
 	cardFiles    = 4 // that are open at the same time
-	cardBuffers  = 16
+	cardBuffers  = 128
 	cardPictures = 16
 	cardEvents   = 8
 	cardRate     = 60 // pictures a second
@@ -29,7 +33,9 @@ const (
 	cardCRTC      = 1 // the numbers of the only ones
 	cardConnector = 2
 	cardEncoder   = 3
-	cardFirst     = 16 // number of the first picture
+	cardFirst     = 16  // number of the first picture
+	cardScreen    = 127 // of a path, before somebody opens it
+	cardRender    = 128
 
 	eventBytes = 32
 )
@@ -47,6 +53,8 @@ type cardFlip struct {
 
 type cardClient struct {
 	app        *application // nil if this is free
+	render     bool         // only the GPU
+	context    bool         // the driver of the GPU knows it
 	buffers    [cardBuffers]cardMemory
 	pictures   [cardPictures]cardPicture
 	events     [cardEvents]cardFlip // that the program has not read
@@ -59,15 +67,21 @@ type cardClient struct {
 type cardMemory struct {
 	memory *sharedMemory
 	size   uint64
+	job    uint64 // of the GPU, the last with this buffer
 }
+
+// cardWords are what a program passes for a call. A driver gets a copy, since
+// the compiler could not keep them on the stack otherwise.
+type cardWords = [32]uint32
 
 var cards struct {
 	files  [cardFiles]cardClient
 	master *cardClient // who decides what the screen shows
 	shown  cardPicture
-	id     uint32 // its number
-	x, y   uint32 // of the screen in the picture
-	hidden bool   // the console has the screen for a while
+	id     uint32     // its number
+	x, y   uint32     // of the screen in the picture
+	hidden bool       // the console has the screen for a while
+	gpu    programGPU // or nil
 }
 
 // programScreen says whether a program has the screen and the keyboard.
@@ -90,15 +104,19 @@ func (p *process) findDisplay(path []byte, f *description) bool {
 	if !p.canDisplay() {
 		return false
 	}
-	if string(path) == cardPath {
-		f.kind, f.id = cardFile, 0
+	switch string(path) {
+	case cardPath:
+		f.kind, f.id = cardFile, cardScreen
 		return pixels.base != 0
+	case renderPath:
+		f.kind, f.id = cardFile, cardRender
+		return cards.gpu != nil
 	}
 	return findEvents(path, f)
 }
 
-// openCard makes the first program the master.
-func (p *process) openCard(flags uint64) uint64 {
+// openCard makes the first program the master, unless it only wants the GPU.
+func (p *process) openCard(render bool, flags uint64) uint64 {
 	for i := range cards.files {
 		c := &cards.files[i]
 		if c.app != nil {
@@ -106,14 +124,19 @@ func (p *process) openCard(flags uint64) uint64 {
 		}
 		fd := p.newFile(cardFile, flags, i)
 		if int64(fd) >= 0 {
-			*c = cardClient{app: p.app}
-			if cards.master == nil {
+			*c = cardClient{app: p.app, render: render}
+			if cards.master == nil && !render {
 				cards.master = c
 			}
 		}
 		return fd
 	}
 	return tooManyFiles
+}
+
+// onlyGPU tells the two devices apart.
+func (f *description) onlyGPU() bool {
+	return f.id == cardRender || f.id < cardFiles && cards.files[f.id].render
 }
 
 func (c *cardClient) close() {
@@ -126,7 +149,15 @@ func (c *cardClient) close() {
 			m.release()
 		}
 	}
+	if cards.gpu != nil {
+		cards.gpu.leave(c)
+	}
 	*c = cardClient{}
+}
+
+// number is that of the program for a GPU, from 1.
+func (c *cardClient) number() uint32 {
+	return uint32((uintptr(unsafe.Pointer(c))-uintptr(unsafe.Pointer(&cards.files)))/unsafe.Sizeof(*c)) + 1
 }
 
 func (v *cardPicture) drop() {
@@ -192,12 +223,15 @@ func drawPicture(first, last int) {
 		v := cards.shown
 		v.offset += cards.y*v.pitch + 4*cards.x
 		v.memory.users++
-		p.changed(first, last)
+		x, y := cards.x, cards.y
 		unlock()
-		for y := first; y < last; y++ {
-			p.copyLine(&v, y)
+		if v.memory.object == 0 || !cards.gpu.scan(v.memory.object, x, y) {
+			p.changed(first, last)
+			for y := first; y < last; y++ {
+				p.copyLine(&v, y)
+			}
+			p.present()
 		}
-		p.present()
 		lock()
 		v.memory.release()
 	}
@@ -292,6 +326,20 @@ func (c *cardClient) buffer(handle uint32) *cardMemory {
 	return &c.buffers[handle-1]
 }
 
+// unused returns a place for a new buffer, or nil.
+func (c *cardClient) unused() *cardMemory {
+	for i := range c.buffers {
+		if b := &c.buffers[i]; b.memory == nil {
+			return b
+		}
+	}
+	return nil
+}
+
+func (c *cardClient) handle(b *cardMemory) uint32 {
+	return uint32((uintptr(unsafe.Pointer(b))-uintptr(unsafe.Pointer(&c.buffers)))/unsafe.Sizeof(*b)) + 1
+}
+
 func (c *cardClient) picture(id uint32) *cardPicture {
 	id -= cardFirst
 	if id >= cardPictures || c.pictures[id].memory == nil {
@@ -359,12 +407,29 @@ func (p *process) cardCall(c *cardClient, request uint64, w *[32]uint32) uint64 
 		noDevice     = ^uint64(5)  // ENXIO
 		denied       = ^uint64(12) // EACCES
 	)
+	const ownFirst, ownLast, closeBuffer = 0x40, 0x9f, 0x40086409
+	if n := request & 0xff; n >= ownFirst && n <= ownLast {
+		if cards.gpu == nil {
+			return invalid
+		}
+		words, result := cards.gpu.call(p, c, n-ownFirst, *w)
+		*w = words
+		return result
+	}
+	const version, capability = 0xc0406400, 0xc010640c
+	if c.render && request != version && request != capability && request != closeBuffer {
+		return denied
+	}
 	width, height := uint32(pixels.width), uint32(pixels.height)
 	switch request {
-	case 0xc0406400: // VERSION
+	case version:
 		w[0], w[1], w[2] = 1, 0, 0
 		ok := true
-		for i, text := range [...]string{"capybara", "20260101", "Capybara OS"} {
+		name := "capybara"
+		if cards.gpu != nil {
+			name = cards.gpu.name()
+		}
+		for i, text := range [...]string{name, "20260101", "Capybara OS"} {
 			ok = p.cardText(pair(w, 6+4*i), &w[4+4*i], text) && ok
 			w[5+4*i] = 0
 		}
@@ -372,7 +437,7 @@ func (p *process) cardCall(c *cardClient, request uint64, w *[32]uint32) uint64 
 			return badAddress
 		}
 		return 0
-	case 0xc010640c: // GET_CAP
+	case capability:
 		value := uint32(0)
 		switch w[0] {
 		case 1, 6: // DUMB_BUFFER, TIMESTAMP_MONOTONIC
@@ -492,27 +557,26 @@ func (p *process) cardCall(c *cardClient, request uint64, w *[32]uint32) uint64 
 		if w[0] == 0 || w[1] == 0 || w[0] > cardSide || w[1] > cardSide || w[2] != 32 || w[3] != 0 {
 			return invalid
 		}
-		for i := range c.buffers {
-			b := &c.buffers[i]
-			if b.memory != nil {
-				continue
-			}
-			pitch := (w[1]*4 + 63) &^ 63
-			b.size = vm.Length(uint64(pitch) * uint64(w[0]))
-			if b.memory = p.newShared(b.size); b.memory == nil {
-				return noMemory
-			}
-			w[4], w[5], w[6], w[7] = uint32(i+1), pitch, uint32(b.size), uint32(b.size>>32)
-			return 0
+		b := c.unused()
+		if b == nil {
+			return noMemory
 		}
-		return noMemory
+		pitch := (w[1]*4 + 63) &^ 63
+		size := vm.Length(uint64(pitch) * uint64(w[0]))
+		m := p.newShared(size)
+		if m == nil {
+			return noMemory
+		}
+		*b = cardMemory{memory: m, size: size}
+		w[4], w[5], w[6], w[7] = c.handle(b), pitch, uint32(size), uint32(size>>32)
+		return 0
 	case 0xc01064b3: // MAP_DUMB
 		if c.buffer(w[0]) == nil {
 			return noEntry
 		}
 		w[2], w[3] = 0, w[0] // see mapCard
 		return 0
-	case 0xc00464b4, 0x40086409: // DESTROY_DUMB, GEM_CLOSE
+	case 0xc00464b4, closeBuffer: // and DESTROY_DUMB
 		b := c.buffer(w[0])
 		if b == nil {
 			return invalid

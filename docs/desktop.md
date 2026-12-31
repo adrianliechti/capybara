@@ -6,6 +6,7 @@
 make run-desktop                                   # QEMU, ARM64
 make run-desktop ARCH=amd64 PLATFORM=pc            # a PC with USB devices
 make run-desktop DESKTOP_WINDOW=vnc=:1 DESKTOP_SCREEN=1920x1080
+make run-desktop DESKTOP_GPU=on                    # ARM64 and x86-64, drawn by the GPU
 ```
 
 The first start creates `build/desktop/disk.img`. The desktop starts by itself and covers the question for a password. Answer it on the serial console, or press Ctrl-Alt-F1 for the console on the screen and Ctrl-Alt-F2 to return. A machine with a USB keyboard first asks for its layout. Later starts keep the disk. `make desktop-disk` makes a new one with the current programs and **discards the files in the old one**.
@@ -38,7 +39,7 @@ ssh root@HOST start desktop
 
 The launcher lists the `.desktop` files in `/usr/share/applications`. A new program needs its executable in `/bin` of the volume `desktop-files` and such a file.
 
-`desktop.vm` holds the settings. Add `arg=-keymap arg=ch` for a keyboard that is not American (`us`, `gb`, `de`, `ch` or `fr`), and `arg=-scale arg=2` for large pixels.
+`desktop.vm` holds the settings. Add `arg=-keymap arg=ch` for a keyboard that is not American (`us`, `gb`, `de`, `ch` or `fr`), and `arg=-scale arg=2` for large pixels. With `arg=-renderer arg=software` the CPU draws even if there is a GPU.
 
 ### VNC
 
@@ -67,6 +68,7 @@ So new hardware needs a driver in the kernel and no change to the desktop. A new
 | --- | --- | --- |
 | A display whose memory it reads by itself | `pixels.start(base, width, height, pitch)` | The firmware's picture on a [Pi](../kernel/console_pi_arm64.go) and a PC |
 | A display that wants to be told | The same, and set `pixels.card` to something with `show(pixels, first, last)`, which sends these lines | [VirtIO-GPU](../kernel/gpu.go) |
+| A GPU for programs | Set `cards.gpu` to a [`programGPU`](../kernel/gpu3d.go), which has the name and the calls of its driver in Linux | [VirtIO-GPU with 3D](../kernel/gpu3d.go) |
 | Keys | `keyChanged(usage, down)` with the usage of USB, under the kernel's lock | [USB](../internal/usb/hid.go), [PS/2](../internal/usb/ps2.go), [VirtIO](../kernel/virtio_input.go) |
 | Mice, touchpads, tablets | `pointed(event)` with a movement or a place, buttons and wheel | [USB](../internal/usb/pointer.go), [VirtIO](../kernel/virtio_input.go) |
 
@@ -78,14 +80,15 @@ A native guest gets the devices with [`display=on`](machines.md#describe-a-guest
 
 | Path or call | Implemented | Not implemented |
 | --- | --- | --- |
-| `/dev/dri/card0` | [DRM and KMS](https://docs.kernel.org/gpu/drm-kms.html) with one screen in its present mode, dumb buffers with 32 bits per pixel, mapping, `ADDFB`, `ADDFB2`, `SETCRTC`, `PAGE_FLIP` with events at 60 Hz, `DIRTYFB`, one master | Other modes, atomic requests, planes, cursors, PRIME, render nodes |
+| `/dev/dri/card0` | [DRM and KMS](https://docs.kernel.org/gpu/drm-kms.html) with one screen in its present mode, dumb buffers with 32 bits per pixel, mapping, `ADDFB`, `ADDFB2`, `SETCRTC`, `PAGE_FLIP` with events at 60 Hz, `DIRTYFB`, one master | Other modes, atomic requests, planes, cursors, PRIME |
+| `/dev/dri/renderD128`, also the calls on `card0` | The GPU alone, without the screen. Calls of the `virtio_gpu` driver: `GETPARAM`, `GET_CAPS`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`, `EXECBUFFER`, `TRANSFER_TO_HOST`, `TRANSFER_FROM_HOST`, `WAIT`. A buffer of the GPU can be on the screen without a copy | Fences as files, sync objects, blobs, `CONTEXT_INIT` |
 | `/dev/input/event0` to `event2` | One keyboard, one mouse and one tablet, which stand for all real ones: capabilities, state of keys and axes, `EVIOCGRAB`, monotonic time | LEDs, repetition by the kernel, touch screens |
 | `memfd_create` | Shared mappings, seals, passing with `SCM_RIGHTS` | Huge pages, executable mappings |
 | `/dev/ptmx`, `/dev/pts` | Pseudo-terminals with line editing, sizes, foreground groups and hangup | Packet mode |
 
 One USB keyboard works at a time, as on the console. A PS/2 mouse, such as a laptop's touchpad, has no driver. The directories `/dev/dri` and `/dev/input` cannot be listed, so a program has to open the devices by name.
 
-`make test-desktop-abi` checks these interfaces and takes the part of the monitor and the keyboard.
+`make test-desktop-abi` checks these interfaces and takes the part of the monitor and the keyboard. `make test-desktop-gpu` checks the GPU.
 
 ## Write a program
 
@@ -108,14 +111,20 @@ log.Fatal(app.Run())
 
 ## Rendering
 
-[`render.Renderer`](../desktop/render/render.go) puts the pictures of the windows together. The only one so far uses the CPU. It redraws what has changed, and the kernel copies only those lines to the display.
+[`render.Renderer`](../desktop/render/render.go) puts the pictures of the windows together. There are two, and the desktop takes the GPU if it finds one that it knows.
 
-A GPU can take its place without a change to the compositor:
+| Renderer | How |
+| --- | --- |
+| `Software` | The CPU redraws what has changed, and the kernel copies only those lines to the display |
+| `GPU` | The windows are textures. The GPU draws what has changed into one of two pictures, and the display shows that memory itself. Only VNC and screenshots copy it back |
 
-1. **VirtIO-GPU with 3D (virgl)** first. QEMU has it, so the whole path can be tested without a board: `/dev/dri/renderD128` in the kernel passes command buffers on, and a second `Renderer` fills them.
-2. **The Pi 5** then needs a driver for its VideoCore VII. Its display controller composes several layers by itself, which may be the better first step there: a layer for each window costs neither the CPU nor the GPU.
+[`GPU`](../desktop/render/gpu.go) has what is the same for all of them. A kind of GPU adds a `gpuDriver`, and the kernel a driver behind `/dev/dri`:
 
-Neither exists yet.
+| GPU | Desktop | Kernel | State |
+| --- | --- | --- | --- |
+| QEMU's, VirtIO-GPU with 3D | [Commands and shaders of virgl](../desktop/render/virgl.go), with Mesa's headers as the reference | [Passes them on](../kernel/gpu3d.go). Each program has a context of its own, and QEMU checks the commands | Works on ARM64 and x86-64 |
+
+`make run-desktop DESKTOP_GPU=on` needs a QEMU with virglrenderer, as Linux distributions have it. The programs in the windows still draw with the CPU. Other programs for this driver, such as those with Mesa, have not been tried.
 
 ## State
 
@@ -123,6 +132,6 @@ Neither exists yet.
 | --- | --- |
 | Tested in QEMU | ARM64 and x86-64 with VirtIO devices. A PC with the picture of its UEFI firmware, and a USB or PS/2 keyboard, USB mouse and tablet |
 | Tried on an [emulated Pi 5](raspberry-pi.md#run-and-test-without-a-board) | The card starts the desktop by itself. Terminal and Scout work with a USB keyboard, mouse and tablet behind a hub. This is no automatic test. Keys typed 15 ms apart got lost while programs started, but none at 50 ms. Whether a board does the same is open |
-| Tried by hand in QEMU | Forms, links and going back in Scout, and copying both ways between a page and the terminal |
+| Tried by hand in QEMU | The desktop on the GPU: launcher, Terminal, Scout, moving windows, the console and back. Forms, links and going back in Scout, and copying both ways between a page and the terminal |
 | Known problem | Scout 0.3.6 copies a selection that lies in a single piece of text, but does not highlight it |
 | Not tried yet | **A physical Pi 5**, other real hardware |

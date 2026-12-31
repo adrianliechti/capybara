@@ -347,7 +347,7 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 		return p.openPTY(value.id, flags)
 	}
 	if value.kind == cardFile && flags&pathOnly == 0 {
-		return p.openCard(flags)
+		return p.openCard(value.id == cardRender, flags)
 	}
 	fd := p.newFile(value.kind, flags&^(createFile|exclusiveFile|truncateFile), value.id)
 	if f := p.file(fd); f != nil {

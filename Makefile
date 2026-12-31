@@ -690,13 +690,23 @@ test-desktop: all $(DESKTOP)/files.img
 	$(TEST_ENV) TEST_DESKTOP_FILES="$(BUILD_ABS)/desktop" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestDesktop$$' -count=1 -v ./test
 
+# The GPU of QEMU needs a window with OpenGL or, for egl-headless, a GPU of this
+# computer. Under Xvfb, sdl,gl=on does it without either.
+GPU_DISPLAY ?= egl-headless
+.PHONY: test-desktop-gpu
+test-desktop-gpu: all $(BUILD)/disk
+	cd desktop && $(TARGET) $(NATIVE_GO) test -c -trimpath -o "$(BUILD_ABS)/desktop-gpu.elf" ./render
+	$(TEST_ENV) TEST_DESKTOP_GPU="$(BUILD_ABS)/desktop-gpu.elf" TEST_DISPLAY="$(GPU_DISPLAY)" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDesktopGPU$$' -count=1 -v ./test
+
 # DESKTOP_WINDOW takes what QEMU calls a display, such as gtk, cocoa or vnc=:1.
-# Otherwise QEMU chooses.
-DESKTOP_WINDOW ?=
+# Otherwise QEMU chooses. DESKTOP_GPU=on needs a window with OpenGL.
+DESKTOP_GPU ?=
+DESKTOP_WINDOW ?= $(if $(DESKTOP_GPU),gtk$(comma)gl=on)
 DESKTOP_SCREEN ?= 1440x900
 DESKTOP_FLAGS = $(subst -display none,$(DESKTOP_WINDOW:%=-display %),$(QEMUFLAGS)) $(if $(filter pc,$(PLATFORM)),\
 	-device VGA$(comma)xres=$(DESKTOP_SIZE_X)$(comma)yres=$(DESKTOP_SIZE_Y) -device qemu-xhci -device usb-kbd -device usb-tablet,\
-	-device virtio-gpu-device$(comma)xres=$(DESKTOP_SIZE_X)$(comma)yres=$(DESKTOP_SIZE_Y) -device virtio-keyboard-device -device virtio-tablet-device)
+	-device virtio-gpu$(if $(DESKTOP_GPU),-gl)-device$(comma)xres=$(DESKTOP_SIZE_X)$(comma)yres=$(DESKTOP_SIZE_Y) -device virtio-keyboard-device -device virtio-tablet-device)
 DESKTOP_SIZE_X = $(firstword $(subst x, ,$(DESKTOP_SCREEN)))
 DESKTOP_SIZE_Y = $(lastword $(subst x, ,$(DESKTOP_SCREEN)))
 run-desktop: all

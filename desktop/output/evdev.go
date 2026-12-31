@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/adrianliechti/capybara/desktop/internal/device"
 )
 
 // Input has the keyboards, mice and tablets of the machine, through the
@@ -124,20 +126,20 @@ type evDevice struct {
 
 func (d *evDevice) open() bool {
 	var types, keys, axes [96]byte
-	if control(d.f, evBits(evSync), unsafe.Pointer(&types)) != nil {
+	if device.Call(d.f, evBits(evSync), unsafe.Pointer(&types)) != nil {
 		return false
 	}
 	has := func(bits *[96]byte, code int) bool { return bits[code/8]>>(code%8)&1 != 0 }
-	control(d.f, evBits(evKey), unsafe.Pointer(&keys))
+	device.Call(d.f, evBits(evKey), unsafe.Pointer(&keys))
 	if has(&types, evAbsolute) {
-		control(d.f, evBits(evAbsolute), unsafe.Pointer(&axes))
+		device.Call(d.f, evBits(evAbsolute), unsafe.Pointer(&axes))
 		const finger, joystick = 0x145, 0x120
 		if has(&keys, finger) || has(&keys, joystick) || !has(&axes, 0) || !has(&axes, 1) {
 			return has(&keys, 30) // an A makes it a keyboard
 		}
 		d.absolute = true
 		for i := range d.axes {
-			if control(d.f, 0x80184540+uintptr(i), unsafe.Pointer(&d.axes[i])) != nil || d.axes[i].max <= d.axes[i].min {
+			if device.Call(d.f, 0x80184540+uintptr(i), unsafe.Pointer(&d.axes[i])) != nil || d.axes[i].max <= d.axes[i].min {
 				return false
 			}
 			d.place[i] = d.scale(i, d.axes[i].value)
@@ -183,7 +185,7 @@ func (d *evDevice) event(kind, code int, value int32) {
 		// Some events are lost. The state of the keys tells which matter.
 		d.dropped, d.step = false, [2]int32{}
 		var now [96]byte
-		if control(d.f, evKeyState, unsafe.Pointer(&now)) == nil {
+		if device.Call(d.f, evKeyState, unsafe.Pointer(&now)) == nil {
 			for code := range 8 * len(now) {
 				d.key(code, now[code/8]>>(code%8)&1 != 0)
 			}

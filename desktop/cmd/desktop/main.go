@@ -1,6 +1,6 @@
 // Desktop is a Wayland compositor with a bar and a launcher.
 //
-//	desktop [-output drm,vnc] [-size 1280x800] [-keymap us] [program ...]
+//	desktop [-output drm,vnc] [-renderer auto] [-size 1280x800] [-keymap us] [program ...]
 package main
 
 import (
@@ -22,6 +22,7 @@ import (
 
 func main() {
 	outputs := flag.String("output", "headless", "where to show it, a list of drm (the screen of the machine), vnc and headless; the first decides the size")
+	renderer := flag.String("renderer", "auto", "software, gpu, or auto to take the GPU if there is one")
 	size := flag.String("size", "1280x800", "pixels of a screen that has no size of its own")
 	scale := flag.Int("scale", 0, "pixels per unit, 0 to choose by the size")
 	layout := flag.String("keymap", "us", "us, gb, de, ch or fr")
@@ -32,12 +33,12 @@ func main() {
 	flag.Parse()
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("desktop: ")
-	if err := run(*outputs, *size, *scale, *layout, *addr, *password, *socket, *stats, flag.Args()); err != nil {
+	if err := run(*outputs, *renderer, *size, *scale, *layout, *addr, *password, *socket, *stats, flag.Args()); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(outputs, size string, scale int, layout, addr, passwordFile, socket string, stats bool, program []string) error {
+func run(outputs, renderer, size string, scale int, layout, addr, passwordFile, socket string, stats bool, program []string) error {
 	var w, h int
 	if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err != nil || w < 320 || h < 240 {
 		return fmt.Errorf("size %q", size)
@@ -53,6 +54,7 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 		<-ready
 		s.Handle(e)
 	}
+	var card *os.File
 	opt := compositor.Options{Keymap: keys, Scale: scale, Socket: socket, Entries: compositor.Applications()}
 	for _, name := range strings.Split(outputs, ",") {
 		var screen output.Screen
@@ -70,7 +72,7 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 			defer in.Close()
 			sw, sh := d.Size()
 			log.Printf("display with %d by %d pixels, %d input devices", sw, sh, in.Count())
-			screen = d
+			screen, card = d, d.Card()
 		case "headless":
 			screen = &output.Headless{W: w, H: h}
 		case "vnc":
@@ -108,8 +110,20 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 			log.Printf("frame: drawn in %v, shown in %v, %d pixels", f.Draw.Round(time.Microsecond), f.Show.Round(time.Microsecond), f.Pixels)
 		}
 	}
-	software := &render.Software{}
-	opt.Renderer = software
+	switch renderer {
+	case "software":
+	case "auto", "gpu":
+		g, err := render.OpenGPU(card)
+		if err == nil {
+			defer g.Close()
+			opt.Renderer = g
+			log.Printf("drawn by the GPU with %s", g.Name())
+		} else if renderer == "gpu" {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown renderer %q", renderer)
+	}
 	if s, err = compositor.New(opt); err != nil {
 		return err
 	}
@@ -125,7 +139,7 @@ func run(outputs, size string, scale int, layout, addr, passwordFile, socket str
 			}
 			// A picture of the screen, for bug reports.
 			if f, err := os.Create("/tmp/desktop.png"); err == nil {
-				png.Encode(f, software.Pixels(nil))
+				png.Encode(f, s.Picture())
 				f.Close()
 				log.Printf("wrote %s", f.Name())
 			}

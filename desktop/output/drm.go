@@ -6,15 +6,16 @@ import (
 	"image"
 	"os"
 	"runtime"
-	"syscall"
 	"unsafe"
 
 	"github.com/adrianliechti/capybara/desktop/canvas"
+	"github.com/adrianliechti/capybara/desktop/internal/device"
+	"github.com/adrianliechti/capybara/desktop/render"
 )
 
 // DRM is the screen of the machine, through the kernel's own interface
-// (/dev/dri/card0). The picture is drawn in ordinary memory, which every driver
-// of a display has.
+// (/dev/dri/card0). A picture in ordinary memory goes to buffers that every
+// driver of a display has. One in the memory of its GPU stays where it is.
 type DRM struct {
 	f         *os.File
 	mode      drmMode
@@ -26,6 +27,7 @@ type DRM struct {
 	next      int
 	stale     [2][]image.Rectangle // what each buffer lacks
 	copies    bool                 // the driver copies parts of one buffer
+	fbs       map[*render.Buffer]uint32
 }
 
 type drmBuffer struct {
@@ -92,36 +94,6 @@ const (
 	drmMapDumb      = 0xc01064b3
 )
 
-func control(f *os.File, request uintptr, arg unsafe.Pointer) error {
-	c, err := f.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var errno syscall.Errno
-	if err := c.Control(func(fd uintptr) {
-		for {
-			_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(arg))
-			if errno != syscall.EINTR && errno != syscall.EAGAIN {
-				return
-			}
-		}
-	}); err != nil {
-		return err
-	}
-	runtime.KeepAlive(arg)
-	if errno != 0 {
-		return errno
-	}
-	return nil
-}
-
-func address[T any](s []T) uint64 {
-	if len(s) == 0 {
-		return 0
-	}
-	return uint64(uintptr(unsafe.Pointer(&s[0])))
-}
-
 // NewDRM opens the first card with a display. The first picture takes it over.
 func NewDRM() (*DRM, error) {
 	var last error = errors.New("no display")
@@ -149,18 +121,18 @@ func NewDRM() (*DRM, error) {
 
 func (d *DRM) start() error {
 	var r drmResources
-	if err := control(d.f, drmGetResources, unsafe.Pointer(&r)); err != nil {
+	if err := device.Call(d.f, drmGetResources, unsafe.Pointer(&r)); err != nil {
 		return err
 	}
 	crtcs, connectors := make([]uint32, r.crtcCount), make([]uint32, r.connectorCount)
-	r = drmResources{crtcs: address(crtcs), connectors: address(connectors), crtcCount: r.crtcCount, connectorCount: r.connectorCount}
-	if err := control(d.f, drmGetResources, unsafe.Pointer(&r)); err != nil {
+	r = drmResources{crtcs: device.Address(crtcs), connectors: device.Address(connectors), crtcCount: r.crtcCount, connectorCount: r.connectorCount}
+	if err := device.Call(d.f, drmGetResources, unsafe.Pointer(&r)); err != nil {
 		return err
 	}
 	runtime.KeepAlive(crtcs)
 	for _, id := range connectors {
 		if d.choose(id, crtcs) {
-			return d.add()
+			return nil
 		}
 	}
 	return errors.New("no display is connected")
@@ -169,12 +141,12 @@ func (d *DRM) start() error {
 // choose takes a connector if it has a display and a way to it.
 func (d *DRM) choose(id uint32, crtcs []uint32) bool {
 	c := drmConnector{id: id}
-	if control(d.f, drmGetConnector, unsafe.Pointer(&c)) != nil || c.connection != 1 || c.modeCount == 0 {
+	if device.Call(d.f, drmGetConnector, unsafe.Pointer(&c)) != nil || c.connection != 1 || c.modeCount == 0 {
 		return false
 	}
 	modes, encoders := make([]drmMode, c.modeCount), make([]uint32, c.encoderCount)
-	c = drmConnector{id: id, modes: address(modes), modeCount: c.modeCount, encoders: address(encoders), encoderCount: c.encoderCount}
-	if control(d.f, drmGetConnector, unsafe.Pointer(&c)) != nil {
+	c = drmConnector{id: id, modes: device.Address(modes), modeCount: c.modeCount, encoders: device.Address(encoders), encoderCount: c.encoderCount}
+	if device.Call(d.f, drmGetConnector, unsafe.Pointer(&c)) != nil {
 		return false
 	}
 	runtime.KeepAlive(modes)
@@ -187,7 +159,7 @@ func (d *DRM) choose(id uint32, crtcs []uint32) bool {
 	}
 	for _, id := range append([]uint32{c.encoder}, encoders...) {
 		e := drmEncoder{id: id}
-		if id == 0 || control(d.f, drmGetEncoder, unsafe.Pointer(&e)) != nil {
+		if id == 0 || device.Call(d.f, drmGetEncoder, unsafe.Pointer(&e)) != nil {
 			continue
 		}
 		if e.crtc != 0 {
@@ -207,16 +179,13 @@ func (d *DRM) choose(id uint32, crtcs []uint32) bool {
 // begin replaces what the display has shown so far with the first picture.
 func (d *DRM) begin(m *canvas.Image) error {
 	all := []image.Rectangle{image.Rect(0, 0, int(d.mode.width), int(d.mode.height))}
-	d.buffers[0].copy(m, all)
-	before := drmCRTC{id: d.crtc}
-	control(d.f, drmGetCRTC, unsafe.Pointer(&before))
-	connector := []uint32{d.connector}
-	set := drmCRTC{connectors: address(connector), count: 1, id: d.crtc, fb: d.buffers[0].id, valid: 1, mode: d.mode}
-	if err := control(d.f, drmSetCRTC, unsafe.Pointer(&set)); err != nil {
+	if err := d.add(); err != nil {
 		return err
 	}
-	runtime.KeepAlive(connector)
-	d.before, d.shows = before, true
+	d.buffers[0].copy(m, all)
+	if err := d.take(d.buffers[0].id); err != nil {
+		return err
+	}
 	// Drivers that copy the picture anyway want to know what has changed.
 	// Others show the memory itself, and two of them take turns.
 	d.copies = d.dirty(all) == nil
@@ -229,30 +198,73 @@ func (d *DRM) begin(m *canvas.Image) error {
 	return nil
 }
 
+// take makes the display ours.
+func (d *DRM) take(fb uint32) error {
+	before := drmCRTC{id: d.crtc}
+	device.Call(d.f, drmGetCRTC, unsafe.Pointer(&before))
+	connector := []uint32{d.connector}
+	set := drmCRTC{connectors: device.Address(connector), count: 1, id: d.crtc, fb: fb, valid: 1, mode: d.mode}
+	if err := device.Call(d.f, drmSetCRTC, unsafe.Pointer(&set)); err != nil {
+		return err
+	}
+	runtime.KeepAlive(connector)
+	d.before, d.shows = before, true
+	return nil
+}
+
+// flip shows a buffer from the next picture of the display on.
+func (d *DRM) flip(fb uint32) error {
+	flip := drmFlip{crtc: d.crtc, fb: fb, flags: 1}
+	if err := device.Call(d.f, drmPageFlip, unsafe.Pointer(&flip)); err != nil {
+		return err
+	}
+	var event [256]byte
+	_, err := d.f.Read(event[:])
+	return err
+}
+
+// Card is the device, for a GPU that has a screen.
+func (d *DRM) Card() *os.File { return d.f }
+
+func (d *DRM) ShowBuffer(b *render.Buffer) (bool, error) {
+	if b.Card != d.f {
+		return false, errors.ErrUnsupported
+	}
+	fb := d.fbs[b]
+	if fb == 0 {
+		arg := drmFB{width: uint32(b.W), height: uint32(b.H), pitch: b.Pitch, bpp: 32, depth: 24, handle: b.Handle}
+		if err := device.Call(d.f, drmAddFB, unsafe.Pointer(&arg)); err != nil {
+			return false, err
+		}
+		fb = arg.id
+		if d.fbs == nil {
+			d.fbs = map[*render.Buffer]uint32{}
+		}
+		d.fbs[b] = fb
+	}
+	if !d.shows {
+		return false, d.take(fb)
+	}
+	return true, d.flip(fb)
+}
+
 func (d *DRM) add() error {
 	w, h := uint32(d.mode.width), uint32(d.mode.height)
 	dumb := drmDumb{width: w, height: h, bpp: 32}
-	if err := control(d.f, drmCreateDumb, unsafe.Pointer(&dumb)); err != nil {
+	if err := device.Call(d.f, drmCreateDumb, unsafe.Pointer(&dumb)); err != nil {
 		return err
 	}
 	fb := drmFB{width: w, height: h, pitch: dumb.pitch, bpp: 32, depth: 24, handle: dumb.handle}
-	if err := control(d.f, drmAddFB, unsafe.Pointer(&fb)); err != nil {
+	if err := device.Call(d.f, drmAddFB, unsafe.Pointer(&fb)); err != nil {
 		return err
 	}
 	at := drmMap{handle: dumb.handle}
-	if err := control(d.f, drmMapDumb, unsafe.Pointer(&at)); err != nil {
-		return err
-	}
-	c, err := d.f.SyscallConn()
-	if err != nil {
+	if err := device.Call(d.f, drmMapDumb, unsafe.Pointer(&at)); err != nil {
 		return err
 	}
 	b := &drmBuffer{id: fb.id, handle: dumb.handle, pitch: dumb.pitch}
-	if err2 := c.Control(func(fd uintptr) {
-		b.data, err = syscall.Mmap(int(fd), int64(at.offset), int(dumb.size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
-	}); err2 != nil {
-		err = err2
-	}
+	var err error
+	b.data, err = device.Map(d.f, at.offset, int(dumb.size))
 	d.buffers = append(d.buffers, b)
 	return err
 }
@@ -262,8 +274,8 @@ func (d *DRM) dirty(changed []image.Rectangle) error {
 	for _, r := range changed {
 		clips = append(clips, drmClip{uint16(r.Min.X), uint16(r.Min.Y), uint16(r.Max.X), uint16(r.Max.Y)})
 	}
-	arg := drmDirty{fb: d.buffers[0].id, count: uint32(len(clips)), clips: address(clips)}
-	err := control(d.f, drmDirtyFB, unsafe.Pointer(&arg))
+	arg := drmDirty{fb: d.buffers[0].id, count: uint32(len(clips)), clips: device.Address(clips)}
+	err := device.Call(d.f, drmDirtyFB, unsafe.Pointer(&arg))
 	runtime.KeepAlive(clips)
 	return err
 }
@@ -288,13 +300,7 @@ func (d *DRM) Show(m *canvas.Image, changed []image.Rectangle) (bool, error) {
 	d.stale[d.next] = nil
 	d.next ^= 1
 	d.stale[d.next] = append(d.stale[d.next][:0], changed...)
-	flip := drmFlip{crtc: d.crtc, fb: b.id, flags: 1}
-	if err := control(d.f, drmPageFlip, unsafe.Pointer(&flip)); err != nil {
-		return false, err
-	}
-	var event [256]byte
-	_, err := d.f.Read(event[:])
-	return true, err
+	return true, d.flip(b.id)
 }
 
 func (b *drmBuffer) copy(m *canvas.Image, changed []image.Rectangle) {
@@ -314,10 +320,10 @@ func (b *drmBuffer) copy(m *canvas.Image, changed []image.Rectangle) {
 func (d *DRM) Close() error {
 	if d.before.valid != 0 && d.before.fb != 0 {
 		connector := []uint32{d.connector}
-		d.before.connectors, d.before.count = address(connector), 1
-		control(d.f, drmSetCRTC, unsafe.Pointer(&d.before))
+		d.before.connectors, d.before.count = device.Address(connector), 1
+		device.Call(d.f, drmSetCRTC, unsafe.Pointer(&d.before))
 		runtime.KeepAlive(connector)
 	}
-	control(d.f, drmDropMaster, nil)
+	device.Call(d.f, drmDropMaster, nil)
 	return d.f.Close()
 }

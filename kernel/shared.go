@@ -21,6 +21,7 @@ type sharedMemory struct {
 	file    bool   // memfd_create, with a size and seals
 	size    uint64
 	seals   uint32
+	object  uint32 // of the GPU, which knows the pages
 }
 
 func (p *process) mapShared(addr, length, prot, flags uint64) uint64 {
@@ -89,7 +90,11 @@ func (s *sharedMemory) page(offset, limit uint64) uintptr {
 }
 
 func (s *sharedMemory) release() {
-	if s.users--; s.users == 0 && s.root != 0 {
+	if s.users--; s.users == 0 && s.object != 0 {
+		cards.gpu.forget(s.object)
+		s.object = 0
+	}
+	if s.users == 0 && s.root != 0 {
 		s.free(s.root, 39)
 		s.root = 0
 	}

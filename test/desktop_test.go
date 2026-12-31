@@ -275,6 +275,35 @@ func TestDesktopDisplay(t *testing.T) {
 	}
 }
 
+// The GPU of a virtual machine draws what the CPU would. QEMU needs a display
+// with OpenGL for it.
+func TestDesktopGPU(t *testing.T) {
+	elf := os.Getenv("TEST_DESKTOP_GPU")
+	if elf == "" {
+		t.Skip("run make test-desktop-gpu")
+	}
+	path := filepath.Join(t.TempDir(), "apps.img")
+	image(t, "create", path, "256")
+	image(t, "import-image", path, "program", elf)
+	m := boot(t, append(diskArgs(path), "-display", os.Getenv("TEST_DISPLAY"), "-device", "virtio-gpu-gl-device,xres=800,yres=600")...)
+	checkKernel(t, m.until(prompt))
+	free := m.free()
+	for _, cpus := range []string{"1", "4"} {
+		name := "gpu" + cpus
+		m.expect("write "+name+".vm image=program guest=native display=on memory=256 arg=-test.v arg=-test.run=GPU cpus="+cpus, "")
+		m.start(name, "RUN   TestGPU")
+		m.gone(name)
+		m.send("log " + name)
+		log := m.until(prompt)
+		if !strings.Contains(log, "--- PASS: TestGPU") {
+			t.Fatal(log)
+		}
+		if now := m.free(); now != free {
+			t.Fatalf("the GPU leaked memory, %d -> %d KiB", free, now)
+		}
+	}
+}
+
 // write types a text on a US keyboard.
 func (q *monitor) write(text string) {
 	q.t.Helper()

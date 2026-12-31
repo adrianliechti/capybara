@@ -77,8 +77,12 @@ func (q *Quad) plain() bool {
 type Renderer interface {
 	Resize(w, h int) error
 	Draw(quads []Quad, changed []image.Rectangle) error
-	// Pixels returns the picture for screens that need it in memory.
-	Pixels(changed []image.Rectangle) *canvas.Image
+	// Pixels returns the picture for screens that need it in memory. It is
+	// valid until the next Draw.
+	Pixels() *canvas.Image
+	// Buffer returns the picture for screens that can show it where it is, or
+	// nil.
+	Buffer() *Buffer
 	Name() string
 }
 
@@ -92,7 +96,9 @@ func (s *Software) Resize(w, h int) error {
 	return nil
 }
 
-func (s *Software) Pixels([]image.Rectangle) *canvas.Image { return s.screen }
+func (s *Software) Pixels() *canvas.Image { return s.screen }
+
+func (s *Software) Buffer() *Buffer { return nil }
 
 func (s *Software) Draw(quads []Quad, changed []image.Rectangle) error {
 	for i := range quads {
@@ -113,16 +119,19 @@ func Paint(m *canvas.Image, quads []Quad, changed []image.Rectangle) {
 	}
 }
 
-func paint(m *canvas.Image, quads []Quad, r image.Rectangle) {
-	// What an opaque quad covers does not need drawing.
-	first := 0
+// lowest returns the first quad that shows in r: what an opaque one covers does
+// not need drawing.
+func lowest(quads []Quad, r image.Rectangle) int {
 	for i := len(quads) - 1; i > 0; i-- {
 		if q := &quads[i]; q.opaque() && r.In(q.At) {
-			first = i
-			break
+			return i
 		}
 	}
-	for i := first; i < len(quads); i++ {
+	return 0
+}
+
+func paint(m *canvas.Image, quads []Quad, r image.Rectangle) {
+	for i := lowest(quads, r); i < len(quads); i++ {
 		q := &quads[i]
 		part := r.Intersect(q.At)
 		if part.Empty() {

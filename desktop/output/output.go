@@ -7,6 +7,7 @@ import (
 	"image"
 
 	"github.com/adrianliechti/capybara/desktop/canvas"
+	"github.com/adrianliechti/capybara/desktop/render"
 )
 
 // Screen shows a picture.
@@ -18,6 +19,13 @@ type Screen interface {
 	// it can take the next one, and tells so.
 	Show(m *canvas.Image, changed []image.Rectangle) (paced bool, err error)
 	Close() error
+}
+
+// Direct is a screen that can show the picture of a GPU where it is, all of it.
+// It returns errors.ErrUnsupported for a GPU that is not on the same card, and
+// gets the picture with Show then.
+type Direct interface {
+	ShowBuffer(b *render.Buffer) (paced bool, err error)
 }
 
 // The events of input devices. The codes are those of Linux.
