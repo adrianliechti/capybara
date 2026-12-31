@@ -1,0 +1,16 @@
+github.com/adrianliechti/go-cli v0.2.1 h1:WbL1uvHtYVBGnQJCTnKe1hSprm9szBHltY8+LGJvyQ8=
+github.com/adrianliechti/go-cli v0.2.1/go.mod h1:yUc+Nguq7Wsn+DbY+b2pxF9NbW95o7fvcsGHDxahECQ=
+github.com/adrianliechti/scout v0.3.5 h1:y9Ns4j/i2epMwpEnlGLv4SE00vQztWG1r8ytTUnCN3M=
+github.com/adrianliechti/scout v0.3.5/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
+github.com/adrianliechti/terminal v0.0.4 h1:uA3qf8+7LUK7XiM+6nIFXPQOLqh31+R7CxUOjdE/aSc=
+github.com/adrianliechti/terminal v0.0.4/go.mod h1:C+PwCDfy6zi+M6a5y5sj/X82wDJKY0YVGOt1onyVq74=
+github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
+github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
+golang.org/x/image v0.49.0 h1:Qtqdy1fMtVp/Lg1555q6Xv/m6KmImY62ehi5b+qsbxI=
+golang.org/x/image v0.49.0/go.mod h1:Z/n6QWDp5NMaE+pq/cGnoSYXTDNMrrvXbw32qa2azgM=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+golang.org/x/term v0.45.0 h1:NwWyBmoJCbfTHpxrWoZ9C6/VxOf7ic219I8xZZFdrf0=
+golang.org/x/term v0.45.0/go.mod h1:9aqxs0blBcrm/n0L9QW0aRVD+ktan8ssZromtqJC43w=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=

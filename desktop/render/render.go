@@ -18,6 +18,14 @@ type Texture struct {
 	Data    any               // of the renderer
 }
 
+// FromRGBA makes a texture of a Go image.
+func FromRGBA(m *image.RGBA) *Texture {
+	t := NewTexture(m.Rect.Dx(), m.Rect.Dy())
+	t.Image.SetRGBA(image.Point{}, m, m.Rect)
+	t.Opaque = m.Opaque()
+	return t
+}
+
 // NewTexture makes a transparent texture.
 func NewTexture(w, h int) *Texture {
 	t := &Texture{Image: canvas.New(w, h)}
@@ -92,16 +100,20 @@ func (s *Software) Draw(quads []Quad, changed []image.Rectangle) error {
 			t.stale = nil
 		}
 	}
-	for _, r := range changed {
-		s.draw(quads, r.Intersect(s.screen.Bounds()))
-	}
+	Paint(s.screen, quads, changed)
 	return nil
 }
 
-func (s *Software) draw(quads []Quad, r image.Rectangle) {
-	if r.Empty() {
-		return
+// Paint draws parts of a picture with the CPU.
+func Paint(m *canvas.Image, quads []Quad, changed []image.Rectangle) {
+	for _, r := range changed {
+		if r = r.Intersect(m.Bounds()); !r.Empty() {
+			paint(m, quads, r)
+		}
 	}
+}
+
+func paint(m *canvas.Image, quads []Quad, r image.Rectangle) {
 	// What an opaque quad covers does not need drawing.
 	first := 0
 	for i := len(quads) - 1; i > 0; i-- {
@@ -118,15 +130,15 @@ func (s *Software) draw(quads []Quad, r image.Rectangle) {
 		}
 		switch {
 		case q.Texture == nil:
-			s.screen.Blend(part, q.Color)
+			m.Blend(part, q.Color)
 		case !q.plain():
-			s.screen.Scale(q.At, q.Texture.Image, q.SX, q.SY, q.SW, q.SH, part)
+			m.Scale(q.At, q.Texture.Image, q.SX, q.SY, q.SW, q.SH, part)
 		default:
 			from := part.Sub(q.At.Min).Add(image.Pt(int(q.SX), int(q.SY)))
 			if q.Texture.Opaque {
-				s.screen.Copy(part.Min, q.Texture.Image, from)
+				m.Copy(part.Min, q.Texture.Image, from)
 			} else {
-				s.screen.Draw(part.Min, q.Texture.Image, from)
+				m.Draw(part.Min, q.Texture.Image, from)
 			}
 		}
 	}
