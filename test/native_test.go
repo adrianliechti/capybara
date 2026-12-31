@@ -189,7 +189,7 @@ func TestNativeWriteback(t *testing.T) {
 	if elf == "" {
 		t.Skip("run make test-native")
 	}
-	for _, mode := range []string{"exit", "sparse", "idle", "busy"} {
+	for _, mode := range []string{"exit", "sparse", "idle", "busy", "append"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "outer.img")
@@ -221,9 +221,12 @@ func TestNativeWriteback(t *testing.T) {
 				m.stop()
 			} else {
 				m.send("attach writer")
-				if mode == "idle" {
+				switch mode {
+				case "append":
+					m.until("other file synced\n")
+				case "idle":
 					m.until("timer elapsed\n")
-				} else {
+				case "busy":
 					m.until("writing pages\n")
 					time.Sleep(9 * time.Millisecond)
 				}
@@ -237,6 +240,16 @@ func TestNativeWriteback(t *testing.T) {
 			image(t, "export", path, "home", home)
 			diskTool(t, "--native", "check", home)
 			raw := []byte(diskTool(t, "--native", "cat", home, "record"))
+			if mode == "append" {
+				if got := diskTool(t, "--native", "cat", home, "other"); got != "durable" {
+					t.Fatalf("lost synced file: %q", got)
+				}
+				prefix := bytes.Repeat([]byte{'a'}, (1<<20)-17)
+				if !bytes.Equal(raw, prefix) && !bytes.Equal(raw, append(prefix, bytes.Repeat([]byte{'b'}, 507)...)) {
+					t.Fatalf("bad append after abrupt stop: %d bytes, %d zeros", len(raw), bytes.Count(raw, []byte{0}))
+				}
+				return
+			}
 			if len(raw) != 2<<20+256<<10 {
 				t.Fatal("wrong file length", len(raw))
 			}

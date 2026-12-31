@@ -123,6 +123,8 @@ See the [architecture diagram and kernel notes](docs/kernel.md) for the memory m
 
 The bare kernel and disk utility use only local packages and the Go toolchain. The management service uses `x/crypto/ssh` and `pkg/sftp`. The launcher builds in a generated Go workspace with the sibling modules. The first build may download dependencies. It reads `../mola/shell/assets/debian.erofs.zst` and `../timmy/cli/assets/guest.erofs.zst`. Override the checkout paths with `ROOMETTE`, `MOLA` and `TIMMY`. One [launcher](guest/main.go) holds both guests and builds directly against the selected checkouts. Without `../timmy`, it has Mola alone.
 
+For persistent guests, use [Roomette 771c846](https://github.com/adrianliechti/roomette/commit/771c8461adac09d511e5d98d39ec5a33216ab957) or a later revision with the same fix. Roomette mounts the first data disk and Timmy mounts the additional named volumes. Both use ext4's `buffered_iomap` option to prevent a zero-filled tail if a guest stops during an append. Applications still need to sync writes they must keep.
+
 ## Try the network
 
 At `capybara:/>`, run the following commands.
@@ -213,7 +215,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 
 | Command | Coverage |
 | --- | --- |
-| `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, the terminal, descriptor passing and HTTP/2 |
+| `make test-native` | Run a stock Go Linux application directly, including files, fork, exec, signals, profiling, the terminal, descriptor passing and HTTP/2. Check WFS2 append recovery after an abrupt stop |
 | `make test-scale` | Check 63 process slots, 4,096 descriptors, copy-on-write, recovery from a failed fork and parallel pipe transfers |
 | `make test-rust`, `make test-rust-dynamic` (optional) | Run Rust and launch a Go helper. The static test needs rustc with a musl target. The GNU test uses Docker Buildx |
 | `make test-busybox` (optional) | Download a verified static BusyBox and run a shell script with pipes and background processes |
@@ -226,7 +228,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-go-dynamic-stdlib`, `make test-rust-dynamic-stdlib`, `make test-python-dynamic-stdlib` (optional) | Run the corresponding upstream tests with a Linux dynamic linker |
 | `make vet-guests` | Run Go’s static checks on the bundled management service and the guest launcher for the selected architecture |
 | `make test-mola` | Verify that the stock hello example uses the software CPU, then exercise Mola's Debian and restart it |
-| `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, restart offline and reject damaged downloads |
+| `make test-timmy` | Pull from public and private test registries, publish TCP and UDP ports, mount volumes and host files, check append recovery on two disks, restart offline and reject damaged downloads |
 | `make test-compose` | Check Compose files, DNS, dependencies, health checks, exec and storage. On QEMU virt and microvm, a run with `MMU=software` also starts concurrent services with the shadow MMU |
 | `make test-ssh` | Use OpenSSH and SFTP, verify password and public-key access, attach to guests, forward a local port and upgrade an older management disk |
 | `make test-postgres` (optional) | Run the official PostgreSQL image across reboots, then connect from a second service and run SQL via Compose exec |

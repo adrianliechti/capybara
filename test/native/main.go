@@ -1834,9 +1834,36 @@ func journalWrites() {
 	check(os.Remove("side"))
 }
 
+// Keep both descriptors open. Syncing another file must not make the
+// unsynced length of an append durable ahead of its bytes.
+func pendingAppend() {
+	log, err := os.OpenFile("record", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	check(err)
+	other, err := os.Create("other")
+	check(err)
+	// Cross a 1 MiB chunk boundary starting inside a sector.
+	_, err = log.Write(bytes.Repeat([]byte{'a'}, (1<<20)-17))
+	check(err)
+	check(log.Sync())
+	check(other.Sync())
+	_, err = log.Write(bytes.Repeat([]byte{'b'}, 507))
+	check(err)
+	_, err = other.WriteString("durable")
+	check(err)
+	check(other.Sync())
+	fmt.Println("other file synced")
+	time.Sleep(time.Minute)
+	runtime.KeepAlive(log)
+	runtime.KeepAlive(other)
+}
+
 // Write a durable prefix, then leave the last write to close, exit or
 // the timer. The power-loss case changes whole pages until QEMU stops.
 func writeback(mode string) {
+	if mode == "append" {
+		pendingAppend()
+		return
+	}
 	const page = 4096
 	f, err := os.Create("record")
 	check(err)

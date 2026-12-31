@@ -264,6 +264,46 @@ func TestTimmyRun(t *testing.T) {
 	m.stop()
 }
 
+// A commit for another file must never publish an append's length ahead
+// of its data. Cover both the disk mounted by Roomette and the next one,
+// which Timmy mounts itself. The unsynced append may be lost.
+func TestTimmyAppendRecovery(t *testing.T) {
+	hub := newRegistry(t)
+	path := filepath.Join(t.TempDir(), "disk.img")
+	image(t, "create", path, "16384")
+	start := func() *machine {
+		t.Helper()
+		m := boot(t, diskArgs(path)...)
+		m.until(prompt)
+		m.send("timmy run -it -v first:/a -v second:/b " + hub.at + "box")
+		m.until(box)
+		return m
+	}
+	m := start()
+	m.ask(box, "echo first >/a/log && echo first >/b/log && sync && echo ready", "\nready\n")
+	m.ask(box, "for d in /a /b; do echo second >>$d/log && "+
+		"echo done | busybox dd of=$d/other conv=fsync || break; echo $d-flushed; done", "\n/b-flushed\n")
+	if err := m.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	m.cmd.Wait()
+	image(t, "check", path)
+	m = start()
+	for _, dir := range []string{"/a", "/b"} {
+		m.ask(box, "cat "+dir+"/other", "\ndone\n")
+		m.send("echo start; cat " + dir + "/log; echo end")
+		got := m.until(box)
+		_, data, ok := strings.Cut(got, "\nstart\n")
+		if !ok || data != "first\nend\n"+box && data != "first\nsecond\nend\n"+box {
+			t.Errorf("bad file after abrupt stop on %s: %q", dir, got)
+		}
+	}
+	m.send("exit")
+	m.until("Roomette exited with status 0\n")
+	m.until(prompt)
+	m.stop()
+}
+
 // The remote shell starts the same temporary guests as the local console.
 // It only takes over the terminal for a foreground run.
 func TestTimmyConsole(t *testing.T) {
