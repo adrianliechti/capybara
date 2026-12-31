@@ -189,21 +189,28 @@ func TestNativeWriteback(t *testing.T) {
 	if elf == "" {
 		t.Skip("run make test-native")
 	}
-	for _, mode := range []string{"exit", "idle", "busy"} {
+	for _, mode := range []string{"exit", "sparse", "idle", "busy"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "outer.img")
 			image(t, "create", path, "128")
 			image(t, "import-image", path, "program", elf)
 			m := withDisk(t, path)
-			m.expect("volume create home 64", "")
+			if mode == "sparse" {
+				// A 12 GiB allocation map leaves only 64 KiB of transfer
+				// space in the last mount block. Only written chunks take
+				// space on the 128 MiB backing disk.
+				m.expect("volume create home 12288", "")
+			} else {
+				m.expect("volume create home 64", "")
+			}
 			m.expect("write writer.vm guest=native image=program files=home cpus=4 arg=writeback arg="+mode, "")
 			free := m.free()
 			m.send("start writer")
 			if out := m.until(prompt); !strings.Contains(out, "Started process") {
 				t.Fatal(out)
 			}
-			if mode == "exit" {
+			if mode == "exit" || mode == "sparse" {
 				if exit := m.until(prompt); !strings.Contains(exit, "writer exited with status 0") {
 					m.send("log writer")
 					t.Fatal(exit, m.until(prompt))

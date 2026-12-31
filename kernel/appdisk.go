@@ -100,7 +100,7 @@ func (p *process) mountFiles() bool {
 	d, target := openAppDisk(name, p.config.Grow, p.config.Writeback)
 	ok := d != nil && d.mount(name, target, p.appDirs())
 	if ok {
-		d.writeback = p.config.Writeback && d.backing.store != nil && len(d.buffer) >= transferMax
+		d.writeback = p.config.Writeback && d.backing.store != nil
 		p.app.disk = d
 	}
 	if name != nil {

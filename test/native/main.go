@@ -1856,6 +1856,15 @@ func writeback(mode string) {
 		check(err)
 		require(n == page, "short overwrite")
 	}
+	if mode == "sparse" {
+		// Both failed writes must return a borrowed frame even when
+		// no bytes were accepted. The host checks free memory at exit.
+		for _, op := range []uintptr{syscall.SYS_PWRITE64, syscall.SYS_PWRITEV} {
+			_, _, errno := syscall.Syscall6(op, f.Fd(), 1, 1, 0, 0, 0)
+			require(errno == syscall.EFAULT, "bad write address")
+		}
+		mode = "exit"
+	}
 	if mode == "exit" {
 		overwritePeers()
 		journalWrites()

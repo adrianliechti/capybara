@@ -366,7 +366,7 @@ A database can write its log normally, then call `fdatasync` once for a group of
 
 #### Limits and recovery
 
-The [buffer](../kernel/writeback.go) holds up to **2 MiB total** across private mounts. One file can use the entire budget. Up to four files can share it in 512 KiB ranges. The first write starts a **5 ms** timer. Later writes cannot postpone it. Device waits and time in the kernel can delay completion. Always use a sync call for a durability guarantee.
+The [buffer](../kernel/writeback.go) holds up to **2 MiB total** across private mounts. One file can use the entire budget. Up to four files can share it in 512 KiB ranges. When the volume maps leave less than 256 KiB in the mount buffer, even the first write can borrow the shared memory. A large sparse volume needs no extra permanent write buffer. The first write starts a **5 ms** timer. Later writes cannot postpone it. Device waits and time in the kernel can delay completion. Always use a sync call for a durability guarantee.
 
 Capybara commits on a full range, at a 2 MiB boundary, on a conflicting operation, when closing the file and at unmount. A reader or a new private mapping sees the updated file. A read or sync of another file can leave the first file buffered. Operations that need a consistent filesystem view can commit all files. Holes, insufficient memory or disk space, and transfers that do not fit can take the synchronous path.
 

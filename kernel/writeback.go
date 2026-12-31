@@ -47,6 +47,10 @@ func (s *volumeStore) commitWindow(w *writeWindow) {
 			}
 		}
 	}
+	s.releaseUnusedFrame()
+}
+
+func (s *volumeStore) releaseUnusedFrame() {
 	if s.pending == nil && s.writeFrame != 0 {
 		if !frames.ReleaseBlock(s.writeFrame) {
 			panicText("write block not in use")
@@ -115,6 +119,9 @@ func (p *process) lockWrite(f *description, addr, count, at uint64, vector, adva
 		if n := p.bufferWrite(f, addr, count, at, vector, advance, atEnd); n != 0 {
 			return n
 		}
+		// A bad address or oversized transfer can abandon a borrowed
+		// frame before the first window has been published.
+		store.releaseUnusedFrame()
 	}
 	store.commitWrites()
 	return d.writeErr
@@ -218,6 +225,14 @@ func (p *process) bufferWrite(f *description, addr, count, at uint64, vector, ad
 func (s *volumeStore) newWindow(d *appDisk) (*writeWindow, []byte) {
 	first := &s.windows[0]
 	if s.pending == nil {
+		// The allocation maps can leave less than one full transfer
+		// in the final mount block. Borrow the normal writeback frame
+		// on demand. Under pressure, small writes still fit locally.
+		if len(d.buffer) < transferMax {
+			if area := s.borrowFrame(d); area != nil {
+				return first, area
+			}
+		}
 		return first, d.buffer
 	}
 	const part = blockSize / uint64(len(s.windows))
@@ -244,15 +259,22 @@ func (s *volumeStore) newWindow(d *appDisk) (*writeWindow, []byte) {
 // for the new draft and for copies of outer chunks shared with clones.
 func (s *volumeStore) growWindow() bool {
 	w := &s.windows[0]
-	if frames.Free() < 96<<20 || w.disk.large.Free() < 4*fs.ChunkSize || s.Free() < 8*fs.ChunkSize {
+	area := s.borrowFrame(w.disk)
+	if area == nil {
 		return false
 	}
-	frame := frames.Block()
-	if frame == 0 {
-		return false
-	}
-	area := physicalMemory(frame, blockSize)
 	buffer.Copy(area, w.area[:w.n])
-	s.writeFrame, w.area = frame, area
+	w.area = area
 	return true
+}
+
+func (s *volumeStore) borrowFrame(d *appDisk) []byte {
+	if frames.Free() < 96<<20 || d.large.Free() < 4*fs.ChunkSize || s.Free() < 8*fs.ChunkSize {
+		return nil
+	}
+	s.writeFrame = frames.Block()
+	if s.writeFrame == 0 {
+		return nil
+	}
+	return physicalMemory(s.writeFrame, blockSize)
 }
