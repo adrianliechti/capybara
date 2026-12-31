@@ -3,8 +3,9 @@
 //	vnc 127.0.0.1:5900 key:super type:foot key:enter wait:2 shot:desktop.png
 //
 // Steps are move:X,Y click:X,Y right:X,Y double:X,Y down:X,Y up:X,Y
-// scroll:N key:ctrl+c type:TEXT wait:SECONDS size:WxH shot:FILE and still:N,
-// which waits until nothing changes for N seconds.
+// scroll:X,Y,N key:ctrl+c type:TEXT wait:SECONDS size:WxH shot:FILE and still:N,
+// which waits until nothing changes for N seconds. VNC_PASSWORD has the
+// password, if there is one.
 package main
 
 import (
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/adrianliechti/capybara/desktop/output"
 )
 
 var keys = map[string]uint32{
@@ -79,7 +82,12 @@ func dial(addr string, raw bool) (*client, error) {
 	io.ReadFull(c.r, b[:12])
 	conn.Write([]byte("RFB 003.008\n"))
 	io.ReadFull(c.r, b[:2])
-	conn.Write([]byte{1})
+	conn.Write(b[1:2])
+	if b[1] == 2 {
+		var challenge [16]byte
+		io.ReadFull(c.r, challenge[:])
+		conn.Write(output.Answer(os.Getenv("VNC_PASSWORD"), challenge))
+	}
 	io.ReadFull(c.r, b[:4])
 	conn.Write([]byte{1})
 	if _, err := io.ReadFull(c.r, b[:24]); err != nil {

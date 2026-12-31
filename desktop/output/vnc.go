@@ -216,7 +216,7 @@ func (c *viewer) greet() error {
 		if _, err := io.ReadFull(c.r, answer[:]); err != nil {
 			return err
 		}
-		if subtle.ConstantTimeCompare(encrypt(c.v.password, challenge), answer[:]) != 1 {
+		if subtle.ConstantTimeCompare(Answer(c.v.password, challenge), answer[:]) != 1 {
 			time.Sleep(time.Second)
 			c.conn.Write([]byte{0, 0, 0, 1, 0, 0, 0, 14})
 			io.WriteString(c.conn, "wrong password")
@@ -242,8 +242,9 @@ func (c *viewer) greet() error {
 	return err
 }
 
-// encrypt is the DES of VNC, with the bits of the key turned around.
-func encrypt(password string, challenge [16]byte) []byte {
+// Answer is what a viewer sends for a password. It is the DES of VNC, with
+// the bits of the key turned around.
+func Answer(password string, challenge [16]byte) []byte {
 	var key [8]byte
 	copy(key[:], password)
 	for i := range key {

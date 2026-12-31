@@ -638,6 +638,34 @@ test-desktop-abi: all $(BUILD)/disk
 	$(TEST_ENV) TEST_DESKTOP="$(BUILD_ABS)/desktop-abi.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestDesktopABI$$' -count=1 -v ./test
 
+# A desktop with a terminal and the Scout browser. All of them are ordinary
+# Linux programs, in modules of their own, see desktop/. The same volume
+# serves a card for a Pi and QEMU.
+DESKTOP := $(BUILD)/desktop
+DESKTOP_MIB ?= 256
+DESKTOP_PROGRAMS := $(DESKTOP)/compositor $(DESKTOP)/terminal $(DESKTOP)/scout
+DESKTOP_APPLETS := sh ash cat chmod clear cp cut date dd df dirname du echo env expr false \
+	find grep head hexdump kill less ln ls mkdir more mv nc printenv ps pwd rm rmdir sed \
+	seq sleep sort stat stty tail tar tee test top touch tr true uname uniq vi wc wget which xargs yes
+.PHONY: FORCE
+$(DESKTOP)/compositor: DESKTOP_MAIN := cmd/desktop
+$(DESKTOP)/terminal: DESKTOP_MAIN := apps/terminal
+$(DESKTOP)/scout: DESKTOP_MAIN := apps/scout
+$(DESKTOP_PROGRAMS): FORCE
+	@mkdir -p $(@D)
+	cd desktop/$(DESKTOP_MAIN) && $(TARGET) $(NATIVE_GO) build -trimpath -ldflags="-s -w" -o "$(BUILD_ABS)/desktop/$(@F)" .
+
+.PHONY: desktop desktop-disk run-desktop
+desktop: $(DESKTOP)/files.img
+$(DESKTOP)/files.img: $(DESKTOP_PROGRAMS) $(NATIVE_BUSYBOX) $(BUILD)/disk $(wildcard desktop/files/*)
+	rm -rf $(DESKTOP)/root "$@"
+	mkdir -p $(DESKTOP)/root/bin $(DESKTOP)/root/usr/share/applications $(DESKTOP)/root/home
+	cp $(DESKTOP)/terminal $(DESKTOP)/scout $(DESKTOP)/root/bin/
+	cp $(NATIVE_BUSYBOX) $(DESKTOP)/root/bin/busybox
+	for name in $(DESKTOP_APPLETS); do ln -s busybox $(DESKTOP)/root/bin/$$name; done
+	cp desktop/files/*.desktop $(DESKTOP)/root/usr/share/applications/
+	$(BUILD)/disk --native create "$@" $(DESKTOP_MIB) $(DESKTOP)/root
+
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
 test-scale: all $(BUILD)/disk
