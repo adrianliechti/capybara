@@ -20,6 +20,8 @@ The same kernel as on QEMU runs from an SD card, with files, volumes, Linux gues
 
 `make pi-base` builds only the first and needs none of them.
 
+`make desktop-card` builds `build/pi/capybara-desktop.img`, which starts the experimental [desktop](desktop.md) with a terminal and a browser. It has run on an emulated Pi 5 but **not yet on a board**.
+
 Two experimental drivers are **off by default**. Enable either or both when building a card or an update. Use the same options on subsequent builds to retain the drivers.
 
 ```sh

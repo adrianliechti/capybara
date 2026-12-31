@@ -8,7 +8,7 @@ make run-desktop ARCH=amd64 PLATFORM=pc            # a PC with USB devices
 make run-desktop DESKTOP_WINDOW=vnc=:1 DESKTOP_SCREEN=1920x1080
 ```
 
-The first start creates `build/desktop/disk.img`. Answer the questions on the serial console or the screen, and the desktop follows. Later starts keep the disk. `make desktop-disk` makes a new one with the current programs and **discards the files in the old one**.
+The first start creates `build/desktop/disk.img`. The desktop starts by itself and covers the question for a password. Answer it on the serial console, or press Ctrl-Alt-F1 for the console on the screen and Ctrl-Alt-F2 to return. A machine with a USB keyboard first asks for its layout. Later starts keep the disk. `make desktop-disk` makes a new one with the current programs and **discards the files in the old one**.
 
 ## On a Raspberry Pi 5
 
@@ -83,7 +83,7 @@ A native guest gets the devices with [`display=on`](machines.md#describe-a-guest
 | `memfd_create` | Shared mappings, seals, passing with `SCM_RIGHTS` | Huge pages, executable mappings |
 | `/dev/ptmx`, `/dev/pts` | Pseudo-terminals with line editing, sizes, foreground groups and hangup | Packet mode |
 
-One USB keyboard works at a time, as on the console. A PS/2 mouse, such as a laptop's touchpad, has no driver.
+One USB keyboard works at a time, as on the console. A PS/2 mouse, such as a laptop's touchpad, has no driver. The directories `/dev/dri` and `/dev/input` cannot be listed, so a program has to open the devices by name.
 
 `make test-desktop-abi` checks these interfaces and takes the part of the monitor and the keyboard.
 
@@ -122,4 +122,5 @@ Neither exists yet.
 | | |
 | --- | --- |
 | Tested in QEMU | ARM64 and x86-64 with VirtIO devices. A PC with the picture of its UEFI firmware, and a USB or PS/2 keyboard, USB mouse and tablet |
+| Tried on an [emulated Pi 5](raspberry-pi.md#run-and-test-without-a-board) | The card starts the desktop by itself. Terminal and Scout work with a USB keyboard, mouse and tablet behind a hub. This is no automatic test. Keys typed 15 ms apart got lost while programs started, but none at 50 ms. Whether a board does the same is open |
 | Not tried yet | **A physical Pi 5**, other real hardware |

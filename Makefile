@@ -669,8 +669,8 @@ $(DESKTOP)/files.img: $(DESKTOP_PROGRAMS) $(NATIVE_BUSYBOX) $(BUILD)/disk $(wild
 	cp desktop/files/*.desktop $(DESKTOP)/root/usr/share/applications/
 	$(BUILD)/disk --native create "$@" $(DESKTOP_MIB) $(DESKTOP)/root
 
-# A disk or card starts the desktop by itself, once somebody has answered the
-# questions of the first start. Making it again discards what was in it.
+# A disk or card starts the desktop by itself. Making it again discards what
+# was in it.
 DESKTOP_DISK_MIB ?= 2048
 define desktop_volumes
 	$(BUILD)/disk import-image "$(1)" desktop $(DESKTOP)/compositor

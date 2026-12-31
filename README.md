@@ -6,6 +6,8 @@ For a **Raspberry Pi 4 or 5**, `task build:pi` builds [SD cards](docs/raspberry-
 
 For a **cloud server**, see [Capybara on a Hetzner Cloud server](docs/hetzner.md).
 
+An experimental [desktop](docs/desktop.md) shows Wayland windows, a terminal and a browser. `make run-desktop` starts it in QEMU.
+
 ## Run in QEMU
 
 The Go module is `github.com/adrianliechti/capybara`. From its root directory, choose an image.
@@ -219,6 +221,7 @@ The suites also run alone, for ARM64 or with `ARCH=amd64` in front.
 | `make test-scale` | Check 63 process slots, 4,096 descriptors, copy-on-write, recovery from a failed fork and parallel pipe transfers |
 | `make test-rust`, `make test-rust-dynamic` (optional) | Run Rust and launch a Go helper. The static test needs rustc with a musl target. The GNU test uses Docker Buildx |
 | `make test-busybox` (optional) | Download a verified static BusyBox and run a shell script with pipes and background processes |
+| `make test-desktop-abi`, `make test-desktop` (optional) | Check the [screen, input and pseudo-terminals](docs/desktop.md#interfaces-of-the-kernel) for native programs, then use the whole desktop with its terminal and browser |
 | `make test-dynamic` (optional) | Run [dynamically linked C and Go programs](docs/native.md#dynamic-linking), including plugins, threads and subprocesses. Defaults to musl. Use `LIBC=glibc` for glibc |
 | `make test-python-dynamic`, `make test-duckdb-dynamic` (optional) | Test GNU Python with the DuckDB wheel and the published musl CLI |
 | `make test-python` (optional) | Run [CPython](docs/native.md#python), asyncio, subprocesses and persistent SQLite |
