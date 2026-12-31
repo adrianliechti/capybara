@@ -179,7 +179,7 @@ func (p *process) walkPath(dir uint64, raw []byte, n int, out []byte, follow, mk
 		}
 		// A fresh volatile disk is mounted on its first write. These
 		// directories already exist for the virtual files it overlays.
-		if p.app.disk == nil && p.standardDir(out[:end]) {
+		if p.app.disk == nil && p.standardDir(out[:end]) || len(b) != 0 && deviceDir(out[:end]) {
 			continue
 		}
 		if underFD(out[:end]) {
@@ -342,6 +342,9 @@ func (p *process) openAt(path []byte, flags, mode uint64) uint64 {
 				}
 			}
 		}
+	}
+	if (value.kind == ptyMaster || value.kind == ptySlave) && flags&pathOnly == 0 {
+		return p.openPTY(value.id, flags)
 	}
 	fd := p.newFile(value.kind, flags&^(createFile|exclusiveFile|truncateFile), value.id)
 	if f := p.file(fd); f != nil {

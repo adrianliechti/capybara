@@ -23,6 +23,7 @@ const (
 	initialFlags   = 0x202      // IF and reserved bit 1
 	epollSize      = 12
 	statWords      = 18
+	statDevice     = 5 // st_rdev
 )
 
 // Slots 0..5 hold Linux syscall arguments, 8 holds RAX. The register
@@ -250,6 +251,8 @@ func (r *registers) syscallNumber() uint64 {
 		return 59 // pipe2
 	case 316:
 		return 276 // renameat2
+	case 319:
+		return 279 // memfd_create
 	case 436, 439, 452:
 		return r.x[8]
 	case 0:

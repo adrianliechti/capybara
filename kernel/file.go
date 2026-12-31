@@ -29,6 +29,9 @@ const (
 	kvmVMFile
 	kvmCPUFile
 	kvmDeviceFile
+	memoryFile // memfd_create
+	ptyMaster
+	ptySlave
 
 	nonblock     = 0x800
 	closeOnExec  = 0x80000
@@ -88,7 +91,8 @@ type application struct {
 	pipes      [128]pipe
 	sources    fileSnapshots
 	copies     forkRefs
-	shared     [64]sharedMemory
+	shared     [256]sharedMemory
+	ptys       [maxPTYs]*pty
 	nextKey    uint64
 	charged    uint64
 	scope      uint32
@@ -267,6 +271,10 @@ func (p *process) dropFile(f *description) {
 		}
 	case pipeFile:
 		f.pipe.close(f)
+	case memoryFile:
+		p.app.shared[f.id].release()
+	case ptyMaster, ptySlave:
+		p.closePTY(f)
 	}
 }
 
@@ -422,6 +430,8 @@ func (p *process) fcntl(t *thread, fd, cmd, arg uint64) uint64 {
 			return notPermitted
 		}
 		return pageSize
+	case 1033, 1034: // F_ADD_SEALS, F_GET_SEALS
+		return p.sealMemory(f, cmd, uint32(arg))
 	default:
 		return invalid
 	}
@@ -519,6 +529,16 @@ func (p *process) fileIO(t *thread, fd, addr, count uint64, write bool) uint64 {
 			return p.readConsole(t, f, addr, count, false)
 		}
 		return p.writeConsole(t, f.id, addr, count)
+	case ptyMaster:
+		if write {
+			return p.typePTY(f, addr, count)
+		}
+		return p.readPTY(f, addr, count)
+	case ptySlave:
+		if write {
+			return p.writePTY(f, addr, count)
+		}
+		return p.readConsole(t, f, addr, count, false)
 	case pipeFile:
 		thisCPU().parallel = true
 		return p.pipeIO(t, fd, addr, count, write)
@@ -563,10 +583,10 @@ func (p *process) vectorIO(t *thread, fd, addr, n, offset, flags uint64, write, 
 		if int64(offset) < 0 {
 			return invalid
 		}
-		if f.kind == socketFile || f.kind == pipeFile || f.kind == consoleFile {
+		if f.kind == socketFile || f.kind == pipeFile || f.kind == consoleFile || f.kind == ptyMaster || f.kind == ptySlave {
 			return notSeekable
 		}
-	} else if f.kind == consoleFile && !write {
+	} else if (f.kind == consoleFile || f.kind == ptySlave) && !write {
 		return p.readConsole(t, f, addr, n, true)
 	} else if f.kind == socketFile && (f.unix != nil || !p.network.Stream(f.id)) {
 		return p.packetIO(f, write, addr, n, 0, 0)

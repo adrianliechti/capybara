@@ -54,7 +54,7 @@ func rootCertificates() []byte {
 // the configured program, even when a descendant execs another file.
 var virtualFiles = [...]string{
 	"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom",
-	"/dev/console", "/dev/tty", "/dev/kvm",
+	"/dev/console", "/dev/tty", "/dev/ptmx", "/dev/kvm",
 	"/proc/self/exe", "/proc/self/auxv", "/etc/passwd", "/etc/group",
 	"/etc/hostname", "/etc/hosts", "/etc/resolv.conf",
 	"/etc/ssl/certs/ca-certificates.crt", "/etc/terminfo/c/capybara", "",
@@ -126,6 +126,15 @@ func (p *process) fdTarget(path, buf []byte) (*description, []byte) {
 		return f, buf[:copy(buf, "anon_inode:kvm-vcpu")]
 	case kvmDeviceFile:
 		return f, buf[:copy(buf, "anon_inode:kvm-device")]
+	case memoryFile:
+		n := copy(buf, "/memfd:")
+		n += copy(buf[n:], f.data[:f.size])
+		return f, buf[:n+copy(buf[n:], " (deleted)")]
+	case ptyMaster:
+		return f, buf[:copy(buf, "/dev/ptmx")]
+	case ptySlave:
+		n := copy(buf, ptyPath)
+		return f, buf[:n+decimal(buf[n:], uint64(f.id))]
 	}
 	return nil, nil
 }
@@ -152,7 +161,7 @@ func (p *process) virtual(path []byte, f *description) bool {
 			return p.virtualFile(path, f)
 		}
 	}
-	return false
+	return p.findPTY(path, f)
 }
 
 func (p *process) virtualFile(path []byte, f *description) bool {
@@ -167,7 +176,16 @@ func (p *process) virtualFile(path []byte, f *description) bool {
 		f.kind = zeroFile
 	case "/dev/random", "/dev/urandom":
 		f.kind = randomFile
+	case "/dev/ptmx":
+		f.kind, f.id = ptyMaster, -1
+		return p.native()
 	case "/dev/console", "/dev/tty":
+		if string(path) == "/dev/tty" {
+			if i := p.controlling(); i >= 0 {
+				f.kind, f.id = ptySlave, i
+				return true
+			}
+		}
 		if !p.native() || p.hostShell() && !p.host.tty || string(path) == "/dev/tty" && p.sid != p.terminal().sid {
 			return false
 		}
@@ -226,6 +244,7 @@ type fileStat struct {
 	allocated                   uint64 // for a sparse volume
 	sparse                      bool
 	ino, mode, size             uint64
+	character                   uint64 // st_rdev
 	accessed, modified, changed uint64
 }
 
@@ -302,6 +321,14 @@ func (p *process) statData(f *description) fileStat {
 	case socketFile:
 		st.mode = 0140600
 		st.ino = uint64(fs.MaxFiles + 1024 + f.id)
+	case memoryFile:
+		st.mode, st.size = 0100777, p.app.shared[f.id].size
+		st.ino = uint64(fs.MaxFiles + 2048 + f.id)
+	case ptyMaster:
+		st.character = 5<<8 | 2
+	case ptySlave:
+		st.mode, st.character = 0020620, 136<<8|uint64(f.id)
+		st.ino = uint64(fs.MaxFiles + 3072 + f.id)
 	}
 	if p.hostShell() && f.id == len(virtualFiles) && (f.kind == executableFile || f.kind == bundleFile) {
 		st.device, st.ino = 1, hostHash(p.host.path(f))
@@ -346,6 +373,7 @@ func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 		// Decode the same 32-bit device number that stat reports.
 		major, minor := dev>>8&0xfff, dev&0xff|dev>>12&0xfff00
 		b[17] = major | minor<<32
+		b[16] = st.character>>8 | st.character&0xff<<32
 		return 0
 	}
 	b := p.words(addr, statWords, vm.Write)
@@ -355,6 +383,7 @@ func (p *process) putStat(call uint64, st fileStat, addr uint64) uint64 {
 	clear(b)
 	b[0], b[1] = dev, st.ino
 	setStatMode(b, st.mode)
+	b[statDevice] = st.character
 	b[6], b[7], b[8] = st.size, vm.Page, blocks
 	putFileTime(b[9:], st.accessed)
 	putFileTime(b[11:], st.modified)

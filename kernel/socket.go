@@ -539,11 +539,20 @@ func (p *process) waitIO(t *thread, n, result uint64) {
 		return
 	}
 	f := p.file(t.arg)
-	if f == nil || f.kind != socketFile && f.kind != eventFile && !(p.hostShell() && f.kind == consoleFile) || f.flags&nonblock != 0 || flags&msgDontWait != 0 {
+	if f == nil || !f.parks() && !(p.hostShell() && f.kind == consoleFile) || f.flags&nonblock != 0 || flags&msgDontWait != 0 {
 		return
 	}
 	f.refs++
 	p.parkIO(t, f, n)
+}
+
+// Reads of a pseudo-terminal's other end wait in readConsole instead.
+func (f *description) parks() bool {
+	switch f.kind {
+	case socketFile, eventFile, ptyMaster, ptySlave:
+		return true
+	}
+	return false
 }
 
 // The caller has taken a reference for the duration of the wait.
@@ -899,7 +908,7 @@ func (p *process) socketOption(f *description, set bool, level, key, addr, lengt
 }
 
 func (p *process) ioctl(fd, request, arg uint64) uint64 {
-	const notTTY = ^uint64(24)
+	request = uint64(uint32(request)) // musl passes a sign-extended int
 	f := p.file(fd)
 	if f == nil {
 		return badFD
@@ -916,8 +925,13 @@ func (p *process) ioctl(fd, request, arg uint64) uint64 {
 		return 0
 	}
 	if request != 0x541b { // FIONREAD
-		if f.kind == consoleFile && p.native() {
-			return p.terminalIOCTL(request, arg)
+		switch f.kind {
+		case consoleFile:
+			if p.native() {
+				return p.terminalIOCTL(f, request, arg)
+			}
+		case ptyMaster, ptySlave:
+			return p.ptyIOCTL(f, request, arg)
 		}
 		return notTTY
 	}
@@ -929,6 +943,10 @@ func (p *process) ioctl(fd, request, arg uint64) uint64 {
 		count = uint32(p.network.Available(f.id))
 	case consoleFile:
 		count = uint32(p.terminal().input.Available())
+	case ptySlave:
+		count = uint32(p.line(f).input.Available())
+	case ptyMaster:
+		count = uint32(p.app.ptys[f.id].pending())
 	default:
 		return notTTY
 	}

@@ -86,6 +86,9 @@ func (p *process) vmCall(n, a, b, c uint64) uint64 {
 		if c > 7 {
 			return invalid
 		}
+		if c&vm.Write != 0 && p.sealed(a, a+size) {
+			return accessDenied
+		}
 		if !p.space.Covers(a, size) || !p.space.Set(a, size, c, false) || !p.change(a, size, c, false) {
 			return noMemory
 		}
@@ -518,6 +521,8 @@ func (p *process) call(t *thread, n uint64) uint64 {
 			return p.mapShared(a, b, c, d)
 		}
 		return p.mmap(a, b, c, d)
+	case 279:
+		return p.memfd(a, b)
 	case 278: // getrandom
 		data := p.user(a, b, vm.Write)
 		if data == nil && b != 0 {

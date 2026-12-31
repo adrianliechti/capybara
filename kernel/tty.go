@@ -9,15 +9,48 @@ import (
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
+// A line discipline with its window and foreground process group. The
+// console of a guest has one, and so does each pseudo-terminal.
+type tty struct {
+	input    terminal.Input
+	window   [4]uint16
+	ttyGroup uint64
+}
+
+func (p *process) line(f *description) *tty {
+	if f.kind == consoleFile {
+		return &p.terminal().tty
+	}
+	return &p.app.ptys[f.id].tty
+}
+
+// hungUp says that no more input can arrive.
+func (p *process) hungUp(f *description) bool {
+	if f.kind == consoleFile {
+		return p.hostShell() && p.host.eof
+	}
+	return !p.app.ptys[f.id].master
+}
+
+// controls returns the session that has this terminal.
+func (p *process) controls(f *description) uint64 {
+	if f.kind == consoleFile {
+		return p.terminal().sid
+	}
+	return p.app.ptys[f.id].sid
+}
+
 func (p *process) initConsole() {
 	// Roomette and the management programs already handle a raw console.
 	p.input.Init(p.native() && (!p.hostShell() || p.host.tty))
 	p.window, p.ttyGroup = [4]uint16{24, 80}, p.pgid
 }
 
-func (p *process) consoleSignal(sig uint64) {
+func (p *process) consoleSignal(sig uint64) { p.groupSignal(p.ttyGroup, sig) }
+
+func (p *process) groupSignal(group, sig uint64) {
 	for _, q := range processes {
-		if q != nil && q.app == p.app && q.pgid == p.ttyGroup && !q.exited {
+		if q != nil && q.app == p.app && q.pgid == group && !q.exited {
 			q.queueSignal(nil, sig, signalInfo{code: 128}) // SI_KERNEL
 		}
 	}
@@ -29,12 +62,11 @@ func (p *process) consoleByte(ch byte) {
 	}
 }
 
-func (p *process) terminalIOCTL(request, arg uint64) uint64 {
-	const notTTY = ^uint64(24) // ENOTTY
-	if p.hostShell() && !p.host.tty {
+func (p *process) terminalIOCTL(f *description, request, arg uint64) uint64 {
+	if f.kind == consoleFile && p.hostShell() && !p.host.tty {
 		return notTTY
 	}
-	q := p.terminal()
+	q, sid := p.line(f), p.controls(f)
 	switch request {
 	case 0x5401, 0x5402, 0x5403, 0x5404: // TCGETS, TCSETS, TCSETSW, TCSETSF
 		access := uint64(vm.Read)
@@ -53,7 +85,11 @@ func (p *process) terminalIOCTL(request, arg uint64) uint64 {
 				q.input.Flush()
 			}
 			q.input.Set(*mode)
-			q.kick()
+			if f.kind == consoleFile {
+				p.terminal().kick()
+			} else {
+				p.ptyChanged(f.id)
+			}
 		}
 	case 0x540b: // TCFLSH
 		if arg > 2 {
@@ -63,18 +99,18 @@ func (p *process) terminalIOCTL(request, arg uint64) uint64 {
 			q.input.Flush()
 		}
 	case 0x540f, 0x5429: // TIOCGPGRP, TIOCGSID
-		if q.sid != p.sid {
+		if sid != p.sid && f.kind != ptyMaster {
 			return notTTY
 		}
 		id := q.ttyGroup
 		if request == 0x5429 {
-			id = q.sid
+			id = sid
 		}
 		if !p.putInt(arg, id) {
 			return badAddress
 		}
 	case 0x5410: // TIOCSPGRP
-		if q.sid != p.sid {
+		if sid != p.sid {
 			return notTTY
 		}
 		b := p.user(arg, 4, vm.Read)
@@ -109,7 +145,7 @@ func (p *process) terminalIOCTL(request, arg uint64) uint64 {
 			*size = q.window
 		} else if value := *size; q.window != value {
 			q.window = value
-			q.consoleSignal(28) // SIGWINCH
+			p.groupSignal(q.ttyGroup, 28) // SIGWINCH
 		}
 	default:
 		return notTTY
@@ -141,14 +177,16 @@ func (p *process) readConsole(t *thread, f *description, addr, count uint64, vec
 			return 0
 		}
 	}
-	input := &p.terminal().input
-	if wait, delay := input.Wait(size); wait && (!p.hostShell() || !p.host.eof) {
+	input := &p.line(f).input
+	if wait, delay := input.Wait(size); wait && !p.hungUp(f) {
 		if f.flags&nonblock == 0 {
 			t.status, t.waitCall, t.deadline = reading, 63, 0
 			if vector {
 				t.waitCall = 65
 			}
 			t.ioAddr, t.ioSize = size, input.Pending()
+			t.blocked = f
+			f.refs++
 			if delay != 0 {
 				t.deadline = counter() + delay*p.hz/10
 			}
@@ -159,12 +197,13 @@ func (p *process) readConsole(t *thread, f *description, addr, count uint64, vec
 			return again
 		}
 	}
-	return p.copyConsole(addr, count, vector)
+	return p.copyConsole(f, addr, count, vector)
 }
 
 func (p *process) wakeConsole(t *thread, now uint64) {
-	input := &p.terminal().input
-	if wait, delay := input.Wait(t.ioAddr); wait && (!p.hostShell() || !p.host.eof) {
+	f := t.blocked
+	input := &p.line(f).input
+	if wait, delay := input.Wait(t.ioAddr); wait && !p.hungUp(f) {
 		if delay == 0 {
 			t.deadline = 0
 		} else if t.deadline == 0 || t.ioSize != input.Pending() {
@@ -177,11 +216,12 @@ func (p *process) wakeConsole(t *thread, now uint64) {
 	}
 	p.activate()
 	t.status = runnable
-	t.result(p.copyConsole(t.x[1], t.x[2], t.waitCall == 65))
+	t.result(p.copyConsole(f, t.x[1], t.x[2], t.waitCall == 65))
+	p.releaseWait(t)
 }
 
-func (p *process) copyConsole(addr, count uint64, vector bool) uint64 {
-	input := &p.terminal().input
+func (p *process) copyConsole(f *description, addr, count uint64, vector bool) uint64 {
+	input := &p.line(f).input
 	if input.Pending() == 0 {
 		return 0
 	}
@@ -213,7 +253,9 @@ func (p *process) copyConsole(addr, count uint64, vector bool) uint64 {
 		n, end := input.Read(dst)
 		// All the console descriptions use one terminal. Rearm an
 		// edge-triggered stdin watch after a read drains that terminal.
-		if p.hostShell() && !input.Readable() {
+		if f.kind == ptySlave {
+			p.ptyChanged(f.id)
+		} else if p.hostShell() && !input.Readable() {
 			for i := range p.app.fileEnd {
 				f := p.app.description(i)
 				if f.refs != 0 && f.kind == consoleFile {

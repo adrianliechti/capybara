@@ -204,6 +204,24 @@ func (q *Input) backspace(out func(byte)) {
 	}
 }
 
+func (q *Input) signal(ch byte) byte {
+	if q.mode.Local&signals != 0 && ch != 0 {
+		switch ch {
+		case q.mode.Chars[intr]:
+			return 2
+		case q.mode.Chars[quit]:
+			return 3
+		case q.mode.Chars[susp]:
+			return 20
+		}
+	}
+	return 0
+}
+
+// Accepts says whether Put has room for a byte. One that sends a signal
+// needs none, so it reaches a program that has stopped reading.
+func (q *Input) Accepts(ch byte) bool { return q.Space() != 0 || !q.quoted && q.signal(ch) != 0 }
+
 // Put accepts a byte from the serial console or the remote terminal.
 // It returns the signal for the foreground group, if any.
 func (q *Input) Put(ch byte, out func(byte)) byte {
@@ -221,25 +239,14 @@ func (q *Input) Put(ch byte, out func(byte)) byte {
 		} else if ch == '\n' && m.Input&nlToCR != 0 {
 			c, ch = '\r', '\r'
 		}
-		if m.Local&signals != 0 && ch != 0 {
-			var sig byte
-			switch ch {
-			case m.Chars[intr]:
-				sig = 2
-			case m.Chars[quit]:
-				sig = 3
-			case m.Chars[susp]:
-				sig = 20
+		if sig := q.signal(ch); sig != 0 {
+			if m.Local&noFlush == 0 {
+				q.Flush()
 			}
-			if sig != 0 {
-				if m.Local&noFlush == 0 {
-					q.Flush()
-				}
-				if m.Local&echo != 0 {
-					q.show(ch, out)
-				}
-				return sig
+			if m.Local&echo != 0 {
+				q.show(ch, out)
 			}
+			return sig
 		}
 		if cooked {
 			switch {

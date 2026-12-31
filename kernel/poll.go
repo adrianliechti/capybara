@@ -127,7 +127,7 @@ func (p *process) poll(t *thread, n, fd, op, arg, last uint64) uint64 {
 			return invalid
 		}
 		switch f.kind {
-		case eventFile, socketFile, pipeFile:
+		case eventFile, socketFile, pipeFile, ptyMaster, ptySlave:
 		case consoleFile:
 			if !p.hostShell() {
 				return notPermitted
@@ -237,6 +237,8 @@ func (p *process) events(f *description) uint32 {
 		return p.network.Events(f.id)
 	case pipeFile:
 		return f.pipe.events(f)
+	case ptyMaster, ptySlave:
+		return p.ptyEvents(f)
 	case consoleFile:
 		var flags uint32
 		if p.terminal().input.Readable() || p.hostShell() && p.host.eof {

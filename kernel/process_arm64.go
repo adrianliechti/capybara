@@ -23,6 +23,7 @@ const (
 	initialFlags   = 0x340
 	epollSize      = 16
 	statWords      = 16
+	statDevice     = 4 // st_rdev
 )
 
 // Full AArch64 trap frame. See user_arm64.s.

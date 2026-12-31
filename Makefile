@@ -631,6 +631,13 @@ test-native: native-test-program $(BUILD)/disk
 	$(TEST_ENV) TEST_NATIVE="$(BUILD_ABS)/native.elf" QEMUFLAGS="$(QEMUFLAGS)" \
 		go test -tags=integration -run '^TestNative(Console|Grow|ReadCache|Writeback)?$$' -count=1 -v ./test
 
+# What a desktop needs from the kernel. The program also runs on Linux.
+.PHONY: test-desktop-abi
+test-desktop-abi: all $(BUILD)/disk
+	$(TARGET) $(NATIVE_GO) build -trimpath -o $(BUILD)/desktop-abi.elf ./test/desktop
+	$(TEST_ENV) TEST_DESKTOP="$(BUILD_ABS)/desktop-abi.elf" QEMUFLAGS="$(QEMUFLAGS)" \
+		go test -tags=integration -run '^TestDesktopABI$$' -count=1 -v ./test
+
 SCALE_RUNS ?= 1
 .PHONY: test-scale bench-scale
 test-scale: all $(BUILD)/disk

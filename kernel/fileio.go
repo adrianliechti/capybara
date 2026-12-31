@@ -26,6 +26,9 @@ func (p *process) fileAt(f *description, addr, count, offset uint64, write, adva
 	if count == 0 {
 		return 0
 	}
+	if f.kind == memoryFile {
+		return p.memoryIO(f, addr, count, offset, write, advance)
+	}
 	if f.kind == regularFile {
 		v := p.app.disk
 		f.refs++
@@ -221,7 +224,13 @@ func (p *process) regularIO(f *description, addr, count, offset uint64, write, a
 }
 
 func (p *process) resize(f *description, size uint64) uint64 {
-	if f.kind != regularFile || int64(size) < 0 {
+	if int64(size) < 0 {
+		return invalid
+	}
+	if f.kind == memoryFile {
+		return p.resizeMemory(f, size)
+	}
+	if f.kind != regularFile {
 		return invalid
 	}
 	v := p.app.disk
@@ -240,7 +249,7 @@ func (p *process) allocateFile(f *description, mode, offset, length uint64) uint
 	if int64(offset) < 0 || int64(length) <= 0 {
 		return invalid
 	}
-	if f.kind != regularFile || mode != 0 {
+	if f.kind != regularFile && f.kind != memoryFile || mode != 0 {
 		return noOperation
 	}
 	if end := offset + length; end > p.statData(f).size {
@@ -279,7 +288,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 		switch f.kind {
 		case nullFile, randomFile, zeroFile:
 			return 0
-		case regularFile, infoFile, directoryFile, executableFile, bundleFile:
+		case regularFile, infoFile, directoryFile, executableFile, bundleFile, memoryFile:
 		default:
 			return notSeekable
 		}
@@ -301,7 +310,7 @@ func (p *process) descriptorOp(n, fd, a, b uint64) uint64 {
 	case 80:
 		return p.putStat(n, p.statData(f), a)
 	case 82, 83: // fsync, fdatasync after taking the mount lock
-		if f.kind == directoryFile || f.kind == regularFile {
+		if f.kind == directoryFile || f.kind == regularFile || f.kind == memoryFile {
 			return 0
 		}
 		return invalid

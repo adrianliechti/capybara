@@ -8,7 +8,6 @@ import (
 	"github.com/adrianliechti/capybara/internal/fs"
 	"github.com/adrianliechti/capybara/internal/guest"
 	"github.com/adrianliechti/capybara/internal/netstack"
-	"github.com/adrianliechti/capybara/internal/terminal"
 	"github.com/adrianliechti/capybara/internal/vm"
 )
 
@@ -111,10 +110,8 @@ type process struct {
 	exitCode     uint64
 	hz           uint64
 	started, ran uint64 // counter
-	input        terminal.Input
+	tty
 	focus        bool // focus reporting requested before detaching
-	window       [4]uint16
-	ttyGroup     uint64
 	log          [consoleOutput]byte
 	diagnostics  consoleErrors
 	logged       uint64
@@ -436,6 +433,7 @@ func (p *process) remove() {
 	if !p.tool && !p.asks && p.parent == 0 && !p.hostShell() {
 		p.bury()
 	}
+	p.leaveTerminal()
 	p.deactivate()
 	p.evacuate()
 	for _, q := range processes {

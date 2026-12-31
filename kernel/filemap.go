@@ -17,6 +17,7 @@ type fileMapping struct {
 	data             []byte
 	image            *guestImage
 	shared           *sharedMemory
+	readOnly         bool // a sealed file, whatever mprotect asks for
 }
 
 // A dynamic linker can install several separate mappings per library.
@@ -32,7 +33,27 @@ type fileMappings struct {
 // with fixed mappings. The last partial page is zero-filled. A whole page
 // beyond the snapshot must fault until the loader replaces it.
 func (f *fileMapping) pastEOF(va uint64) bool {
-	return f != nil && f.shared == nil && (va&^pageMask)-f.base >= uint64(len(f.data))
+	if f == nil {
+		return false
+	}
+	size := uint64(len(f.data))
+	if f.shared != nil {
+		if !f.shared.file {
+			return false
+		}
+		size = f.shared.size
+	}
+	return (va&^pageMask)-f.base >= size
+}
+
+// sealed reports a mapping in the range that must never become writable.
+func (m *fileMappings) sealed(start, end uint64) bool {
+	for i := range m.maps[:m.count] {
+		if f := &m.maps[i]; f.readOnly && f.start < end && start < f.end {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *fileMappings) mapping(va uint64) *fileMapping {
@@ -172,6 +193,28 @@ func (p *process) snapshot(id int, offset, size uint64) (*guestImage, []byte, ui
 			return &old.guestImage, physicalMemory(old.addr+at, size), 0
 		}
 	}
+	free, data, err := p.newSnapshot(free, size)
+	if err != 0 {
+		return nil, nil, err
+	}
+	free.number, free.revision, free.offset = id, revision, offset
+	img := &free.guestImage
+	n, why := d.ReadBytes(id, offset, data)
+	if why != fs.OK || n != len(data) {
+		img.release()
+		return nil, nil, inputOutput
+	}
+	return img, data, 0
+}
+
+// newSnapshot takes a free slot, or finds one, and backs it with memory.
+func (p *process) newSnapshot(free *fileSnapshot, size uint64) (*fileSnapshot, []byte, uint64) {
+	s := &p.app.sources
+	for i := 0; free == nil && i < s.used; i++ {
+		if old := s.slot(i); old.users == 0 {
+			free = old
+		}
+	}
 	if free == nil {
 		if s.used == maxSnapshots {
 			return nil, nil, noMemory
@@ -203,17 +246,9 @@ func (p *process) snapshot(id int, offset, size uint64) (*guestImage, []byte, ui
 	if addr == 0 {
 		return nil, nil, noMemory
 	}
-	free.number, free.revision, free.offset = id, revision, offset
-	img := &free.guestImage
-	*img = guestImage{addr: addr, size: size, allocated: bytes, users: 1, account: p.app}
+	free.guestImage = guestImage{addr: addr, size: size, allocated: bytes, users: 1, account: p.app}
 	p.app.charged += bytes
-	data := physicalMemory(addr, size)
-	n, why := d.ReadBytes(id, offset, data)
-	if why != fs.OK || n != len(data) {
-		img.release()
-		return nil, nil, inputOutput
-	}
-	return img, data, 0
+	return free, physicalMemory(addr, size), 0
 }
 
 func (p *process) mapSource(f *description, offset, size uint64) (*guestImage, []byte, uint64) {
@@ -246,6 +281,8 @@ func (p *process) mapSource(f *description, offset, size uint64) (*guestImage, [
 		d.unlock()
 		p.dropFile(f)
 		return img, data, err
+	case memoryFile:
+		return p.copyMemory(f, offset, size)
 	}
 	return nil, nil, ^uint64(18) // ENODEV
 }
@@ -266,6 +303,9 @@ func (p *process) mapFile(addr, length, prot, flags, fd, offset uint64) uint64 {
 		return p.mapKVM(f, addr, size, prot, flags, offset)
 	}
 	if flags&3 != 2 {
+		if f.kind == memoryFile && flags&3 != 0 {
+			return p.mapMemory(f, addr, size, prot, flags, offset)
+		}
 		return noOperation
 	} // shared writeback is unsupported
 	img, data, err := p.mapSource(f, offset, size)
@@ -279,6 +319,7 @@ func (p *process) mapFile(addr, length, prot, flags, fd, offset uint64) uint64 {
 	return result
 }
 
+// The source's base holds the offset into it until its address is known.
 func (p *process) mapBacked(addr, size, prot, flags uint64, source fileMapping) uint64 {
 	m := &p.fileMappings
 	// A fixed mapping may also split one old interval.
@@ -289,7 +330,7 @@ func (p *process) mapBacked(addr, size, prot, flags uint64, source fileMapping) 
 	if int64(result) < 0 {
 		return result
 	}
-	source.start, source.end, source.base = result, result+size, result
+	source.start, source.end, source.base = result, result+size, result-source.base
 	m.maps[m.count] = source
 	m.count++
 	return result
