@@ -130,10 +130,13 @@ func startPCINIC() string {
 	}
 	clear(physicalMemory(memory, blockSize))
 	chosen.master()
-	nicPolled = !chosen.networkInterrupt()
+	// Look at the rings of a real Realtek as well, until one has shown that its
+	// interrupts arrive.
+	nicPolled = !chosen.networkInterrupt() || model.realtek && model.kind != realtekOld
 	var problem string
 	if model.realtek {
 		chosen.keepAwake()
+		chosen.readMore()
 		problem = realtek.start(model.kind, base, memory)
 	} else {
 		problem = intel.start(model.kind, base, memory)
@@ -172,6 +175,15 @@ func (d pciDevice) firstMemory(size uintptr) uintptr {
 func (d pciDevice) keepAwake() {
 	if at := d.capability(pciExpress); at != 0 {
 		d.write(at+0x10, d.read(at+0x10)&0xfffc)
+	}
+}
+
+// readMore lets the device ask for 4 KiB of memory at once, as Linux does for
+// Realtek's. It must not bypass the caches or change the order of its accesses,
+// since the drivers rely on both.
+func (d pciDevice) readMore() {
+	if at := d.capability(pciExpress); at != 0 {
+		d.write(at+8, d.read(at+8)&0xffff&^(7<<12|1<<11|1<<4)|5<<12)
 	}
 }
 
